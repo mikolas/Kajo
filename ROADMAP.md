@@ -185,7 +185,7 @@ Implemented from the public D-Bus portal interface specifications with GTK kept 
 ---
 
 ### 3.10 [PLANNED] Kajo Amiga Multipart Mastering, Assets & Crunchers
-- Currently `kajo-amiga` produces single-target artifacts (`exe_dh0`, `exe_adf`, `flat_bin`). Out-of-scope multipart mastering workflows are deferred cleanly until a dedicated mastering stage is designed:
+- Currently `kajo-amiga` produces single-target artifacts (`exe_dh0`, `exe_adf`, `flat_bin`). Out-of-scope multipart mastering workflows are deferred cleanly until a dedicated mastering stage is designed (design note: [`docs/spec_kajo_amiga_mastering.md`](docs/spec_kajo_amiga_mastering.md)):
   - `[[asset]]` build generators (image → bitplane/copper converters, lookup tables) and post-link crunchers (`shrinkler`, `doy`, etc.).
   - Multi-part disk / trackmo mastering (`extra_files`, multi-`.elf` symbol overlays per loaded part, custom raw trackdisk layout + bootblock writer).
   - First-class `vc` (VBCC) compile pipeline option in `amiga_build.c` alongside `m68k-amiga-elf-gcc`.
