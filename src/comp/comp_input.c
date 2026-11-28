@@ -813,6 +813,8 @@ maybe_focus_on_demand_layer(CompServer *s, struct wlr_surface *surf)
     if (lsurf && lsurf->surface && lsurf->surface->mapped &&
         lsurf->current.keyboard_interactive ==
             ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_ON_DEMAND) {
+        s->xwayland_or_focus = NULL;
+        comp_xwayland_deactivate(s);
         comp_protocols_notify_focus_surface(s, lsurf->surface);
         comp_server_keyboard_enter(s, lsurf->surface);
     }
@@ -868,7 +870,7 @@ cursor_button(void *owner, void *data)
         if (w) {
             comp_window_focus(s, w);
         } else {
-            if (surf)
+            if (surf && !comp_xwayland_handle_or_click(s, surf))
                 maybe_focus_on_demand_layer(s, surf);
             pointer_focus_at_cursor(s, ev->time_msec);
         }
@@ -1029,7 +1031,7 @@ cursor_touch_down(void *owner, void *data)
         struct CompWindow *w = comp_window_at(s, lx, ly, &wsurf, &wsx, &wsy);
         if (w)
             comp_window_focus(s, w);
-        else if (wsurf)
+        else if (wsurf && !comp_xwayland_handle_or_click(s, wsurf))
             maybe_focus_on_demand_layer(s, wsurf);
     }
 

@@ -52,6 +52,9 @@
 #include <wlr/types/wlr_xdg_output_v1.h>
 #include <wlr/types/wlr_xdg_shell.h>
 #include <wlr/types/wlr_xcursor_manager.h>
+#include <wlr/xwayland/server.h>
+#include <wlr/xwayland/shell.h>
+#include <wlr/xwayland/xwayland.h>
 
 typedef struct {
     CompServer                  *server;
@@ -1002,6 +1005,9 @@ handle_global_filter(const struct wl_client *client, const struct wl_global *glo
     /* Block screen-capture globals while the session is locked. */
     if (s->locked && is_screen_capture_global(s, global))
         return false;
+
+    if (s->xwayland && s->xwayland->shell_v1 && global == s->xwayland->shell_v1->global)
+        return s->xwayland->server && client == s->xwayland->server->client;
 
     /* Hide privileged shell/capture/input globals from sandboxed clients (Flatpak, etc.). */
     if (s->security_context_mgr &&

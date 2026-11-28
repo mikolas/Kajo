@@ -375,13 +375,14 @@ create_scene_layers(CompServer *s)
     s->tree_bottom     = wlr_scene_tree_create(&s->scene->tree);
     s->tree_tiled      = wlr_scene_tree_create(&s->scene->tree);
     s->tree_floating   = wlr_scene_tree_create(&s->scene->tree);
-    s->tree_top        = wlr_scene_tree_create(&s->scene->tree);
-    s->tree_fullscreen = wlr_scene_tree_create(&s->scene->tree);
-    s->tree_overlay    = wlr_scene_tree_create(&s->scene->tree);
-    s->tree_lock       = wlr_scene_tree_create(&s->scene->tree);
+    s->tree_top         = wlr_scene_tree_create(&s->scene->tree);
+    s->tree_fullscreen  = wlr_scene_tree_create(&s->scene->tree);
+    s->tree_xwayland_or = wlr_scene_tree_create(&s->scene->tree);
+    s->tree_overlay     = wlr_scene_tree_create(&s->scene->tree);
+    s->tree_lock        = wlr_scene_tree_create(&s->scene->tree);
     return s->tree_background && s->tree_bottom && s->tree_tiled &&
            s->tree_floating && s->tree_top && s->tree_fullscreen &&
-           s->tree_overlay && s->tree_lock;
+           s->tree_xwayland_or && s->tree_overlay && s->tree_lock;
 }
 
 CompServer *
