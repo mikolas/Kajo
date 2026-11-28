@@ -83,6 +83,7 @@ struct wlr_xdg_toplevel;
 struct wlr_xdg_wm_dialog_v1;
 struct wlr_xwayland;
 struct wlr_xwayland_surface;
+struct wlr_xwayland_surface_configure_event;
 
 struct CompWindow;
 struct CompSwitcher;
@@ -392,6 +393,8 @@ void               comp_window_unmap_xwayland(struct CompWindow *w);
 void               comp_window_update_xwayland_metadata(struct CompWindow *w);
 void               comp_window_set_xwayland_fullscreen(struct CompWindow *w, bool fullscreen);
 void               comp_window_set_xwayland_maximized(struct CompWindow *w, bool maximized);
+void               comp_window_xwayland_request_configure(struct CompWindow *w,
+                                                          const struct wlr_xwayland_surface_configure_event *ev);
 bool               comp_window_begin_mod_grab(CompServer *server, struct CompWindow *w, bool resize, uint32_t button);
 void               comp_window_update_grab(CompServer *server);
 void               comp_window_end_grab(CompServer *server);

@@ -142,6 +142,8 @@ comp_window_relayout(CompServer *s)
     double now_s = comp_now_sec();
 
     comp_motion_sync(s->motion, s->layout, vw, vh, now_s);
+    double view_x = 0.0;
+    (void)comp_motion_sample(s->motion, now_s, NULL, 0, &view_x, NULL);
 
     size_t total = comp_layout_window_count(s->layout);
     size_t cap = total + 8;
@@ -175,7 +177,9 @@ comp_window_relayout(CompServer *s)
             wlr_scene_node_reparent(&w->scene_tree->node, target_parent);
         }
 
-        int32_t rx = g->fullscreen ? 0 : comp_window_clamp_i32(g->rect.x + work.x, -32768, 32767);
+        int32_t rx = g->fullscreen ? 0
+                                   : comp_window_clamp_i32((g->floating ? g->rect.x : (g->rect.x - view_x)) + work.x,
+                                                           -32768, 32767);
         int32_t ry = g->fullscreen ? 0 : comp_window_clamp_i32(g->rect.y + work.y, -32768, 32767);
         int32_t rw = g->fullscreen ? comp_window_clamp_i32(full_vw, 1, 32767) : comp_window_clamp_i32(g->rect.w, 1, 32767);
         int32_t rh = g->fullscreen ? comp_window_clamp_i32(full_vh, 1, 32767) : comp_window_clamp_i32(g->rect.h, 1, 32767);
@@ -190,6 +194,8 @@ comp_window_relayout(CompServer *s)
             old_w->cfg_activated = false;
             if (old_w->toplevel && old_w->toplevel->base->initialized)
                 wlr_xdg_toplevel_set_activated(old_w->toplevel, false);
+            if (old_w->xsurf)
+                wlr_xwayland_surface_activate(old_w->xsurf, false);
             if (old_w->foreign_handle)
                 wlr_foreign_toplevel_handle_v1_set_activated(old_w->foreign_handle, false);
         }
@@ -200,6 +206,10 @@ comp_window_relayout(CompServer *s)
             new_w->is_urgent = false;
             if (new_w->is_floating && new_w->scene_tree)
                 wlr_scene_node_raise_to_top(&new_w->scene_tree->node);
+            if (new_w->xsurf && !new_w->xsurf->override_redirect) {
+                new_w->xwayland_hidden = false;
+                wlr_xwayland_surface_restack(new_w->xsurf, NULL, XCB_STACK_MODE_ABOVE);
+            }
             if (new_w->foreign_handle)
                 wlr_foreign_toplevel_handle_v1_set_activated(new_w->foreign_handle, true);
         }
@@ -304,6 +314,10 @@ comp_window_focus_id(CompServer *s, CompWinId id)
         comp_window_relayout(s);
         comp_ipc_emit_windows(s);
     } else {
+        if (w->xsurf && !w->xsurf->override_redirect) {
+            w->xwayland_hidden = false;
+            wlr_xwayland_surface_restack(w->xsurf, NULL, XCB_STACK_MODE_ABOVE);
+        }
         comp_server_restore_keyboard_focus(s);
     }
 }
@@ -1284,7 +1298,12 @@ comp_window_map_xwayland(struct CompWindow *w)
             wlr_scene_node_place_below(&w->xdg_tree->node, &w->border[0]->node);
     }
     w->border_state_valid = false;
+    w->xwayland_hidden = false;
     handle_toplevel_map(w, NULL);
+    if (w->mapped && w->xsurf && !w->xsurf->override_redirect && w->server &&
+        w->id == comp_layout_focused_window(w->server->layout)) {
+        wlr_xwayland_surface_restack(w->xsurf, NULL, XCB_STACK_MODE_ABOVE);
+    }
 }
 
 void
@@ -1327,6 +1346,34 @@ comp_window_set_xwayland_maximized(struct CompWindow *w, bool maximized)
     if (w->mapped) {
         comp_window_relayout(w->server);
         comp_ipc_emit_windows(w->server);
+    }
+}
+
+void
+comp_window_xwayland_request_configure(struct CompWindow *w,
+                                       const struct wlr_xwayland_surface_configure_event *ev)
+{
+    if (!w || !w->mapped || !w->xsurf || w->xsurf->override_redirect || !w->server || !ev)
+        return;
+    if (w->is_floating && !w->is_fullscreen && ev->width > 0 && ev->height > 0 &&
+        (ev->mask & (XCB_CONFIG_WINDOW_WIDTH | XCB_CONFIG_WINDOW_HEIGHT))) {
+        CompRect work = {0};
+        comp_server_working_area(w->server, &work);
+        int32_t b = comp_window_server_border_px(w->server);
+        CompRect r = w->last_screen_rect;
+        if (!(r.w > 0.0) || !(r.h > 0.0)) {
+            r.x = (double)ev->x - (double)b;
+            r.y = (double)ev->y - (double)b;
+        }
+        r.w = (double)ev->width + 2.0 * (double)b;
+        r.h = (double)ev->height + 2.0 * (double)b;
+        r = comp_window_clamp_floating_rect(r, work.w, work.h);
+        comp_layout_set_floating_rect(w->server->layout, w->id, r);
+    }
+    comp_window_relayout(w->server);
+    if (w->cfg_w > 0 && w->cfg_h > 0) {
+        wlr_xwayland_surface_configure(w->xsurf, (int16_t)w->cfg_x, (int16_t)w->cfg_y,
+                                       (uint16_t)w->cfg_w, (uint16_t)w->cfg_h);
     }
 }
 

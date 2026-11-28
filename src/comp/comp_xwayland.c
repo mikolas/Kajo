@@ -8,11 +8,15 @@
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <talloc.h>
+#include <wlr/types/wlr_buffer.h>
 #include <wlr/types/wlr_compositor.h>
 #include <wlr/types/wlr_output.h>
 #include <wlr/types/wlr_scene.h>
 #include <wlr/types/wlr_seat.h>
+#include <wlr/types/wlr_xcursor_manager.h>
+#include <wlr/xcursor.h>
 #include <wlr/xwayland/xwayland.h>
 
 typedef struct {
@@ -165,7 +169,7 @@ handle_xsurf_request_configure(void *owner, void *data)
     if (!ev)
         return;
     if (xw->mapped && xw->win && !xw->xsurf->override_redirect) {
-        comp_window_relayout(xw->server);
+        comp_window_xwayland_request_configure(xw->win, ev);
         return;
     }
     wlr_xwayland_surface_configure(xw->xsurf, ev->x, ev->y, ev->width, ev->height);
@@ -241,6 +245,35 @@ handle_xsurf_destroy(void *owner, void *data)
 }
 
 static void
+set_xwayland_default_cursor(CompServer *s)
+{
+    if (!s || !s->xwayland || !s->cursor_mgr)
+        return;
+    wlr_xcursor_manager_load(s->cursor_mgr, 1.0f);
+    struct wlr_xcursor *xc = wlr_xcursor_manager_get_xcursor(s->cursor_mgr, "left_ptr", 1.0f);
+    if (!xc)
+        xc = wlr_xcursor_manager_get_xcursor(s->cursor_mgr, "default", 1.0f);
+    if (!xc || xc->image_count == 0 || !xc->images[0] || !xc->images[0]->buffer)
+        return;
+    const struct wlr_xcursor_image *img = xc->images[0];
+    if (img->width == 0 || img->height == 0 || img->width > 4096 || img->height > 4096)
+        return;
+    size_t stride = (size_t)img->width * 4u;
+    size_t sz     = stride * (size_t)img->height;
+    uint8_t *copy = malloc(sz);
+    if (!copy)
+        return;
+    memcpy(copy, img->buffer, sz);
+    struct wlr_buffer *buf = comp_pixel_buffer_create(copy, (int)img->width, (int)img->height, stride);
+    if (!buf) {
+        free(copy);
+        return;
+    }
+    wlr_xwayland_set_cursor(s->xwayland, buf, (int32_t)img->hotspot_x, (int32_t)img->hotspot_y);
+    wlr_buffer_drop(buf);
+}
+
+static void
 handle_xwayland_ready(void *owner, void *data)
 {
     CompServer *s = owner;
@@ -248,6 +281,7 @@ handle_xwayland_ready(void *owner, void *data)
     if (!s->xwayland)
         return;
     wlr_xwayland_set_seat(s->xwayland, s->seat);
+    set_xwayland_default_cursor(s);
     if (s->xwayland->display_name) {
         setenv("DISPLAY", s->xwayland->display_name, 1);
         wlr_log(WLR_INFO, "XWayland ready on DISPLAY=%s", s->xwayland->display_name);

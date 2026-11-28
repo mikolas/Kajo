@@ -470,6 +470,26 @@ comp_window_tick_frame(CompServer *s, double now_s)
         wlr_scene_node_set_position(&win->scene_tree->node, rx, ry);
         comp_window_update_borders(win, rw, rh, g);
 
+        if (win->xsurf && !win->xsurf->override_redirect) {
+            bool hide_border = g->fullscreen || win->maximized_to_edges;
+            int32_t b        = hide_border ? 0 : comp_window_server_border_px(s);
+            int32_t xw_x     = rx + b;
+            int32_t xw_y     = ry + b;
+            int32_t cw       = (win->cfg_w > 0) ? win->cfg_w : (rw > 2 * b ? rw - 2 * b : 1);
+            int32_t ch       = (win->cfg_h > 0) ? win->cfg_h : (rh > 2 * b ? rh - 2 * b : 1);
+            if (xw_x != win->cfg_x || xw_y != win->cfg_y) {
+                win->cfg_x = xw_x;
+                win->cfg_y = xw_y;
+                wlr_xwayland_surface_configure(win->xsurf, (int16_t)xw_x, (int16_t)xw_y,
+                                               (uint16_t)cw, (uint16_t)ch);
+            }
+            if (win->xwayland_hidden) {
+                win->xwayland_hidden = false;
+                if (g->focused)
+                    wlr_xwayland_surface_restack(win->xsurf, NULL, XCB_STACK_MODE_ABOVE);
+            }
+        }
+
         struct wlr_box live_box = {
             .x      = rx,
             .y      = ry,
@@ -525,6 +545,10 @@ comp_window_tick_frame(CompServer *s, double now_s)
             if (w->scene_tree) {
                 comp_fx_transition_cancel_tree(s, w->scene_tree);
                 wlr_scene_node_set_enabled(&w->scene_tree->node, false);
+            }
+            if (w->xsurf && !w->xsurf->override_redirect && !w->xwayland_hidden) {
+                w->xwayland_hidden = true;
+                wlr_xwayland_surface_restack(w->xsurf, NULL, XCB_STACK_MODE_BELOW);
             }
         }
     }
