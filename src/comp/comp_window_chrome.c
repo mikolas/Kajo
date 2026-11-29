@@ -183,6 +183,10 @@ comp_window_update_borders(CompWindow *w, int32_t tile_w, int32_t tile_h,
         geom = w->toplevel->base->geometry;
     } else if (w->xsurf && w->xsurf->surface && w->xsurf->surface->mapped) {
         has_mapped_surf = true;
+        geom.x = 0;
+        geom.y = 0;
+        geom.width  = w->xsurf->surface->current.width > 0 ? w->xsurf->surface->current.width : w->xsurf->width;
+        geom.height = w->xsurf->surface->current.height > 0 ? w->xsurf->surface->current.height : w->xsurf->height;
     }
 
     w->last_rw    = tile_w;
@@ -374,8 +378,8 @@ comp_window_configure_toplevel(CompWindow *w, int32_t tile_x, int32_t tile_y,
         wlr_xdg_toplevel_set_fullscreen(w->toplevel, fullscreen);
         wlr_xdg_toplevel_set_maximized(w->toplevel, w->maximized_to_edges);
         wlr_xdg_toplevel_set_size(w->toplevel, cw, ch);
-    } else if (is_x11) {
-        wlr_xwayland_surface_activate(w->xsurf, activated);
+    } else if (is_x11 && !w->server->xwayland_shutting_down) {
+        comp_xwayland_set_activated(w->server, w->xsurf, activated);
         wlr_xwayland_surface_set_fullscreen(w->xsurf, fullscreen);
         wlr_xwayland_surface_set_maximized(w->xsurf, w->maximized_to_edges, w->maximized_to_edges);
         wlr_xwayland_surface_configure(w->xsurf, (int16_t)xw_x, (int16_t)xw_y,
@@ -415,6 +419,9 @@ comp_window_tick_frame(CompServer *s, double now_s)
     wl_list_for_each(w, &s->windows, link) {
         w->tick_seen = false;
     }
+
+    bool any_xw_restored = false;
+    CompWindow *focused_visible_xw = NULL;
 
     for (size_t i = 0; i < n; i++) {
         const CompWindowGeometry *g = &geoms[i];
@@ -469,6 +476,27 @@ comp_window_tick_frame(CompServer *s, double now_s)
 
         wlr_scene_node_set_position(&win->scene_tree->node, rx, ry);
         comp_window_update_borders(win, rw, rh, g);
+
+        if (win->xsurf && !win->xsurf->override_redirect && !s->xwayland_shutting_down) {
+            bool hide_border = g->fullscreen || win->maximized_to_edges;
+            int32_t b        = hide_border ? 0 : comp_window_server_border_px(s);
+            int32_t xw_x     = rx + b;
+            int32_t xw_y     = ry + b;
+            int32_t cw       = (win->cfg_w > 0) ? win->cfg_w : (rw > 2 * b ? rw - 2 * b : 1);
+            int32_t ch       = (win->cfg_h > 0) ? win->cfg_h : (rh > 2 * b ? rh - 2 * b : 1);
+            if (xw_x != win->cfg_x || xw_y != win->cfg_y) {
+                win->cfg_x = xw_x;
+                win->cfg_y = xw_y;
+                wlr_xwayland_surface_configure(win->xsurf, (int16_t)xw_x, (int16_t)xw_y,
+                                               (uint16_t)cw, (uint16_t)ch);
+            }
+            if (win->xwayland_hidden) {
+                win->xwayland_hidden = false;
+                any_xw_restored = true;
+            }
+            if (g->focused)
+                focused_visible_xw = win;
+        }
 
         struct wlr_box live_box = {
             .x      = rx,
@@ -526,7 +554,28 @@ comp_window_tick_frame(CompServer *s, double now_s)
                 comp_fx_transition_cancel_tree(s, w->scene_tree);
                 wlr_scene_node_set_enabled(&w->scene_tree->node, false);
             }
+            if (w->xsurf && !w->xsurf->override_redirect && !w->xwayland_hidden &&
+                !s->xwayland_shutting_down) {
+                w->xwayland_hidden = true;
+                wlr_xwayland_surface_restack(w->xsurf, NULL, XCB_STACK_MODE_BELOW);
+            }
         }
+    }
+    if (any_xw_restored && !s->xwayland_shutting_down) {
+        wl_list_for_each(w, &s->windows, link) {
+            if (w->mapped && w->tick_seen && !w->is_floating &&
+                w->xsurf && !w->xsurf->override_redirect && w != focused_visible_xw) {
+                wlr_xwayland_surface_restack(w->xsurf, NULL, XCB_STACK_MODE_ABOVE);
+            }
+        }
+        wl_list_for_each(w, &s->windows, link) {
+            if (w->mapped && w->tick_seen && w->is_floating &&
+                w->xsurf && !w->xsurf->override_redirect && w != focused_visible_xw) {
+                wlr_xwayland_surface_restack(w->xsurf, NULL, XCB_STACK_MODE_ABOVE);
+            }
+        }
+        if (focused_visible_xw && focused_visible_xw->xsurf)
+            wlr_xwayland_surface_restack(focused_visible_xw->xsurf, NULL, XCB_STACK_MODE_ABOVE);
     }
 }
 
@@ -548,6 +597,17 @@ comp_window_get_capture_box(const struct CompWindow *w, bool include_border,
             cw = geom.width;
         if (geom.height > 0 && geom.height < ch)
             ch = geom.height;
+    } else if (w->xsurf && w->xsurf->surface && w->xsurf->surface->mapped) {
+        int32_t xw = w->xsurf->surface->current.width > 0
+                         ? w->xsurf->surface->current.width
+                         : w->xsurf->width;
+        int32_t xh = w->xsurf->surface->current.height > 0
+                         ? w->xsurf->surface->current.height
+                         : w->xsurf->height;
+        if (xw > 0 && xw < cw)
+            cw = xw;
+        if (xh > 0 && xh < ch)
+            ch = xh;
     }
     if (cw < 1) cw = 1;
     if (ch < 1) ch = 1;
@@ -619,6 +679,52 @@ comp_window_handle_request_resize(void *owner, void *data)
     s->grab_start_rect = w->last_screen_rect;
     if (w->toplevel && w->toplevel->base->initialized)
         wlr_xdg_toplevel_set_resizing(w->toplevel, true);
+}
+
+void
+comp_window_begin_xwayland_move(struct CompWindow *w)
+{
+    if (!w || !w->mapped || !w->is_floating || w->is_fullscreen)
+        return;
+    CompServer *s = w->server;
+    if (!s || !s->cursor || !s->seat || s->grab_win != 0 ||
+        s->seat->pointer_state.button_count == 0) {
+        return;
+    }
+    s->grab_win         = w->id;
+    s->grab_mode        = COMP_GRAB_FLOATING_MOVE;
+    s->grab_resizing    = false;
+    s->grab_from_mod    = false;
+    s->grab_button      = 0;
+    s->grab_edges       = 0;
+    s->grab_start_cx    = s->cursor->x;
+    s->grab_start_cy    = s->cursor->y;
+    s->grab_last_step_x = s->cursor->x;
+    s->grab_last_step_y = s->cursor->y;
+    s->grab_start_rect  = w->last_screen_rect;
+}
+
+void
+comp_window_begin_xwayland_resize(struct CompWindow *w, uint32_t edges)
+{
+    if (!w || !w->mapped || !w->is_floating || w->is_fullscreen || edges == WLR_EDGE_NONE)
+        return;
+    CompServer *s = w->server;
+    if (!s || !s->cursor || !s->seat || s->grab_win != 0 ||
+        s->seat->pointer_state.button_count == 0) {
+        return;
+    }
+    s->grab_win         = w->id;
+    s->grab_mode        = COMP_GRAB_FLOATING_RESIZE;
+    s->grab_resizing    = true;
+    s->grab_from_mod    = false;
+    s->grab_button      = 0;
+    s->grab_edges       = edges;
+    s->grab_start_cx    = s->cursor->x;
+    s->grab_start_cy    = s->cursor->y;
+    s->grab_last_step_x = s->cursor->x;
+    s->grab_last_step_y = s->cursor->y;
+    s->grab_start_rect  = w->last_screen_rect;
 }
 
 bool

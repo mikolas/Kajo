@@ -83,6 +83,7 @@ struct wlr_xdg_toplevel;
 struct wlr_xdg_wm_dialog_v1;
 struct wlr_xwayland;
 struct wlr_xwayland_surface;
+struct wlr_xwayland_surface_configure_event;
 
 struct CompWindow;
 struct CompSwitcher;
@@ -126,6 +127,7 @@ typedef struct CompServer {
     struct wlr_scene_tree                *tree_floating;
     struct wlr_scene_tree                *tree_top;
     struct wlr_scene_tree                *tree_fullscreen;
+    struct wlr_scene_tree                *tree_xwayland_or;
     struct wlr_scene_tree                *tree_overlay;
     struct wlr_scene_tree                *tree_lock;
 
@@ -174,6 +176,10 @@ typedef struct CompServer {
     struct wlr_color_manager_v1                  *color_mgr;
     struct wlr_xwayland                          *xwayland;
     int                                           xwayland_last_dpi;
+    float                                         xwayland_last_cursor_scale;
+    bool                                          xwayland_shutting_down;
+    struct wlr_xwayland_surface                  *active_xsurf;
+    struct wlr_surface                           *xwayland_or_focus;
 
     struct wlr_seat                      *seat;
     struct wlr_cursor                    *cursor;
@@ -330,6 +336,7 @@ void               comp_server_output_box(const CompServer *server, struct wlr_o
 void               comp_server_working_area(const CompServer *server, CompRect *out_area);
 void               comp_server_schedule_frames(CompServer *server);
 void               comp_server_keyboard_enter(CompServer *server, struct wlr_surface *surface);
+void               comp_server_enter_keyboard_surface(CompServer *server, struct wlr_surface *surface);
 void               comp_server_restore_keyboard_focus(CompServer *server);
 
 /* Generational CompWinId table (spec §2.6). */
@@ -392,6 +399,13 @@ void               comp_window_unmap_xwayland(struct CompWindow *w);
 void               comp_window_update_xwayland_metadata(struct CompWindow *w);
 void               comp_window_set_xwayland_fullscreen(struct CompWindow *w, bool fullscreen);
 void               comp_window_set_xwayland_maximized(struct CompWindow *w, bool maximized);
+void               comp_window_xwayland_request_configure(struct CompWindow *w,
+                                                          const struct wlr_xwayland_surface_configure_event *ev);
+void               comp_window_on_xwayland_commit(struct CompWindow *w);
+void               comp_window_on_xwayland_props_changed(struct CompWindow *w);
+void               comp_window_set_xwayland_urgent(struct CompWindow *w, bool urgent);
+void               comp_window_begin_xwayland_move(struct CompWindow *w);
+void               comp_window_begin_xwayland_resize(struct CompWindow *w, uint32_t edges);
 bool               comp_window_begin_mod_grab(CompServer *server, struct CompWindow *w, bool resize, uint32_t button);
 void               comp_window_update_grab(CompServer *server);
 void               comp_window_end_grab(CompServer *server);
@@ -463,6 +477,10 @@ void comp_protocols_update_surface_preferred_image_description(CompServer *serve
 void comp_xwayland_init(CompServer *server);
 void comp_xwayland_finish(CompServer *server);
 void comp_xwayland_update_workarea(CompServer *server);
+void comp_xwayland_deactivate(CompServer *server);
+void comp_xwayland_set_activated(CompServer *server, struct wlr_xwayland_surface *xsurf, bool activated);
+bool comp_xwayland_focus_surface(CompServer *server, struct wlr_xwayland_surface *xsurf);
+bool comp_xwayland_handle_or_click(CompServer *server, struct wlr_surface *surface);
 /* comp_input.c */
 void   comp_input_init(CompServer *server);
 void   comp_input_apply_config(CompServer *server);
