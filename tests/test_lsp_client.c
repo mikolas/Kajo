@@ -402,6 +402,133 @@ test_real_m68k_lsp_server(void)
   m68k_tmp_cleanup(proj);
 }
 
+static void
+test_systemverilog_lsp_registry_and_fallback(void)
+{
+  g_autofree char *proj = g_dir_make_tmp("kajo-sv-XXXXXX", NULL);
+  g_assert_nonnull(proj);
+  g_autofree char *marker = g_build_filename(proj, ".slang", NULL);
+  g_assert_true(g_file_set_contents(marker, "", -1, NULL));
+  g_autofree char *rtl_dir = g_build_filename(proj, "rtl", NULL);
+  g_assert_cmpint(g_mkdir_with_parents(rtl_dir, 0755), ==, 0);
+
+  g_autofree char *sv = g_build_filename(rtl_dir, "dut.sv", NULL);
+  g_autofree char *svh = g_build_filename(rtl_dir, "defs.svh", NULL);
+  g_autofree char *v = g_build_filename(rtl_dir, "legacy.v", NULL);
+  g_autofree char *vh = g_build_filename(rtl_dir, "params.vh", NULL);
+
+  g_assert_cmpstr(ide_lsp_language_id_for_file(sv), ==, "systemverilog");
+  g_assert_cmpstr(ide_lsp_language_id_for_file(svh), ==, "systemverilog");
+  g_assert_cmpstr(ide_lsp_language_id_for_file(v), ==, "verilog");
+  g_assert_cmpstr(ide_lsp_language_id_for_file(vh), ==, "verilog");
+
+  const IdeLspServerSpec *spec = ide_lsp_server_spec_for_file(sv);
+  g_assert_nonnull(spec);
+  g_autofree char *root = ide_lsp_find_root(spec, sv, proj);
+  g_assert_cmpstr(root, ==, proj);
+
+  /* Fallback to verible-verilog-ls when slang-server is not on PATH; still
+   * reports primary slang-server when neither server is installed. */
+  g_autofree char *old_path = g_strdup(g_getenv("PATH"));
+  g_autofree char *bin_dir = g_dir_make_tmp("kajo-sv-bin-XXXXXX", NULL);
+  g_assert_nonnull(bin_dir);
+  g_setenv("PATH", bin_dir, TRUE);
+  g_assert_cmpstr(ide_lsp_server_spec_for_file(sv)->server_id, ==, "slang-server");
+
+  g_autofree char *fake_verible = g_build_filename(bin_dir, "verible-verilog-ls", NULL);
+  g_assert_true(g_file_set_contents(fake_verible, "#!/bin/sh\nexit 0\n", -1, NULL));
+  g_assert_cmpint(g_chmod(fake_verible, 0755), ==, 0);
+  g_assert_cmpstr(ide_lsp_server_spec_for_file(sv)->server_id, ==, "verible-verilog-ls");
+  g_assert_cmpstr(ide_lsp_server_spec_for_file(v)->server_id, ==, "verible-verilog-ls");
+
+  if (old_path != NULL) {
+    g_setenv("PATH", old_path, TRUE);
+  } else {
+    g_unsetenv("PATH");
+  }
+
+  /* Language-scoped ripgrep fallback pattern and file globs */
+  g_autofree char *pat = ide_lsp_fallback_pattern(sv, "dut", TRUE);
+  g_assert_true(rg_pattern_matches(pat, "module dut #(parameter int W = 4) (\n"));
+  g_assert_true(rg_pattern_matches(pat, "  localparam int dut = 1;\n"));
+  g_assert_true(rg_pattern_matches(pat, "  function automatic int dut(int x);\n"));
+  g_assert_false(rg_pattern_matches(pat, "  assign out = dut;\n"));
+  const char *const *globs = ide_lsp_fallback_globs(sv);
+  g_assert_nonnull(globs[0]);
+  g_assert_cmpstr(globs[0], ==, "--glob=*.sv");
+
+  g_unlink(fake_verible);
+  g_rmdir(bin_dir);
+  g_unlink(marker);
+  g_rmdir(rtl_dir);
+  g_rmdir(proj);
+}
+
+static void
+test_real_slang_server(void)
+{
+  g_autofree char *bin = g_find_program_in_path("slang-server");
+  if (bin == NULL) {
+    g_test_skip("EXTERNAL TOOL MISSING: slang-server not in PATH, real-server check not run");
+    return;
+  }
+
+  g_autofree char *proj = g_dir_make_tmp("kajo-slang-XXXXXX", NULL);
+  g_assert_nonnull(proj);
+  g_autofree char *sv_path = g_build_filename(proj, "top.sv", NULL);
+  const char *src = "module top(input logic a, output logic b);\n  assign b = a;\nendmodule\n";
+  g_assert_true(g_file_set_contents(sv_path, src, -1, NULL));
+
+  const IdeLspServerSpec *spec = ide_lsp_server_spec_for_file(sv_path);
+  g_assert_nonnull(spec);
+  g_assert_cmpstr(spec->server_id, ==, "slang-server");
+  g_assert_cmpstr(ide_lsp_language_id_for_file(sv_path), ==, "systemverilog");
+
+  Ctx ctx = { .loop = g_main_loop_new(NULL, FALSE) };
+  g_auto(GStrv) argv = ide_lsp_build_argv(spec, proj);
+  IdeLspClient *c = ide_lsp_client_new(spec->server_id, (const char *const *)argv, proj, NULL);
+  ide_lsp_client_set_callbacks(c, on_notification, on_server_request, on_state, &ctx);
+
+  GError *err = NULL;
+  g_assert_true(ide_lsp_client_start(c, &err));
+  g_assert_no_error(err);
+
+  g_autofree char *uri = g_filename_to_uri(sv_path, NULL, NULL);
+  g_assert_nonnull(uri);
+  JsonBuilder *b = json_builder_new();
+  json_builder_begin_object(b);
+  json_builder_set_member_name(b, "textDocument");
+  json_builder_begin_object(b);
+  json_builder_set_member_name(b, "uri");
+  json_builder_add_string_value(b, uri);
+  json_builder_set_member_name(b, "languageId");
+  json_builder_add_string_value(b, "systemverilog");
+  json_builder_set_member_name(b, "version");
+  json_builder_add_int_value(b, 1);
+  json_builder_set_member_name(b, "text");
+  json_builder_add_string_value(b, src);
+  json_builder_end_object(b);
+  json_builder_end_object(b);
+  ide_lsp_client_notify(c, "textDocument/didOpen", json_builder_get_root(b));
+  g_object_unref(b);
+
+  ide_lsp_client_request(c, "textDocument/hover",
+                         ide_lsp_position_params(uri, 1, 9), on_hover, &ctx);
+  WAIT_UNTIL(ctx.got_hover);
+  g_assert_nonnull(ctx.hover_text);
+  g_autofree char *hover_lower = g_ascii_strdown(ctx.hover_text, -1);
+  g_assert_nonnull(strstr(hover_lower, "logic"));
+  g_assert_cmpint(ide_lsp_client_get_state(c), ==, IDE_LSP_CLIENT_READY);
+
+  ide_lsp_client_stop(c);
+  g_assert_true(ide_lsp_client_wait_exit(c, 3000));
+  ide_lsp_client_free(c);
+  g_free(ctx.hover_text);
+  g_main_loop_unref(ctx.loop);
+  g_unlink(sv_path);
+  g_rmdir(proj);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -412,5 +539,7 @@ main(int argc, char **argv)
   g_test_add_func("/ide/lsp-client/m68k-opt-in", test_m68k_is_opt_in_per_project);
   g_test_add_func("/ide/lsp-client/fallback-patterns", test_fallback_patterns_are_language_scoped);
   g_test_add_func("/ide/lsp-client/real-m68k-lsp", test_real_m68k_lsp_server);
+  g_test_add_func("/ide/lsp-client/systemverilog-registry", test_systemverilog_lsp_registry_and_fallback);
+  g_test_add_func("/ide/lsp-client/real-slang-server", test_real_slang_server);
   return g_test_run();
 }

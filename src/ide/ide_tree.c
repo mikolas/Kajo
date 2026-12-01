@@ -384,7 +384,9 @@ get_symbolic_icon_for_entry(const IdeTreeEntry *e, gboolean expanded)
       g_str_has_suffix(e->name, ".sh") || g_str_has_suffix(e->name, ".s") ||
       g_str_has_suffix(e->name, ".S") || g_str_has_suffix(e->name, ".asm") ||
       g_str_has_suffix(e->name, ".ASM") || g_str_has_suffix(e->name, ".i") ||
-      g_str_has_suffix(e->name, ".I")) {
+      g_str_has_suffix(e->name, ".I") || g_str_has_suffix(e->name, ".sv") ||
+      g_str_has_suffix(e->name, ".svh") || g_str_has_suffix(e->name, ".v") ||
+      g_str_has_suffix(e->name, ".vh")) {
     return "text-x-script-symbolic";
   }
   if (g_str_has_suffix(e->name, ".md")) {
@@ -403,11 +405,13 @@ get_icon_color_class_for_entry(const IdeTreeEntry *e, gboolean expanded)
       g_str_has_suffix(e->name, ".cc") || g_str_has_suffix(e->name, ".rs") ||
       g_str_has_suffix(e->name, ".go") || g_str_has_suffix(e->name, ".py") ||
       g_str_has_suffix(e->name, ".s") || g_str_has_suffix(e->name, ".S") ||
-      g_str_has_suffix(e->name, ".asm") || g_str_has_suffix(e->name, ".ASM")) {
+      g_str_has_suffix(e->name, ".asm") || g_str_has_suffix(e->name, ".ASM") ||
+      g_str_has_suffix(e->name, ".sv") || g_str_has_suffix(e->name, ".v")) {
     return "ide-tree-icon-code";
   }
   if (g_str_has_suffix(e->name, ".h") || g_str_has_suffix(e->name, ".hpp") ||
-      g_str_has_suffix(e->name, ".i") || g_str_has_suffix(e->name, ".I")) {
+      g_str_has_suffix(e->name, ".i") || g_str_has_suffix(e->name, ".I") ||
+      g_str_has_suffix(e->name, ".svh") || g_str_has_suffix(e->name, ".vh")) {
     return "ide-tree-icon-header";
   }
   if (g_str_has_suffix(e->name, ".md") || g_str_has_suffix(e->name, ".txt")) {
