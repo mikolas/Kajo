@@ -236,8 +236,19 @@ test_toolchain_probe_and_profile_compat(void)
   g_assert_true(g_file_set_contents(ld_path, "#!/bin/sh\nexit 0\n", -1, &err));
   g_chmod(ld_path, 0755);
 
+  g_autofree char *empty_path = g_build_filename(tmp, "empty_path", NULL);
+  g_mkdir_with_parents(empty_path, 0755);
+  g_autofree char *old_path = g_strdup(g_getenv("PATH"));
+  g_setenv("PATH", empty_path, TRUE);
+
   const char *extra[] = { bin_dir, NULL };
   AmigaToolchainStatus *tc = amiga_project_probe_toolchain_ex(extra, NULL, asm_inc);
+
+  if (old_path != NULL) {
+    g_setenv("PATH", old_path, TRUE);
+  } else {
+    g_unsetenv("PATH");
+  }
   g_assert_nonnull(tc);
   g_assert_cmpstr(tc->m68k_elf_ld, ==, ld_path);
   /* C system header dir goes ONLY to c_include_dirs, ASM Include_i goes ONLY to asm_include_dirs */
