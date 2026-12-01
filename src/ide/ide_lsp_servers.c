@@ -20,6 +20,7 @@ static const char *const kPyMarkers[] = { "pyproject.toml", "setup.py", "setup.c
 static const char *const kJsMarkers[] = { "tsconfig.json", "jsconfig.json", "package.json", NULL };
 static const char *const kMesonMarkers[] = { "meson.build", NULL };
 static const char *const kM68kMarkers[] = { ".m68krc.json", ".m68k-format.json", "Makefile", NULL };
+static const char *const kSystemVerilogMarkers[] = { ".slang", "verible.filelist", "fusesoc.conf", "Makefile", NULL };
 static const char *const kNoMarkers[] = { NULL };
 
 static const IdeLspServerSpec kGopls = { "gopls", "gopls", kNoArgs, kGoMarkers };
@@ -35,6 +36,8 @@ static const IdeLspServerSpec kTaplo = { "taplo", "taplo", kTaploArgs, kNoMarker
 static const IdeLspServerSpec kLuaLs = { "lua-ls", "lua-language-server", kNoArgs, kNoMarkers };
 static const IdeLspServerSpec kMesonLs = { "mesonlsp", "mesonlsp", kMesonArgs, kMesonMarkers };
 static const IdeLspServerSpec kM68kLs = { "m68k-lsp", "m68k-lsp-server", kStdioArg, kM68kMarkers };
+static const IdeLspServerSpec kSlangServer = { "slang-server", "slang-server", kNoArgs, kSystemVerilogMarkers };
+static const IdeLspServerSpec kVeribleLs = { "verible-verilog-ls", "verible-verilog-ls", kNoArgs, kSystemVerilogMarkers };
 /* Test hook: KAJO_LSP_MOCK_CMD names a command line serving *.kajo-mock files. */
 static const IdeLspServerSpec kMock = { "mock", "mock", kNoArgs, kNoMarkers };
 
@@ -74,6 +77,10 @@ static const FileRule kRules[] = {
   { ".ASM", "m68k", &kM68kLs },
   { ".i", "m68k", &kM68kLs },
   { ".I", "m68k", &kM68kLs },
+  { ".sv", "systemverilog", &kSlangServer },
+  { ".svh", "systemverilog", &kSlangServer },
+  { ".v", "verilog", &kSlangServer },
+  { ".vh", "verilog", &kSlangServer },
   { "meson.build", "meson", &kMesonLs },
   { ".kajo-mock", "mock", &kMock },
 };
@@ -130,7 +137,20 @@ const IdeLspServerSpec *
 ide_lsp_server_spec_for_file(const char *file_path)
 {
   const FileRule *r = rule_for(file_path);
-  return r != NULL ? r->spec : NULL;
+  if (r == NULL) {
+    return NULL;
+  }
+  if (r->spec == &kSlangServer) {
+    g_autofree char *primary = g_find_program_in_path(kSlangServer.binary);
+    if (primary != NULL) {
+      return &kSlangServer;
+    }
+    g_autofree char *fallback = g_find_program_in_path(kVeribleLs.binary);
+    if (fallback != NULL) {
+      return &kVeribleLs;
+    }
+  }
+  return r->spec;
 }
 
 /* A header is C++ when C++ sources live beside it (`.h` is ambiguous). */
@@ -166,9 +186,16 @@ char *
 ide_lsp_fallback_pattern(const char *file_path, const char *symbol, gboolean definition)
 {
   g_autofree char *sym = g_regex_escape_string(symbol != NULL ? symbol : "", -1);
-  if (g_strcmp0(ide_lsp_language_id_for_file(file_path), "m68k") == 0) {
+  const char *lang_id = ide_lsp_language_id_for_file(file_path);
+  if (g_strcmp0(lang_id, "m68k") == 0) {
     /* label ("name:" / "name::"), assignment ("name = x") or directive ("name equ x") */
     return g_strdup_printf("^\\s*%s(?::{1,2}|\\s*=|\\s+(?:equ|fequ|macro|set|reg|equr)\\b)", sym);
+  }
+  if (g_strcmp0(lang_id, "systemverilog") == 0 || g_strcmp0(lang_id, "verilog") == 0) {
+    if (definition) {
+      return g_strdup_printf("(?:^|\\s)(?:module|interface|package|class|program|checker|function|task|parameter|localparam)\\s+[^;\\n]*\\b%s\\b", sym);
+    }
+    return g_strdup_printf("\\b%s\\s*[\\(#;\\{]", sym);
   }
   if (definition) {
     return g_strdup_printf("(?:^|\\s)(?:func\\s+|def\\s+|struct\\s+|#define\\s+)?%s\\s*[\\(\\{=]", sym);
@@ -183,7 +210,17 @@ ide_lsp_fallback_globs(const char *file_path)
   static const char *const kM68k[] = {
     "--glob=*.s", "--glob=*.S", "--glob=*.asm", "--glob=*.ASM", "--glob=*.i", "--glob=*.I", NULL
   };
-  return g_strcmp0(ide_lsp_language_id_for_file(file_path), "m68k") == 0 ? kM68k : kNone;
+  static const char *const kSystemVerilog[] = {
+    "--glob=*.sv", "--glob=*.svh", "--glob=*.v", "--glob=*.vh", NULL
+  };
+  const char *lang_id = ide_lsp_language_id_for_file(file_path);
+  if (g_strcmp0(lang_id, "m68k") == 0) {
+    return kM68k;
+  }
+  if (g_strcmp0(lang_id, "systemverilog") == 0 || g_strcmp0(lang_id, "verilog") == 0) {
+    return kSystemVerilog;
+  }
+  return kNone;
 }
 
 char *

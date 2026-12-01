@@ -392,6 +392,26 @@ static const LangCase kLangCases[] = {
       "num:$096", "fn:WAIT_BLIT", "ctrl:macro", "kw:btst", "type:a6", "ctrl:endm",
       "kw:section", "type:code", "type:chip", "fn:main", "kw:lea", "kw:move", "type:w",
       "num:%1000001000000000", "ctrl:dbf", "type:d7", "ctrl:rts", NULL } },
+  { IDE_TS_LANG_SYSTEMVERILOG,
+    "`include \"defs.svh\"\n"
+    "`define WIDTH 8\n"
+    "package my_pkg;\n"
+    "  typedef enum logic [1:0] { IDLE, RUN } state_t;\n"
+    "endpackage\n"
+    "module dut #(parameter int N = 4) (input logic clk, output logic [N-1:0] cnt);\n"
+    "  localparam int MAX_VAL = 8'hFF;\n"
+    "  // clk\n"
+    "  always_ff @(posedge clk) begin\n"
+    "    if (clk) cnt <= '0;\n"
+    "    else cnt <= add1(cnt, 4'd1);\n"
+    "  end\n"
+    "  function automatic int add1(int x, int y); return x + y; endfunction\n"
+    "  initial $display(\"%0d\", MAX_VAL);\n"
+    "endmodule\n",
+    { "kw:`include", "str:\"defs.svh\"", "kw:`define", "mac:WIDTH", "kw:package",
+      "type:my_pkg", "type:logic", "mac:IDLE", "type:state_t", "kw:module", "fn:dut",
+      "mac:MAX_VAL", "num:8'hFF", "ctrl:always_ff", "kw:posedge", "ctrl:if", "num:'0",
+      "fn:add1", "fn:$display", "cmt:// clk", "op:<=", NULL } },
 };
 
 static void
@@ -441,6 +461,10 @@ test_extended_detection(void)
     { "index.html", IDE_TS_LANG_HTML }, { "init.lua", IDE_TS_LANG_LUA }, { "yaml", IDE_TS_LANG_YAML },
     { "disasm/main.asm", IDE_TS_LANG_M68K }, { "src/SetSystem.s", IDE_TS_LANG_M68K },
     { "src/equates.i", IDE_TS_LANG_M68K }, { "m68k", IDE_TS_LANG_M68K }, { "vasm", IDE_TS_LANG_M68K },
+    { "rtl/dut.sv", IDE_TS_LANG_SYSTEMVERILOG }, { "rtl/defs.svh", IDE_TS_LANG_SYSTEMVERILOG },
+    { "rtl/legacy.v", IDE_TS_LANG_SYSTEMVERILOG }, { "rtl/params.vh", IDE_TS_LANG_SYSTEMVERILOG },
+    { "systemverilog", IDE_TS_LANG_SYSTEMVERILOG }, { "verilog", IDE_TS_LANG_SYSTEMVERILOG },
+    { "sv", IDE_TS_LANG_SYSTEMVERILOG },
     { "README.md", IDE_TS_LANG_NONE }, { "notes.txt", IDE_TS_LANG_NONE }, { "Makefile", IDE_TS_LANG_NONE },
   };
   for (gsize i = 0; i < G_N_ELEMENTS(cases); i++) {
@@ -535,6 +559,11 @@ test_text_objects_c_rust_js_lua(void)
     ASSERT_OBJ(IDE_TS_LANG_M68K, "MY_MAC macro\n  move.l d0,@ d1\n  endm\n", TRUE, 'f', "  move.l d0, d1");
     ASSERT_OBJ(IDE_TS_LANG_M68K, "  move.l @d0, (a0)+\n", TRUE, 'a', "d0");
     ASSERT_OBJ(IDE_TS_LANG_M68K, "  move.l d0, @(a0)+\n", TRUE, 'a', "(a0)+");
+  }
+  if (ide_ts_lang_available(IDE_TS_LANG_SYSTEMVERILOG)) {
+    ASSERT_OBJ(IDE_TS_LANG_SYSTEMVERILOG, "module top; initial foo(1, @2); endmodule\n", TRUE, 'a', "2");
+    ASSERT_OBJ(IDE_TS_LANG_SYSTEMVERILOG,
+               "module top(input logic a, output logic @b); endmodule\n", FALSE, 'a', ", output logic b");
   }
 }
 

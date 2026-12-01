@@ -287,26 +287,83 @@ static const char kQueryM68k[] =
   "(comment) @comment\n"
   "[ (operator) \"=\" \"#\" \":\" \"::\" ] @operator\n";
 
+static const char kQuerySystemverilog[] =
+  "(simple_identifier) @variable\n"
+  "((simple_identifier) @constant (#match? @constant \"^[A-Z][A-Z0-9_]+$\"))\n"
+  "[ (always_keyword) (case_keyword) \"foreach\" \"forever\" \"wait\"\n"
+  "  \"fork\" \"join\" \"join_any\" \"join_none\" \"disable\" \"endcase\" ] @keyword.control\n"
+  "[ (module_keyword) (port_direction) (edge_identifier) (lifetime)\n"
+  "  (random_qualifier) (class_item_qualifier) (unique_priority) (bins_keyword) ] @keyword\n"
+  "[ \"`include\" \"`define\" \"`ifdef\" \"`ifndef\" \"`elsif\" \"`else\" \"`endif\" \"`undef\"\n"
+  "  \"`timescale\" \"`default_nettype\" \"`unconnected_drive\" \"`line\" \"`begin_keywords\"\n"
+  "  \"`pragma\" \"`__FILE__\" \"`__LINE__\" (resetall_compiler_directive)\n"
+  "  (undefineall_compiler_directive) (celldefine_compiler_directive)\n"
+  "  (endcelldefine_compiler_directive) (endkeywords_directive) ] @keyword\n"
+  "(text_macro_definition (text_macro_name (simple_identifier) @constant))\n"
+  "(text_macro_usage) @constant\n"
+  "[ (integer_vector_type) (integer_atom_type) (non_integer_type) (net_type)\n"
+  "  \"string\" \"event\" \"signed\" \"unsigned\" \"chandle\" \"void'\" ] @type\n"
+  "(data_type (simple_identifier) @type)\n"
+  "(type_declaration type_name: (simple_identifier) @type)\n"
+  "(type_assignment name: (simple_identifier) @type)\n"
+  "(net_declaration (simple_identifier) @type)\n"
+  "(net_port_type (simple_identifier) @type)\n"
+  "(enum_base_type (simple_identifier) @type)\n"
+  "(class_type (simple_identifier) @type)\n"
+  "(class_declaration name: (simple_identifier) @type)\n"
+  "(interface_class_declaration name: (simple_identifier) @type)\n"
+  "(interface_nonansi_header name: (simple_identifier) @type)\n"
+  "(interface_ansi_header name: (simple_identifier) @type)\n"
+  "(interface_port_header interface_name: (simple_identifier) @type modport_name: (simple_identifier) @type)\n"
+  "(package_declaration name: (simple_identifier) @type)\n"
+  "(package_scope (simple_identifier) @type)\n"
+  "(module_instantiation instance_type: (simple_identifier) @type)\n"
+  "(interface_instantiation instance_type: (simple_identifier) @type)\n"
+  "(program_instantiation instance_type: (simple_identifier) @type)\n"
+  "(checker_instantiation instance_type: (simple_identifier) @type)\n"
+  "(module_nonansi_header name: (simple_identifier) @function)\n"
+  "(module_ansi_header name: (simple_identifier) @function)\n"
+  "(program_nonansi_header name: (simple_identifier) @function)\n"
+  "(program_ansi_header name: (simple_identifier) @function)\n"
+  "(checker_declaration name: (simple_identifier) @function)\n"
+  "(function_body_declaration name: (simple_identifier) @function)\n"
+  "(task_body_declaration name: (simple_identifier) @function)\n"
+  "(function_prototype name: (simple_identifier) @function)\n"
+  "(task_prototype name: (simple_identifier) @function)\n"
+  "(tf_call (hierarchical_identifier (simple_identifier) @function))\n"
+  "[ (system_tf_identifier) \"$fatal\" \"$error\" \"$warning\" \"$info\" \"$stop\" \"$finish\" \"$exit\" ] @function\n"
+  "(enum_name_declaration (simple_identifier) @constant)\n"
+  "(param_assignment (simple_identifier) @constant)\n"
+  "(named_parameter_assignment (simple_identifier) @constant)\n"
+  "(attribute_instance (attr_spec (simple_identifier) @constant))\n"
+  "(time_unit) @constant\n"
+  "(quoted_string) @string\n"
+  "[ (integral_number) (unbased_unsized_literal) (unsigned_number) ] @number\n"
+  "[ (one_line_comment) (block_comment) ] @comment\n"
+  "[ (assignment_operator) (unary_operator) (inc_or_dec_operator) (stream_operator)\n"
+  "  (event_trigger) \"@\" \"#\" \"##\" \"->\" \"->>\" \"|->\" \"|=>\" ] @operator\n";
+
 const char *
 ide_ts_query_source(IdeTsLang lang)
 {
   switch (lang) {
-    case IDE_TS_LANG_C:          return kQueryC;
-    case IDE_TS_LANG_JAVA:       return kQueryJava;
-    case IDE_TS_LANG_GO:         return kQueryGo;
-    case IDE_TS_LANG_RUST:       return kQueryRust;
-    case IDE_TS_LANG_CPP:        return kQueryCpp;
-    case IDE_TS_LANG_BASH:       return kQueryBash;
-    case IDE_TS_LANG_JAVASCRIPT: return kQueryJavascript;
-    case IDE_TS_LANG_TYPESCRIPT: return kQueryTypescript;
-    case IDE_TS_LANG_TSX:        return kQueryTsx;
-    case IDE_TS_LANG_JSON:       return kQueryJson;
-    case IDE_TS_LANG_TOML:       return kQueryToml;
-    case IDE_TS_LANG_YAML:       return kQueryYaml;
-    case IDE_TS_LANG_CSS:        return kQueryCss;
-    case IDE_TS_LANG_HTML:       return kQueryHtml;
-    case IDE_TS_LANG_LUA:        return kQueryLua;
-    case IDE_TS_LANG_M68K:       return kQueryM68k;
-    default:                     return NULL;
+    case IDE_TS_LANG_C:             return kQueryC;
+    case IDE_TS_LANG_JAVA:          return kQueryJava;
+    case IDE_TS_LANG_GO:            return kQueryGo;
+    case IDE_TS_LANG_RUST:          return kQueryRust;
+    case IDE_TS_LANG_CPP:           return kQueryCpp;
+    case IDE_TS_LANG_BASH:          return kQueryBash;
+    case IDE_TS_LANG_JAVASCRIPT:    return kQueryJavascript;
+    case IDE_TS_LANG_TYPESCRIPT:    return kQueryTypescript;
+    case IDE_TS_LANG_TSX:           return kQueryTsx;
+    case IDE_TS_LANG_JSON:          return kQueryJson;
+    case IDE_TS_LANG_TOML:          return kQueryToml;
+    case IDE_TS_LANG_YAML:          return kQueryYaml;
+    case IDE_TS_LANG_CSS:           return kQueryCss;
+    case IDE_TS_LANG_HTML:          return kQueryHtml;
+    case IDE_TS_LANG_LUA:           return kQueryLua;
+    case IDE_TS_LANG_M68K:          return kQueryM68k;
+    case IDE_TS_LANG_SYSTEMVERILOG: return kQuerySystemverilog;
+    default:                        return NULL;
   }
 }

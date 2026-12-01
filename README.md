@@ -41,7 +41,7 @@ kajo --reload-config | --reload-theme
 ```
 
 ### `kajo-ide` (`org.kajo.IDE`) — Modal Code Editor & IDE
-Selection-first GTK4 + `GtkSourceView-5` modal IDE with Nordic bindings (`ä`/`ö` diagnostics, `m i/a` text objects), 6-column Cairo gutter, 16-language Tree-sitter highlighting, async LSP + DAP debugger, `Space t s` Call-Depth Code Strip & Dependency Lenses, native Cairo Mermaid diagrams, 120-command `?` palette, and AI Agent JSON-RPC IPC ([Manual](docs/kajo_ide_manual.md) • [Code Strip Spec](docs/spec_ide_code_strip.md)).
+Selection-first GTK4 + `GtkSourceView-5` modal IDE with Nordic bindings (`ä`/`ö` diagnostics, `m i/a` text objects), 6-column Cairo gutter, 17-language Tree-sitter highlighting, async LSP + DAP debugger, `Space t s` Call-Depth Code Strip & Dependency Lenses, native Cairo Mermaid diagrams, 120-command `?` palette, and AI Agent JSON-RPC IPC ([Manual](docs/kajo_ide_manual.md) • [Code Strip Spec](docs/spec_ide_code_strip.md)).
 
 ```bash
 kajo-ide [DIR | FILES...]
@@ -134,10 +134,10 @@ sudo pacman -S --needed gtk4 gtksourceview5 gtk4-layer-shell wayland wayland-pro
     tree-sitter tree-sitter-c tree-sitter-bash tree-sitter-javascript tree-sitter-lua tree-sitter-rust
 paru -S --needed uade bencodetools tree-sitter-cpp tree-sitter-css tree-sitter-go \
     tree-sitter-html tree-sitter-java tree-sitter-json tree-sitter-toml tree-sitter-typescript \
-    tree-sitter-yaml tree-sitter-m68k
+    tree-sitter-yaml tree-sitter-m68k tree-sitter-systemverilog-git
 ```
 
-- **Optional dependencies:** Unpack CEF Linux x86\_64 under `/opt/cef` (or `-Dcef_dir=...`) for `kajo-web`; `glycin-2`/`glycin-gtk4-2`/`librsvg`/`libexif` for full `kajo-viewer` image support; `ripgrep`/`clang`/`gopls`/`rust-analyzer`/`pyright`/`gdb`/`lldb`/`delve` (and optional `m68k-lsp-server`/`vasmm68k_mot`) for `kajo-ide`. Missing optional Tree-sitter grammars fall back to the built-in lexer.
+- **Optional dependencies:** Unpack CEF Linux x86\_64 under `/opt/cef` (or `-Dcef_dir=...`) for `kajo-web`; `glycin-2`/`glycin-gtk4-2`/`librsvg`/`libexif` for full `kajo-viewer` image support; `ripgrep`/`clang`/`gopls`/`rust-analyzer`/`pyright`/`slang-server`/`verible-verilog-ls`/`gdb`/`lldb`/`delve` (and optional `m68k-lsp-server`/`vasmm68k_mot`) for `kajo-ide`. Missing optional Tree-sitter grammars fall back to the built-in lexer.
 
 ```bash
 git clone --recursive https://github.com/mikolas/Kajo.git
