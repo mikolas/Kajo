@@ -98,6 +98,11 @@ DECLARE_GRAMMAR(M68K, m68k)
 #else
 MISSING_GRAMMAR(M68K)
 #endif
+#ifdef HAVE_TS_SYSTEMVERILOG
+DECLARE_GRAMMAR(SYSTEMVERILOG, systemverilog)
+#else
+MISSING_GRAMMAR(SYSTEMVERILOG)
+#endif
 
 typedef struct {
   IdeTsLang       lang;
@@ -144,29 +149,33 @@ static const IdeTsLangInfo kLangs[] = {
   { IDE_TS_LANG_M68K, "m68k", TRUE,
     { ".s", ".S", ".asm", ".ASM", ".i", ".I", NULL },
     { "m68k", "68k", "asm", "vasm", "vasmmot", NULL }, { NULL } },
+  { IDE_TS_LANG_SYSTEMVERILOG, "systemverilog", TRUE,
+    { ".sv", ".svh", ".v", ".vh", NULL },
+    { "systemverilog", "verilog", "sv", "svh", "v", "vh", NULL }, { NULL } },
 };
 
 static IdeTsGrammarFn
 grammar_fn_for(IdeTsLang lang)
 {
   switch (lang) {
-    case IDE_TS_LANG_C:          return kGrammar_C;
-    case IDE_TS_LANG_JAVA:       return kGrammar_JAVA;
-    case IDE_TS_LANG_GO:         return kGrammar_GO;
-    case IDE_TS_LANG_CPP:        return kGrammar_CPP;
-    case IDE_TS_LANG_RUST:       return kGrammar_RUST;
-    case IDE_TS_LANG_BASH:       return kGrammar_BASH;
-    case IDE_TS_LANG_JAVASCRIPT: return kGrammar_JAVASCRIPT;
-    case IDE_TS_LANG_TYPESCRIPT: return kGrammar_TYPESCRIPT;
-    case IDE_TS_LANG_TSX:        return kGrammar_TSX;
-    case IDE_TS_LANG_JSON:       return kGrammar_JSON;
-    case IDE_TS_LANG_TOML:       return kGrammar_TOML;
-    case IDE_TS_LANG_YAML:       return kGrammar_YAML;
-    case IDE_TS_LANG_CSS:        return kGrammar_CSS;
-    case IDE_TS_LANG_HTML:       return kGrammar_HTML;
-    case IDE_TS_LANG_LUA:        return kGrammar_LUA;
-    case IDE_TS_LANG_M68K:       return kGrammar_M68K;
-    default:                     return NULL;
+    case IDE_TS_LANG_C:             return kGrammar_C;
+    case IDE_TS_LANG_JAVA:          return kGrammar_JAVA;
+    case IDE_TS_LANG_GO:            return kGrammar_GO;
+    case IDE_TS_LANG_CPP:           return kGrammar_CPP;
+    case IDE_TS_LANG_RUST:          return kGrammar_RUST;
+    case IDE_TS_LANG_BASH:          return kGrammar_BASH;
+    case IDE_TS_LANG_JAVASCRIPT:    return kGrammar_JAVASCRIPT;
+    case IDE_TS_LANG_TYPESCRIPT:    return kGrammar_TYPESCRIPT;
+    case IDE_TS_LANG_TSX:           return kGrammar_TSX;
+    case IDE_TS_LANG_JSON:          return kGrammar_JSON;
+    case IDE_TS_LANG_TOML:          return kGrammar_TOML;
+    case IDE_TS_LANG_YAML:          return kGrammar_YAML;
+    case IDE_TS_LANG_CSS:           return kGrammar_CSS;
+    case IDE_TS_LANG_HTML:          return kGrammar_HTML;
+    case IDE_TS_LANG_LUA:           return kGrammar_LUA;
+    case IDE_TS_LANG_M68K:          return kGrammar_M68K;
+    case IDE_TS_LANG_SYSTEMVERILOG: return kGrammar_SYSTEMVERILOG;
+    default:                        return NULL;
   }
 }
 
@@ -1276,7 +1285,9 @@ static const char *const kListKinds[] = {
   "initializer_list", "list", "tuple_expression", "table_constructor", "literal_value",
   "type_parameter_list", "template_argument_list", "template_parameter_list",
   "enumerator_list", "inferred_parameters", "expression_list",
-  "operand_list", "option_list", "symbol_list", NULL
+  "operand_list", "option_list", "symbol_list",
+  "parameter_port_list", "list_of_port_declarations", "list_of_arguments",
+  "list_of_port_connections", "list_of_parameter_value_assignments", "tf_port_list", NULL
 };
 
 gboolean

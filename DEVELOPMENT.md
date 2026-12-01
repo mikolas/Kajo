@@ -111,7 +111,7 @@ src/
 │   ├── ide_buffer.h/c              IdeBuffer, text objects, Git diff & Agent snapshots, scheme search paths
 │   ├── ide_syntax.c                11-token highlighter (ide_highlight_source_buffer): drives the tree-sitter engine, heuristic lexer fallback
 │   ├── ide_ts.c / ide_ts.h         Tree-sitter engine: incremental parse, base token pass + per-language query layer (no GTK)
-│   ├── ide_ts_queries.c            Highlight queries for all 16 languages (C, C++, Java, Go, Rust, Bash, JS/TS/TSX, Lua, M68k, JSON, TOML, YAML, CSS, HTML)
+│   ├── ide_ts_queries.c            Highlight queries for all 17 languages (C, C++, Java, Go, Rust, Bash, JS/TS/TSX, Lua, M68k, SystemVerilog, JSON, TOML, YAML, CSS, HTML)
 │   ├── ide_gutter.h/c              68px 6-column Cairo gutter (DAP, LSP, Git, Agent, line nums, folds)
 │   ├── ide_tree.h/c                Scroll-stable Project File Explorer, Git porcelain parser & CRUD
 │   ├── ide_picker.h/c              Fuzzy File/Buffer/Ripgrep modal & 120-command Help Palette
@@ -223,7 +223,7 @@ src/
 │   ├── web_storage.h/c             Per-profile SQLite WAL + FTS5 history, bookmarks, downloads & session JSON persistence
 │   ├── web_abp_compiler.h/c        ABP / EasyList safety validator & filter translation utilities
 │   ├── web_sync_merge.h/c          Pure UUID/tombstone CRDT merge & AES-256-GCM envelope primitives
-│   └── web_media_sniff_core.h/c    Pure HLS/DASH manifest parser & stream classifier utilities
+│   └── web_media_sniff_core.h/c    Pure HLS/DASH/Vimeo manifest parser, DRM/audio detection & stream classifier utilities
 ├── web_cef/                        Chromium/CEF Alloy Views browser (kajo-web, docs/spec_kajo_web.md)
 │   ├── main.cc                     CEF subprocess routing, --ozone-platform=wayland, single-instance IPC, --app-id/--app & profile launch args
 │   ├── cef_app.h/cc                KajoCefApp & BrowserHostCoordinator: GPU/VA-API switches, scheme registration, multi-window orchestration, V8 Notification shim
@@ -235,7 +235,8 @@ src/
 │   ├── cef_tab.h/cc                CefTabClient load/title/favicon/popup isolation/permission/download/context-menu/hotkey & crash handlers
 │   ├── cef_chrome_ui.h/cc          Aero + Metro kajo-chrome://ui/* theme-scaled topbar/rail/popovers & kajo://* internal HTML pages
 │   ├── cef_clipboard.h/cc          In-browser text & PNG-normalized image clipboard bridge (CopyTextViaBrowser, CopyImageViaBrowser)
-│   ├── cef_media_dl.h/cc           Async GSubprocess ffmpeg HLS/DASH remuxer & optional yt-dlp downloader
+│   ├── cef_media_dl.h/cc           Authenticated loopback proxy, progressive fetcher, async ffmpeg HLS/DASH remuxer & yt-dlp probe/downloader
+│   ├── cef_media_net.h/cc          CEF CefURLRequest bridge & Netscape cookie-jar export for authenticated media downloads
 │   ├── cef_adblock.h/cc            IO-thread ABP network + host-file + cosmetic CSS blocker & EasyList/EasyPrivacy auto-sync
 │   ├── cef_ipc.h/cc                Per-profile single-instance UNIX domain socket server & URL/WebApp forwarder
 │   ├── cef_site_util.h             Pure eTLD+1 site matching, private-host check, color/href sanitization, origin favicon fallback & ComputeChromeUiMetrics
@@ -329,7 +330,7 @@ tests/
 ├── test_ide_tasks.c                Task resolution per build system, nested projects, Java main-class, shell quoting
 ├── test_lsp_client.c               LSP client against tests/mock_lsp_server.py (handshake queueing, errors, cancel, server death)
 ├── mock_lsp_server.py              Scripted language server used by the LSP tests
-├── test_ide_ts.c                   Tree-sitter engine: token classification for all 16 languages, query validity against the installed grammars, detection, incremental == fresh parse
+├── test_ide_ts.c                   Tree-sitter engine: token classification for all 17 languages, query validity against the installed grammars, detection, incremental == fresh parse
 ├── test_ide_buffer.c               Kajo IDE buffer undo/redo, semantic tokens, Git diff, Agent snapshots & palette/HUD cross-checks
 ├── test_ide_ipc.c                  Kajo IDE JSON-RPC 2.0 framing, Agent IPC dispatch, LSP manager & stalled-client tests
 ├── test_ide_strip.c                Kajo IDE 60/25/15 Code Strip layout math, magnetic follow, springs, trails & 1,000-tile stress tests
@@ -374,7 +375,7 @@ tests/
 - `blueprint-compiler`, `meson`, `ninja`, `cmake`
 - Tree-sitter (optional, enables the `kajo-ide` syntax engine). Runtime + grammars on Arch / CachyOS:
   - official / CachyOS repos: `tree-sitter`, `tree-sitter-c`, `tree-sitter-bash`, `tree-sitter-javascript`, `tree-sitter-lua`, `tree-sitter-rust`
-  - AUR: `tree-sitter-cpp`, `tree-sitter-css`, `tree-sitter-go`, `tree-sitter-html`, `tree-sitter-java`, `tree-sitter-json`, `tree-sitter-toml`, `tree-sitter-typescript` (also provides TSX), `tree-sitter-yaml`, `tree-sitter-m68k`
+  - AUR: `tree-sitter-cpp`, `tree-sitter-css`, `tree-sitter-go`, `tree-sitter-html`, `tree-sitter-java`, `tree-sitter-json`, `tree-sitter-toml`, `tree-sitter-typescript` (also provides TSX), `tree-sitter-yaml`, `tree-sitter-m68k`, `tree-sitter-systemverilog-git`
   - `meson.build` probes `tree-sitter` via pkg-config and each `libtree-sitter-<lang>` via `find_library()` (several grammars ship no header or `.pc` file, so their entry points are declared in `src/ide/ide_ts.c`). A missing grammar only disables that language's tree-sitter path.
   - Highlight rules for every tree-sitter language live in `src/ide/ide_ts_queries.c`. A shared base pass (`ide_ts.c`) colors comments, strings, numbers, keywords, operators and primitive types; the query adds the context-sensitive roles (methods vs. fields, declaration names, calls, annotations), with a small convention fallback (UPPER_SNAKE → constant; Java PascalCase → type). The `ide-ts` test compiles every query against the installed grammars, so a grammar update that renames a node fails `meson test` instead of silently dropping colors.
 
@@ -449,7 +450,7 @@ systemctl --user restart xdg-desktop-portal
 | `amiga-symbols` | `test-amiga-symbols` | Amiga Hunk `SYMBOL`/`DEBUG`/`LINE` + relocation, ELF/DWARF3 loader (`libelf`/`libdw`) & linker `.map` symbol/outline lookups. |
 | `amiga-disasm` | `test-amiga-disasm` | Amiga disassembly block parsing with symbol, LVO (`exec.library`), and custom-chip register enrichment. |
 | `amiga-runner` | `test-amiga-runner` | Emulator `argv` construction, Amiberry/FS-UAE profile compatibility & async subprocess stdout/stderr/exit forwarding. |
-| `ide-ts` | `test-ide-ts` | Tree-sitter token classification for all 16 languages, language detection, incremental re-parse equals a fresh parse, error tolerance. |
+| `ide-ts` | `test-ide-ts` | Tree-sitter token classification for all 17 languages, language detection, incremental re-parse equals a fresh parse, error tolerance. |
 | `ide-buffer` | `test-ide-buffer` | `IdeBuffer` undo/redo, semantic tokens, Git diff, agent snapshots, Help Palette vs. `IdeFsm` chord cross-checks, Which-Key HUD forward/backward validation, documented 120-command palette count parity, and the style-scheme use-after-free regression test (run under `scripts/asan-test.sh`). |
 | `ide-ipc` | `test-ide-ipc` | JSON-RPC framing, agent IPC dispatch, LSP manager workflows (including `ide_lsp_manager_request_raw()`), a real unix-socket round-trip, and a stalled-client case proving the main loop is never blocked. |
 | `ide-strip` | `test-ide-strip` | Pure GTK-free Code Strip engine (`ide_strip_layout.c` + `comp_spring.c`): `60% \| 25% \| 15%` & Zen `96% \| 4%` geometry, promote/surface Ancestor Spine invariants, magnetic follow/unlink/resync & spring settling, vertical Trails, pin state, and a 1,000-tile stress test. |

@@ -69,6 +69,7 @@ typedef struct CompWindow {
 
     bool                                    mapped;
     bool                                    tick_seen;
+    bool                                    xwayland_hidden;
     bool                                    pending_open_transition;
     bool                                    was_resizing;
     bool                                    was_fullscreen;

@@ -4,6 +4,7 @@
 #include "comp_window_private.h"
 
 #include "comp_log.h"
+#include "core/comp_fx_core.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -91,21 +92,42 @@ enter_keyboard_surface(CompServer *s, struct wlr_surface *surface)
 }
 
 void
+comp_server_enter_keyboard_surface(CompServer *s, struct wlr_surface *surface)
+{
+    enter_keyboard_surface(s, surface);
+}
+
+void
 comp_server_restore_keyboard_focus(CompServer *s)
 {
     if (!s || !s->seat)
         return;
     if (s->locked) {
+        s->xwayland_or_focus = NULL;
+        comp_xwayland_deactivate(s);
         enter_keyboard_surface(s, s->lock_surface);
         return;
     }
     if (s->exclusive_layer_surface) {
+        s->xwayland_or_focus = NULL;
+        comp_xwayland_deactivate(s);
         enter_keyboard_surface(s, s->exclusive_layer_surface);
         return;
     }
+    if (s->xwayland_or_focus && s->xwayland_or_focus->mapped) {
+        enter_keyboard_surface(s, s->xwayland_or_focus);
+        return;
+    }
+    s->xwayland_or_focus = NULL;
     CompWindow *w = s->layout ? comp_win_from_id(s, comp_layout_focused_window(s->layout)) : NULL;
-    if (w && w->mapped && w->xsurf)
-        wlr_xwayland_surface_activate(w->xsurf, true);
+    if (w && w->mapped && w->xsurf) {
+        if (comp_xwayland_focus_surface(s, w->xsurf))
+            enter_keyboard_surface(s, comp_window_get_surface(w));
+        else
+            enter_keyboard_surface(s, NULL);
+        return;
+    }
+    comp_xwayland_deactivate(s);
     enter_keyboard_surface(s, comp_window_get_surface(w));
 }
 
@@ -141,6 +163,8 @@ comp_window_relayout(CompServer *s)
     double now_s = comp_now_sec();
 
     comp_motion_sync(s->motion, s->layout, vw, vh, now_s);
+    double view_x = 0.0;
+    (void)comp_motion_sample(s->motion, now_s, NULL, 0, &view_x, NULL);
 
     size_t total = comp_layout_window_count(s->layout);
     size_t cap = total + 8;
@@ -174,7 +198,9 @@ comp_window_relayout(CompServer *s)
             wlr_scene_node_reparent(&w->scene_tree->node, target_parent);
         }
 
-        int32_t rx = g->fullscreen ? 0 : comp_window_clamp_i32(g->rect.x + work.x, -32768, 32767);
+        int32_t rx = g->fullscreen ? 0
+                                   : comp_window_clamp_i32((g->floating ? g->rect.x : (g->rect.x - view_x)) + work.x,
+                                                           -32768, 32767);
         int32_t ry = g->fullscreen ? 0 : comp_window_clamp_i32(g->rect.y + work.y, -32768, 32767);
         int32_t rw = g->fullscreen ? comp_window_clamp_i32(full_vw, 1, 32767) : comp_window_clamp_i32(g->rect.w, 1, 32767);
         int32_t rh = g->fullscreen ? comp_window_clamp_i32(full_vh, 1, 32767) : comp_window_clamp_i32(g->rect.h, 1, 32767);
@@ -184,11 +210,14 @@ comp_window_relayout(CompServer *s)
     CompWinId focused_id = comp_layout_focused_window(s->layout);
     bool focus_changed = (focused_id != s->last_focused_id);
     if (focus_changed) {
+        s->xwayland_or_focus = NULL;
         CompWindow *old_w = comp_win_from_id(s, s->last_focused_id);
         if (old_w && old_w->mapped && old_w->cfg_activated) {
             old_w->cfg_activated = false;
             if (old_w->toplevel && old_w->toplevel->base->initialized)
                 wlr_xdg_toplevel_set_activated(old_w->toplevel, false);
+            if (old_w->xsurf)
+                comp_xwayland_set_activated(s, old_w->xsurf, false);
             if (old_w->foreign_handle)
                 wlr_foreign_toplevel_handle_v1_set_activated(old_w->foreign_handle, false);
         }
@@ -199,6 +228,10 @@ comp_window_relayout(CompServer *s)
             new_w->is_urgent = false;
             if (new_w->is_floating && new_w->scene_tree)
                 wlr_scene_node_raise_to_top(&new_w->scene_tree->node);
+            if (new_w->xsurf && !new_w->xsurf->override_redirect && !s->xwayland_shutting_down) {
+                new_w->xwayland_hidden = false;
+                wlr_xwayland_surface_restack(new_w->xsurf, NULL, XCB_STACK_MODE_ABOVE);
+            }
             if (new_w->foreign_handle)
                 wlr_foreign_toplevel_handle_v1_set_activated(new_w->foreign_handle, true);
         }
@@ -297,12 +330,17 @@ comp_window_focus_id(CompServer *s, CompWinId id)
     CompWindow *w = comp_win_from_id(s, id);
     if (!w || !w->mapped)
         return;
+    s->xwayland_or_focus = NULL;
     if (comp_layout_focus_window(s->layout, id)) {
         if (w->is_floating && w->scene_tree)
             wlr_scene_node_raise_to_top(&w->scene_tree->node);
         comp_window_relayout(s);
         comp_ipc_emit_windows(s);
     } else {
+        if (w->xsurf && !w->xsurf->override_redirect && !s->xwayland_shutting_down) {
+            w->xwayland_hidden = false;
+            wlr_xwayland_surface_restack(w->xsurf, NULL, XCB_STACK_MODE_ABOVE);
+        }
         comp_server_restore_keyboard_focus(s);
     }
 }
@@ -368,6 +406,14 @@ comp_window_scroll_factor_for_surface(CompServer *s, struct wlr_surface *surface
         else
             break;
     }
+    struct wlr_xwayland_surface *xsurf = wlr_xwayland_surface_try_from_wlr_surface(surface);
+    if (xsurf) {
+        CompWindow *w = xsurf->data;
+        if (!w && xsurf->override_redirect && xsurf->parent)
+            w = xsurf->parent->data;
+        if (w)
+            return w->scroll_factor > 0.0 ? w->scroll_factor : 1.0;
+    }
     return 1.0;
 }
 
@@ -400,25 +446,31 @@ comp_window_focused_wants_tearing(const CompServer *s)
 }
 
 static bool
-surface_tree_is_hdr(struct wlr_surface *surface, int depth)
+surface_tree_is_hdr(struct wlr_surface *surface, float sdr_white_nits, int depth)
 {
     if (!surface || depth > 16)
         return false;
     const struct wlr_image_description_v1_data *data =
         wlr_surface_get_image_description_v1_data(surface);
-    if (data && surface->mapped &&
-        (data->tf_named == WP_COLOR_MANAGER_V1_TRANSFER_FUNCTION_ST2084_PQ ||
-         data->tf_named == WP_COLOR_MANAGER_V1_TRANSFER_FUNCTION_EXT_LINEAR ||
-         (data->has_mastering_luminance && data->mastering_luminance.max > 250.0f))) {
-        return true;
+    if (data && surface->mapped) {
+        bool is_hdr_tf =
+            (data->tf_named == WP_COLOR_MANAGER_V1_TRANSFER_FUNCTION_ST2084_PQ ||
+             data->tf_named == WP_COLOR_MANAGER_V1_TRANSFER_FUNCTION_EXT_LINEAR);
+        if (comp_fx_image_desc_requests_hdr(is_hdr_tf,
+                                            data->has_mastering_luminance,
+                                            data->mastering_luminance.max,
+                                            data->max_cll, data->max_fall,
+                                            sdr_white_nits)) {
+            return true;
+        }
     }
     struct wlr_subsurface *sub;
     wl_list_for_each(sub, &surface->current.subsurfaces_below, current.link) {
-        if (sub->surface && surface_tree_is_hdr(sub->surface, depth + 1))
+        if (sub->surface && surface_tree_is_hdr(sub->surface, sdr_white_nits, depth + 1))
             return true;
     }
     wl_list_for_each(sub, &surface->current.subsurfaces_above, current.link) {
-        if (sub->surface && surface_tree_is_hdr(sub->surface, depth + 1))
+        if (sub->surface && surface_tree_is_hdr(sub->surface, sdr_white_nits, depth + 1))
             return true;
     }
     return false;
@@ -429,12 +481,15 @@ comp_window_has_visible_hdr_surface(const CompServer *s)
 {
     if (!s)
         return false;
+    float sdr_white = (s->config && s->config->fx.sdr_white_nits > 0.0)
+                          ? (float)s->config->fx.sdr_white_nits
+                          : 203.0f;
     const CompWindow *w;
     wl_list_for_each(w, &s->windows, link) {
         if (!w->mapped || !w->scene_tree || !w->scene_tree->node.enabled)
             continue;
         struct wlr_surface *surf = comp_window_get_surface(w);
-        if (surf && surface_tree_is_hdr(surf, 0))
+        if (surf && surface_tree_is_hdr(surf, sdr_white, 0))
             return true;
     }
     return false;
@@ -827,6 +882,13 @@ should_open_floating(const CompWindow *w, const CompWindowRuleResult *rr)
     if (w->xsurf) {
         if (w->xsurf->parent != NULL || w->xsurf->modal)
             return true;
+        if (wlr_xwayland_surface_has_window_type(w->xsurf, WLR_XWAYLAND_NET_WM_WINDOW_TYPE_DIALOG) ||
+            wlr_xwayland_surface_has_window_type(w->xsurf, WLR_XWAYLAND_NET_WM_WINDOW_TYPE_UTILITY) ||
+            wlr_xwayland_surface_has_window_type(w->xsurf, WLR_XWAYLAND_NET_WM_WINDOW_TYPE_TOOLBAR) ||
+            wlr_xwayland_surface_has_window_type(w->xsurf, WLR_XWAYLAND_NET_WM_WINDOW_TYPE_SPLASH) ||
+            wlr_xwayland_surface_has_window_type(w->xsurf, WLR_XWAYLAND_NET_WM_WINDOW_TYPE_MENU)) {
+            return true;
+        }
         const xcb_size_hints_t *sh = w->xsurf->size_hints;
         if (sh && sh->min_width > 0 && sh->min_height > 0 &&
             sh->min_width == sh->max_width && sh->min_height == sh->max_height) {
@@ -834,6 +896,30 @@ should_open_floating(const CompWindow *w, const CompWindowRuleResult *rr)
         }
     }
     return false;
+}
+
+static void
+update_mapped_window_on_commit(CompWindow *w)
+{
+    CompServer *s = w->server;
+    if (w->mapped && w->has_last_g && w->scene_tree) {
+        bool transitioning = comp_fx_tree_is_transitioning(s, w->scene_tree);
+        if (w->scene_tree->node.enabled || transitioning)
+            comp_window_update_borders(w, w->last_rw, w->last_rh, &w->last_g);
+        if (transitioning) {
+            int32_t lw = (w->last_outer_w > 0) ? w->last_outer_w : w->last_rw;
+            int32_t lh = (w->last_outer_h > 0) ? w->last_outer_h : w->last_rh;
+            int32_t cap_w = (w->was_resizing && w->resize_target_w > 0) ? w->resize_target_w : lw;
+            int32_t cap_h = (w->was_resizing && w->resize_target_h > 0) ? w->resize_target_h : lh;
+            struct wlr_box live_box = {
+                .x      = w->scene_tree->node.x,
+                .y      = w->scene_tree->node.y,
+                .width  = lw,
+                .height = lh,
+            };
+            comp_fx_transition_update_live(s, w->scene_tree, live_box, cap_w, cap_h, true);
+        }
+    }
 }
 
 static void
@@ -878,24 +964,7 @@ handle_toplevel_commit(void *owner, void *data)
         return;
     }
 
-    if (w->mapped && w->has_last_g && w->scene_tree) {
-        bool transitioning = comp_fx_tree_is_transitioning(s, w->scene_tree);
-        if (w->scene_tree->node.enabled || transitioning)
-            comp_window_update_borders(w, w->last_rw, w->last_rh, &w->last_g);
-        if (transitioning) {
-            int32_t lw = (w->last_outer_w > 0) ? w->last_outer_w : w->last_rw;
-            int32_t lh = (w->last_outer_h > 0) ? w->last_outer_h : w->last_rh;
-            int32_t cap_w = (w->was_resizing && w->resize_target_w > 0) ? w->resize_target_w : lw;
-            int32_t cap_h = (w->was_resizing && w->resize_target_h > 0) ? w->resize_target_h : lh;
-            struct wlr_box live_box = {
-                .x      = w->scene_tree->node.x,
-                .y      = w->scene_tree->node.y,
-                .width  = lw,
-                .height = lh,
-            };
-            comp_fx_transition_update_live(s, w->scene_tree, live_box, cap_w, cap_h, true);
-        }
-    }
+    update_mapped_window_on_commit(w);
 }
 
 static void
@@ -1073,7 +1142,9 @@ handle_toplevel_unmap(void *owner, void *data)
     if (!w->mapped)
         return;
 
-    if (w->has_last_g && w->scene_tree && w->scene_tree->node.parent) {
+    bool xw_teardown = (s->xwayland_shutting_down && w->xsurf != NULL);
+
+    if (!xw_teardown && w->has_last_g && w->scene_tree && w->scene_tree->node.parent) {
         struct wlr_box close_box = {
             .x      = w->scene_tree->node.x,
             .y      = w->scene_tree->node.y,
@@ -1108,10 +1179,12 @@ handle_toplevel_unmap(void *owner, void *data)
         wlr_scene_node_set_enabled(&w->scene_tree->node, false);
 
     comp_switcher_on_window_unmap(s, old_id);
-    comp_window_relayout(s);
-    comp_overview_on_layout_changed(s);
-    comp_ipc_emit_workspaces(s);
-    comp_ipc_emit_windows(s);
+    if (!xw_teardown) {
+        comp_window_relayout(s);
+        comp_overview_on_layout_changed(s);
+        comp_ipc_emit_workspaces(s);
+        comp_ipc_emit_windows(s);
+    }
 }
 
 static void
@@ -1274,7 +1347,12 @@ comp_window_map_xwayland(struct CompWindow *w)
             wlr_scene_node_place_below(&w->xdg_tree->node, &w->border[0]->node);
     }
     w->border_state_valid = false;
+    w->xwayland_hidden = false;
     handle_toplevel_map(w, NULL);
+    if (w->mapped && w->xsurf && !w->xsurf->override_redirect && w->server &&
+        w->id == comp_layout_focused_window(w->server->layout)) {
+        wlr_xwayland_surface_restack(w->xsurf, NULL, XCB_STACK_MODE_ABOVE);
+    }
 }
 
 void
@@ -1318,6 +1396,84 @@ comp_window_set_xwayland_maximized(struct CompWindow *w, bool maximized)
         comp_window_relayout(w->server);
         comp_ipc_emit_windows(w->server);
     }
+}
+
+void
+comp_window_xwayland_request_configure(struct CompWindow *w,
+                                       const struct wlr_xwayland_surface_configure_event *ev)
+{
+    if (!w || !w->mapped || !w->xsurf || w->xsurf->override_redirect || !w->server ||
+        w->server->xwayland_shutting_down || !ev) {
+        return;
+    }
+    if (w->is_floating && !w->is_fullscreen && w->server->grab_win != w->id) {
+        CompRect work = {0};
+        comp_server_working_area(w->server, &work);
+        int32_t b = comp_window_server_border_px(w->server);
+        CompRect r = w->last_screen_rect;
+        bool has_pos  = (ev->mask & (XCB_CONFIG_WINDOW_X | XCB_CONFIG_WINDOW_Y)) != 0;
+        bool has_size = (ev->mask & (XCB_CONFIG_WINDOW_WIDTH | XCB_CONFIG_WINDOW_HEIGHT)) != 0 &&
+                        ev->width > 0 && ev->height > 0;
+        if (!(r.w > 0.0) || !(r.h > 0.0)) {
+            r.x = (double)ev->x - (double)b - work.x;
+            r.y = (double)ev->y - (double)b - work.y;
+            r.w = (double)(ev->width > 0 ? ev->width : w->xsurf->width) + 2.0 * (double)b;
+            r.h = (double)(ev->height > 0 ? ev->height : w->xsurf->height) + 2.0 * (double)b;
+        }
+        if (has_pos) {
+            if (ev->mask & XCB_CONFIG_WINDOW_X)
+                r.x = (double)ev->x - (double)b - work.x;
+            if (ev->mask & XCB_CONFIG_WINDOW_Y)
+                r.y = (double)ev->y - (double)b - work.y;
+        }
+        if (has_size) {
+            if (ev->mask & XCB_CONFIG_WINDOW_WIDTH)
+                r.w = (double)ev->width + 2.0 * (double)b;
+            if (ev->mask & XCB_CONFIG_WINDOW_HEIGHT)
+                r.h = (double)ev->height + 2.0 * (double)b;
+        }
+        if (has_pos || has_size) {
+            r = comp_window_clamp_floating_rect(r, work.w, work.h);
+            comp_layout_set_floating_rect(w->server->layout, w->id, r);
+        }
+    }
+    comp_window_relayout(w->server);
+    if (w->cfg_w > 0 && w->cfg_h > 0) {
+        wlr_xwayland_surface_configure(w->xsurf, (int16_t)w->cfg_x, (int16_t)w->cfg_y,
+                                       (uint16_t)w->cfg_w, (uint16_t)w->cfg_h);
+    }
+}
+
+void
+comp_window_on_xwayland_commit(struct CompWindow *w)
+{
+    if (!w || !w->mapped || !w->server || w->server->xwayland_shutting_down)
+        return;
+    update_mapped_window_on_commit(w);
+}
+
+void
+comp_window_on_xwayland_props_changed(struct CompWindow *w)
+{
+    if (!w || !w->mapped || !w->server || w->server->xwayland_shutting_down)
+        return;
+    reapply_dynamic_rules_for_window(w);
+    comp_ipc_emit_windows(w->server);
+}
+
+void
+comp_window_set_xwayland_urgent(struct CompWindow *w, bool urgent)
+{
+    if (!w || !w->mapped || !w->server || w->server->xwayland_shutting_down)
+        return;
+    if (urgent && w->server->layout && w->id == comp_layout_focused_window(w->server->layout))
+        return;
+    if (w->is_urgent == urgent)
+        return;
+    w->is_urgent = urgent;
+    comp_window_relayout(w->server);
+    comp_ipc_emit_workspaces(w->server);
+    comp_ipc_emit_windows(w->server);
 }
 
 void

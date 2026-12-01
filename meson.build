@@ -507,6 +507,7 @@ if build_web_cef
     'src/web_cef/cef_clipboard.cc',
     'src/web_cef/cef_ipc.cc',
     'src/web_cef/cef_media_dl.cc',
+    'src/web_cef/cef_media_net.cc',
     'src/web_cef/cef_notify.cc',
     'src/web_cef/cef_prefs_helper.cc',
     'src/web_cef/cef_tab.cc',
@@ -605,7 +606,7 @@ ts_defs = []
 ts_link_deps = [ts_core_dep]
 if ts_core_dep.found()
   ts_defs += '-DHAVE_TREE_SITTER=1'
-  foreach lang : ['c', 'java', 'go', 'cpp', 'rust', 'bash', 'javascript', 'typescript', 'tsx', 'json', 'toml', 'yaml', 'css', 'html', 'lua', 'm68k']
+  foreach lang : ['c', 'java', 'go', 'cpp', 'rust', 'bash', 'javascript', 'typescript', 'tsx', 'json', 'toml', 'yaml', 'css', 'html', 'lua', 'm68k', 'systemverilog']
     lib = cc.find_library('tree-sitter-' + lang, required: false)
     if lib.found()
       ts_defs += '-DHAVE_TS_' + lang.to_upper() + '=1'
@@ -1609,6 +1610,12 @@ viewporter_client_c = custom_target(
   output: 'viewporter-protocol.c',
   command: [wayland_scanner, 'private-code', '@INPUT@', '@OUTPUT@'],
 )
+color_mgmt_client_h = custom_target(
+  'color-management-v1-client-protocol.h',
+  input: wl_protocols_dir / 'staging/color-management/color-management-v1.xml',
+  output: 'color-management-v1-client-protocol.h',
+  command: [wayland_scanner, 'client-header', '@INPUT@', '@OUTPUT@'],
+)
 
 comp_test_client_exe = executable(
   'comp-test-client',
@@ -1639,10 +1646,18 @@ test('comp-fx-scene', test_comp_fx_scene_exe)
 test_comp_hdr_exe = executable(
   'test-comp-hdr',
   files('tests/test_comp_hdr.c'),
+  color_mgmt_client_h,
   comp_fx_sources,
   comp_fx_shader_headers,
   c_args: comp_strict_args + ['-DWLR_USE_UNSTABLE'],
-  dependencies: [comp_core_dep, comp_wlroots_dep, comp_wl_server_dep, comp_talloc_dep, gio_dep],
+  dependencies: [
+    comp_core_dep,
+    comp_wlroots_dep,
+    comp_wl_server_dep,
+    dependency('wayland-client', include_type: 'system'),
+    comp_talloc_dep,
+    gio_dep,
+  ],
   build_by_default: false,
 )
 test('comp-hdr', test_comp_hdr_exe)
