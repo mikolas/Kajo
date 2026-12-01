@@ -269,6 +269,33 @@ test_toolchain_probe_and_profile_compat(void)
   amiga_target_free(t0);
   amiga_toolchain_status_free(tc);
 
+  /* Fallback prefix probe ($AMIGA_PREFIX/bin when tool is missing from PATH and extra_bin_paths) */
+  g_autofree char *pfx_root = g_build_filename(tmp, "amiga_prefix", NULL);
+  g_autofree char *pfx_bin = g_build_filename(pfx_root, "bin", NULL);
+  g_mkdir_with_parents(pfx_bin, 0755);
+  g_autofree char *pfx_e2h = g_build_filename(pfx_bin, "elf2hunk", NULL);
+  g_assert_true(g_file_set_contents(pfx_e2h, "#!/bin/sh\nexit 0\n", -1, &err));
+  g_chmod(pfx_e2h, 0755);
+
+  g_autofree char *old_pfx = g_strdup(g_getenv("AMIGA_PREFIX"));
+  g_autofree char *saved_path = g_strdup(g_getenv("PATH"));
+  g_setenv("PATH", empty_path, TRUE);
+  g_setenv("AMIGA_PREFIX", pfx_root, TRUE);
+  AmigaToolchainStatus *tc_fb = amiga_project_probe_toolchain_ex(NULL, NULL, NULL);
+  if (saved_path != NULL) {
+    g_setenv("PATH", saved_path, TRUE);
+  } else {
+    g_unsetenv("PATH");
+  }
+  if (old_pfx != NULL) {
+    g_setenv("AMIGA_PREFIX", old_pfx, TRUE);
+  } else {
+    g_unsetenv("AMIGA_PREFIX");
+  }
+  g_assert_nonnull(tc_fb);
+  g_assert_cmpstr(tc_fb->elf2hunk, ==, pfx_e2h);
+  amiga_toolchain_status_free(tc_fb);
+
   /* Profile compat check */
   AmigaTarget *t020 = amiga_target_new("aga_demo");
   g_free(t020->cpu);

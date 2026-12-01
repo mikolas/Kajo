@@ -9,7 +9,7 @@ This document explains which external tools `kajo-amiga` expects on Linux, how t
 
 ## 1. What `kajo-amiga` Probes & Calls
 
-`amiga_project_probe_toolchain()` (`src/amiga/amiga_project.c`) searches `PATH` first and then any directories configured in `extra_bin_paths` (`amiga.toml` / `kajo-settings --page amiga`).
+`amiga_project_probe_toolchain()` (`src/amiga/amiga_project.c`) searches `PATH` first, then any directories configured in `extra_bin_paths` (`amiga.toml` / `kajo-settings --page amiga`), and finally standard fallback prefixes (`$AMIGA_PREFIX/bin`, `~/.local/opt/amiga-elf/bin`, `~/.local/bin`, `/opt/amiga-elf/bin`, `/opt/amiga/bin`, `$VBCC/bin`, `~/vbcc/bin`) so desktop launches work without shell `PATH` exports.
 
 | Tool Binary | Role | Required For |
 | :--- | :--- | :--- |

@@ -594,15 +594,57 @@ amiga_project_init_template(const char       *dir,
 }
 
 static char *
+probe_dir_for_tool(const char *dir, const char *tool)
+{
+  if (!dir || !dir[0] || !tool || !tool[0]) return NULL;
+  g_autofree char *cand = g_build_filename(dir, tool, NULL);
+  return g_file_test(cand, G_FILE_TEST_IS_EXECUTABLE) ? g_steal_pointer(&cand) : NULL;
+}
+
+static char *
 find_tool_in_paths(const char *tool, const char *const *extra_paths)
 {
   char *in_path = g_find_program_in_path(tool);
   if (in_path) return in_path;
-  if (!extra_paths) return NULL;
-  for (size_t i = 0; extra_paths[i] != NULL; i++) {
-    if (!extra_paths[i][0]) continue;
-    g_autofree char *cand = g_build_filename(extra_paths[i], tool, NULL);
-    if (g_file_test(cand, G_FILE_TEST_IS_EXECUTABLE)) return g_steal_pointer(&cand);
+  if (extra_paths) {
+    for (size_t i = 0; extra_paths[i] != NULL; i++) {
+      char *hit = probe_dir_for_tool(extra_paths[i], tool);
+      if (hit) return hit;
+    }
+  }
+
+  /* Built-in fallback prefixes so desktop launches work without shell PATH exports. */
+  const char *amiga_prefix = g_getenv("AMIGA_PREFIX");
+  if (amiga_prefix && amiga_prefix[0]) {
+    g_autofree char *pbin = g_build_filename(amiga_prefix, "bin", NULL);
+    char *hit = probe_dir_for_tool(pbin, tool);
+    if (hit) return hit;
+  }
+
+  const char *home = g_getenv("HOME");
+  if (!home || !home[0]) home = g_get_home_dir();
+  if (home && home[0]) {
+    g_autofree char *local_opt = g_build_filename(home, ".local", "opt", "amiga-elf", "bin", NULL);
+    g_autofree char *local_bin = g_build_filename(home, ".local", "bin", NULL);
+    g_autofree char *home_vbcc = g_build_filename(home, "vbcc", "bin", NULL);
+    const char *home_dirs[] = { local_opt, local_bin, home_vbcc, NULL };
+    for (size_t i = 0; home_dirs[i] != NULL; i++) {
+      char *hit = probe_dir_for_tool(home_dirs[i], tool);
+      if (hit) return hit;
+    }
+  }
+
+  const char *vbcc = g_getenv("VBCC");
+  if (vbcc && vbcc[0]) {
+    g_autofree char *vbin = g_build_filename(vbcc, "bin", NULL);
+    char *hit = probe_dir_for_tool(vbin, tool);
+    if (hit) return hit;
+  }
+
+  static const char *const kSysDirs[] = { "/opt/amiga-elf/bin", "/opt/amiga/bin", NULL };
+  for (size_t i = 0; kSysDirs[i] != NULL; i++) {
+    char *hit = probe_dir_for_tool(kSysDirs[i], tool);
+    if (hit) return hit;
   }
   return NULL;
 }
@@ -691,9 +733,11 @@ amiga_project_probe_toolchain_ex(const char *const *extra_bin_paths,
   /* 1. Explicit configured C (.h) include dirs, else auto-probe GCC / VBCC layouts */
   append_colon_dirs(st->c_include_dirs, c_include_dirs);
   if (st->c_include_dirs->len == 0) {
-    const char *gcc_ref = st->m68k_elf_gcc ? st->m68k_elf_gcc : st->m68k_elf_ld;
-    probe_rel_dir_from_bin(st->c_include_dirs, gcc_ref, "m68k-amiga-elf", "sys-include", NULL);
-    probe_rel_dir_from_bin(st->c_include_dirs, gcc_ref, "m68k-amigaos", "ndk-include", NULL);
+    const char *gcc_refs[] = { st->m68k_elf_gcc, st->m68k_elf_ld, NULL };
+    for (size_t i = 0; i < 2; i++) {
+      probe_rel_dir_from_bin(st->c_include_dirs, gcc_refs[i], "m68k-amiga-elf", "sys-include", NULL);
+      probe_rel_dir_from_bin(st->c_include_dirs, gcc_refs[i], "m68k-amigaos", "ndk-include", NULL);
+    }
     const char *vbcc = g_getenv("VBCC");
     if (vbcc && vbcc[0]) {
       g_autofree char *vinc = g_build_filename(vbcc, "targets", "m68k-amigaos", "include", NULL);
@@ -719,6 +763,20 @@ amiga_project_probe_toolchain_ex(const char *const *extra_bin_paths,
     probe_rel_dir_from_bin(st->asm_include_dirs, asm_ref, "include_i", NULL, NULL);
     probe_rel_dir_from_bin(st->asm_include_dirs, asm_ref, "asm-include", NULL, NULL);
     probe_rel_dir_from_bin(st->asm_include_dirs, asm_ref, "m68k-amigaos", "ndk-include", "exec/types.i");
+
+    const char *home = g_getenv("HOME");
+    if (!home || !home[0]) home = g_get_home_dir();
+    if (home && home[0]) {
+      g_autofree char *kick13 = g_build_filename(home, "vbcc", "targets", "m68k-kick13", "include", NULL);
+      g_autofree char *amigaos = g_build_filename(home, "vbcc", "targets", "m68k-amigaos", "include", NULL);
+      const char *vbcc_incs[] = { kick13, amigaos, NULL };
+      for (size_t i = 0; vbcc_incs[i] != NULL; i++) {
+        g_autofree char *custom = g_build_filename(vbcc_incs[i], "hardware", "custom.i", NULL);
+        if (g_file_test(custom, G_FILE_TEST_IS_REGULAR)) {
+          append_unique_dir(st->asm_include_dirs, vbcc_incs[i], true);
+        }
+      }
+    }
   }
 
   return st;
