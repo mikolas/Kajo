@@ -336,7 +336,7 @@ amiga_window_gutter_cycle_annotate(IdeBuffer *buf,
   if (self && !self->show_cycle_gutter) return FALSE;
   if (!buf || line_1based == 0) return FALSE;
   const char *path = ide_buffer_get_file_path(buf);
-  if (path && (g_str_has_suffix(path, ".c") || g_str_has_suffix(path, ".h"))) {
+  if (path && !amiga_window_is_asm_path(path)) {
     return FALSE;
   }
   GtkTextBuffer *tb = GTK_TEXT_BUFFER(ide_buffer_get_source_buffer(buf));

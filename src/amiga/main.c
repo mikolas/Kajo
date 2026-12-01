@@ -89,6 +89,7 @@ run_headless_cli_build(const char *dir, const char *target_name)
 typedef struct {
   char *attach_hp;
   char *preview_mode;
+  char *disasm_file;
 } AppCliOpts;
 
 static void
@@ -99,6 +100,8 @@ on_app_activate(GtkApplication *app, gpointer ud)
   KajoAmigaWindow *win = kajo_amiga_window_new(app);
   if (opts->preview_mode) {
     kajo_amiga_window_set_preview_mode(win, opts->preview_mode);
+  } else if (opts->disasm_file) {
+    kajo_amiga_window_open_disasm_file(win, opts->disasm_file);
   } else if (opts->attach_hp) {
     g_autofree char *host = g_strdup(opts->attach_hp);
     uint16_t port = 2345;
@@ -117,13 +120,17 @@ on_app_open(GtkApplication *app,
             GFile         **files,
             gint            n_files,
             const gchar    *hint G_GNUC_UNUSED,
-            gpointer        ud G_GNUC_UNUSED)
+            gpointer        ud)
 {
+  AppCliOpts *opts = ud;
   ensure_amiga_theme();
   KajoAmigaWindow *win = kajo_amiga_window_new(app);
   if (n_files > 0 && files[0]) {
     g_autofree char *p = g_file_get_path(files[0]);
     if (p) kajo_amiga_window_open_project_dir(win, p);
+  }
+  if (opts && opts->disasm_file) {
+    kajo_amiga_window_open_disasm_file(win, opts->disasm_file);
   }
   gtk_window_present(GTK_WINDOW(win));
 }
@@ -156,6 +163,8 @@ main(int argc, char *argv[])
       else opts.attach_hp = g_strdup("127.0.0.1:2345");
     } else if (g_strcmp0(argv[i], "--preview-mode") == 0 && i + 1 < argc) {
       opts.preview_mode = g_strdup(argv[++i]);
+    } else if (g_strcmp0(argv[i], "--disasm") == 0 && i + 1 < argc) {
+      opts.disasm_file = g_strdup(argv[++i]);
     } else {
       g_ptr_array_add(filtered, argv[i]);
     }
@@ -178,5 +187,6 @@ main(int argc, char *argv[])
   g_ptr_array_unref(filtered);
   g_free(opts.attach_hp);
   g_free(opts.preview_mode);
+  g_free(opts.disasm_file);
   return rc;
 }

@@ -16,13 +16,13 @@ This document explains which external tools `kajo-amiga` expects on Linux, how t
 | **`vasmm68k_mot`** | Portable 680x0 assembler (Motorola syntax) | All pipelines (`elf2hunk`, `hunk_vlink`, `single_asm`) |
 | **`m68k-amiga-elf-gcc`** | GCC cross-compiler targeting `m68k-amiga-elf` | C / mixed C+ASM (`elf2hunk`) |
 | **`m68k-amiga-elf-ld`** | GNU ELF linker (`--emit-relocs -Ttext=0`) | `elf2hunk` pipeline + auto `$SDKDIR` discovery |
-| **`m68k-amiga-elf-objdump`** | ELF / DWARF3 inspection fallback | Fallback when `libdw` symbol info is absent |
+| **`m68k-amiga-elf-objdump`** | ELF & raw Hunk code inspection (`--disassemble -l` / `-D -b binary`) | Offline Hunk/ELF Disasm View (`⚙ DISASM` / `--disasm`) + symbol fallback |
 | **`elf2hunk`** | Converts linked ELF executables to Amiga Hunk | `elf2hunk` pipeline |
 | **`vlink`** | Portable Amiga Hunk linker (`-bamigahunk`) | `hunk_vlink` pipeline |
 | **`vc`** | Optional VBCC C compiler frontend | Optional Hunk C workflows |
 | **`amiberry`** | Amiga emulator ($\ge$ 8.5.0 with `-s gdbserver`) | Live Run / Attach / RSP debugging |
-| **`clangd`** *(optional)* | C Language Server (consumes `.kajo-amiga/compile_commands.json`) | C IDE diagnostics & completion |
-| **`m68k-lsp-server`** *(optional)* | 68k Assembly Language Server | 68k ASM IDE diagnostics & completion |
+| **`clangd`** *(optional)* | C Language Server (consumes `.kajo-amiga/compile_commands.json`) | C IDE diagnostics, completion & formatting (`Space c f` / `Ctrl+Shift+I`) |
+| **`m68k-lsp-server`** *(optional)* | 68k Assembly Language Server (`m68k-formatter`) | 68k ASM diagnostics, completion & tab-aligned formatting (`Space c f` / `Ctrl+Shift+I`, `.m68k-format.json`) |
 
 ### Build Pipelines in `src/amiga/amiga_build.c`
 

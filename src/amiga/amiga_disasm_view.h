@@ -20,9 +20,16 @@ typedef struct {
   void (*toggle_history)(AmigaDisasmView *view, bool enabled, gpointer user_data);
   void (*selection_cycles)(AmigaDisasmView *view, const char *summary, gpointer user_data);
   uint32_t (*resolve_expr)(AmigaDisasmView *view, const char *expr, bool *ok, gpointer user_data);
+  void (*jump_source)(AmigaDisasmView *view, const char *file, uint32_t line, gpointer user_data);
+  void (*open_hunk)(AmigaDisasmView *view, gpointer user_data);
+  void (*reload_offline)(AmigaDisasmView *view, gpointer user_data);
 } AmigaDisasmCallbacks;
 
 AmigaDisasmView *amiga_disasm_view_new(void);
+
+void amiga_disasm_view_set_offline_mode(AmigaDisasmView *self,
+                                        bool             offline,
+                                        const char      *source_label);
 
 void amiga_disasm_view_set_callbacks(AmigaDisasmView            *self,
                                      const AmigaDisasmCallbacks *cbs,

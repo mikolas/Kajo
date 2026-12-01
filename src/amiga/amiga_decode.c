@@ -326,6 +326,26 @@ parse_immediate_shift(const char *op, int *out_n)
   return true;
 }
 
+static bool
+is_scc_mnem(const char *m)
+{
+  static const char *const k_scc[] = {
+    "st", "sf", "shi", "sls", "scc", "scs", "sne", "seq",
+    "svc", "svs", "spl", "smi", "sge", "slt", "sgt", "sle",
+    "shs", "slo"
+  };
+  for (size_t i = 0; i < G_N_ELEMENTS(k_scc); i++) {
+    if (strcmp(m, k_scc[i]) == 0) return true;
+  }
+  return false;
+}
+
+static bool
+is_sysreg(const char *op, const char *reg)
+{
+  return op != NULL && g_ascii_strcasecmp(op, reg) == 0;
+}
+
 AmigaCycleInfo
 amiga_m68k_line_cycles(const char *line)
 {
@@ -422,12 +442,33 @@ amiga_m68k_line_cycles(const char *line)
 
   if (strcmp(mnem, "nop") == 0) {
     min_c = max_c = 4; rd = 1;
+  } else if (strcmp(mnem, "stop") == 0) {
+    min_c = max_c = 4; rd = 0;
+  } else if (strcmp(mnem, "reset") == 0) {
+    min_c = max_c = 132; rd = 1;
+  } else if (strcmp(mnem, "trap") == 0 || strcmp(mnem, "illegal") == 0) {
+    min_c = max_c = 34; rd = 4; wr = 3;
+  } else if (strcmp(mnem, "trapv") == 0) {
+    min_c = 4; max_c = 34; rd = 1;
   } else if (strcmp(mnem, "rts") == 0) {
     min_c = max_c = 16; rd = 4;
   } else if (strcmp(mnem, "rte") == 0 || strcmp(mnem, "rtr") == 0) {
     min_c = max_c = 20; rd = 5;
   } else if (strcmp(mnem, "moveq") == 0) {
     min_c = max_c = 4; rd = 1;
+  } else if (strcmp(mnem, "move") == 0 && (is_sysreg(op1, "usp") || is_sysreg(op2, "usp"))) {
+    min_c = max_c = 4; rd = 1;
+  } else if (strcmp(mnem, "move") == 0 && is_sysreg(op1, "sr")) {
+    rd = 1;
+    if (k2 == EA_DN) {
+      min_c = max_c = 6;
+    } else {
+      min_c = max_c = (uint16_t)(8 + ea_cycles(k2, SZ_W, &rd, &wr));
+      wr += 1;
+    }
+  } else if (strcmp(mnem, "move") == 0 && (is_sysreg(op2, "sr") || is_sysreg(op2, "ccr"))) {
+    rd = 2;
+    min_c = max_c = (uint16_t)(12 + ea_cycles(k1, SZ_W, &rd, &wr));
   } else if (strcmp(mnem, "move") == 0 || strcmp(mnem, "movea") == 0) {
     rd = 1;
     uint16_t c1 = ea_cycles(k1, sz, &rd, &wr);
@@ -501,7 +542,8 @@ amiga_m68k_line_cycles(const char *line)
       if (!is_cmp) wr += is_long ? 2 : 1;
     }
   } else if (strcmp(mnem, "tst") == 0 || strcmp(mnem, "clr") == 0 ||
-             strcmp(mnem, "neg") == 0 || strcmp(mnem, "not") == 0) {
+             strcmp(mnem, "neg") == 0 || strcmp(mnem, "negx") == 0 ||
+             strcmp(mnem, "not") == 0) {
     bool is_long = (sz == SZ_L);
     bool is_tst = (mnem[0] == 't');
     rd = 1;
@@ -512,7 +554,63 @@ amiga_m68k_line_cycles(const char *line)
       min_c = max_c = (uint16_t)(base + ea_cycles(k1, sz, &rd, &wr));
       if (!is_tst) wr += is_long ? 2 : 1;
     }
-  } else if (strcmp(mnem, "swap") == 0 || strcmp(mnem, "ext") == 0) {
+  } else if (strcmp(mnem, "addx") == 0 || strcmp(mnem, "subx") == 0) {
+    bool is_long = (sz == SZ_L);
+    if (k1 == EA_DN) {
+      rd = 1;
+      min_c = max_c = is_long ? 8 : 4;
+    } else {
+      rd = is_long ? 5 : 3;
+      wr = is_long ? 2 : 1;
+      min_c = max_c = is_long ? 30 : 18;
+    }
+  } else if (strcmp(mnem, "cmpm") == 0) {
+    bool is_long = (sz == SZ_L);
+    rd = is_long ? 5 : 3;
+    min_c = max_c = is_long ? 20 : 12;
+  } else if (strcmp(mnem, "abcd") == 0 || strcmp(mnem, "sbcd") == 0) {
+    if (k1 == EA_DN) {
+      min_c = max_c = 6; rd = 1;
+    } else {
+      min_c = max_c = 18; rd = 3; wr = 1;
+    }
+  } else if (strcmp(mnem, "nbcd") == 0) {
+    rd = 1;
+    if (k1 == EA_DN) {
+      min_c = max_c = 6;
+    } else {
+      min_c = max_c = (uint16_t)(8 + ea_cycles(k1, SZ_B, &rd, &wr));
+      wr += 1;
+    }
+  } else if (strcmp(mnem, "tas") == 0) {
+    if (k1 == EA_DN) {
+      min_c = max_c = 4; rd = 1;
+    } else {
+      rd = 2; wr = 1;
+      min_c = max_c = (uint16_t)(14 + ea_cycles(k1, SZ_B, &rd, &wr));
+    }
+  } else if (strcmp(mnem, "chk") == 0) {
+    rd = 1;
+    uint16_t ea = ea_cycles(k1, SZ_W, &rd, &wr);
+    min_c = (uint16_t)(10 + ea);
+    max_c = (uint16_t)(40 + ea);
+  } else if (strcmp(mnem, "movep") == 0) {
+    bool is_long = (sz == SZ_L);
+    if (k1 == EA_DN) {
+      rd = 2; wr = is_long ? 4 : 2;
+    } else {
+      rd = is_long ? 6 : 4;
+    }
+    min_c = max_c = is_long ? 24 : 16;
+  } else if (is_scc_mnem(mnem)) {
+    rd = 1;
+    if (k1 == EA_DN) {
+      min_c = 4; max_c = 6;
+    } else {
+      min_c = max_c = (uint16_t)(8 + ea_cycles(k1, SZ_B, &rd, &wr));
+      wr += 1;
+    }
+  } else if (strcmp(mnem, "swap") == 0 || strcmp(mnem, "ext") == 0 || strcmp(mnem, "extb") == 0) {
     min_c = max_c = 4; rd = 1;
   } else if (strcmp(mnem, "exg") == 0) {
     min_c = max_c = 6; rd = 1;

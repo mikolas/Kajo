@@ -19,6 +19,7 @@ on_outline_row_activated(GtkListBox *lb G_GNUC_UNUSED, GtkListBoxRow *row, gpoin
 void
 amiga_window_refresh_source_gutter_and_outline(KajoAmigaWindow *self)
 {
+  if (self->gutter) gtk_widget_queue_draw(GTK_WIDGET(self->gutter));
   if (!self->outline_list) return;
   GtkWidget *ch;
   while ((ch = gtk_widget_get_first_child(self->outline_list)) != NULL) {

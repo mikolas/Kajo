@@ -75,9 +75,15 @@ amiga_window_sync_mode_pill(KajoAmigaWindow *self)
   if (!self->mode_pill) return;
   gtk_widget_remove_css_class(self->mode_pill, "insert");
   gtk_widget_remove_css_class(self->mode_pill, "select");
+  gtk_widget_remove_css_class(self->mode_pill, "leader");
   gtk_widget_remove_css_class(self->mode_pill, "attach");
   gtk_widget_remove_css_class(self->mode_pill, "running");
   gtk_widget_remove_css_class(self->mode_pill, "paused");
+
+  IdeState st = self->fsm ? ide_fsm_get_state(self->fsm) : IDE_STATE_NORMAL;
+  if (self->source_view) {
+    gtk_text_view_set_overwrite(GTK_TEXT_VIEW(self->source_view), st != IDE_STATE_INSERT);
+  }
 
   if (self->session_state == AMIGA_SESSION_ATTACH) {
     gtk_label_set_text(GTK_LABEL(self->mode_pill), "ATTACH");
@@ -94,10 +100,29 @@ amiga_window_sync_mode_pill(KajoAmigaWindow *self)
     gtk_widget_add_css_class(self->mode_pill, "paused");
     return;
   }
-  IdeState st = self->fsm ? ide_fsm_get_state(self->fsm) : IDE_STATE_NORMAL;
-  gtk_label_set_text(GTK_LABEL(self->mode_pill), ide_state_to_string(st));
-  if (st == IDE_STATE_INSERT) gtk_widget_add_css_class(self->mode_pill, "insert");
-  else if (st == IDE_STATE_SELECT) gtk_widget_add_css_class(self->mode_pill, "select");
+
+  const char *chord = self->fsm ? ide_fsm_get_pending_chord(self->fsm) : "";
+  if (st == IDE_STATE_LEADER) {
+    g_autofree char *txt = (chord && chord[0])
+                               ? g_strdup_printf("LEADER · Space → %s_", chord)
+                               : g_strdup("LEADER · Space → _");
+    gtk_label_set_text(GTK_LABEL(self->mode_pill), txt);
+    gtk_widget_add_css_class(self->mode_pill, "leader");
+  } else if (st == IDE_STATE_MATCH_PENDING) {
+    g_autofree char *txt = (chord && chord[0])
+                               ? g_strdup_printf("MATCH · m → %s_", chord)
+                               : g_strdup("MATCH · m → _");
+    gtk_label_set_text(GTK_LABEL(self->mode_pill), txt);
+    gtk_widget_add_css_class(self->mode_pill, "leader");
+  } else if (chord && chord[0]) {
+    g_autofree char *txt = g_strdup_printf("%s · %s_", ide_state_to_string(st), chord);
+    gtk_label_set_text(GTK_LABEL(self->mode_pill), txt);
+    if (st == IDE_STATE_SELECT) gtk_widget_add_css_class(self->mode_pill, "select");
+  } else {
+    gtk_label_set_text(GTK_LABEL(self->mode_pill), ide_state_to_string(st));
+    if (st == IDE_STATE_INSERT) gtk_widget_add_css_class(self->mode_pill, "insert");
+    else if (st == IDE_STATE_SELECT) gtk_widget_add_css_class(self->mode_pill, "select");
+  }
 }
 
 void
@@ -136,6 +161,56 @@ amiga_window_sync_status_bar(KajoAmigaWindow *self)
   }
 }
 
+bool
+amiga_window_is_asm_path(const char *path)
+{
+  if (!path || !path[0]) return true;
+  g_autofree char *low = g_ascii_strdown(path, -1);
+  return g_str_has_suffix(low, ".asm") ||
+         g_str_has_suffix(low, ".s") ||
+         g_str_has_suffix(low, ".i") ||
+         g_str_has_suffix(low, ".inc") ||
+         g_str_has_suffix(low, ".vasm");
+}
+
+static bool
+is_c_or_h_path(const char *path)
+{
+  if (!path || !path[0]) return false;
+  g_autofree char *low = g_ascii_strdown(path, -1);
+  return g_str_has_suffix(low, ".c") || g_str_has_suffix(low, ".h");
+}
+
+static void
+apply_source_view_tab_prefs(KajoAmigaWindow *self)
+{
+  if (!self || !self->source_view) return;
+  const char *path = self->active_buf ? ide_buffer_get_file_path(self->active_buf) : NULL;
+  bool use_asm = amiga_window_is_asm_path(path);
+  int tw = use_asm ? CLAMP(self->cfg_asm_tab_width > 0 ? self->cfg_asm_tab_width : 8, 2, 16)
+                   : CLAMP(self->inherited_tab_width > 0 ? self->inherited_tab_width : 2, 2, 16);
+  gboolean ins_spaces = use_asm ? (self->cfg_asm_insert_spaces ? TRUE : FALSE) : TRUE;
+  gtk_source_view_set_tab_width(GTK_SOURCE_VIEW(self->source_view), (guint)tw);
+  gtk_source_view_set_insert_spaces_instead_of_tabs(GTK_SOURCE_VIEW(self->source_view), ins_spaces);
+}
+
+static void update_cursor_and_selection_cycles(KajoAmigaWindow *self);
+
+void
+amiga_window_sync_cycle_gutter(KajoAmigaWindow *self)
+{
+  if (!self) return;
+  if (self->gutter) {
+    const char *path = self->active_buf ? ide_buffer_get_file_path(self->active_buf) : NULL;
+    bool show_col = self->show_cycle_gutter && (!path || amiga_window_is_asm_path(path));
+    kajo_ide_gutter_renderer_set_annotation_callback(
+        self->gutter, amiga_window_gutter_cycle_annotate, show_col ? 80 : 0, self);
+    gtk_widget_queue_draw(GTK_WIDGET(self->gutter));
+  }
+  if (self->source_view) gtk_widget_queue_draw(self->source_view);
+  update_cursor_and_selection_cycles(self);
+}
+
 static void
 update_cursor_and_selection_cycles(KajoAmigaWindow *self)
 {
@@ -152,6 +227,16 @@ update_cursor_and_selection_cycles(KajoAmigaWindow *self)
                                          gtk_text_iter_get_line(&cur) + 1,
                                          gtk_text_iter_get_line_offset(&cur) + 1);
   gtk_label_set_text(GTK_LABEL(self->lbl_cursor), pos);
+
+  const char *path = ide_buffer_get_file_path(self->active_buf);
+  bool is_asm = amiga_window_is_asm_path(path) && !is_c_or_h_path(path);
+  if (!is_asm) {
+    gtk_widget_set_visible(self->btn_sel_cycles, FALSE);
+    return;
+  }
+
+  gtk_widget_set_tooltip_text(self->btn_sel_cycles,
+                              "68000 instruction cycle timing (click to toggle gutter)");
 
   GtkTextIter s, e;
   if (self->show_sel_cycles && gtk_text_buffer_get_selection_bounds(tb, &s, &e)) {
@@ -178,7 +263,20 @@ update_cursor_and_selection_cycles(KajoAmigaWindow *self)
       }
     }
   }
-  gtk_widget_set_visible(self->btn_sel_cycles, FALSE);
+
+  GtkTextIter ls = cur, le = cur;
+  gtk_text_iter_set_line_offset(&ls, 0);
+  if (!gtk_text_iter_ends_line(&le)) gtk_text_iter_forward_to_line_end(&le);
+  g_autofree char *line_txt = gtk_text_buffer_get_text(tb, &ls, &le, FALSE);
+  AmigaCycleInfo ci = amiga_m68k_line_cycles(line_txt);
+  if (ci.has_cycles && self->show_cycle_gutter) {
+    g_autofree char *lbl = g_strdup_printf("⏱ %s cyc", ci.display);
+    gtk_button_set_label(GTK_BUTTON(self->btn_sel_cycles), lbl);
+  } else {
+    gtk_button_set_label(GTK_BUTTON(self->btn_sel_cycles),
+                         self->show_cycle_gutter ? "⏱ CYC ON" : "⏱ CYC OFF");
+  }
+  gtk_widget_set_visible(self->btn_sel_cycles, TRUE);
 }
 
 /* ─── Perspective State Machine ─── */
@@ -276,7 +374,10 @@ amiga_window_apply_session_state(KajoAmigaWindow *self, AmigaSessionState st)
   }
 
   gtk_widget_set_visible(self->btn_step_granularity, is_paused_or_att);
-  gtk_widget_set_visible(self->btn_toggle_disasm, is_live);
+  gtk_widget_set_visible(self->btn_toggle_disasm, in_ws);
+  if (self->disasm_view) {
+    amiga_disasm_view_set_offline_mode(self->disasm_view, !is_live, self->offline_disasm_path);
+  }
 
   amiga_window_drawer_sync_tabs(self, st);
   if (st == AMIGA_SESSION_BUILD_ERR || st == AMIGA_SESSION_RUNNING) {
@@ -328,6 +429,25 @@ amiga_window_apply_session_state(KajoAmigaWindow *self, AmigaSessionState st)
 /* ─── Multi-File Center Tabs ─── */
 
 static void
+on_buffer_mark_set(GtkTextBuffer *tb, GtkTextIter *loc G_GNUC_UNUSED, GtkTextMark *mark, gpointer ud)
+{
+  KajoAmigaWindow *self = KAJO_AMIGA_WINDOW(ud);
+  if (!self->active_buf || tb != GTK_TEXT_BUFFER(ide_buffer_get_source_buffer(self->active_buf))) return;
+  if (mark == gtk_text_buffer_get_insert(tb) || mark == gtk_text_buffer_get_selection_bound(tb)) {
+    update_cursor_and_selection_cycles(self);
+  }
+}
+
+static void
+on_buffer_changed(GtkTextBuffer *tb, gpointer ud)
+{
+  KajoAmigaWindow *self = KAJO_AMIGA_WINDOW(ud);
+  if (!self->active_buf || tb != GTK_TEXT_BUFFER(ide_buffer_get_source_buffer(self->active_buf))) return;
+  if (self->gutter) gtk_widget_queue_draw(GTK_WIDGET(self->gutter));
+  update_cursor_and_selection_cycles(self);
+}
+
+static void
 select_buffer(KajoAmigaWindow *self, IdeBuffer *buf, guint line_1based)
 {
   self->active_buf = buf;
@@ -336,6 +456,8 @@ select_buffer(KajoAmigaWindow *self, IdeBuffer *buf, guint line_1based)
     GtkSourceBuffer *sbuf = ide_buffer_get_source_buffer(buf);
     gtk_text_view_set_buffer(GTK_TEXT_VIEW(self->source_view), GTK_TEXT_BUFFER(sbuf));
     kajo_ide_gutter_renderer_set_buffer(self->gutter, buf);
+    apply_source_view_tab_prefs(self);
+    amiga_window_sync_cycle_gutter(self);
     amiga_window_debug_sync_buffer_breakpoints(self, buf);
     amiga_window_lsp_notify_open(self, buf);
     if (line_1based > 0) {
@@ -434,6 +556,12 @@ amiga_window_switch_center_page(KajoAmigaWindow *self, const char *page)
   gtk_stack_set_visible_child_name(GTK_STACK(self->center_stack), page);
   self->disasm_tab_open = (g_strcmp0(page, "disasm") == 0);
   if (self->btn_toggle_disasm) gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(self->btn_toggle_disasm), self->disasm_tab_open);
+  bool is_live = (self->session_state == AMIGA_SESSION_RUNNING ||
+                  self->session_state == AMIGA_SESSION_PAUSED ||
+                  self->session_state == AMIGA_SESSION_ATTACH);
+  if (self->disasm_tab_open && !is_live) {
+    amiga_window_load_offline_disasm(self, self->offline_disasm_path);
+  }
   amiga_window_rebuild_center_tabs(self);
 }
 
@@ -469,6 +597,9 @@ amiga_window_open_file_at_line(KajoAmigaWindow *self, const char *abs_path, guin
     return;
   }
   ide_buffer_set_style_scheme(buf, self->inherited_scheme ? self->inherited_scheme : "kajo-dark");
+  GtkTextBuffer *tb = GTK_TEXT_BUFFER(ide_buffer_get_source_buffer(buf));
+  g_signal_connect_object(tb, "mark-set", G_CALLBACK(on_buffer_mark_set), self, 0);
+  g_signal_connect_object(tb, "changed", G_CALLBACK(on_buffer_changed), self, 0);
   g_ptr_array_add(self->open_bufs, buf);
   select_buffer(self, buf, line_1based);
 }
@@ -476,7 +607,7 @@ amiga_window_open_file_at_line(KajoAmigaWindow *self, const char *abs_path, guin
 /* ─── Build, Save & Project Actions ─── */
 
 void
-amiga_window_save_active_buffer(KajoAmigaWindow *self)
+amiga_window_save_active_buffer_raw(KajoAmigaWindow *self)
 {
   if (!self->active_buf) return;
   g_autoptr(GError) err = NULL;
@@ -488,6 +619,17 @@ amiga_window_save_active_buffer(KajoAmigaWindow *self)
   } else {
     show_toast(self, err ? err->message : "Save failed");
   }
+}
+
+void
+amiga_window_save_active_buffer(KajoAmigaWindow *self)
+{
+  if (!self->active_buf) return;
+  if (self->cfg_format_on_save) {
+    amiga_window_lsp_format_active(self, true);
+    return;
+  }
+  amiga_window_save_active_buffer_raw(self);
 }
 
 static void
@@ -519,7 +661,11 @@ on_build_finished(GObject *src G_GNUC_UNUSED, GAsyncResult *res, gpointer ud)
   if (ok) {
     amiga_window_debug_reload_symbols(self);
     if (launch_pending) amiga_window_debug_launch_after_build(self);
-    else { amiga_window_apply_session_state(self, AMIGA_SESSION_EDIT); show_toast(self, "✓ Build succeeded"); }
+    else {
+      amiga_window_apply_session_state(self, AMIGA_SESSION_EDIT);
+      if (self->disasm_tab_open) amiga_window_load_offline_disasm(self, NULL);
+      show_toast(self, "✓ Build succeeded");
+    }
   } else {
     amiga_window_apply_session_state(self, AMIGA_SESSION_BUILD_ERR);
     show_toast(self, "✗ Build failed (see diagnostics)");
@@ -614,36 +760,70 @@ static void on_proj_saved(AmigaProject *p, gpointer ud) {
 /* ─── Keys, Allocation & Construction ─── */
 
 static gboolean
+on_leader_timeout_cb(gpointer ud)
+{
+  KajoAmigaWindow *self = KAJO_AMIGA_WINDOW(ud);
+  self->leader_timer_id = 0;
+  if (self->fsm && ide_fsm_expire_leader(self->fsm)) {
+    amiga_window_sync_mode_pill(self);
+  }
+  return G_SOURCE_REMOVE;
+}
+
+static void
+on_source_focus_leave(GtkEventControllerFocus *fc G_GNUC_UNUSED, gpointer ud)
+{
+  KajoAmigaWindow *self = KAJO_AMIGA_WINDOW(ud);
+  g_clear_handle_id(&self->leader_timer_id, g_source_remove);
+  if (self->fsm) {
+    IdeState st = ide_fsm_get_state(self->fsm);
+    if (st == IDE_STATE_LEADER || st == IDE_STATE_MATCH_PENDING) {
+      ide_fsm_set_state(self->fsm, IDE_STATE_NORMAL);
+      amiga_window_sync_mode_pill(self);
+    }
+  }
+}
+
+static void
+trigger_hrm_lookup_at_cursor(KajoAmigaWindow *self)
+{
+  if (!self->active_buf) return;
+  GtkTextBuffer *tb = GTK_TEXT_BUFFER(ide_buffer_get_source_buffer(self->active_buf));
+  GtkTextIter ws, we;
+  gtk_text_buffer_get_iter_at_mark(tb, &ws, gtk_text_buffer_get_insert(tb));
+  we = ws;
+  while (!gtk_text_iter_starts_line(&ws)) {
+    GtkTextIter prev = ws; gtk_text_iter_backward_char(&prev);
+    gunichar ch = gtk_text_iter_get_char(&prev);
+    if (!g_unichar_isalnum(ch) && ch != '_' && ch != '$' && ch != '-') break;
+    ws = prev;
+  }
+  while (!gtk_text_iter_ends_line(&we)) {
+    gunichar ch = gtk_text_iter_get_char(&we);
+    if (!g_unichar_isalnum(ch) && ch != '_') break;
+    gtk_text_iter_forward_char(&we);
+  }
+  g_autofree char *tok = gtk_text_buffer_get_text(tb, &ws, &we, FALSE);
+  amiga_window_show_hrm_quickdoc(self, (tok && tok[0]) ? tok : "");
+}
+
+static gboolean
 on_source_key_pressed(GtkEventControllerKey *c G_GNUC_UNUSED, guint keyval,
                       guint kc G_GNUC_UNUSED, GdkModifierType state, gpointer ud)
 {
   KajoAmigaWindow *self = KAJO_AMIGA_WINDOW(ud);
-  if (!self->fsm) return FALSE;
+  if (!self->fsm || !self->active_buf) return FALSE;
   if (ide_fsm_get_state(self->fsm) == IDE_STATE_NORMAL &&
-      keyval == GDK_KEY_K && (state & (GDK_CONTROL_MASK | GDK_ALT_MASK)) == 0 && self->active_buf) {
-    GtkTextBuffer *tb = GTK_TEXT_BUFFER(ide_buffer_get_source_buffer(self->active_buf));
-    GtkTextIter ws, we;
-    gtk_text_buffer_get_iter_at_mark(tb, &ws, gtk_text_buffer_get_insert(tb));
-    we = ws;
-    while (!gtk_text_iter_starts_line(&ws)) {
-      GtkTextIter prev = ws; gtk_text_iter_backward_char(&prev);
-      gunichar ch = gtk_text_iter_get_char(&prev);
-      if (!g_unichar_isalnum(ch) && ch != '_' && ch != '$' && ch != '-') break;
-      ws = prev;
-    }
-    while (!gtk_text_iter_ends_line(&we)) {
-      gunichar ch = gtk_text_iter_get_char(&we);
-      if (!g_unichar_isalnum(ch) && ch != '_') break;
-      gtk_text_iter_forward_char(&we);
-    }
-    g_autofree char *tok = gtk_text_buffer_get_text(tb, &ws, &we, FALSE);
-    amiga_window_show_hrm_quickdoc(self, (tok && tok[0]) ? tok : "");
+      keyval == GDK_KEY_K && (state & (GDK_CONTROL_MASK | GDK_ALT_MASK)) == 0) {
+    trigger_hrm_lookup_at_cursor(self);
     return TRUE;
   }
   g_autofree char *ks = ide_editor_translate_gdk_key(keyval, state);
   if (!ks) return FALSE;
+
   IdeAction act = ide_fsm_handle_key(self->fsm, ks);
-  amiga_window_sync_mode_pill(self);
+  g_clear_handle_id(&self->leader_timer_id, g_source_remove);
+
   const char *toast = NULL;
   IdeEditorOpOutcome res = ide_editor_ops_execute(&self->editor_host, &act, &toast);
   if (res != IDE_EDITOR_OP_UNHANDLED) {
@@ -659,16 +839,100 @@ on_source_key_pressed(GtkEventControllerKey *c G_GNUC_UNUSED, guint keyval,
       gtk_widget_queue_draw(self->source_view);
     }
     update_cursor_and_selection_cycles(self);
-    return TRUE;
+  } else {
+    switch (act.type) {
+      case IDE_ACTION_LSP_FORMAT:
+        amiga_window_lsp_format_active(self, false);
+        break;
+      case IDE_ACTION_LSP_HOVER:
+        trigger_hrm_lookup_at_cursor(self);
+        break;
+      case IDE_ACTION_SAVE:
+      case IDE_ACTION_SAVE_ALL:
+        amiga_window_save_active_buffer(self);
+        break;
+      case IDE_ACTION_TASK_BUILD:
+      case IDE_ACTION_TASK_RUN:
+        amiga_window_trigger_build(self);
+        break;
+      case IDE_ACTION_TOGGLE_FILE_TREE:
+        if (self->btn_tog_left) {
+          gtk_toggle_button_set_active(
+              GTK_TOGGLE_BUTTON(self->btn_tog_left),
+              !gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(self->btn_tog_left)));
+        }
+        break;
+      case IDE_ACTION_SEARCH_OPEN:
+        gtk_widget_set_visible(self->sidebar_box, TRUE);
+        if (self->btn_sb_search) gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(self->btn_sb_search), TRUE);
+        if (self->search_entry) gtk_widget_grab_focus(self->search_entry);
+        break;
+      case IDE_ACTION_NEXT_ERROR:
+      case IDE_ACTION_NEXT_DIAGNOSTIC:
+        amiga_window_drawer_jump_diag(self, +1);
+        break;
+      case IDE_ACTION_PREV_ERROR:
+      case IDE_ACTION_PREV_DIAGNOSTIC:
+        amiga_window_drawer_jump_diag(self, -1);
+        break;
+      case IDE_ACTION_TAB_PREV:
+      case IDE_ACTION_TAB_NEXT:
+        if (self->open_bufs && self->open_bufs->len > 1) {
+          guint idx = 0;
+          if (g_ptr_array_find(self->open_bufs, self->active_buf, &idx)) {
+            guint n = self->open_bufs->len;
+            guint next = (act.type == IDE_ACTION_TAB_NEXT) ? ((idx + 1u) % n) : ((idx + n - 1u) % n);
+            select_buffer(self, g_ptr_array_index(self->open_bufs, next), 0);
+          }
+        }
+        break;
+      case IDE_ACTION_DAP_TOGGLE_BREAKPOINT:
+        if (self->active_buf) {
+          GtkTextBuffer *tb = GTK_TEXT_BUFFER(ide_buffer_get_source_buffer(self->active_buf));
+          GtkTextIter cur; gtk_text_buffer_get_iter_at_mark(tb, &cur, gtk_text_buffer_get_insert(tb));
+          amiga_window_debug_toggle_source_bp(self, self->active_buf, (guint)gtk_text_iter_get_line(&cur) + 1u);
+        }
+        break;
+      case IDE_ACTION_DAP_CONTINUE:
+      case IDE_ACTION_DAP_START:
+        amiga_window_debug_start_or_continue(self);
+        break;
+      case IDE_ACTION_DAP_STEP_OVER:
+        amiga_window_debug_step_over(self);
+        break;
+      case IDE_ACTION_DAP_STEP_INTO:
+        amiga_window_debug_step_into(self);
+        break;
+      case IDE_ACTION_DAP_STEP_OUT:
+        amiga_window_debug_step_out(self);
+        break;
+      case IDE_ACTION_DAP_PAUSE:
+        amiga_window_debug_pause(self);
+        break;
+      case IDE_ACTION_DAP_STOP:
+        amiga_window_debug_stop(self);
+        break;
+      case IDE_ACTION_HELP_TOGGLE:
+        show_toast(self, "Modes: i/a/o Insert · Esc Normal · d Del · x Line · Space cf Format · Space fs Save · K HRM");
+        break;
+      default:
+        break;
+    }
   }
-  if (act.type == IDE_ACTION_SAVE || act.type == IDE_ACTION_SAVE_ALL) { amiga_window_save_active_buffer(self); return TRUE; }
-  if (act.type == IDE_ACTION_TASK_BUILD || act.type == IDE_ACTION_TASK_RUN) { amiga_window_trigger_build(self); return TRUE; }
-  if (act.type == IDE_ACTION_TOGGLE_FILE_TREE) {
-    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(self->btn_tog_left),
-                                 !gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(self->btn_tog_left)));
-    return TRUE;
+
+  /* Keep kajo-amiga out of kajo-ide overlay substates (PICKER/TREE/HELP/etc.) */
+  IdeState st = ide_fsm_get_state(self->fsm);
+  if (st != IDE_STATE_NORMAL && st != IDE_STATE_INSERT && st != IDE_STATE_SELECT &&
+      st != IDE_STATE_LEADER && st != IDE_STATE_MATCH_PENDING) {
+    ide_fsm_set_state(self->fsm, IDE_STATE_NORMAL);
+    st = IDE_STATE_NORMAL;
   }
-  return FALSE;
+  if (st == IDE_STATE_LEADER) {
+    self->leader_timer_id = g_timeout_add(
+        ide_fsm_get_leader_timeout_ms(self->fsm), on_leader_timeout_cb, self);
+  }
+  amiga_window_sync_mode_pill(self);
+  return TRUE;
 }
 
 static gboolean
@@ -685,6 +949,9 @@ on_window_key_pressed(GtkEventControllerKey *c G_GNUC_UNUSED, guint keyval,
     gtk_widget_set_visible(self->sidebar_box, TRUE);
     gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(self->btn_sb_search), TRUE);
     gtk_widget_grab_focus(self->search_entry); return TRUE;
+  }
+  if (ctrl && shift && (keyval == GDK_KEY_I || keyval == GDK_KEY_i)) {
+    amiga_window_lsp_format_active(self, false); return TRUE;
   }
   if (ctrl && keyval == GDK_KEY_comma) { amiga_window_act_settings(self); return TRUE; }
   if (ctrl && (keyval == GDK_KEY_b || keyval == GDK_KEY_B)) { amiga_window_trigger_build(self); return TRUE; }
@@ -753,8 +1020,9 @@ static void on_step_granularity_clicked(GtkButton *b, gpointer ud) {
 static void on_toggle_disasm_clicked(GtkToggleButton *tb, gpointer ud) {
   KajoAmigaWindow *self = KAJO_AMIGA_WINDOW(ud);
   bool on = gtk_toggle_button_get_active(tb);
-  gtk_stack_set_visible_child_name(GTK_STACK(self->center_stack), on ? "disasm" : "source");
-  self->disasm_tab_open = on; amiga_window_rebuild_center_tabs(self);
+  if (on != self->disasm_tab_open) {
+    amiga_window_switch_center_page(self, on ? "disasm" : "source");
+  }
 }
 static void on_gutter_bp_toggled(IdeBuffer *buf, guint line, gboolean en G_GNUC_UNUSED, gpointer ud) {
   amiga_window_debug_toggle_source_bp(KAJO_AMIGA_WINDOW(ud), buf, line);
@@ -802,17 +1070,22 @@ build_center_col(KajoAmigaWindow *self)
   GtkSourceGutter *lg = gtk_source_view_get_gutter(GTK_SOURCE_VIEW(self->source_view), GTK_TEXT_WINDOW_LEFT);
   self->gutter = KAJO_IDE_GUTTER_RENDERER(kajo_ide_gutter_renderer_new(NULL));
   kajo_ide_gutter_renderer_set_breakpoint_callback(self->gutter, on_gutter_bp_toggled, self);
-  kajo_ide_gutter_renderer_set_annotation_callback(self->gutter, amiga_window_gutter_cycle_annotate, 76, self);
+  kajo_ide_gutter_renderer_set_annotation_callback(self->gutter, amiga_window_gutter_cycle_annotate, 80, self);
   gtk_source_gutter_insert(lg, GTK_SOURCE_GUTTER_RENDERER(self->gutter), 0);
   GtkEventController *sk = gtk_event_controller_key_new();
+  gtk_event_controller_set_propagation_phase(sk, GTK_PHASE_CAPTURE);
   g_signal_connect(sk, "key-pressed", G_CALLBACK(on_source_key_pressed), self);
   gtk_widget_add_controller(self->source_view, sk);
+  GtkEventController *sf = gtk_event_controller_focus_new();
+  g_signal_connect(sf, "leave", G_CALLBACK(on_source_focus_leave), self);
+  gtk_widget_add_controller(self->source_view, sf);
   gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(src_scroll), self->source_view);
   gtk_stack_add_named(GTK_STACK(self->center_stack), src_scroll, "source");
 
   self->disasm_view = amiga_disasm_view_new();
   AmigaDisasmCallbacks dcbs = {0};
   amiga_window_debug_fill_disasm_callbacks(&dcbs);
+  amiga_window_disasm_fill_callbacks(&dcbs);
   amiga_disasm_view_set_callbacks(self->disasm_view, &dcbs, self);
   gtk_stack_add_named(GTK_STACK(self->center_stack), GTK_WIDGET(self->disasm_view), "disasm");
 
@@ -941,8 +1214,11 @@ kajo_amiga_window_dispose(GObject *obj)
   if (self->cfg_sub_id) { kajo_config_store_unsubscribe(NULL, self->cfg_sub_id); self->cfg_sub_id = 0; }
   g_clear_pointer(&self->inherited_scheme, g_free);
   g_clear_handle_id(&self->toast_timer_id, g_source_remove);
+  g_clear_handle_id(&self->leader_timer_id, g_source_remove);
   if (self->build_cancel) { g_cancellable_cancel(self->build_cancel); g_clear_object(&self->build_cancel); }
   if (self->search_cancel) { g_cancellable_cancel(self->search_cancel); g_clear_object(&self->search_cancel); }
+  if (self->disasm_cancel) { g_cancellable_cancel(self->disasm_cancel); g_clear_object(&self->disasm_cancel); }
+  g_clear_pointer(&self->offline_disasm_path, g_free);
   if (self->rsp && amiga_rsp_client_get_state(self->rsp) != AMIGA_RSP_DISCONNECTED) {
     amiga_rsp_client_set_stop_callback(self->rsp, NULL, NULL);
   }
@@ -999,6 +1275,9 @@ apply_global_config(KajoAmigaWindow *self)
   self->cfg_bitplane_grid_16px = acfg->bitplane_grid_16px;
   self->cfg_enable_m68k_lsp = acfg->enable_m68k_lsp;
   self->cfg_enable_clangd = acfg->enable_clangd;
+  self->cfg_asm_tab_width = CLAMP(acfg->asm_tab_width > 0 ? acfg->asm_tab_width : 8, 2, 16);
+  self->cfg_asm_insert_spaces = acfg->asm_insert_spaces;
+  self->cfg_format_on_save = acfg->format_on_save;
   self->show_cycle_gutter = acfg->show_cycle_gutter;
   self->show_sel_cycles = acfg->show_selection_cycle_sum;
   self->enable_hover_decoders = acfg->enable_hover_decoders;
@@ -1033,21 +1312,37 @@ apply_global_config(KajoAmigaWindow *self)
     if (icfg) {
       if (icfg->color_scheme && icfg->color_scheme[0]) scheme = icfg->color_scheme;
       if (icfg->tab_width > 0) tab_w = icfg->tab_width;
+      if (self->fsm) {
+        ide_fsm_clear_remaps(self->fsm);
+        if (icfg->key_remaps) {
+          for (guint i = 0; i < icfg->key_remaps->len; i++) {
+            const KajoIdeKeyRemap *rm = g_ptr_array_index(icfg->key_remaps, i);
+            if (!rm || !rm->state || !rm->key || !rm->action) continue;
+            IdeState st = ide_state_from_name(rm->state);
+            IdeActionType act = ide_action_type_from_name(rm->action);
+            if (st < IDE_STATE_COUNT && rm->key[0] != '\0' && act != IDE_ACTION_NONE) {
+              ide_fsm_set_remap(self->fsm, st, rm->key, act);
+            }
+          }
+        }
+      }
     }
+  } else if (self->fsm) {
+    ide_fsm_clear_remaps(self->fsm);
   }
   g_free(self->inherited_scheme); self->inherited_scheme = g_strdup(scheme);
   self->inherited_tab_width = tab_w;
   if (self->source_view) {
-    gtk_source_view_set_tab_width(GTK_SOURCE_VIEW(self->source_view), (guint)tab_w);
+    apply_source_view_tab_prefs(self);
     for (guint i = 0; self->open_bufs && i < self->open_bufs->len; i++) {
       ide_buffer_set_style_scheme(g_ptr_array_index(self->open_bufs, i), scheme);
     }
     gtk_widget_queue_draw(self->source_view);
   }
+  amiga_window_sync_cycle_gutter(self);
   if (self->project) amiga_project_write_compile_commands(self->project, self->toolchain, NULL);
   amiga_window_lsp_sync_project(self);
   amiga_window_sync_status_bar(self);
-  update_cursor_and_selection_cycles(self);
 }
 
 static void on_global_cfg_changed(KajoConfigStore *s G_GNUC_UNUSED, KajoConfigDomain c G_GNUC_UNUSED, gpointer ud) {
@@ -1074,6 +1369,9 @@ kajo_amiga_window_init(KajoAmigaWindow *self)
   self->show_sel_cycles = true;
   self->enable_hover_decoders = true;
   self->inherited_tab_width = 2;
+  self->cfg_asm_tab_width = 8;
+  self->cfg_asm_insert_spaces = false;
+  self->cfg_format_on_save = false;
 
   build_ui(self);
   self->editor_host.source_view = GTK_SOURCE_VIEW(self->source_view);
@@ -1123,6 +1421,8 @@ kajo_amiga_window_open_project_dir(KajoAmigaWindow *self, const char *dir_path)
   self->project = proj;
   self->attach_mode = false;
   self->setup_tab_open = false;
+  g_clear_pointer(&self->offline_disasm_path, g_free);
+  if (self->disasm_cancel) { g_cancellable_cancel(self->disasm_cancel); g_clear_object(&self->disasm_cancel); }
   g_ptr_array_set_size(self->open_bufs, 0);
   self->active_buf = NULL;
 

@@ -35,6 +35,9 @@ typedef struct _SettingsPageAmiga {
 
     /* Card 3: Editor & Disassembly */
     GtkWidget *card_inherit_ide;
+    GtkWidget *spin_asm_tab_width;
+    GtkWidget *sw_asm_insert_spaces;
+    GtkWidget *sw_format_on_save;
     GtkWidget *sw_cycle_gutter;
     GtkWidget *sw_sel_cycles;
     GtkWidget *sw_hover_decoders;
@@ -102,6 +105,9 @@ read_ui_into_cfg(SettingsPageAmiga *self, KajoAmigaCfg *out)
     out->hrm_dir = g_strdup(gtk_editable_get_text(GTK_EDITABLE(self->entry_hrm_dir)));
 
     out->inherit_ide_editor_prefs = gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(self->card_inherit_ide));
+    out->asm_tab_width = CLAMP(gtk_spin_button_get_value_as_int(GTK_SPIN_BUTTON(self->spin_asm_tab_width)), 2, 16);
+    out->asm_insert_spaces = gtk_switch_get_active(GTK_SWITCH(self->sw_asm_insert_spaces));
+    out->format_on_save = gtk_switch_get_active(GTK_SWITCH(self->sw_format_on_save));
     out->show_cycle_gutter = gtk_switch_get_active(GTK_SWITCH(self->sw_cycle_gutter));
     out->show_selection_cycle_sum = gtk_switch_get_active(GTK_SWITCH(self->sw_sel_cycles));
     out->enable_hover_decoders = gtk_switch_get_active(GTK_SWITCH(self->sw_hover_decoders));
@@ -205,6 +211,10 @@ apply_cfg_to_ui(SettingsPageAmiga *self, const KajoAmigaCfg *cfg)
     gtk_editable_set_text(GTK_EDITABLE(self->entry_hrm_dir), cfg->hrm_dir ? cfg->hrm_dir : "");
 
     gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(self->card_inherit_ide), cfg->inherit_ide_editor_prefs);
+    gtk_spin_button_set_value(GTK_SPIN_BUTTON(self->spin_asm_tab_width),
+                              (double)CLAMP(cfg->asm_tab_width > 0 ? cfg->asm_tab_width : 8, 2, 16));
+    gtk_switch_set_active(GTK_SWITCH(self->sw_asm_insert_spaces), cfg->asm_insert_spaces);
+    gtk_switch_set_active(GTK_SWITCH(self->sw_format_on_save), cfg->format_on_save);
     gtk_switch_set_active(GTK_SWITCH(self->sw_cycle_gutter), cfg->show_cycle_gutter);
     gtk_switch_set_active(GTK_SWITCH(self->sw_sel_cycles), cfg->show_selection_cycle_sum);
     gtk_switch_set_active(GTK_SWITCH(self->sw_hover_decoders), cfg->enable_hover_decoders);
@@ -526,9 +536,26 @@ settings_page_amiga_init(SettingsPageAmiga *self)
 
     self->card_inherit_ide = create_toggle_card(
         "🮖", "Inherit Editor Prefs from Kajo IDE (ide.toml)",
-        "Shares font family/size, GtkSourceView theme, tab width & modal bindings", TRUE);
+        "Shares font family/size, GtkSourceView theme, C tab width & modal bindings", TRUE);
     g_signal_connect(self->card_inherit_ide, "toggled", G_CALLBACK(on_toggle_card), self);
     gtk_box_append(GTK_BOX(c_ed), self->card_inherit_ide);
+
+    self->spin_asm_tab_width = gtk_spin_button_new_with_range(2, 16, 1);
+    gtk_widget_set_valign(self->spin_asm_tab_width, GTK_ALIGN_CENTER);
+    g_signal_connect(self->spin_asm_tab_width, "value-changed", G_CALLBACK(on_spin_changed), self);
+    gtk_box_append(GTK_BOX(c_ed), create_boxed_row(
+        "⇥", "68k Assembly Tab Stop Width",
+        "Tab column width for .asm/.s/.i buffers and m68k-formatter (default 8)",
+        self->spin_asm_tab_width));
+
+    gtk_box_append(GTK_BOX(c_ed), make_switch_row(
+        "␣", "Insert Spaces in 68k ASM",
+        "Use spaces instead of hard tabs when indenting or running Space c f formatting",
+        &self->sw_asm_insert_spaces, self));
+    gtk_box_append(GTK_BOX(c_ed), make_switch_row(
+        "✨", "Format Buffer on Save",
+        "Opt-in: run m68k-lsp-server / clangd formatter automatically before saving",
+        &self->sw_format_on_save, self));
 
     gtk_box_append(GTK_BOX(c_ed), make_switch_row(
         "⏱", "68000 Line-by-Line Cycle Gutter (Col 7)", "Shows n(r/w) static cycle annotations on assembly lines",

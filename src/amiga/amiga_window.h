@@ -14,6 +14,7 @@ KajoAmigaWindow *kajo_amiga_window_new(GtkApplication *app);
 
 void kajo_amiga_window_open_project_dir(KajoAmigaWindow *self, const char *dir_path);
 void kajo_amiga_window_open_attach(KajoAmigaWindow *self, const char *host, uint16_t port);
+void kajo_amiga_window_open_disasm_file(KajoAmigaWindow *self, const char *file_path);
 
 /* Deterministic screenshot/preview states for scripts/ui-shot.sh:
  * "welcome" | "project" | "attach" | "setup" | "wizard" */

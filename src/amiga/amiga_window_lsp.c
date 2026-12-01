@@ -1,4 +1,5 @@
 #include "amiga_window_private.h"
+#include "../ide/ide_lsp.h"
 
 #include <json-glib/json-glib.h>
 #include <string.h>
@@ -268,16 +269,10 @@ amiga_window_lsp_notify_open(KajoAmigaWindow *self, IdeBuffer *buf)
   ide_lsp_client_notify(cli, "textDocument/didOpen", json_builder_get_root(ob));
 }
 
-void
-amiga_window_lsp_notify_save(KajoAmigaWindow *self, IdeBuffer *buf)
+static void
+send_doc_change(KajoAmigaWindow *self, IdeLspClient *cli, const char *uri, IdeBuffer *buf)
 {
-  if (!self || !buf) return;
-  const char *path = ide_buffer_get_file_path(buf);
-  IdeLspClient *cli = pick_lsp_for_path(self, path, NULL, NULL);
-  if (!cli) return;
-
-  g_autofree char *uri = g_filename_to_uri(path, NULL, NULL);
-  if (!uri) return;
+  if (!self || !cli || !uri || !buf) return;
   g_autofree char *text = ide_buffer_get_text(buf);
   self->lsp_doc_ver++;
 
@@ -296,6 +291,19 @@ amiga_window_lsp_notify_save(KajoAmigaWindow *self, IdeBuffer *buf)
   json_builder_end_array(chb);
   json_builder_end_object(chb);
   ide_lsp_client_notify(cli, "textDocument/didChange", json_builder_get_root(chb));
+}
+
+void
+amiga_window_lsp_notify_save(KajoAmigaWindow *self, IdeBuffer *buf)
+{
+  if (!self || !buf) return;
+  const char *path = ide_buffer_get_file_path(buf);
+  IdeLspClient *cli = pick_lsp_for_path(self, path, NULL, NULL);
+  if (!cli) return;
+
+  g_autofree char *uri = g_filename_to_uri(path, NULL, NULL);
+  if (!uri) return;
+  send_doc_change(self, cli, uri, buf);
 
   g_autoptr(JsonBuilder) sb = json_builder_new();
   json_builder_begin_object(sb);
@@ -305,4 +313,148 @@ amiga_window_lsp_notify_save(KajoAmigaWindow *self, IdeBuffer *buf)
   json_builder_end_object(sb);
   json_builder_end_object(sb);
   ide_lsp_client_notify(cli, "textDocument/didSave", json_builder_get_root(sb));
+}
+
+typedef struct {
+  GWeakRef  weak;
+  char     *uri;
+  bool      is_asm;
+  bool      save_after;
+} FormatCtx;
+
+static void
+format_ctx_free(FormatCtx *ctx)
+{
+  if (!ctx) return;
+  g_weak_ref_clear(&ctx->weak);
+  g_free(ctx->uri);
+  g_free(ctx);
+}
+
+static void
+on_format_response(IdeLspClient *cli,
+                   JsonNode     *result,
+                   const char   *error_message,
+                   gpointer      user_data)
+{
+  FormatCtx *ctx = user_data;
+  g_autoptr(KajoAmigaWindow) self = g_weak_ref_get(&ctx->weak);
+  if (!self) {
+    format_ctx_free(ctx);
+    return;
+  }
+  self->format_req_id = 0;
+
+  if (error_message) {
+    amiga_window_show_toast(self, error_message);
+    bool save = ctx->save_after;
+    format_ctx_free(ctx);
+    if (save) amiga_window_save_active_buffer_raw(self);
+    return;
+  }
+
+  IdeBuffer *buf = self->active_buf;
+  const char *path = buf ? ide_buffer_get_file_path(buf) : NULL;
+  g_autofree char *cur_uri = path ? g_filename_to_uri(path, NULL, NULL) : NULL;
+  if (!buf || g_strcmp0(cur_uri, ctx->uri) != 0) {
+    format_ctx_free(ctx);
+    return;
+  }
+
+  g_autoptr(GPtrArray) edits = ide_lsp_parse_text_edits(result);
+  if (edits->len > 0) {
+    GtkTextBuffer *tb = GTK_TEXT_BUFFER(ide_buffer_get_source_buffer(buf));
+    GtkTextIter cur;
+    gtk_text_buffer_get_iter_at_mark(tb, &cur, gtk_text_buffer_get_insert(tb));
+    gint saved_line = gtk_text_iter_get_line(&cur);
+    gint saved_col = gtk_text_iter_get_line_offset(&cur);
+
+    ide_lsp_buffer_apply_edits(tb, edits);
+
+    gint nlines = gtk_text_buffer_get_line_count(tb);
+    gint target_line = CLAMP(saved_line, 0, MAX(0, nlines - 1));
+    GtkTextIter next_it;
+    gtk_text_buffer_get_iter_at_line(tb, &next_it, target_line);
+    gint line_chars = gtk_text_iter_get_chars_in_line(&next_it);
+    gint target_col = CLAMP(saved_col, 0, MAX(0, line_chars > 0 ? line_chars - 1 : 0));
+    gtk_text_buffer_get_iter_at_line_offset(tb, &next_it, target_line, target_col);
+    gtk_text_buffer_place_cursor(tb, &next_it);
+    if (self->source_view) {
+      gtk_text_view_scroll_mark_onscreen(GTK_TEXT_VIEW(self->source_view),
+                                         gtk_text_buffer_get_insert(tb));
+    }
+
+    send_doc_change(self, cli, ctx->uri, buf);
+    amiga_window_refresh_source_gutter_and_outline(self);
+    amiga_window_rebuild_center_tabs(self);
+    if (self->gutter) gtk_widget_queue_draw(GTK_WIDGET(self->gutter));
+    if (self->source_view) gtk_widget_queue_draw(self->source_view);
+    if (!ctx->save_after) {
+      amiga_window_show_toast(self, ctx->is_asm ? "Formatted 68k assembly" : "Formatted C buffer");
+    }
+  } else if (!ctx->save_after) {
+    amiga_window_show_toast(self, "Already formatted");
+  }
+
+  bool save = ctx->save_after;
+  format_ctx_free(ctx);
+  if (save) amiga_window_save_active_buffer_raw(self);
+}
+
+void
+amiga_window_lsp_format_active(KajoAmigaWindow *self, bool save_after)
+{
+  if (!self) return;
+  IdeBuffer *buf = self->active_buf;
+  if (!buf) {
+    if (!save_after) amiga_window_show_toast(self, "No active buffer to format");
+    return;
+  }
+  const char *path = ide_buffer_get_file_path(buf);
+  IdeLspClient *cli = pick_lsp_for_path(self, path, NULL, NULL);
+  if (!cli || ide_lsp_client_get_state(cli) != IDE_LSP_CLIENT_READY ||
+      !ide_lsp_client_has_capability(cli, "documentFormattingProvider")) {
+    if (save_after) {
+      amiga_window_save_active_buffer_raw(self);
+    } else {
+      amiga_window_show_toast(self, "Formatter unavailable (m68k-lsp-server / clangd not ready)");
+    }
+    return;
+  }
+
+  g_autofree char *uri = g_filename_to_uri(path, NULL, NULL);
+  if (!uri) {
+    if (save_after) amiga_window_save_active_buffer_raw(self);
+    return;
+  }
+
+  amiga_window_lsp_notify_open(self, buf);
+  send_doc_change(self, cli, uri, buf);
+
+  bool is_asm = amiga_window_is_asm_path(path);
+  int tab_w = is_asm ? CLAMP(self->cfg_asm_tab_width, 2, 16)
+                     : CLAMP(self->inherited_tab_width, 2, 16);
+  gboolean ins_spaces = is_asm ? (self->cfg_asm_insert_spaces ? TRUE : FALSE) : TRUE;
+
+  g_autoptr(JsonBuilder) b = json_builder_new();
+  json_builder_begin_object(b);
+  json_builder_set_member_name(b, "textDocument");
+  json_builder_begin_object(b);
+  json_builder_set_member_name(b, "uri"); json_builder_add_string_value(b, uri);
+  json_builder_end_object(b);
+  json_builder_set_member_name(b, "options");
+  json_builder_begin_object(b);
+  json_builder_set_member_name(b, "tabSize"); json_builder_add_int_value(b, tab_w);
+  json_builder_set_member_name(b, "insertSpaces"); json_builder_add_boolean_value(b, ins_spaces);
+  json_builder_end_object(b);
+  json_builder_end_object(b);
+
+  FormatCtx *ctx = g_new0(FormatCtx, 1);
+  g_weak_ref_init(&ctx->weak, self);
+  ctx->uri = g_strdup(uri);
+  ctx->is_asm = is_asm;
+  ctx->save_after = save_after;
+
+  self->format_req_id = ide_lsp_client_request(
+      cli, "textDocument/formatting", json_builder_get_root(b), on_format_response, ctx);
 }

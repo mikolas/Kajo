@@ -314,7 +314,7 @@ kajo_ide_gutter_renderer_snapshot_line(GtkSourceGutterRenderer *renderer,
                           &r, &g, &b, self->annotate_cb_data) &&
         ann_buf[0] != '\0') {
       PangoLayout *ann_layout = gtk_widget_create_pango_layout(GTK_WIDGET(self), ann_buf);
-      int ann_pt = MAX(7, (self->font_size_px > 0 ? self->font_size_px : 13) - 4);
+      int ann_pt = MAX(9, (self->font_size_px > 0 ? self->font_size_px : 13) - 2);
       g_autofree char *afstr = g_strdup_printf("%s %d",
                                                self->font_family ? self->font_family : "Fira Code",
                                                ann_pt);

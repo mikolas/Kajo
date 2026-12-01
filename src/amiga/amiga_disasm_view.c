@@ -10,11 +10,15 @@ typedef struct {
   bool           has_target_addr;
   uint32_t       target_addr;
   char          *full_insn;
+  char          *symbol_name;
+  char          *source_file;
+  uint32_t       source_line;
 } DisasmRowMeta;
 
 struct _AmigaDisasmView {
   GtkBox parent_instance;
 
+  GtkWidget            *lbl_mode_badge;
   GtkWidget            *entry_goto;
   GtkWidget            *btn_back;
   GtkWidget            *btn_fwd;
@@ -23,12 +27,16 @@ struct _AmigaDisasmView {
   GtkWidget            *btn_set_pc;
   GtkWidget            *btn_patch;
   GtkWidget            *toggle_trace;
+  GtkWidget            *btn_open_hunk;
+  GtkWidget            *btn_reload_offline;
+  GtkWidget            *scroll;
   GtkWidget            *listbox;
 
   GArray               *nav_history; /* uint32_t */
   int                   nav_idx;
   uint32_t              base_addr;
   uint32_t              current_pc;
+  bool                  offline_mode;
   GPtrArray            *meta_rows; /* DisasmRowMeta* matching listbox rows */
 
   AmigaDisasmCallbacks  cbs;
@@ -42,6 +50,8 @@ disasm_row_meta_free(DisasmRowMeta *m)
 {
   if (!m) return;
   g_free(m->full_insn);
+  g_free(m->symbol_name);
+  g_free(m->source_file);
   g_free(m);
 }
 
@@ -73,16 +83,41 @@ resolve_jump_expr(AmigaDisasmView *self, const char *expr, bool *ok)
       return r;
     }
   }
+  if (self->meta_rows) {
+    for (guint i = 0; i < self->meta_rows->len; i++) {
+      DisasmRowMeta *m = g_ptr_array_index(self->meta_rows, i);
+      if (!m->is_header && m->symbol_name &&
+          g_ascii_strcasecmp(m->symbol_name, expr) == 0) {
+        if (ok) *ok = true;
+        return m->addr;
+      }
+    }
+  }
   const char *p = expr;
-  if (p[0] == '$') p++;
-  else if (g_ascii_strncasecmp(p, "0x", 2) == 0) p += 2;
+  bool has_hex_pfx = false;
+  if (p[0] == '$') { p++; has_hex_pfx = true; }
+  else if (g_ascii_strncasecmp(p, "0x", 2) == 0) { p += 2; has_hex_pfx = true; }
   char *end = NULL;
   unsigned long v = strtoul(p, &end, 16);
-  if (end && end > p) {
+  if (end && end > p && (has_hex_pfx || *end == '\0')) {
     if (ok) *ok = true;
     return (uint32_t)v;
   }
   return 0;
+}
+
+static void
+on_open_hunk_clicked(GtkButton *b G_GNUC_UNUSED, gpointer ud)
+{
+  AmigaDisasmView *self = AMIGA_DISASM_VIEW(ud);
+  if (self->cbs.open_hunk) self->cbs.open_hunk(self, self->user_data);
+}
+
+static void
+on_reload_offline_clicked(GtkButton *b G_GNUC_UNUSED, gpointer ud)
+{
+  AmigaDisasmView *self = AMIGA_DISASM_VIEW(ud);
+  if (self->cbs.reload_offline) self->cbs.reload_offline(self, self->user_data);
 }
 
 static void
@@ -251,6 +286,10 @@ on_row_activated(GtkListBox *lb G_GNUC_UNUSED, GtkListBoxRow *row, gpointer ud)
   int idx = gtk_list_box_row_get_index(row);
   if (idx < 0 || !self->meta_rows || (guint)idx >= self->meta_rows->len) return;
   DisasmRowMeta *m = g_ptr_array_index(self->meta_rows, (guint)idx);
+  if (m->is_header && m->source_file && m->source_line > 0 && self->cbs.jump_source) {
+    self->cbs.jump_source(self, m->source_file, m->source_line, self->user_data);
+    return;
+  }
   if (!m->is_header && m->has_target_addr) {
     gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(self->toggle_follow), FALSE);
     amiga_disasm_view_go_to(self, m->target_addr, true);
@@ -325,12 +364,17 @@ amiga_disasm_view_init(AmigaDisasmView *self)
   gtk_widget_set_sensitive(self->btn_fwd, FALSE);
   g_signal_connect(self->btn_fwd, "clicked", G_CALLBACK(on_fwd_clicked), self);
 
+  self->lbl_mode_badge = gtk_label_new("LIVE RAM");
+  gtk_widget_add_css_class(self->lbl_mode_badge, "amiga-badge-live");
+  gtk_widget_set_valign(self->lbl_mode_badge, GTK_ALIGN_CENTER);
+
   self->toggle_follow = gtk_toggle_button_new_with_label("📌 PC");
   gtk_widget_add_css_class(self->toggle_follow, "amiga-seg-btn");
   gtk_widget_set_tooltip_text(self->toggle_follow, "Follow PC on stop");
   gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(self->toggle_follow), TRUE);
   g_signal_connect(self->toggle_follow, "toggled", G_CALLBACK(on_follow_pc_toggled), self);
 
+  gtk_box_append(GTK_BOX(r1), self->lbl_mode_badge);
   gtk_box_append(GTK_BOX(r1), self->btn_back);
   gtk_box_append(GTK_BOX(r1), self->btn_fwd);
   gtk_box_append(GTK_BOX(r1), self->entry_goto);
@@ -338,6 +382,18 @@ amiga_disasm_view_init(AmigaDisasmView *self)
 
   GtkWidget *r2 = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 3);
   gtk_widget_set_valign(r2, GTK_ALIGN_CENTER);
+
+  self->btn_open_hunk = gtk_button_new_with_label("📂 OPEN HUNK…");
+  gtk_widget_add_css_class(self->btn_open_hunk, "ide-toolbar-btn");
+  gtk_widget_set_tooltip_text(self->btn_open_hunk, "Inspect Amiga Hunk (.exe) or ELF (.elf) binary offline");
+  gtk_widget_set_visible(self->btn_open_hunk, FALSE);
+  g_signal_connect(self->btn_open_hunk, "clicked", G_CALLBACK(on_open_hunk_clicked), self);
+
+  self->btn_reload_offline = gtk_button_new_with_label("↻ RELOAD");
+  gtk_widget_add_css_class(self->btn_reload_offline, "ide-toolbar-btn");
+  gtk_widget_set_tooltip_text(self->btn_reload_offline, "Re-disassemble built target or Hunk file");
+  gtk_widget_set_visible(self->btn_reload_offline, FALSE);
+  g_signal_connect(self->btn_reload_offline, "clicked", G_CALLBACK(on_reload_offline_clicked), self);
 
   self->btn_run_cursor = gtk_button_new_with_label("⏩ CURSOR");
   gtk_widget_add_css_class(self->btn_run_cursor, "ide-toolbar-btn");
@@ -359,6 +415,8 @@ amiga_disasm_view_init(AmigaDisasmView *self)
   gtk_widget_set_tooltip_text(self->toggle_trace, "Overlay Qemu Trace History");
   g_signal_connect(self->toggle_trace, "toggled", G_CALLBACK(on_trace_toggled), self);
 
+  gtk_box_append(GTK_BOX(r2), self->btn_open_hunk);
+  gtk_box_append(GTK_BOX(r2), self->btn_reload_offline);
   gtk_box_append(GTK_BOX(r2), self->btn_run_cursor);
   gtk_box_append(GTK_BOX(r2), self->btn_set_pc);
   gtk_box_append(GTK_BOX(r2), self->btn_patch);
@@ -368,9 +426,9 @@ amiga_disasm_view_init(AmigaDisasmView *self)
   gtk_box_append(GTK_BOX(tb), r2);
   gtk_box_append(GTK_BOX(self), tb);
 
-  GtkWidget *scroll = gtk_scrolled_window_new();
-  gtk_widget_set_hexpand(scroll, TRUE);
-  gtk_widget_set_vexpand(scroll, TRUE);
+  self->scroll = gtk_scrolled_window_new();
+  gtk_widget_set_hexpand(self->scroll, TRUE);
+  gtk_widget_set_vexpand(self->scroll, TRUE);
   self->listbox = gtk_list_box_new();
   gtk_widget_add_css_class(self->listbox, "amiga-disasm-list");
   gtk_list_box_set_selection_mode(GTK_LIST_BOX(self->listbox), GTK_SELECTION_MULTIPLE);
@@ -379,8 +437,41 @@ amiga_disasm_view_init(AmigaDisasmView *self)
   g_signal_connect(self->listbox, "selected-rows-changed",
                    G_CALLBACK(on_selected_rows_changed), self);
 
-  gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), self->listbox);
-  gtk_box_append(GTK_BOX(self), scroll);
+  gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(self->scroll), self->listbox);
+  gtk_box_append(GTK_BOX(self), self->scroll);
+}
+
+void
+amiga_disasm_view_set_offline_mode(AmigaDisasmView *self,
+                                   bool             offline,
+                                   const char      *source_label)
+{
+  g_return_if_fail(AMIGA_IS_DISASM_VIEW(self));
+  self->offline_mode = offline;
+
+  gtk_widget_remove_css_class(self->lbl_mode_badge, "amiga-badge-live");
+  gtk_widget_remove_css_class(self->lbl_mode_badge, "amiga-badge-snapshot");
+  if (offline) {
+    gtk_widget_add_css_class(self->lbl_mode_badge, "amiga-badge-snapshot");
+    if (source_label && source_label[0]) {
+      g_autofree char *bn = g_path_get_basename(source_label);
+      g_autofree char *txt = g_strdup_printf("HUNK/ELF · %s", bn);
+      gtk_label_set_text(GTK_LABEL(self->lbl_mode_badge), txt);
+    } else {
+      gtk_label_set_text(GTK_LABEL(self->lbl_mode_badge), "HUNK / ELF");
+    }
+  } else {
+    gtk_widget_add_css_class(self->lbl_mode_badge, "amiga-badge-live");
+    gtk_label_set_text(GTK_LABEL(self->lbl_mode_badge), "LIVE RAM");
+  }
+
+  gtk_widget_set_visible(self->btn_open_hunk, offline);
+  gtk_widget_set_visible(self->btn_reload_offline, offline);
+  gtk_widget_set_visible(self->toggle_follow, !offline);
+  gtk_widget_set_visible(self->btn_run_cursor, !offline);
+  gtk_widget_set_visible(self->btn_set_pc, !offline);
+  gtk_widget_set_visible(self->btn_patch, !offline);
+  gtk_widget_set_visible(self->toggle_trace, !offline);
 }
 
 AmigaDisasmView *
@@ -424,6 +515,9 @@ amiga_disasm_view_set_rows(AmigaDisasmView *self,
     m->addr = r->addr;
     m->has_target_addr = r->has_target_addr;
     m->target_addr = r->target_addr;
+    m->symbol_name = g_strdup(r->symbol_name);
+    m->source_file = g_strdup(r->source_file);
+    m->source_line = r->source_line;
     if (!r->is_header && r->mnemonic) {
       m->full_insn = (r->operands && r->operands[0])
                          ? g_strdup_printf("%s %s", r->mnemonic, r->operands)
@@ -434,7 +528,13 @@ amiga_disasm_view_set_rows(AmigaDisasmView *self,
     if (r->is_header) {
       GtkWidget *hl = gtk_label_new(r->header_text ? r->header_text : "");
       gtk_label_set_xalign(GTK_LABEL(hl), 0.0f);
-      gtk_widget_add_css_class(hl, "amiga-disasm-header");
+      gtk_label_set_ellipsize(GTK_LABEL(hl), PANGO_ELLIPSIZE_MIDDLE);
+      gtk_widget_add_css_class(hl, (r->source_file && r->source_line > 0)
+                                       ? "amiga-disasm-source-hdr"
+                                       : "amiga-disasm-header");
+      if (r->source_file && r->source_line > 0) {
+        gtk_widget_set_tooltip_text(hl, "Double-click or press Enter to open source line");
+      }
       gtk_list_box_append(GTK_LIST_BOX(self->listbox), hl);
       continue;
     }
@@ -442,9 +542,10 @@ amiga_disasm_view_set_rows(AmigaDisasmView *self,
     GtkWidget *hb = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 5);
     gtk_widget_set_valign(hb, GTK_ALIGN_CENTER);
 
+    bool is_pc = (current_pc != UINT32_MAX && r->addr == current_pc);
     bool has_bp = bp_set && g_hash_table_contains(bp_set, GUINT_TO_POINTER(r->addr));
     GtkWidget *bp_btn = gtk_button_new_with_label(
-        (r->addr == current_pc) ? "▶" : (has_bp ? "●" : "·"));
+        is_pc ? "▶" : (has_bp ? "●" : "·"));
     gtk_widget_set_focusable(bp_btn, FALSE);
     gtk_widget_add_css_class(bp_btn, "amiga-disasm-bp-dot");
     if (has_bp) gtk_widget_add_css_class(bp_btn, "bp-set");
@@ -508,11 +609,25 @@ amiga_disasm_view_set_rows(AmigaDisasmView *self,
     }
 
     gtk_list_box_append(GTK_LIST_BOX(self->listbox), hb);
-    if (r->addr == current_pc) {
+    if (is_pc) {
       GtkListBoxRow *lbr = gtk_list_box_get_row_at_index(GTK_LIST_BOX(self->listbox), (int)i);
       if (lbr) gtk_widget_add_css_class(GTK_WIDGET(lbr), "pc-row");
     }
   }
+}
+
+static void
+scroll_row_into_view(AmigaDisasmView *self, GtkListBoxRow *lbr)
+{
+  if (!self->scroll || !lbr) return;
+  graphene_rect_t b;
+  if (!gtk_widget_compute_bounds(GTK_WIDGET(lbr), self->listbox, &b)) return;
+  GtkAdjustment *vadj = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(self->scroll));
+  if (!vadj) return;
+  double page = gtk_adjustment_get_page_size(vadj);
+  double val = MAX(0.0, b.origin.y - page * 0.25);
+  double upper = MAX(0.0, gtk_adjustment_get_upper(vadj) - page);
+  gtk_adjustment_set_value(vadj, MIN(val, upper));
 }
 
 static void
@@ -538,6 +653,28 @@ amiga_disasm_view_go_to(AmigaDisasmView *self, uint32_t addr, bool push_history)
   }
   g_autofree char *s = g_strdup_printf("$%08X", addr);
   gtk_editable_set_text(GTK_EDITABLE(self->entry_goto), s);
+
+  if (self->offline_mode && self->meta_rows) {
+    int best_idx = -1;
+    uint32_t best_diff = UINT32_MAX;
+    for (guint i = 0; i < self->meta_rows->len; i++) {
+      DisasmRowMeta *m = g_ptr_array_index(self->meta_rows, i);
+      if (m->is_header) continue;
+      if (m->addr == addr) { best_idx = (int)i; break; }
+      uint32_t d = (m->addr > addr) ? (m->addr - addr) : (addr - m->addr);
+      if (d < best_diff) { best_diff = d; best_idx = (int)i; }
+    }
+    if (best_idx >= 0) {
+      GtkListBoxRow *lbr = gtk_list_box_get_row_at_index(GTK_LIST_BOX(self->listbox), best_idx);
+      if (lbr) {
+        gtk_list_box_unselect_all(GTK_LIST_BOX(self->listbox));
+        gtk_list_box_select_row(GTK_LIST_BOX(self->listbox), lbr);
+        scroll_row_into_view(self, lbr);
+      }
+    }
+    return;
+  }
+
   if (self->cbs.fetch_disasm) {
     self->cbs.fetch_disasm(self, addr, 64, self->user_data);
   }

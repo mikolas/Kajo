@@ -66,7 +66,7 @@ on_status_cycles_clicked(GtkButton *b G_GNUC_UNUSED, gpointer ud)
 {
   KajoAmigaWindow *self = KAJO_AMIGA_WINDOW(ud);
   self->show_cycle_gutter = !self->show_cycle_gutter;
-  gtk_widget_queue_draw(self->source_view);
+  amiga_window_sync_cycle_gutter(self);
   amiga_window_show_toast(self, self->show_cycle_gutter ? "68k cycle gutter ON" : "68k cycle gutter OFF");
 }
 
@@ -97,6 +97,7 @@ on_proj_menu_action(GSimpleAction *a, GVariant *p G_GNUC_UNUSED, gpointer ud)
   else if (g_strcmp0(nm, "setup") == 0) amiga_window_open_setup_tab(self);
   else if (g_strcmp0(nm, "attach") == 0) amiga_window_act_attach(self);
   else if (g_strcmp0(nm, "welcome") == 0) amiga_window_apply_session_state(self, AMIGA_SESSION_WELCOME);
+  else if (g_strcmp0(nm, "format") == 0) amiga_window_lsp_format_active(self, false);
   else if (g_strcmp0(nm, "settings") == 0) amiga_window_act_settings(self);
 }
 
@@ -108,6 +109,13 @@ static void on_dropdown_changed(GObject *obj G_GNUC_UNUSED, GParamSpec *ps G_GNU
   amiga_window_debug_reload_symbols(self);
   amiga_window_lsp_sync_project(self);
   amiga_window_sync_compat_badge(self);
+  g_clear_pointer(&self->offline_disasm_path, g_free);
+  if (self->disasm_tab_open &&
+      self->session_state != AMIGA_SESSION_RUNNING &&
+      self->session_state != AMIGA_SESSION_PAUSED &&
+      self->session_state != AMIGA_SESSION_ATTACH) {
+    amiga_window_load_offline_disasm(self, NULL);
+  }
 }
 
 static GtkWidget *
@@ -119,7 +127,7 @@ build_header_left(KajoAmigaWindow *self)
   gtk_widget_add_css_class(title, "settings-header-title");
 
   GSimpleActionGroup *pg = g_simple_action_group_new();
-  const char *pacts[] = { "new", "open", "setup", "attach", "welcome", "settings" };
+  const char *pacts[] = { "new", "open", "setup", "attach", "welcome", "format", "settings" };
   for (gsize i = 0; i < G_N_ELEMENTS(pacts); i++) {
     GSimpleAction *sa = g_simple_action_new(pacts[i], NULL);
     g_signal_connect(sa, "activate", G_CALLBACK(on_proj_menu_action), self);
@@ -134,6 +142,7 @@ build_header_left(KajoAmigaWindow *self)
   g_menu_append(pmenu, "Open Workspace…\tCtrl+O", "proj.open");
   g_menu_append(pmenu, "Project Setup (kajo-amiga.toml)", "proj.setup");
   g_menu_append(pmenu, "Attach Amiberry :2345\tCtrl+Shift+A", "proj.attach");
+  g_menu_append(pmenu, "Format Active Buffer\tCtrl+Shift+I", "proj.format");
   g_menu_append(pmenu, "Welcome Screen", "proj.welcome");
   g_menu_append(pmenu, "Toolchain Settings…\tCtrl+,", "proj.settings");
 

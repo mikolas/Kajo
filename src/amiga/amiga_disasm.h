@@ -24,6 +24,8 @@ typedef struct {
   char          *hw_reg_name;   /* e.g. "COLOR00 ($180)" */
   char          *lvo_name;      /* e.g. "_LVOForbid" */
   char          *comment;
+  char          *source_file;   /* optional source file for clickable header rows */
+  uint32_t       source_line;   /* 1-based line number in source_file */
   AmigaCycleInfo cycles;
   bool           has_ea_value;
   uint32_t       ea_value;
@@ -33,6 +35,8 @@ typedef struct {
 } AmigaDisasmRow;
 
 void amiga_disasm_row_free(AmigaDisasmRow *row);
+
+void amiga_disasm_enrich_row(AmigaDisasmRow *row, const AmigaSymbolTable *syms);
 
 bool amiga_disasm_parse(const char             *text,
                         const AmigaSymbolTable *syms,

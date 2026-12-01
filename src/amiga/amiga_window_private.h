@@ -80,6 +80,7 @@ struct _KajoAmigaWindow {
   int                   active_half_pane;
   bool                  reflow_idle_queued;
   guint                 toast_timer_id;
+  guint                 leader_timer_id;
   guint                 cfg_sub_id;
   guint                 connect_retry_timer_id;
   int                   connect_retries_left;
@@ -116,6 +117,12 @@ struct _KajoAmigaWindow {
   bool                  enable_hover_decoders;
   char                 *inherited_scheme;
   int                   inherited_tab_width;
+  int                   cfg_asm_tab_width;
+  bool                  cfg_asm_insert_spaces;
+  bool                  cfg_format_on_save;
+  guint                 format_req_id;
+  GCancellable         *disasm_cancel;
+  char                 *offline_disasm_path;
 
   /* Optional LSP clients */
   IdeLspClient         *lsp_clangd;
@@ -270,6 +277,9 @@ void amiga_window_sync_status_bar(KajoAmigaWindow *self);
 void amiga_window_sync_compat_badge(KajoAmigaWindow *self);
 void amiga_window_apply_half_screen_visibility(KajoAmigaWindow *self);
 void amiga_window_save_active_buffer(KajoAmigaWindow *self);
+void amiga_window_save_active_buffer_raw(KajoAmigaWindow *self);
+void amiga_window_sync_cycle_gutter(KajoAmigaWindow *self);
+bool amiga_window_is_asm_path(const char *path);
 const AmigaTarget    *amiga_window_get_selected_target(KajoAmigaWindow *self);
 const AmigaHwProfile *amiga_window_get_selected_profile(KajoAmigaWindow *self);
 
@@ -335,7 +345,13 @@ void amiga_window_debug_request_history(KajoAmigaWindow *self);
 void amiga_window_lsp_sync_project(KajoAmigaWindow *self);
 void amiga_window_lsp_notify_open(KajoAmigaWindow *self, IdeBuffer *buf);
 void amiga_window_lsp_notify_save(KajoAmigaWindow *self, IdeBuffer *buf);
+void amiga_window_lsp_format_active(KajoAmigaWindow *self, bool save_after);
 void amiga_window_lsp_shutdown(KajoAmigaWindow *self);
+
+/* Offline Hunk / ELF disassembly module (amiga_window_disasm.c) */
+void amiga_window_load_offline_disasm(KajoAmigaWindow *self, const char *explicit_path);
+void amiga_window_act_open_hunk(KajoAmigaWindow *self);
+void amiga_window_disasm_fill_callbacks(AmigaDisasmCallbacks *cbs);
 
 /* Right Inspector module (amiga_window_inspector.c) */
 GtkWidget *amiga_window_inspector_build(KajoAmigaWindow *self);

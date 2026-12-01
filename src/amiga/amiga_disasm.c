@@ -17,6 +17,7 @@ amiga_disasm_row_free(AmigaDisasmRow *row)
   g_free(row->hw_reg_name);
   g_free(row->lvo_name);
   g_free(row->comment);
+  g_free(row->source_file);
   g_free(row);
 }
 
@@ -134,6 +135,19 @@ enrich_hw_and_lvo(AmigaDisasmRow *row, const AmigaSymbolTable *syms)
       }
     }
   }
+}
+
+void
+amiga_disasm_enrich_row(AmigaDisasmRow *row, const AmigaSymbolTable *syms)
+{
+  if (!row || row->is_header || !row->mnemonic) return;
+  if (!row->cycles.has_cycles) {
+    g_autofree char *full_insn = (row->operands && row->operands[0])
+                                     ? g_strdup_printf("%s %s", row->mnemonic, row->operands)
+                                     : g_strdup(row->mnemonic);
+    row->cycles = amiga_m68k_line_cycles(full_insn);
+  }
+  enrich_hw_and_lvo(row, syms);
 }
 
 bool

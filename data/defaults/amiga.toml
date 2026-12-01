@@ -20,6 +20,9 @@ show_selection_cycle_sum = true
 enable_hover_decoders = true
 enable_m68k_lsp = true
 enable_clangd = true
+asm_tab_width = 8
+asm_insert_spaces = false
+format_on_save = false
 
 entry_break_mode = "entry_break"
 capture_guest_output = true

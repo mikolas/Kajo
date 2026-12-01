@@ -460,6 +460,9 @@ typedef struct {
     gboolean              enable_hover_decoders;
     gboolean              enable_m68k_lsp;
     gboolean              enable_clangd;
+    gint                  asm_tab_width;          /* [2..16], default 8 for 68k ASM */
+    gboolean              asm_insert_spaces;      /* false = hard tabs for 68k ASM */
+    gboolean              format_on_save;         /* opt-in, default false */
 
     KajoAmigaEntryBreak   entry_break_mode;
     gboolean              capture_guest_output;

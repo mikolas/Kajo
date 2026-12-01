@@ -78,6 +78,45 @@ test_m68k_cycle_estimator(void)
 }
 
 static void
+test_m68k_cycle_estimator_extended(void)
+{
+  const char *const samples[] = {
+    "  seq d0",
+    "  sne (a0)",
+    "  addx.l d0,d1",
+    "  subx.w -(a0),-(a1)",
+    "  negx.l d2",
+    "  cmpm.w (a0)+,(a1)+",
+    "  abcd d0,d1",
+    "  sbcd -(a0),-(a1)",
+    "  nbcd d0",
+    "  tas (a0)",
+    "  chk d0,d1",
+    "  trap #0",
+    "  stop #$2700",
+    "  movep.w 0(a0),d0",
+    "  move sr,d0",
+    "  move #$2700,sr",
+    "  move usp,a0",
+    "  extb.l d0",
+  };
+  for (size_t i = 0; i < G_N_ELEMENTS(samples); i++) {
+    AmigaCycleInfo ci = amiga_m68k_line_cycles(samples[i]);
+    g_assert_true(ci.has_cycles);
+    g_assert_cmpuint(ci.min_cycles, >, 0);
+    g_assert_cmpuint(ci.max_cycles, >=, ci.min_cycles);
+  }
+  AmigaCycleInfo trap_ci = amiga_m68k_line_cycles("  trap #0");
+  g_assert_cmpuint(trap_ci.min_cycles, ==, 34);
+  AmigaCycleInfo cmpm_ci = amiga_m68k_line_cycles("  cmpm.w (a0)+,(a1)+");
+  g_assert_cmpuint(cmpm_ci.min_cycles, ==, 12);
+  AmigaCycleInfo sr_ci = amiga_m68k_line_cycles("  move sr,d0");
+  g_assert_cmpuint(sr_ci.min_cycles, ==, 6);
+  AmigaCycleInfo usp_ci = amiga_m68k_line_cycles("  move usp,a0");
+  g_assert_cmpuint(usp_ci.min_cycles, ==, 4);
+}
+
+static void
 test_hw_reg_and_lvo_and_blitter_rgb(void)
 {
   const AmigaHwRegInfo *intena = amiga_hw_reg_lookup(0x09Au);
@@ -254,6 +293,7 @@ main(int argc, char **argv)
   g_test_init(&argc, &argv, NULL);
   g_test_add_func("/amiga/decode/sr-flags", test_sr_flags);
   g_test_add_func("/amiga/decode/m68k-cycle-estimator", test_m68k_cycle_estimator);
+  g_test_add_func("/amiga/decode/m68k-cycle-estimator-extended", test_m68k_cycle_estimator_extended);
   g_test_add_func("/amiga/decode/hw-reg-lvo-blitter-rgb", test_hw_reg_and_lvo_and_blitter_rgb);
   g_test_add_func("/amiga/decode/copper-disasm-and-scan", test_copper_disasm_and_scan);
   g_test_add_func("/amiga/decode/bitplane-render-and-probe", test_bitplane_render_and_probe);
