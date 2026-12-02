@@ -72,6 +72,7 @@ const char *ide_lsp_detect_server_for_file(const char  *file_path,
  * not overlap). Returns a newly allocated string, or NULL if an edit is out of
  * range. */
 char          *ide_lsp_apply_edits_to_string(const char *text, const GPtrArray *edits);
+void           ide_lsp_buffer_apply_edits(GtkTextBuffer *tbuf, const GPtrArray *edits);
 IdeLspTextEdit *ide_lsp_text_edit_new(guint line_start, guint char_start,
                                       guint line_end, guint char_end,
                                       const char *new_text);

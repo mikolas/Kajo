@@ -203,6 +203,68 @@ ide_lsp_apply_edits_to_string(const char *text, const GPtrArray *edits)
   return g_string_free(out, FALSE);
 }
 
+static void
+buffer_iter_at_lsp_pos(GtkTextBuffer *tbuf, guint line0, guint utf16, GtkTextIter *out)
+{
+  gint last = gtk_text_buffer_get_line_count(tbuf) - 1;
+  if (last < 0 || (gint)line0 > last) {
+    gtk_text_buffer_get_end_iter(tbuf, out);
+    return;
+  }
+  GtkTextIter ls, le;
+  gtk_text_buffer_get_iter_at_line(tbuf, &ls, (gint)line0);
+  le = ls;
+  if (!gtk_text_iter_ends_line(&le)) {
+    gtk_text_iter_forward_to_line_end(&le);
+  }
+  g_autofree char *line = gtk_text_buffer_get_text(tbuf, &ls, &le, FALSE);
+  gsize len = line ? strlen(line) : 0;
+  gsize byte = 0;
+  guint units = 0;
+  while (line && byte < len && units < utf16) {
+    gunichar ch = g_utf8_get_char_validated(line + byte, (gssize)(len - byte));
+    gsize step = 1;
+    if (ch != (gunichar)-1 && ch != (gunichar)-2) {
+      step = (gsize)(g_utf8_next_char(line + byte) - (line + byte));
+      units += (ch >= 0x10000) ? 2 : 1;
+    } else {
+      units++;
+    }
+    byte += step;
+  }
+  gtk_text_buffer_get_iter_at_line_index(tbuf, out, (gint)line0, (gint)MIN(byte, len));
+}
+
+void
+ide_lsp_buffer_apply_edits(GtkTextBuffer *tbuf, const GPtrArray *edits)
+{
+  g_return_if_fail(GTK_IS_TEXT_BUFFER(tbuf));
+  if (edits == NULL || edits->len == 0) {
+    return;
+  }
+  g_autoptr(GPtrArray) sorted = g_ptr_array_new();
+  for (guint i = 0; i < edits->len; i++) {
+    g_ptr_array_add(sorted, g_ptr_array_index((GPtrArray *)edits, i));
+  }
+  g_ptr_array_sort(sorted, ide_lsp_edit_cmp);
+
+  /* Descending order keeps earlier positions valid while editing. */
+  gtk_text_buffer_begin_user_action(tbuf);
+  for (guint i = sorted->len; i > 0; i--) {
+    const IdeLspTextEdit *e = g_ptr_array_index(sorted, i - 1);
+    GtkTextIter s, en;
+    buffer_iter_at_lsp_pos(tbuf, e->line_start, e->char_start, &s);
+    buffer_iter_at_lsp_pos(tbuf, e->line_end, e->char_end, &en);
+    if (gtk_text_iter_compare(&s, &en) < 0) {
+      gtk_text_buffer_delete(tbuf, &s, &en);
+    }
+    if (e->new_text[0] != '\0') {
+      gtk_text_buffer_insert(tbuf, &s, e->new_text, -1);
+    }
+  }
+  gtk_text_buffer_end_user_action(tbuf);
+}
+
 char *
 ide_lsp_strip_snippet(const char *snippet)
 {
