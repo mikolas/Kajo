@@ -2,9 +2,15 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <sstream>
+
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
 
 #include "web_cef/cef_site_util.h"
 
@@ -12,6 +18,10 @@ namespace fs = std::filesystem;
 
 namespace kajo_web {
 namespace {
+
+constexpr size_t kMaxGlobalCosmeticStored = 400;
+constexpr size_t kMaxGlobalCosmeticInjected = 250;
+constexpr size_t kMaxDomainCosmeticInjected = 128;
 
 const char *kBuiltinBaselineRules = R"ABP(
 ! Kajo Web baseline ad & telemetry filters (active before external lists sync)
@@ -58,14 +68,14 @@ std::string ToLowerAscii(std::string_view sv) {
   return out;
 }
 
-std::string TrimAscii(std::string_view sv) {
+std::string_view TrimAsciiView(std::string_view sv) {
   size_t a = 0;
   while (a < sv.size() && std::isspace(static_cast<unsigned char>(sv[a])))
     ++a;
   size_t b = sv.size();
   while (b > a && std::isspace(static_cast<unsigned char>(sv[b - 1])))
     --b;
-  return std::string(sv.substr(a, b - a));
+  return sv.substr(a, b - a);
 }
 
 bool SplitHostAndRest(std::string_view url, std::string &out_host,
@@ -100,8 +110,7 @@ bool SplitHostAndRest(std::string_view url, std::string &out_host,
   return true;
 }
 
-bool HostMatchesOrSubdomain(const std::string &host,
-                            const std::string &target) {
+bool HostMatchesOrSubdomain(std::string_view host, std::string_view target) {
   if (host == target)
     return true;
   if (host.size() <= target.size() + 1)
@@ -120,6 +129,47 @@ bool HasDomainInSet(const std::string &host,
   while ((pos = host.find('.', pos)) != std::string::npos) {
     ++pos;
     if (pos < host.size() && set.find(host.substr(pos)) != set.end())
+      return true;
+  }
+  return false;
+}
+
+bool HasDomainInSortedSpans(std::string_view host,
+                            const FilterSnapshot &snap,
+                            const std::vector<StrSpan> &sorted_spans) {
+  if (host.empty() || sorted_spans.empty())
+    return false;
+  auto contains = [&](std::string_view key) -> bool {
+    auto it = std::lower_bound(
+        sorted_spans.begin(), sorted_spans.end(), key,
+        [&](StrSpan sp, std::string_view k) { return snap.View(sp) < k; });
+    return it != sorted_spans.end() && snap.View(*it) == key;
+  };
+  if (contains(host))
+    return true;
+  size_t pos = 0;
+  while ((pos = host.find('.', pos)) != std::string_view::npos) {
+    ++pos;
+    if (pos < host.size() && contains(host.substr(pos)))
+      return true;
+  }
+  return false;
+}
+
+template <typename Fn>
+bool ForEachIndexedMatch(const FilterSnapshot &snap,
+                         const std::vector<KeyedIdx> &index,
+                         std::string_view key,
+                         Fn &&fn) {
+  if (index.empty() || key.empty())
+    return false;
+  auto it = std::lower_bound(
+      index.begin(), index.end(), key,
+      [&](const KeyedIdx &entry, std::string_view k) {
+        return snap.View(entry.key) < k;
+      });
+  for (; it != index.end() && snap.View(it->key) == key; ++it) {
+    if (fn(it->idx))
       return true;
   }
   return false;
@@ -149,17 +199,14 @@ bool IsCommonUrlToken(std::string_view tok) {
       "php", "cdn", "api", "static", "img", "css", "app", "web",
   };
   for (const char *c : kCommon) {
-    if (tok == c) return true;
+    if (tok == c)
+      return true;
   }
   return false;
 }
 
-/* Extracts the most selective interior alphanumeric token of length >= 3 from
- * |pat| that is bounded on both sides by non-wildcard delimiter characters.
- * Guarantees zero false negatives: any matching URL string contains the exact
- * same maximal alphanumeric run. Returns empty if no safe token exists. */
-std::string ExtractBestInteriorToken(std::string_view pat) {
-  std::string best;
+std::string_view ExtractBestInteriorToken(std::string_view pat) {
+  std::string_view best;
   int best_score = -1;
   size_t i = 0;
   while (i < pat.size()) {
@@ -171,16 +218,20 @@ std::string ExtractBestInteriorToken(std::string_view pat) {
       ++i;
     }
     size_t end = i;
-    if (end - start < 3) continue;
-    if (start == 0 || end >= pat.size()) continue;
-    if (pat[start - 1] == '*' || pat[end] == '*') continue;
+    if (end - start < 3)
+      continue;
+    if (start == 0 || end >= pat.size())
+      continue;
+    if (pat[start - 1] == '*' || pat[end] == '*')
+      continue;
 
     std::string_view cand = pat.substr(start, end - start);
     int score = static_cast<int>(cand.size()) * 4;
-    if (IsCommonUrlToken(cand)) score -= 24;
+    if (IsCommonUrlToken(cand))
+      score -= 24;
     if (score > best_score) {
       best_score = score;
-      best.assign(cand);
+      best = cand;
     }
   }
   return best;
@@ -193,7 +244,6 @@ bool WildcardMatch(std::string_view text, std::string_view pat) {
       pat.find('^') == std::string_view::npos) {
     return text.find(pat) != std::string_view::npos;
   }
-  // Split by '*' and check ordered chunks.
   size_t cur = 0;
   size_t p_idx = 0;
   while (p_idx < pat.size()) {
@@ -237,9 +287,10 @@ bool WildcardMatch(std::string_view text, std::string_view pat) {
   return true;
 }
 
-bool MatchRule(const NetRule &r, const std::string &host,
-               const std::string &host_and_rest, const std::string &fp_host,
-               bool is_third_party, uint32_t rt_mask) {
+bool MatchRule(const FilterSnapshot &snap, const CompactNetRule &r,
+               std::string_view host, std::string_view host_and_rest,
+               std::string_view fp_host, bool is_third_party,
+               uint32_t rt_mask) {
   if ((r.type_mask & rt_mask) == 0)
     return false;
   if (r.third_party_req == 1 && !is_third_party)
@@ -247,19 +298,19 @@ bool MatchRule(const NetRule &r, const std::string &host,
   if (r.third_party_req == -1 && is_third_party)
     return false;
 
-  if (!r.domain_anchor.empty() && !HostMatchesOrSubdomain(host, r.domain_anchor))
+  if (!r.domain_anchor.empty() &&
+      !HostMatchesOrSubdomain(host, snap.View(r.domain_anchor))) {
     return false;
-
-  if (!r.exclude_domains.empty()) {
-    for (const auto &ed : r.exclude_domains) {
-      if (HostMatchesOrSubdomain(fp_host, ed))
-        return false;
-    }
   }
-  if (!r.include_domains.empty()) {
+
+  for (uint16_t i = 0; i < r.exc_len; ++i) {
+    if (HostMatchesOrSubdomain(fp_host, snap.View(snap.domain_pool[r.exc_off + i])))
+      return false;
+  }
+  if (r.inc_len > 0) {
     bool ok = false;
-    for (const auto &id : r.include_domains) {
-      if (HostMatchesOrSubdomain(fp_host, id)) {
+    for (uint16_t i = 0; i < r.inc_len; ++i) {
+      if (HostMatchesOrSubdomain(fp_host, snap.View(snap.domain_pool[r.inc_off + i]))) {
         ok = true;
         break;
       }
@@ -270,16 +321,23 @@ bool MatchRule(const NetRule &r, const std::string &host,
 
   if (r.pattern.empty())
     return true;
+  std::string_view pat = snap.View(r.pattern);
   if (!r.domain_anchor.empty()) {
     if (host.size() > host_and_rest.size())
       return false;
-    std::string_view tail = std::string_view(host_and_rest).substr(host.size());
-    return WildcardMatch(tail, r.pattern);
+    return WildcardMatch(host_and_rest.substr(host.size()), pat);
   }
-  return WildcardMatch(host_and_rest, r.pattern);
+  return WildcardMatch(host_and_rest, pat);
 }
 
-bool ParseOptions(std::string_view opts_sv, NetRule &rule) {
+struct ParsedRuleOptions {
+  uint32_t type_mask = RT_ANY;
+  int8_t third_party_req = 0;
+  std::vector<std::string> include_domains;
+  std::vector<std::string> exclude_domains;
+};
+
+bool ParseOptions(std::string_view opts_sv, ParsedRuleOptions &out) {
   uint32_t include_mask = 0;
   uint32_t exclude_mask = 0;
   size_t pos = 0;
@@ -289,13 +347,13 @@ bool ParseOptions(std::string_view opts_sv, NetRule &rule) {
                                ? opts_sv.substr(pos)
                                : opts_sv.substr(pos, comma - pos);
     pos = (comma == std::string_view::npos) ? opts_sv.size() : comma + 1;
-    std::string opt = ToLowerAscii(TrimAscii(tok));
+    std::string opt = ToLowerAscii(TrimAsciiView(tok));
     if (opt.empty())
       continue;
     if (opt == "third-party" || opt == "3p") {
-      rule.third_party_req = 1;
+      out.third_party_req = 1;
     } else if (opt == "~third-party" || opt == "~3p" || opt == "first-party" || opt == "1p") {
-      rule.third_party_req = -1;
+      out.third_party_req = -1;
     } else if (opt.rfind("domain=", 0) == 0) {
       std::string_view doms = std::string_view(opt).substr(7);
       size_t dp = 0;
@@ -308,9 +366,9 @@ bool ParseOptions(std::string_view opts_sv, NetRule &rule) {
         if (d.empty())
           continue;
         if (d.front() == '~')
-          rule.exclude_domains.emplace_back(d.substr(1));
+          out.exclude_domains.emplace_back(d.substr(1));
         else
-          rule.include_domains.emplace_back(d);
+          out.include_domains.emplace_back(d);
       }
     } else if (opt == "script") {
       include_mask |= RT_SCRIPT;
@@ -347,17 +405,14 @@ bool ParseOptions(std::string_view opts_sv, NetRule &rule) {
     } else if (opt == "important" || opt == "match-case") {
       // Supported implicitly.
     } else {
-      // Reject unrecognized modifiers (e.g. $elemhide, $generichide, $denyallow,
-      // $redirect=, $csp=, $removeparam=, $badfilter, $popup, $document) so we
-      // never silently turn an element-hiding/scoped rule into a blanket allow/block.
       return false;
     }
   }
   if (include_mask != 0)
-    rule.type_mask = include_mask & ~exclude_mask;
+    out.type_mask = include_mask & ~exclude_mask;
   else if (exclude_mask != 0)
-    rule.type_mask = RT_ANY & ~exclude_mask;
-  return rule.type_mask != 0;
+    out.type_mask = RT_ANY & ~exclude_mask;
+  return out.type_mask != 0;
 }
 
 bool HasUnsupportedProceduralCss(std::string_view sel) {
@@ -384,15 +439,108 @@ bool HasUnsupportedProceduralCss(std::string_view sel) {
   int paren_depth = 0;
   int bracket_depth = 0;
   for (char c : sel) {
-    if (c == '(') ++paren_depth;
-    else if (c == ')' && --paren_depth < 0) return true;
-    else if (c == '[') ++bracket_depth;
-    else if (c == ']' && --bracket_depth < 0) return true;
+    if (c == '(')
+      ++paren_depth;
+    else if (c == ')' && --paren_depth < 0)
+      return true;
+    else if (c == '[')
+      ++bracket_depth;
+    else if (c == ']' && --bracket_depth < 0)
+      return true;
   }
   return paren_depth != 0 || bracket_depth != 0;
 }
 
+void AppendDomainSlice(FilterSnapshot &snap,
+                       const std::vector<std::string> &domains,
+                       uint32_t *out_off,
+                       uint16_t *out_len) {
+  if (domains.empty()) {
+    *out_off = 0;
+    *out_len = 0;
+    return;
+  }
+  *out_off = static_cast<uint32_t>(snap.domain_pool.size());
+  const size_t n = std::min<size_t>(domains.size(), std::numeric_limits<uint16_t>::max());
+  for (size_t i = 0; i < n; ++i) {
+    snap.domain_pool.push_back(snap.Intern(domains[i]));
+  }
+  *out_len = static_cast<uint16_t>(n);
+}
+
+std::string NormalizeHostArg(const std::string &host_or_url) {
+  std::string h;
+  if (host_or_url.find("://") != std::string::npos) {
+    h = CefAdblockEngine::ExtractHost(host_or_url);
+  } else {
+    h = ToLowerAscii(TrimAsciiView(host_or_url));
+  }
+  if (h.rfind("www.", 0) == 0 && h.find('.', 4) != std::string::npos) {
+    h = h.substr(4);
+  }
+  return h;
+}
+
 } // namespace
+
+void FilterSnapshot::Finalize() {
+  auto span_less = [this](StrSpan a, StrSpan b) { return View(a) < View(b); };
+  auto span_eq = [this](StrSpan a, StrSpan b) { return View(a) == View(b); };
+  auto keyed_less = [this](const KeyedIdx &a, const KeyedIdx &b) {
+    std::string_view ka = View(a.key);
+    std::string_view kb = View(b.key);
+    if (ka != kb)
+      return ka < kb;
+    return a.idx < b.idx;
+  };
+
+  std::sort(block_domains.begin(), block_domains.end(), span_less);
+  block_domains.erase(std::unique(block_domains.begin(), block_domains.end(), span_eq),
+                      block_domains.end());
+
+  std::sort(exc_domains.begin(), exc_domains.end(), span_less);
+  exc_domains.erase(std::unique(exc_domains.begin(), exc_domains.end(), span_eq),
+                    exc_domains.end());
+
+  std::sort(domain_rule_index.begin(), domain_rule_index.end(), keyed_less);
+  std::sort(exc_domain_rule_index.begin(), exc_domain_rule_index.end(), keyed_less);
+  std::sort(generic_token_index.begin(), generic_token_index.end(), keyed_less);
+  std::sort(domain_cosmetic_index.begin(), domain_cosmetic_index.end(), keyed_less);
+
+  arena.shrink_to_fit();
+  domain_pool.shrink_to_fit();
+  block_domains.shrink_to_fit();
+  exc_domains.shrink_to_fit();
+  domain_rule_storage.shrink_to_fit();
+  domain_rule_index.shrink_to_fit();
+  exc_domain_rule_storage.shrink_to_fit();
+  exc_domain_rule_index.shrink_to_fit();
+  generic_rules.shrink_to_fit();
+  generic_token_index.shrink_to_fit();
+  generic_fallback.shrink_to_fit();
+  exc_rules.shrink_to_fit();
+  global_cosmetic.shrink_to_fit();
+  domain_cosmetic_storage.shrink_to_fit();
+  domain_cosmetic_index.shrink_to_fit();
+}
+
+size_t FilterSnapshot::MemoryFootprintBytes() const {
+  return arena.capacity() +
+         domain_pool.capacity() * sizeof(StrSpan) +
+         block_domains.capacity() * sizeof(StrSpan) +
+         exc_domains.capacity() * sizeof(StrSpan) +
+         domain_rule_storage.capacity() * sizeof(CompactNetRule) +
+         domain_rule_index.capacity() * sizeof(KeyedIdx) +
+         exc_domain_rule_storage.capacity() * sizeof(CompactNetRule) +
+         exc_domain_rule_index.capacity() * sizeof(KeyedIdx) +
+         generic_rules.capacity() * sizeof(CompactNetRule) +
+         generic_token_index.capacity() * sizeof(KeyedIdx) +
+         generic_fallback.capacity() * sizeof(uint32_t) +
+         exc_rules.capacity() * sizeof(CompactNetRule) +
+         global_cosmetic.capacity() * sizeof(CompactCosmeticRule) +
+         domain_cosmetic_storage.capacity() * sizeof(CompactCosmeticRule) +
+         domain_cosmetic_index.capacity() * sizeof(KeyedIdx);
+}
 
 const std::vector<FilterListSpec> &GetDefaultFilterListSpecs() {
   static const std::vector<FilterListSpec> kSpecs = {
@@ -419,17 +567,15 @@ std::string CefAdblockEngine::ExtractHost(const std::string &url) {
   return "";
 }
 
-size_t CefAdblockEngine::ParseFilterTextInto(const std::string &text,
-                                             FilterSnapshot &snap) {
-  std::istringstream iss(text);
+size_t CefAdblockEngine::ParseFilterStreamInto(std::istream &in,
+                                               FilterSnapshot &snap) {
   std::string line;
   size_t added = 0;
 
-  while (std::getline(iss, line)) {
-    std::string trimmed = TrimAscii(line);
+  while (std::getline(in, line)) {
+    std::string_view trimmed = TrimAsciiView(line);
     if (trimmed.empty() || trimmed[0] == '!' || trimmed[0] == '[')
       continue;
-    // Standard comment lines in hosts files start with '# ' or standalone '#'
     if (trimmed[0] == '#' &&
         (trimmed.size() == 1 || (trimmed[1] != '#' && trimmed[1] != '@' &&
                                  trimmed[1] != '?'))) {
@@ -438,22 +584,23 @@ size_t CefAdblockEngine::ParseFilterTextInto(const std::string &text,
 
     // Cosmetic hiding: [domains]##selector
     auto hh = trimmed.find("##");
-    if (hh != std::string::npos) {
-      std::string_view prefix(trimmed.data(), hh);
-      std::string_view sel(trimmed.data() + hh + 2, trimmed.size() - hh - 2);
-      if (sel.empty() || sel.front() == '+' || HasUnsupportedProceduralCss(sel))
+    if (hh != std::string_view::npos) {
+      std::string_view prefix = trimmed.substr(0, hh);
+      std::string_view sel = TrimAsciiView(trimmed.substr(hh + 2));
+      if (sel.empty() || sel.front() == '+' || HasUnsupportedProceduralCss(sel) ||
+          sel.find('{') != std::string_view::npos) {
         continue;
-      CosmeticRule cr;
-      cr.selector = TrimAscii(sel);
-      if (cr.selector.empty() || cr.selector.find('{') != std::string::npos)
-        continue;
+      }
       if (prefix.empty()) {
-        if (snap.global_cosmetic.size() < 3000) {
-          snap.global_cosmetic.push_back(std::move(cr));
+        if (snap.global_cosmetic.size() < kMaxGlobalCosmeticStored) {
+          CompactCosmeticRule cr;
+          cr.selector = snap.Intern(sel);
+          snap.global_cosmetic.push_back(cr);
           ++added;
         }
       } else {
         std::vector<std::string> inc;
+        std::vector<std::string> exc;
         size_t p = 0;
         std::string low_p = ToLowerAscii(prefix);
         while (p < low_p.size()) {
@@ -462,24 +609,30 @@ size_t CefAdblockEngine::ParseFilterTextInto(const std::string &text,
                                      ? std::string_view(low_p).substr(p)
                                      : std::string_view(low_p).substr(p, c - p);
           p = (c == std::string::npos) ? low_p.size() : c + 1;
-          std::string t = TrimAscii(tok);
+          std::string_view t = TrimAsciiView(tok);
           if (t.empty())
             continue;
           if (t[0] == '~')
-            cr.exclude_domains.push_back(t.substr(1));
+            exc.emplace_back(t.substr(1));
           else
-            inc.push_back(std::move(t));
+            inc.emplace_back(t);
         }
         if (inc.empty()) {
-          if (snap.global_cosmetic.size() < 3000) {
-            snap.global_cosmetic.push_back(std::move(cr));
+          if (snap.global_cosmetic.size() < kMaxGlobalCosmeticStored) {
+            CompactCosmeticRule cr;
+            cr.selector = snap.Intern(sel);
+            AppendDomainSlice(snap, exc, &cr.exc_off, &cr.exc_len);
+            snap.global_cosmetic.push_back(cr);
             ++added;
           }
         } else {
+          CompactCosmeticRule cr;
+          cr.selector = snap.Intern(sel);
+          AppendDomainSlice(snap, exc, &cr.exc_off, &cr.exc_len);
+          const uint32_t cidx = static_cast<uint32_t>(snap.domain_cosmetic_storage.size());
+          snap.domain_cosmetic_storage.push_back(cr);
           for (const auto &d : inc) {
-            auto &vec = snap.domain_cosmetic[d];
-            if (vec.size() < 128)
-              vec.push_back(cr);
+            snap.domain_cosmetic_index.push_back({snap.Intern(d), cidx});
           }
           ++added;
         }
@@ -487,15 +640,15 @@ size_t CefAdblockEngine::ParseFilterTextInto(const std::string &text,
       continue;
     }
 
-    // Skip unsupported cosmetic/scriptlet exceptions
-    if (trimmed.find("#@#") != std::string::npos ||
-        trimmed.find("#?#") != std::string::npos) {
+    if (trimmed.find("#@#") != std::string_view::npos ||
+        trimmed.find("#?#") != std::string_view::npos) {
       continue;
     }
 
     // Hosts-file line: 0.0.0.0 domain.com [domain2 ...] or 127.0.0.1 domain.com
     if (trimmed.rfind("0.0.0.0 ", 0) == 0 || trimmed.rfind("127.0.0.1 ", 0) == 0) {
-      std::istringstream hs(trimmed);
+      std::string host_line(trimmed);
+      std::istringstream hs(host_line);
       std::string ip, h;
       hs >> ip;
       while (hs >> h) {
@@ -503,7 +656,7 @@ size_t CefAdblockEngine::ParseFilterTextInto(const std::string &text,
           break;
         std::string lh = ToLowerAscii(h);
         if (lh != "localhost" && IsPlainDomainString(lh)) {
-          snap.block_domains.insert(std::move(lh));
+          snap.block_domains.push_back(snap.Intern(lh));
           ++added;
         }
       }
@@ -529,13 +682,11 @@ size_t CefAdblockEngine::ParseFilterTextInto(const std::string &text,
     }
     if (body.empty())
       continue;
-    // Skip regex literals (/.../) in initial native matcher cleanly.
     if (body.size() >= 2 && body.front() == '/' && body.back() == '/')
       continue;
 
-    NetRule rule;
-    rule.is_exception = is_exc;
-    if (!opts_sv.empty() && !ParseOptions(opts_sv, rule))
+    ParsedRuleOptions opts;
+    if (!opts_sv.empty() && !ParseOptions(opts_sv, opts))
       continue;
 
     if (body.rfind("||", 0) == 0) {
@@ -553,20 +704,32 @@ size_t CefAdblockEngine::ParseFilterTextInto(const std::string &text,
       if (!IsPlainDomainString(dom))
         continue;
 
-      if (pat.empty() && rule.third_party_req == 0 && rule.type_mask == RT_ANY &&
-          rule.include_domains.empty() && rule.exclude_domains.empty()) {
+      if (pat.empty() && opts.third_party_req == 0 && opts.type_mask == RT_ANY &&
+          opts.include_domains.empty() && opts.exclude_domains.empty()) {
+        StrSpan dspan = snap.Intern(dom);
         if (is_exc)
-          snap.exc_domains.insert(std::move(dom));
+          snap.exc_domains.push_back(dspan);
         else
-          snap.block_domains.insert(std::move(dom));
+          snap.block_domains.push_back(dspan);
         ++added;
       } else {
-        rule.domain_anchor = dom;
-        rule.pattern = std::move(pat);
-        if (is_exc)
-          snap.exc_domain_rules[std::move(dom)].push_back(std::move(rule));
-        else
-          snap.domain_rules[std::move(dom)].push_back(std::move(rule));
+        CompactNetRule rule;
+        rule.is_exception = is_exc;
+        rule.third_party_req = opts.third_party_req;
+        rule.type_mask = opts.type_mask;
+        rule.domain_anchor = snap.Intern(dom);
+        rule.pattern = snap.Intern(pat);
+        AppendDomainSlice(snap, opts.include_domains, &rule.inc_off, &rule.inc_len);
+        AppendDomainSlice(snap, opts.exclude_domains, &rule.exc_off, &rule.exc_len);
+        if (is_exc) {
+          const uint32_t idx = static_cast<uint32_t>(snap.exc_domain_rule_storage.size());
+          snap.exc_domain_rule_storage.push_back(rule);
+          snap.exc_domain_rule_index.push_back({rule.domain_anchor, idx});
+        } else {
+          const uint32_t idx = static_cast<uint32_t>(snap.domain_rule_storage.size());
+          snap.domain_rule_storage.push_back(rule);
+          snap.domain_rule_index.push_back({rule.domain_anchor, idx});
+        }
         ++added;
       }
       continue;
@@ -578,17 +741,29 @@ size_t CefAdblockEngine::ParseFilterTextInto(const std::string &text,
     std::string pat = ToLowerAscii(body);
     if (pat.size() < 4)
       continue;
-    rule.pattern = std::move(pat);
+
+    CompactNetRule rule;
+    rule.is_exception = is_exc;
+    rule.third_party_req = opts.third_party_req;
+    rule.type_mask = opts.type_mask;
+    rule.pattern = snap.Intern(pat);
+    AppendDomainSlice(snap, opts.include_domains, &rule.inc_off, &rule.inc_len);
+    AppendDomainSlice(snap, opts.exclude_domains, &rule.exc_off, &rule.exc_len);
+
     if (is_exc) {
-      snap.exc_rules.push_back(std::move(rule));
-    } else if (rule.include_domains.size() == 1) {
-      snap.domain_rules[rule.include_domains[0]].push_back(std::move(rule));
+      snap.exc_rules.push_back(rule);
+    } else if (rule.inc_len == 1) {
+      const StrSpan inc_dom = snap.domain_pool[rule.inc_off];
+      const uint32_t idx = static_cast<uint32_t>(snap.domain_rule_storage.size());
+      snap.domain_rule_storage.push_back(rule);
+      snap.domain_rule_index.push_back({inc_dom, idx});
     } else {
       const uint32_t idx = static_cast<uint32_t>(snap.generic_rules.size());
-      const std::string tok = ExtractBestInteriorToken(rule.pattern);
-      snap.generic_rules.push_back(std::move(rule));
+      const std::string_view tok = ExtractBestInteriorToken(snap.View(rule.pattern));
+      snap.generic_rules.push_back(rule);
       if (!tok.empty()) {
-        snap.generic_token_index[tok].push_back(idx);
+        const uint32_t tok_off = static_cast<uint32_t>(tok.data() - snap.arena.data());
+        snap.generic_token_index.push_back({{tok_off, static_cast<uint32_t>(tok.size())}, idx});
       } else {
         snap.generic_fallback.push_back(idx);
       }
@@ -600,10 +775,17 @@ size_t CefAdblockEngine::ParseFilterTextInto(const std::string &text,
   return added;
 }
 
+size_t CefAdblockEngine::ParseFilterTextInto(const std::string &text,
+                                             FilterSnapshot &snap) {
+  std::istringstream iss(text);
+  return ParseFilterStreamInto(iss, snap);
+}
+
 CefAdblockEngine::CefAdblockEngine() {
   auto snap = std::make_shared<FilterSnapshot>();
   snap->baseline_rules = ParseFilterTextInto(kBuiltinBaselineRules, *snap);
   snap->loaded_lists = 1;
+  snap->Finalize();
   snapshot_ = std::move(snap);
 }
 
@@ -643,7 +825,7 @@ void CefAdblockEngine::LoadAllowlist() {
   std::unordered_set<std::string> hosts;
   std::string line;
   while (std::getline(in, line)) {
-    std::string h = ToLowerAscii(TrimAscii(line));
+    std::string h = ToLowerAscii(TrimAsciiView(line));
     if (!h.empty())
       hosts.insert(std::move(h));
   }
@@ -667,6 +849,7 @@ void CefAdblockEngine::SaveAllowlistLocked() const {
 
 void CefAdblockEngine::ReloadFromDisk(const std::string &custom_rules_path) {
   auto snap = std::make_shared<FilterSnapshot>();
+  snap->arena.reserve(2U * 1024U * 1024U);
   snap->baseline_rules = ParseFilterTextInto(kBuiltinBaselineRules, *snap);
   snap->loaded_lists = 1;
 
@@ -682,9 +865,7 @@ void CefAdblockEngine::ReloadFromDisk(const std::string &custom_rules_path) {
       fs::path f = ab_dir / (std::string(spec.slug) + ".txt");
       std::ifstream in(f);
       if (in.is_open()) {
-        std::ostringstream ss;
-        ss << in.rdbuf();
-        size_t n = ParseFilterTextInto(ss.str(), *snap);
+        size_t n = ParseFilterStreamInto(in, *snap);
         snap->list_rule_counts[spec.slug] = n;
         if (n > 0)
           ++snap->loaded_lists;
@@ -695,15 +876,23 @@ void CefAdblockEngine::ReloadFromDisk(const std::string &custom_rules_path) {
   if (!custom_rules_path.empty()) {
     std::ifstream in(custom_rules_path);
     if (in.is_open()) {
-      std::ostringstream ss;
-      ss << in.rdbuf();
-      if (ParseFilterTextInto(ss.str(), *snap) > 0)
+      if (ParseFilterStreamInto(in, *snap) > 0)
         ++snap->loaded_lists;
     }
   }
 
-  std::lock_guard<std::mutex> lk(snap_mu_);
-  snapshot_ = std::move(snap);
+  snap->Finalize();
+
+  std::shared_ptr<const FilterSnapshot> old_snap;
+  {
+    std::lock_guard<std::mutex> lk(snap_mu_);
+    old_snap = std::move(snapshot_);
+    snapshot_ = std::move(snap);
+  }
+  old_snap.reset();
+#ifdef __GLIBC__
+  ::malloc_trim(0);
+#endif
 }
 
 bool CefAdblockEngine::WriteListFileOnly(const std::string &slug,
@@ -733,8 +922,8 @@ bool CefAdblockEngine::WriteListFileOnly(const std::string &slug,
 }
 
 bool CefAdblockEngine::SaveListAndReload(const std::string &slug,
-                                           const std::string &content,
-                                           const std::string &custom_rules_path) {
+                                         const std::string &content,
+                                         const std::string &custom_rules_path) {
   if (!WriteListFileOnly(slug, content))
     return false;
   ReloadFromDisk(custom_rules_path);
@@ -774,6 +963,7 @@ void CefAdblockEngine::LoadAdditionalRulesText(const std::string &text) {
   if (ParseFilterTextInto(text, *next) > 0) {
     ++next->loaded_lists;
   }
+  next->Finalize();
   std::lock_guard<std::mutex> lk(snap_mu_);
   snapshot_ = std::move(next);
 }
@@ -809,39 +999,37 @@ bool CefAdblockEngine::ShouldBlock(const std::string &url,
   if (!snap)
     return false;
 
-  bool is_3p = !IsSameSite(host, fp_host);
-  std::string host_and_rest = host + rest;
+  const bool is_3p = !IsSameSite(host, fp_host);
+  const std::string host_and_rest = host + rest;
 
-  auto check_domain_map =
-      [&](const std::unordered_map<std::string, std::vector<NetRule>> &rmap,
-          const std::string &key) -> bool {
-    auto it = rmap.find(key);
-    if (it == rmap.end())
-      return false;
-    for (const auto &r : it->second) {
-      if (MatchRule(r, host, host_and_rest, fp_host, is_3p, resource_type_mask))
-        return true;
-    }
-    return false;
+  auto check_domain_idx = [&](const std::vector<KeyedIdx> &index,
+                              const std::vector<CompactNetRule> &storage,
+                              std::string_view key) -> bool {
+    return ForEachIndexedMatch(*snap, index, key, [&](uint32_t idx) {
+      return MatchRule(*snap, storage[idx], host, host_and_rest, fp_host,
+                       is_3p, resource_type_mask);
+    });
   };
 
-  auto check_host_chain =
-      [&](const std::unordered_map<std::string, std::vector<NetRule>> &rmap) -> bool {
-    if (check_domain_map(rmap, host))
+  auto check_host_chain = [&](const std::vector<KeyedIdx> &index,
+                              const std::vector<CompactNetRule> &storage) -> bool {
+    std::string_view hv(host);
+    if (check_domain_idx(index, storage, hv))
       return true;
     size_t pos = 0;
-    while ((pos = host.find('.', pos)) != std::string::npos) {
+    while ((pos = hv.find('.', pos)) != std::string_view::npos) {
       ++pos;
-      if (pos < host.size() && check_domain_map(rmap, host.substr(pos)))
+      if (pos < hv.size() && check_domain_idx(index, storage, hv.substr(pos)))
         return true;
     }
     if (!fp_host.empty() && fp_host != host) {
-      if (check_domain_map(rmap, fp_host))
+      std::string_view fpv(fp_host);
+      if (check_domain_idx(index, storage, fpv))
         return true;
       pos = 0;
-      while ((pos = fp_host.find('.', pos)) != std::string::npos) {
+      while ((pos = fpv.find('.', pos)) != std::string_view::npos) {
         ++pos;
-        if (pos < fp_host.size() && check_domain_map(rmap, fp_host.substr(pos)))
+        if (pos < fpv.size() && check_domain_idx(index, storage, fpv.substr(pos)))
           return true;
       }
     }
@@ -849,39 +1037,37 @@ bool CefAdblockEngine::ShouldBlock(const std::string &url,
   };
 
   /* 1. Evaluate block rules first; only check exceptions if something matched. */
-  bool blocked = HasDomainInSet(host, snap->block_domains);
+  bool blocked = HasDomainInSortedSpans(host, *snap, snap->block_domains);
   if (!blocked) {
-    blocked = check_host_chain(snap->domain_rules);
+    blocked = check_host_chain(snap->domain_rule_index, snap->domain_rule_storage);
   }
   if (!blocked && !snap->generic_token_index.empty()) {
-    std::string tok;
+    std::string_view har(host_and_rest);
     size_t i = 0;
-    while (i < host_and_rest.size() && !blocked) {
-      while (i < host_and_rest.size() &&
-             !IsAlnumLowerChar(static_cast<unsigned char>(host_and_rest[i]))) {
+    while (i < har.size() && !blocked) {
+      while (i < har.size() &&
+             !IsAlnumLowerChar(static_cast<unsigned char>(har[i]))) {
         ++i;
       }
       size_t start = i;
-      while (i < host_and_rest.size() &&
-             IsAlnumLowerChar(static_cast<unsigned char>(host_and_rest[i]))) {
+      while (i < har.size() &&
+             IsAlnumLowerChar(static_cast<unsigned char>(har[i]))) {
         ++i;
       }
-      if (i - start < 3) continue;
-      tok.assign(host_and_rest, start, i - start);
-      auto it = snap->generic_token_index.find(tok);
-      if (it == snap->generic_token_index.end()) continue;
-      for (uint32_t idx : it->second) {
-        if (MatchRule(snap->generic_rules[idx], host, host_and_rest, fp_host,
-                      is_3p, resource_type_mask)) {
-          blocked = true;
-          break;
-        }
-      }
+      if (i - start < 3)
+        continue;
+      std::string_view tok = har.substr(start, i - start);
+      blocked = ForEachIndexedMatch(*snap, snap->generic_token_index, tok,
+                                    [&](uint32_t idx) {
+                                      return MatchRule(*snap, snap->generic_rules[idx],
+                                                       host, host_and_rest, fp_host,
+                                                       is_3p, resource_type_mask);
+                                    });
     }
   }
   if (!blocked) {
     for (uint32_t idx : snap->generic_fallback) {
-      if (MatchRule(snap->generic_rules[idx], host, host_and_rest, fp_host,
+      if (MatchRule(*snap, snap->generic_rules[idx], host, host_and_rest, fp_host,
                     is_3p, resource_type_mask)) {
         blocked = true;
         break;
@@ -892,28 +1078,15 @@ bool CefAdblockEngine::ShouldBlock(const std::string &url,
     return false;
 
   /* 2. Check exceptions only when a block rule hit. */
-  if (HasDomainInSet(host, snap->exc_domains))
+  if (HasDomainInSortedSpans(host, *snap, snap->exc_domains))
     return false;
-  if (check_host_chain(snap->exc_domain_rules))
+  if (check_host_chain(snap->exc_domain_rule_index, snap->exc_domain_rule_storage))
     return false;
   for (const auto &er : snap->exc_rules) {
-    if (MatchRule(er, host, host_and_rest, fp_host, is_3p, resource_type_mask))
+    if (MatchRule(*snap, er, host, host_and_rest, fp_host, is_3p, resource_type_mask))
       return false;
   }
   return true;
-}
-
-static std::string NormalizeHostArg(const std::string &host_or_url) {
-  std::string h;
-  if (host_or_url.find("://") != std::string::npos) {
-    h = CefAdblockEngine::ExtractHost(host_or_url);
-  } else {
-    h = ToLowerAscii(TrimAscii(host_or_url));
-  }
-  if (h.rfind("www.", 0) == 0 && h.find('.', 4) != std::string::npos) {
-    h = h.substr(4);
-  }
-  return h;
 }
 
 std::string CefAdblockEngine::GetCosmeticCssForHost(const std::string &host) const {
@@ -929,44 +1102,62 @@ std::string CefAdblockEngine::GetCosmeticCssForHost(const std::string &host) con
   if (!snap)
     return "";
 
-  std::vector<std::string> selectors;
-  auto collect_vec = [&](const std::vector<CosmeticRule> &vec) {
-    for (const auto &cr : vec) {
-      bool excluded = false;
-      for (const auto &ed : cr.exclude_domains) {
-        if (HostMatchesOrSubdomain(lh, ed)) {
-          excluded = true;
-          break;
-        }
-      }
-      if (!excluded)
-        selectors.push_back(cr.selector);
+  std::vector<std::string_view> selectors;
+  selectors.reserve(kMaxDomainCosmeticInjected + kMaxGlobalCosmeticInjected);
+
+  auto is_excluded = [&](const CompactCosmeticRule &cr) -> bool {
+    for (uint16_t i = 0; i < cr.exc_len; ++i) {
+      if (HostMatchesOrSubdomain(lh, snap->View(snap->domain_pool[cr.exc_off + i])))
+        return true;
     }
+    return false;
   };
 
-  if (auto it = snap->domain_cosmetic.find(lh); it != snap->domain_cosmetic.end())
-    collect_vec(it->second);
-  size_t pos = 0;
-  while ((pos = lh.find('.', pos)) != std::string::npos) {
-    ++pos;
-    if (pos < lh.size()) {
-      if (auto it = snap->domain_cosmetic.find(lh.substr(pos));
-          it != snap->domain_cosmetic.end()) {
-        collect_vec(it->second);
+  size_t domain_added = 0;
+  auto collect_domain_key = [&](std::string_view key) {
+    ForEachIndexedMatch(*snap, snap->domain_cosmetic_index, key, [&](uint32_t idx) {
+      if (domain_added >= kMaxDomainCosmeticInjected)
+        return true;
+      const auto &cr = snap->domain_cosmetic_storage[idx];
+      if (!is_excluded(cr)) {
+        selectors.push_back(snap->View(cr.selector));
+        ++domain_added;
       }
+      return false;
+    });
+  };
+
+  std::string_view lhv(lh);
+  collect_domain_key(lhv);
+  size_t pos = 0;
+  while (domain_added < kMaxDomainCosmeticInjected &&
+         (pos = lhv.find('.', pos)) != std::string_view::npos) {
+    ++pos;
+    if (pos < lhv.size()) {
+      collect_domain_key(lhv.substr(pos));
     }
   }
-  collect_vec(snap->global_cosmetic);
+
+  size_t global_added = 0;
+  for (const auto &cr : snap->global_cosmetic) {
+    if (global_added >= kMaxGlobalCosmeticInjected)
+      break;
+    if (!is_excluded(cr)) {
+      selectors.push_back(snap->View(cr.selector));
+      ++global_added;
+    }
+  }
 
   if (selectors.empty())
     return "";
 
-  std::ostringstream css;
-  size_t limit = std::min<size_t>(selectors.size(), 1500);
-  for (size_t i = 0; i < limit; ++i) {
-    css << selectors[i] << "{display:none!important;}\n";
+  std::string css;
+  css.reserve(selectors.size() * 48);
+  for (std::string_view sel : selectors) {
+    css.append(sel.data(), sel.size());
+    css.append("{display:none!important;}\n");
   }
-  return css.str();
+  return css;
 }
 
 bool CefAdblockEngine::IsHostPaused(const std::string &host) const {
@@ -1027,6 +1218,11 @@ size_t CefAdblockEngine::GetRuleCountForList(const std::string &slug) const {
 size_t CefAdblockEngine::GetLoadedListCount() const {
   auto s = GetSnapshot();
   return s ? s->loaded_lists : 0;
+}
+
+size_t CefAdblockEngine::GetSnapshotMemoryBytes() const {
+  auto s = GetSnapshot();
+  return s ? s->MemoryFootprintBytes() : 0;
 }
 
 void CefAdblockEngine::RecordBlockedForTab(int browser_id) {

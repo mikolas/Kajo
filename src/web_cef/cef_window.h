@@ -358,6 +358,8 @@ private:
   int ctxmenu_anchor_y_ = 0;
   int ctxmenu_w_ = 224;
   int ctxmenu_h_ = 120;
+  std::string last_topbar_json_;
+  std::string last_rail_json_;
   uint64_t ctxmenu_tab_id_ = 0;
   int ctxmenu_source_role_ = 0;
   CefRefPtr<CefMessageRouterBrowserSide> router_;

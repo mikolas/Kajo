@@ -293,11 +293,56 @@ std::string ChromeStateStore::RenderThemeCss() const {
   return css.str();
 }
 
-std::string ChromeStateStore::SnapshotJson() const {
+std::string ChromeStateStore::SnapshotJson(ChromeJsonScope scope) const {
   ChromeStateSnapshot s = Snapshot();
   std::ostringstream o;
   o << "{";
   o << "\"private_mode\":" << (s.private_mode ? "true" : "false") << ",";
+  o << "\"accent_color\":\"" << JsonEscape(SanitizeHexColor(s.accent_color, "#0078d4")) << "\",";
+  o << "\"profile_accent\":\"" << JsonEscape(SanitizeHexColor(s.profile_accent, "#0078d4")) << "\",";
+  o << "\"ui_font_family\":\"" << JsonEscape(s.ui_font_family) << "\",";
+  o << "\"ui_font_size_px\":" << s.ui_font_size_px << ",";
+  o << "\"heading_size_px\":" << s.heading_size_px << ",";
+  o << "\"sub_size_px\":" << s.sub_size_px << ",";
+  o << "\"badge_size_px\":" << s.badge_size_px << ",";
+  o << "\"topbar_height_px\":" << s.topbar_height_px << ",";
+  o << "\"control_height_px\":" << s.control_height_px << ",";
+  o << "\"icon_size_px\":" << s.icon_size_px << ",";
+
+  if (scope == ChromeJsonScope::RAIL) {
+    o << "\"rail_mode\":" << s.rail_mode << ",";
+    o << "\"rail_side\":" << s.rail_side << ",";
+    o << "\"rail_hover_open\":" << (s.rail_hover_open ? "true" : "false") << ",";
+    o << "\"rail_width_px\":" << s.rail_width_px << ",";
+    o << "\"show_tab_domains\":" << (s.show_tab_domains ? "true" : "false") << ",";
+    o << "\"closed_tab_count\":" << s.closed_tab_count << ",";
+    o << "\"tabs\":[";
+    for (size_t i = 0; i < s.tabs.size(); ++i) {
+      const auto& t = s.tabs[i];
+      if (i) o << ",";
+      o << "{\"id\":" << t.id
+        << ",\"title\":\"" << JsonEscape(t.title) << "\""
+        << ",\"url\":\"" << JsonEscape(t.url) << "\""
+        << ",\"domain\":\"" << JsonEscape(t.domain) << "\""
+        << ",\"group\":\"" << JsonEscape(t.group) << "\""
+        << ",\"favicon_url\":\"" << JsonEscape(t.favicon_url) << "\""
+        << ",\"pinned\":" << (t.pinned ? "true" : "false")
+        << ",\"active\":" << (t.active ? "true" : "false")
+        << ",\"loading\":" << (t.loading ? "true" : "false")
+        << ",\"audible\":" << (t.audible ? "true" : "false")
+        << ",\"muted\":" << (t.muted ? "true" : "false")
+        << ",\"suspended\":" << (t.suspended ? "true" : "false")
+        << ",\"blocked\":" << t.blocked_count << "}";
+    }
+    o << "],\"collapsed_groups\":[";
+    for (size_t i = 0; i < s.collapsed_groups.size(); ++i) {
+      if (i) o << ",";
+      o << "\"" << JsonEscape(s.collapsed_groups[i]) << "\"";
+    }
+    o << "]}";
+    return o.str();
+  }
+
   o << "\"is_maximized\":" << (s.is_maximized ? "true" : "false") << ",";
   o << "\"rail_mode\":" << s.rail_mode << ",";
   o << "\"rail_side\":" << s.rail_side << ",";
@@ -311,19 +356,9 @@ std::string ChromeStateStore::SnapshotJson() const {
   o << "\"ac_selected_idx\":" << s.ac_selected_idx << ",";
   o << "\"closed_tab_count\":" << s.closed_tab_count << ",";
   o << "\"overlay_mode\":\"" << JsonEscape(s.overlay_mode) << "\",";
-  o << "\"accent_color\":\"" << JsonEscape(SanitizeHexColor(s.accent_color, "#0078d4")) << "\",";
-  o << "\"profile_accent\":\"" << JsonEscape(SanitizeHexColor(s.profile_accent, "#0078d4")) << "\",";
   o << "\"profile_id\":\"" << JsonEscape(s.profile_id) << "\",";
   o << "\"profile_name\":\"" << JsonEscape(s.profile_name) << "\",";
   o << "\"profile_icon\":\"" << JsonEscape(s.profile_icon) << "\",";
-  o << "\"ui_font_family\":\"" << JsonEscape(s.ui_font_family) << "\",";
-  o << "\"ui_font_size_px\":" << s.ui_font_size_px << ",";
-  o << "\"heading_size_px\":" << s.heading_size_px << ",";
-  o << "\"sub_size_px\":" << s.sub_size_px << ",";
-  o << "\"badge_size_px\":" << s.badge_size_px << ",";
-  o << "\"topbar_height_px\":" << s.topbar_height_px << ",";
-  o << "\"control_height_px\":" << s.control_height_px << ",";
-  o << "\"icon_size_px\":" << s.icon_size_px << ",";
   o << "\"active_tab_id\":" << s.active_tab_id << ",";
   o << "\"active_url\":\"" << JsonEscape(s.active_url) << "\",";
   o << "\"active_title\":\"" << JsonEscape(s.active_title) << "\",";
@@ -340,12 +375,40 @@ std::string ChromeStateStore::SnapshotJson() const {
   o << "\"host_paused\":" << (s.host_paused ? "true" : "false") << ",";
   o << "\"tab_blocked\":" << s.tab_blocked << ",";
   o << "\"total_blocked\":" << s.total_blocked << ",";
+  o << "\"hw_accel_enabled\":" << (s.hw_accel_enabled ? "true" : "false") << ",";
+  o << "\"downloads_unseen_complete\":" << (s.downloads_unseen_complete ? "true" : "false") << ",";
+  o << "\"install_draft\":{"
+    << "\"name\":\"" << JsonEscape(s.install_draft.name) << "\""
+    << ",\"already_installed\":" << (s.install_draft.already_installed ? "true" : "false");
+
+  if (scope == ChromeJsonScope::TOPBAR) {
+    o << "},\"media_streams\":[";
+    for (size_t i = 0; i < s.media_streams.size(); ++i) {
+      if (i) o << ",";
+      o << "{}";
+    }
+    o << "],\"downloads\":[";
+    for (size_t i = 0; i < s.downloads.size(); ++i) {
+      const auto& d = s.downloads[i];
+      if (i) o << ",";
+      o << "{\"in_progress\":" << (d.in_progress ? "true" : "false")
+        << ",\"percent\":" << d.percent << "}";
+    }
+    o << "]}";
+    return o.str();
+  }
+
+  o << ",\"start_url\":\"" << JsonEscape(s.install_draft.start_url) << "\""
+    << ",\"scope\":\"" << JsonEscape(s.install_draft.scope) << "\""
+    << ",\"theme_color\":\"" << JsonEscape(s.install_draft.theme_color) << "\""
+    << ",\"icon_url\":\"" << JsonEscape(s.install_draft.icon_url) << "\""
+    << ",\"manifest_url\":\"" << JsonEscape(s.install_draft.manifest_url) << "\""
+    << ",\"existing_id\":\"" << JsonEscape(s.install_draft.existing_id) << "\"},";
   o << "\"baseline_rules\":" << s.baseline_rules << ",";
   o << "\"adblock_rules\":" << s.adblock_rules << ",";
   o << "\"paused_hosts\":" << s.paused_hosts << ",";
   o << "\"filter_update_busy\":" << (s.filter_update_busy ? "true" : "false") << ",";
   o << "\"filter_update_status\":\"" << JsonEscape(s.filter_update_status) << "\",";
-  o << "\"hw_accel_enabled\":" << (s.hw_accel_enabled ? "true" : "false") << ",";
   o << "\"ffmpeg_available\":" << (s.ffmpeg_available ? "true" : "false") << ",";
   o << "\"yt_dlp_available\":" << (s.yt_dlp_available ? "true" : "false") << ",";
   o << "\"ytdlp_probing\":" << (s.ytdlp_probing ? "true" : "false") << ",";
@@ -382,7 +445,6 @@ std::string ChromeStateStore::SnapshotJson() const {
   }
   o << "],";
 
-  o << "\"downloads_unseen_complete\":" << (s.downloads_unseen_complete ? "true" : "false") << ",";
   o << "\"download_dir\":\"" << JsonEscape(s.download_dir) << "\",";
   o << "\"downloads_filter\":\"" << JsonEscape(s.downloads_filter) << "\",";
   o << "\"downloads_search_query\":\"" << JsonEscape(s.downloads_search_query) << "\",";
@@ -510,16 +572,6 @@ std::string ChromeStateStore::SnapshotJson() const {
       << ",\"allow\":" << (sp.allow ? "true" : "false") << "}";
   }
   o << "],";
-
-  o << "\"install_draft\":{"
-    << "\"name\":\"" << JsonEscape(s.install_draft.name) << "\""
-    << ",\"start_url\":\"" << JsonEscape(s.install_draft.start_url) << "\""
-    << ",\"scope\":\"" << JsonEscape(s.install_draft.scope) << "\""
-    << ",\"theme_color\":\"" << JsonEscape(s.install_draft.theme_color) << "\""
-    << ",\"icon_url\":\"" << JsonEscape(s.install_draft.icon_url) << "\""
-    << ",\"manifest_url\":\"" << JsonEscape(s.install_draft.manifest_url) << "\""
-    << ",\"already_installed\":" << (s.install_draft.already_installed ? "true" : "false")
-    << ",\"existing_id\":\"" << JsonEscape(s.install_draft.existing_id) << "\"},";
 
   o << "\"webapps\":[";
   for (size_t i = 0; i < s.webapps.size(); ++i) {
@@ -2001,14 +2053,22 @@ static const char* kOverlayHtml = R"KAJO(<!doctype html>
 <meta charset="utf-8">
 <link rel="stylesheet" href="kajo-chrome://ui/theme.css">
 <style>
-  html, body {
+  html {
+    width: 100vw;
     height: 100vh;
     overflow: hidden;
     background: var(--metro-surface-1);
     border: 1px solid var(--metro-accent);
   }
+  body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: var(--metro-surface-1);
+  }
   .panel {
-    height: 100vh;
+    width: 100%;
+    height: 100%;
     display: flex;
     flex-direction: column;
     background: var(--metro-surface-1);
@@ -2110,7 +2170,7 @@ static const char* kOverlayHtml = R"KAJO(<!doctype html>
     align-items: center;
     gap: 6px;
     padding: 6px 8px;
-    height: 100vh;
+    height: 100%;
   }
   .find-input {
     flex: 1;
@@ -2142,7 +2202,7 @@ static const char* kOverlayHtml = R"KAJO(<!doctype html>
   }
   .prog > div { height: 100%; background: var(--metro-accent); }
   .perm-bar {
-    height: 100vh;
+    height: 100%;
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -3038,12 +3098,19 @@ static const char* kCtxMenuHtml = R"KAJO(<!doctype html>
 <meta charset="utf-8">
 <link rel="stylesheet" href="kajo-chrome://ui/theme.css">
 <style>
-  html, body {
+  html {
     width: 100vw;
     height: 100vh;
     overflow: hidden;
     background: var(--metro-surface-1);
     border: 1px solid var(--metro-accent);
+    font-family: var(--metro-font);
+  }
+  body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: var(--metro-surface-1);
     font-family: var(--metro-font);
   }
   #ctxScroll {

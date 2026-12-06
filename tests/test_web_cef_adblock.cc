@@ -238,11 +238,47 @@ static void test_adblock_token_index_and_exceptions(void) {
                                     ResourceTypeMask::RT_XHR));
 }
 
+static void test_adblock_compact_footprint_and_cosmetic_cap(void) {
+  CefAdblockEngine engine;
+  engine.SetEnabled(true);
+  std::string bulk;
+  bulk.reserve(256 * 1024);
+  for (int i = 0; i < 600; ++i) {
+    bulk += "###global-ad-" + std::to_string(i) + "\n";
+  }
+  bulk += "example.org##.site-specific-ad\n";
+  for (int i = 0; i < 2000; ++i) {
+    bulk += "||tracker-" + std::to_string(i) + ".example.net^\n";
+    /* Intentional duplicates to verify deduplication in Finalize() */
+    bulk += "||tracker-" + std::to_string(i % 100) + ".example.net^\n";
+  }
+  engine.LoadAdditionalRulesText(bulk);
+
+  g_assert_true(engine.ShouldBlock("https://sub.tracker-1999.example.net/x.js",
+                                   "https://example.org/",
+                                   ResourceTypeMask::RT_SCRIPT));
+  /* Arena footprint for ~2,400 rules must stay compact (< 256 KB) */
+  g_assert_cmpuint(engine.GetSnapshotMemoryBytes(), >, 0);
+  g_assert_cmpuint(engine.GetSnapshotMemoryBytes(), <, 256U * 1024U);
+
+  /* Domain-specific rule is always preserved; global cosmetic injection is capped at <= 250 */
+  const std::string css = engine.GetCosmeticCssForHost("example.org");
+  g_assert_nonnull(strstr(css.c_str(), ".site-specific-ad{display:none!important;}"));
+  size_t line_count = 0;
+  for (char c : css) {
+    if (c == '\n') ++line_count;
+  }
+  g_assert_cmpuint(line_count, <=, 251);
+  g_assert_cmpuint(line_count, >=, 200);
+}
+
 int main(int argc, char** argv) {
   g_test_init(&argc, &argv, nullptr);
   g_test_add_func("/web_cef/adblock/rules_and_blocking", test_adblock_rules_and_blocking);
   g_test_add_func("/web_cef/adblock/cosmetic_and_allowlist", test_adblock_cosmetic_and_allowlist);
   g_test_add_func("/web_cef/adblock/tab_counters", test_adblock_tab_counters);
   g_test_add_func("/web_cef/adblock/token_index_and_exceptions", test_adblock_token_index_and_exceptions);
+  g_test_add_func("/web_cef/adblock/compact_footprint_and_cosmetic_cap",
+                  test_adblock_compact_footprint_and_cosmetic_cap);
   return g_test_run();
 }

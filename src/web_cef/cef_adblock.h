@@ -2,10 +2,11 @@
 #define KAJO_CEF_ADBLOCK_H
 
 #include <cstdint>
-#include <map>
+#include <iosfwd>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -33,37 +34,78 @@ struct FilterListSpec {
 
 const std::vector<FilterListSpec> &GetDefaultFilterListSpecs();
 
-struct NetRule {
-  std::string pattern;         // lowercase match substring (empty for domain-only rules)
-  std::string domain_anchor;   // lowercase domain if anchored with ||
-  bool domain_suffix_only = false;
-  bool is_exception = false;
-  int third_party_req = 0;     // 0=any, 1=third-party only, -1=first-party only
-  uint32_t type_mask = RT_ANY;
-  std::vector<std::string> include_domains;
-  std::vector<std::string> exclude_domains;
+struct StrSpan {
+  uint32_t off = 0;
+  uint32_t len = 0;
+  bool empty() const { return len == 0; }
 };
 
-struct CosmeticRule {
-  std::string selector;
-  std::vector<std::string> exclude_domains;
+struct CompactNetRule {
+  StrSpan pattern;       // lowercase match substring (empty for domain-only rules)
+  StrSpan domain_anchor; // lowercase domain if anchored with ||
+  uint32_t inc_off = 0;  // slice into FilterSnapshot::domain_pool
+  uint32_t exc_off = 0;  // slice into FilterSnapshot::domain_pool
+  uint16_t inc_len = 0;
+  uint16_t exc_len = 0;
+  uint32_t type_mask = RT_ANY;
+  int8_t third_party_req = 0; // 0=any, 1=third-party only, -1=first-party only
+  bool is_exception = false;
+};
+
+struct CompactCosmeticRule {
+  StrSpan selector;
+  uint32_t exc_off = 0; // slice into FilterSnapshot::domain_pool
+  uint16_t exc_len = 0;
+};
+
+struct KeyedIdx {
+  StrSpan key;
+  uint32_t idx = 0;
 };
 
 struct FilterSnapshot {
-  std::unordered_set<std::string> block_domains;
-  std::unordered_set<std::string> exc_domains;
-  std::unordered_map<std::string, std::vector<NetRule>> domain_rules;
-  std::unordered_map<std::string, std::vector<NetRule>> exc_domain_rules;
-  std::vector<NetRule> generic_rules;
-  std::unordered_map<std::string, std::vector<uint32_t>> generic_token_index;
+  std::string arena;
+  std::vector<StrSpan> domain_pool;
+
+  std::vector<StrSpan> block_domains;
+  std::vector<StrSpan> exc_domains;
+
+  std::vector<CompactNetRule> domain_rule_storage;
+  std::vector<KeyedIdx> domain_rule_index;
+
+  std::vector<CompactNetRule> exc_domain_rule_storage;
+  std::vector<KeyedIdx> exc_domain_rule_index;
+
+  std::vector<CompactNetRule> generic_rules;
+  std::vector<KeyedIdx> generic_token_index;
   std::vector<uint32_t> generic_fallback;
-  std::vector<NetRule> exc_rules;
-  std::vector<CosmeticRule> global_cosmetic;
-  std::unordered_map<std::string, std::vector<CosmeticRule>> domain_cosmetic;
+  std::vector<CompactNetRule> exc_rules;
+
+  std::vector<CompactCosmeticRule> global_cosmetic;
+  std::vector<CompactCosmeticRule> domain_cosmetic_storage;
+  std::vector<KeyedIdx> domain_cosmetic_index;
+
   std::unordered_map<std::string, size_t> list_rule_counts;
   size_t baseline_rules = 0;
   size_t total_rules = 0;
   size_t loaded_lists = 0;
+
+  StrSpan Intern(std::string_view sv) {
+    if (sv.empty())
+      return {};
+    const uint32_t off = static_cast<uint32_t>(arena.size());
+    arena.append(sv.data(), sv.size());
+    return {off, static_cast<uint32_t>(sv.size())};
+  }
+
+  std::string_view View(StrSpan s) const {
+    if (s.len == 0)
+      return {};
+    return std::string_view(arena.data() + s.off, s.len);
+  }
+
+  void Finalize();
+  size_t MemoryFootprintBytes() const;
 };
 
 class CefAdblockEngine {
@@ -99,6 +141,7 @@ public:
   size_t GetBaselineRuleCount() const;
   size_t GetRuleCountForList(const std::string &slug) const;
   size_t GetLoadedListCount() const;
+  size_t GetSnapshotMemoryBytes() const;
   void RecordBlockedForTab(int browser_id);
   void ResetTabBlockedCount(int browser_id);
   void RemoveTabBlockedCount(int browser_id);
@@ -106,6 +149,7 @@ public:
   uint64_t GetTotalBlockedCount() const;
 
   // Exposed for unit tests and direct parsing.
+  static size_t ParseFilterStreamInto(std::istream &in, FilterSnapshot &snap);
   static size_t ParseFilterTextInto(const std::string &text, FilterSnapshot &snap);
   static std::string ExtractHost(const std::string &url);
 

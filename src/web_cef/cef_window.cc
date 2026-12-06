@@ -1315,14 +1315,22 @@ void KajoBrowserWindow::OnWindowActivationChanged(CefRefPtr<CefWindow> window, b
 }
 
 void KajoBrowserWindow::OnChromeBrowserCreated(int role, CefRefPtr<CefBrowser> browser) {
-  if (role == ROLE_TOPBAR) topbar_browser_ = browser;
-  else if (role == ROLE_RAIL) rail_browser_ = browser;
-  else if (role == ROLE_INFOBAR) infobar_browser_ = browser;
-  else if (role == ROLE_OVERLAY) overlay_browser_ = browser;
-  else if (role == ROLE_CTXMENU) {
+  if (role == ROLE_TOPBAR) {
+    topbar_browser_ = browser;
+    last_topbar_json_.clear();
+  } else if (role == ROLE_RAIL) {
+    rail_browser_ = browser;
+    last_rail_json_.clear();
+  } else if (role == ROLE_INFOBAR) {
+    infobar_browser_ = browser;
+  } else if (role == ROLE_OVERLAY) {
+    overlay_browser_ = browser;
+  } else if (role == ROLE_CTXMENU) {
     ctxmenu_browser_ = browser;
     return;
-  } else if (role == ROLE_AC) ac_browser_ = browser;
+  } else if (role == ROLE_AC) {
+    ac_browser_ = browser;
+  }
   PushStateImmediate();
 }
 
@@ -2533,36 +2541,69 @@ void KajoBrowserWindow::PushStateImmediate() {
   s.palette_results = palette_results_;
 
   store_->Update(s);
-  const std::string json = store_->SnapshotJson();
-  const std::string js = "window.__kajoApply && window.__kajoApply(" + json + ");";
 
   const bool inf_vis = !pending_permissions_.empty() && !IsFullscreen();
   const bool ov_vis = !overlay_mode_.empty() && !IsFullscreen();
   const bool ac_vis = ac_visible_ && !IsFullscreen();
 
-  auto push_to = [&js](CefRefPtr<CefBrowser> b) {
+  auto push_js = [](CefRefPtr<CefBrowser> b, const std::string& js) {
     if (b && b->GetMainFrame()) {
       b->GetMainFrame()->ExecuteJavaScript(js, b->GetMainFrame()->GetURL(), 0);
     }
   };
-  push_to(topbar_browser_);
-  push_to(rail_browser_);
-  if (inf_vis || last_infobar_visible_) push_to(infobar_browser_);
-  if (ov_vis || last_overlay_visible_) push_to(overlay_browser_);
-  if (ac_vis || last_ac_visible_) push_to(ac_browser_);
-  last_infobar_visible_ = inf_vis;
-  last_overlay_visible_ = ov_vis;
-  last_ac_visible_ = ac_vis;
 
-  const std::string dl_js = "window.__kajoDlUpdate && window.__kajoDlUpdate(" + json + ");";
+  if (topbar_browser_ && topbar_browser_->GetMainFrame()) {
+    const std::string top_json = store_->SnapshotJson(ChromeJsonScope::TOPBAR);
+    if (top_json != last_topbar_json_) {
+      last_topbar_json_ = top_json;
+      push_js(topbar_browser_, "window.__kajoApply && window.__kajoApply(" + top_json + ");");
+    }
+  }
+  if (rail_browser_ && rail_browser_->GetMainFrame()) {
+    const std::string rail_json = store_->SnapshotJson(ChromeJsonScope::RAIL);
+    if (rail_json != last_rail_json_) {
+      last_rail_json_ = rail_json;
+      push_js(rail_browser_, "window.__kajoApply && window.__kajoApply(" + rail_json + ");");
+    }
+  }
+
+  bool has_dl_tab = false;
   for (const auto& kv : tabs_) {
     KajoWebTabMeta* tm = web_model_find_tab(model_, kv.first);
     if (tm && tm->uri && strncmp(tm->uri, "kajo://downloads", 16) == 0 &&
         kv.second.browser && kv.second.browser->GetMainFrame()) {
-      kv.second.browser->GetMainFrame()->ExecuteJavaScript(
-          dl_js, kv.second.browser->GetMainFrame()->GetURL(), 0);
+      has_dl_tab = true;
+      break;
     }
   }
+
+  const bool need_full =
+      inf_vis || last_infobar_visible_ ||
+      ov_vis || last_overlay_visible_ ||
+      ac_vis || last_ac_visible_ ||
+      has_dl_tab;
+  if (need_full) {
+    const std::string full_json = store_->SnapshotJson(ChromeJsonScope::FULL);
+    const std::string full_js = "window.__kajoApply && window.__kajoApply(" + full_json + ");";
+    if (inf_vis || last_infobar_visible_) push_js(infobar_browser_, full_js);
+    if (ov_vis || last_overlay_visible_) push_js(overlay_browser_, full_js);
+    if (ac_vis || last_ac_visible_) push_js(ac_browser_, full_js);
+    if (has_dl_tab) {
+      const std::string dl_js = "window.__kajoDlUpdate && window.__kajoDlUpdate(" + full_json + ");";
+      for (const auto& kv : tabs_) {
+        KajoWebTabMeta* tm = web_model_find_tab(model_, kv.first);
+        if (tm && tm->uri && strncmp(tm->uri, "kajo://downloads", 16) == 0 &&
+            kv.second.browser && kv.second.browser->GetMainFrame()) {
+          kv.second.browser->GetMainFrame()->ExecuteJavaScript(
+              dl_js, kv.second.browser->GetMainFrame()->GetURL(), 0);
+        }
+      }
+    }
+  }
+
+  last_infobar_visible_ = inf_vis;
+  last_overlay_visible_ = ov_vis;
+  last_ac_visible_ = ac_vis;
 }
 
 double KajoBrowserWindow::DefaultZoomLevel() const {
