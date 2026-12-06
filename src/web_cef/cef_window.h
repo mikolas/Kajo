@@ -30,7 +30,6 @@
 #include "web_cef/cef_adblock.h"
 #include "web_cef/cef_chrome_ui.h"
 #include "web_cef/cef_ipc.h"
-#include "web_cef/cef_mem_ctrl.h"
 #include "web_cef/cef_media_dl.h"
 #include "web_cef/cef_prefs_helper.h"
 #include "web_cef/cef_tab.h"
@@ -222,8 +221,6 @@ private:
     std::string ytdlp_probe_error;
     std::string last_media_path_key;
     std::string last_probe_url;
-    bool frozen = false;
-    int64_t last_purge_us = 0;
   };
 
   void InitBackend();
@@ -265,10 +262,6 @@ private:
                       CefRefPtr<CefTabClient> client);
   bool HasGrantedNotificationsForTab(const KajoWebTabMeta* t);
   bool SuspendTab(uint64_t tab_id, bool manual = false);
-  bool FreezeTab(uint64_t tab_id);
-  void UnfreezeTab(uint64_t tab_id);
-  void PurgeTabMemory(uint64_t tab_id, int64_t now_us);
-  void ApplyMemoryPlan(const ProcessTreeMemory& mem);
   void SweepIdleTabs();
   void ScheduleIdleSuspendTimer();
   void PeekRailTemporarily(int duration_ms);
@@ -452,9 +445,7 @@ private:
   int default_font_size_px_ = 16;
   int mono_font_size_px_ = 13;
   int min_font_size_px_ = 9;
-  int suspend_idle_min_ = 15;
-  int memory_limit_mb_ = 2048;
-  bool mem_sweep_inflight_ = false;
+  int suspend_idle_min_ = 30;
   int color_scheme_ = 0;
   int cookie_policy_ = 0;
   bool user_scripts_enabled_ = false;

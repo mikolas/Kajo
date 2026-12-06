@@ -1,7 +1,6 @@
 #include "config/kajo_config_types.h"
 #include "web_cef/cef_prefs_helper.h"
 #include "web_cef/cef_ipc.h"
-#include "web_cef/cef_mem_ctrl.h"
 #include "web_cef/cef_media_dl.h"
 #include "web_cef/cef_site_util.h"
 #include "web_cef/cef_webapps.h"
@@ -981,97 +980,6 @@ static void test_color_scheme_and_canvas_defaults(void) {
   g_assert_cmpstr(TabColorSchemeOverrideLabel(TabColorSchemeOverride::DARK), ==, "DARK");
 }
 
-static void test_memory_controller_parsers_and_policy(void) {
-  /* 1. /proc/<pid>/smaps_rollup parser */
-  uint64_t pss = 0, rss = 0;
-  const char* sample_rollup =
-      "556a00000000-7fff00000000 ---p 00000000 00:00 0 [rollup]\n"
-      "Rss:              123456 kB\n"
-      "Pss:               98765 kB\n"
-      "Pss_Dirty:         40000 kB\n";
-  g_assert_true(ParseSmapsRollupKb(sample_rollup, &pss, &rss));
-  g_assert_cmpuint(pss, ==, 98765);
-  g_assert_cmpuint(rss, ==, 123456);
-  g_assert_false(ParseSmapsRollupKb("invalid content\n", &pss, &rss));
-
-  /* 2. /proc/<pid>/stat ppid parser handles spaces & parens inside comm */
-  int ppid = 0;
-  g_assert_true(ParseProcStatPpid("4321 (kajo-web (GPU) 1) S 1234 4321 1234 0 -1", &ppid));
-  g_assert_cmpint(ppid, ==, 1234);
-  g_assert_false(ParseProcStatPpid("malformed without parens", &ppid));
-
-  /* 3. Live self-process tree measurement returns sensible non-zero PSS/RSS */
-  ProcessTreeMemory self_mem = MeasureProcessTreeMemory(0);
-  g_assert_cmpint(self_mem.process_count, >=, 1);
-  g_assert_cmpuint(self_mem.pss_kb, >, 0);
-  g_assert_cmpuint(self_mem.rss_kb, >=, self_mem.pss_kb);
-
-  /* 4. Tuning scales monotonically with memory_limit_mb */
-  MemoryTuning t_low = ComputeMemoryTuning(1024, 10);
-  MemoryTuning t_mid = ComputeMemoryTuning(2048, 15);
-  MemoryTuning t_hi = ComputeMemoryTuning(4096, 30);
-  g_assert_cmpint(t_low.max_live_tabs, ==, 4);
-  g_assert_cmpint(t_mid.max_live_tabs, ==, 8);
-  g_assert_cmpint(t_hi.max_live_tabs, ==, 16);
-  g_assert_cmpint(t_low.renderer_process_limit, <, t_mid.renderer_process_limit);
-  g_assert_cmpint(t_mid.renderer_process_limit, <, t_hi.renderer_process_limit);
-  g_assert_cmpint(t_low.v8_max_old_space_mb, <, t_hi.v8_max_old_space_mb);
-  g_assert_cmpint(t_mid.soft_freeze_idle_sec, ==, 240);
-
-  /* 5. Two-stage eviction plan: LRU cap + soft freeze + hard/critical pressure */
-  constexpr int64_t kSec = 1000000LL;
-  constexpr int64_t kMin = 60LL * kSec;
-  const int64_t now = 1000 * kMin;
-
-  std::vector<LiveTabMemoryInfo> tabs;
-  /* Active tab (id=1) */
-  tabs.push_back({1, now, 0, true, false, false, false, false, false, false, false});
-  /* Pinned tab (id=2, old) */
-  tabs.push_back({2, now - 40 * kMin, 0, false, true, false, false, false, false, false, false});
-  /* Audible tab (id=3, old) */
-  tabs.push_back({3, now - 40 * kMin, 0, false, false, true, false, false, false, false, false});
-  /* Notification-granted tab (id=4, idle 20m) */
-  tabs.push_back({4, now - 20 * kMin, 0, false, false, false, false, false, false, true, false});
-  /* Regular background tabs (ids 5..11) */
-  tabs.push_back({5, now - 25 * kMin, 0, false, false, false, false, false, false, false, false});
-  tabs.push_back({6, now - 10 * kMin, 0, false, false, false, false, false, false, false, false});
-  tabs.push_back({7, now - 8 * kMin, 0, false, false, false, false, false, false, false, false});
-  tabs.push_back({8, now - 6 * kMin, 0, false, false, false, false, false, false, false, false});
-  tabs.push_back({9, now - 5 * kMin, 0, false, false, false, false, false, false, false, false});
-  tabs.push_back({10, now - 2 * kMin, 0, false, false, false, false, false, false, false, false});
-  tabs.push_back({11, now - 10 * kSec, 0, false, false, false, false, false, false, false, false});
-
-  /* Low pressure (500 MB / 2048 MB limit -> max_live_tabs = 8):
-   * - tab 5 expired by 15m idle timer
-   * - remaining 10 tabs > 8 cap -> LRU tabs 6 & 7 suspended (tab 11 within 60s grace)
-   * - tabs 8 & 9 idle >= 4m -> softly frozen
-   * - pinned (2), audible (3), notification (4), active (1) untouched for suspend */
-  MemoryActionPlan low_plan = EvaluateMemoryPlan(tabs, 2048, 500.0, 15, now);
-  g_assert_false(low_plan.soft_pressure);
-  g_assert_false(low_plan.hard_pressure);
-  g_assert_cmpuint(low_plan.tabs_to_suspend.size(), ==, 3);
-  g_assert_cmpuint(low_plan.tabs_to_suspend[0], ==, 5);
-  g_assert_cmpuint(low_plan.tabs_to_suspend[1], ==, 6);
-  g_assert_cmpuint(low_plan.tabs_to_suspend[2], ==, 7);
-  /* Tabs 2 (pinned), 8, 9 are eligible for soft freeze (>= 4m idle) */
-  g_assert_cmpuint(low_plan.tabs_to_freeze.size(), ==, 3);
-
-  /* Critical pressure (2400 MB >= 110% of 2048 MB) with only active/pinned/audible/notif/recent:
-   * notification tab (4, idle 20m) yields under critical pressure, while pinned & audible stay alive */
-  std::vector<LiveTabMemoryInfo> crit_tabs = {
-      {1, now, 0, true, false, false, false, false, false, false, false},
-      {2, now - 30 * kMin, 0, false, true, false, false, false, false, false, false},
-      {3, now - 30 * kMin, 0, false, false, true, false, false, false, false, false},
-      {4, now - 20 * kMin, 0, false, false, false, false, false, false, true, false},
-  };
-  MemoryActionPlan crit_plan = EvaluateMemoryPlan(crit_tabs, 2048, 2400.0, 15, now);
-  g_assert_true(crit_plan.soft_pressure);
-  g_assert_true(crit_plan.hard_pressure);
-  g_assert_true(crit_plan.critical_pressure);
-  g_assert_cmpuint(crit_plan.tabs_to_suspend.size(), ==, 1);
-  g_assert_cmpuint(crit_plan.tabs_to_suspend[0], ==, 4);
-}
-
 int main(int argc, char** argv) {
   g_test_init(&argc, &argv, nullptr);
   g_test_add_func("/web_cef/core/log_severity", test_log_severity_parsing);
@@ -1086,6 +994,5 @@ int main(int argc, char** argv) {
   g_test_add_func("/web_cef/core/media_dl", test_media_dl_helpers_and_ffmpeg);
   g_test_add_func("/web_cef/core/context_menu_helpers", test_context_menu_helpers);
   g_test_add_func("/web_cef/core/color_scheme_and_canvas", test_color_scheme_and_canvas_defaults);
-  g_test_add_func("/web_cef/core/memory_controller", test_memory_controller_parsers_and_policy);
   return g_test_run();
 }

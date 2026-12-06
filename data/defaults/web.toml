@@ -17,7 +17,7 @@ hardware_acceleration     = "always"
 enable_webgl              = true
 gpu_process_webgl         = false
 smooth_scrolling          = true
-suspend_idle_min          = 15
+suspend_idle_min          = 30
 memory_limit_mb           = 2048
 
 # === Privacy, Content Blocking & Media ===

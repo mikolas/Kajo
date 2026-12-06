@@ -40,8 +40,6 @@ typedef struct _SettingsPageWeb {
     GtkWidget *sw_smooth_scroll;
     GtkWidget *scale_suspend_min;
     GtkWidget *lbl_suspend_min;
-    GtkWidget *scale_memory_mb;
-    GtkWidget *lbl_memory_mb;
 
     /* Card 3: Privacy, Ad Blocker & Permissions */
     GtkWidget *sw_adblock;
@@ -93,6 +91,7 @@ collect_ui_into_cfg(SettingsPageWeb *self, KajoWebCfg *out)
 {
     if (self->saved) {
         out->gpu_process_webgl     = self->saved->gpu_process_webgl;
+        out->memory_limit_mb       = self->saved->memory_limit_mb;
         out->itp_enabled           = self->saved->itp_enabled;
         out->dns_prefetch          = self->saved->dns_prefetch;
         out->media_download_format = self->saved->media_download_format;
@@ -126,7 +125,6 @@ collect_ui_into_cfg(SettingsPageWeb *self, KajoWebCfg *out)
     out->suspend_idle_min      = CLAMP((int)(gtk_range_get_value(GTK_RANGE(self->scale_suspend_min)) + 0.5), 0, 240);
     if (out->suspend_idle_min > 0 && out->suspend_idle_min < 5)
         out->suspend_idle_min = 5;
-    out->memory_limit_mb       = CLAMP((int)(gtk_range_get_value(GTK_RANGE(self->scale_memory_mb)) + 0.5), 512, 8192);
 
     out->adblock_enabled      = gtk_switch_get_active(GTK_SWITCH(self->sw_adblock));
     out->adblock_auto_sync    = gtk_switch_get_active(GTK_SWITCH(self->sw_adblock_auto_sync));
@@ -180,7 +178,6 @@ apply_cfg_to_ui(SettingsPageWeb *self, const KajoWebCfg *cfg)
     gtk_switch_set_active(GTK_SWITCH(self->sw_webgl), cfg->enable_webgl);
     gtk_switch_set_active(GTK_SWITCH(self->sw_smooth_scroll), cfg->smooth_scrolling);
     gtk_range_set_value(GTK_RANGE(self->scale_suspend_min), (double)cfg->suspend_idle_min);
-    gtk_range_set_value(GTK_RANGE(self->scale_memory_mb), (double)CLAMP(cfg->memory_limit_mb, 512, 8192));
 
     gtk_switch_set_active(GTK_SWITCH(self->sw_adblock), cfg->adblock_enabled);
     gtk_switch_set_active(GTK_SWITCH(self->sw_adblock_auto_sync), cfg->adblock_auto_sync);
@@ -424,14 +421,9 @@ build_page_web(void)
     self->sw_smooth_scroll = make_switch(self);
     gtk_box_append(GTK_BOX(c2), create_boxed_row("↕", "Smooth Scrolling", "Smooth wheel & touchpad kinetic scrolling (restart required)", self->sw_smooth_scroll));
 
-    GtkWidget *su_wrap = create_scale_with_badge(0, 240, 5, 15, "%.0fM", &self->scale_suspend_min, &self->lbl_suspend_min);
+    GtkWidget *su_wrap = create_scale_with_badge(0, 240, 5, 30, "%.0fM", &self->scale_suspend_min, &self->lbl_suspend_min);
     g_signal_connect(self->scale_suspend_min, "value-changed", G_CALLBACK(on_web_scale_changed), self);
-    gtk_box_append(GTK_BOX(c2), create_boxed_row("💤", "Suspend Idle Tabs (Minutes)", "0 disables idle timer; soft-freezes inactive tabs first, then unloads", su_wrap));
-
-    GtkWidget *mem_wrap = create_scale_with_badge(512, 8192, 256, 2048, "%.0fMB", &self->scale_memory_mb, &self->lbl_memory_mb);
-    g_signal_connect(self->scale_memory_mb, "value-changed", G_CALLBACK(on_web_scale_changed), self);
-    gtk_box_append(GTK_BOX(c2), create_boxed_row("🧠", "Memory Budget (PSS Target)",
-        "Drives live-tab LRU cap, automatic freeze/unload pressure sweeper, and renderer/cache limits (restart for process cap)", mem_wrap));
+    gtk_box_append(GTK_BOX(c2), create_boxed_row("💤", "Suspend Idle Tabs (Minutes)", "0 disables; unloads idle non-pinned/silent background tabs", su_wrap));
 
     /* ─── Card 2: Privacy, Ad Blocker & Trackers ─── */
     GtkWidget *c3 = create_section_card(SETTINGS_CARD_LEFT, "2. PRIVACY, AD BLOCKER & TRACKERS",

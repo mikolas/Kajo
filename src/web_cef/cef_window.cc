@@ -612,7 +612,6 @@ void KajoBrowserWindow::ReloadThemeAndConfig() {
     mono_font_size_px_ = CLAMP(w->mono_font_size_px, 10, 28);
     min_font_size_px_ = CLAMP(w->min_font_size_px, 0, 24);
     suspend_idle_min_ = (w->suspend_idle_min <= 0) ? 0 : CLAMP(w->suspend_idle_min, 5, 240);
-    memory_limit_mb_ = CLAMP(w->memory_limit_mb, 512, 16384);
     color_scheme_ = w->color_scheme;
     cookie_policy_ = w->cookie_policy;
     user_scripts_enabled_ = (w->user_scripts_enabled != FALSE);
@@ -1657,9 +1656,6 @@ void KajoBrowserWindow::ActivateTab(uint64_t tab_id) {
   }
   for (auto& kv : tabs_) {
     const bool is_act = (kv.first == tab_id);
-    if (is_act && kv.second.frozen) {
-      UnfreezeTab(tab_id);
-    }
     if (kv.second.view) kv.second.view->SetVisible(is_act);
     if (is_act && kv.second.view && kv.second.browser && kv.second.browser->GetHost()) {
       kv.second.view->RequestFocus();
@@ -1805,8 +1801,6 @@ bool KajoBrowserWindow::SuspendTab(uint64_t tab_id, bool manual) {
     it->second.browser = nullptr;
     it->second.can_go_back = false;
     it->second.can_go_forward = false;
-    it->second.frozen = false;
-    it->second.last_purge_us = 0;
     it->second.media.clear();
     DestroyTabView(std::move(v), std::move(b), std::move(c));
   }
@@ -1816,113 +1810,27 @@ bool KajoBrowserWindow::SuspendTab(uint64_t tab_id, bool manual) {
   return true;
 }
 
-bool KajoBrowserWindow::FreezeTab(uint64_t tab_id) {
-  if (closing_) return false;
-  TabEntry* e = FindEntry(tab_id);
-  if (!e || e->frozen) return false;
-  CefRefPtr<CefBrowser> browser =
-      e->browser ? e->browser : (e->view ? e->view->GetBrowser() : nullptr);
-  if (!browser || !browser->GetHost()) return false;
-
-  CefRefPtr<CefDictionaryValue> params = CefDictionaryValue::Create();
-  params->SetString("state", "frozen");
-  browser->GetHost()->ExecuteDevToolsMethod(0, "Page.setWebLifecycleState", params);
-  browser->GetHost()->ExecuteDevToolsMethod(0, "Memory.forciblyPurgeJavaScriptMemory", nullptr);
-  e->frozen = true;
-  e->last_purge_us = g_get_monotonic_time();
-  return true;
-}
-
-void KajoBrowserWindow::UnfreezeTab(uint64_t tab_id) {
-  if (closing_) return;
-  TabEntry* e = FindEntry(tab_id);
-  if (!e || !e->frozen) return;
-  e->frozen = false;
-  CefRefPtr<CefBrowser> browser =
-      e->browser ? e->browser : (e->view ? e->view->GetBrowser() : nullptr);
-  if (!browser || !browser->GetHost()) return;
-
-  CefRefPtr<CefDictionaryValue> params = CefDictionaryValue::Create();
-  params->SetString("state", "active");
-  browser->GetHost()->ExecuteDevToolsMethod(0, "Page.setWebLifecycleState", params);
-}
-
-void KajoBrowserWindow::PurgeTabMemory(uint64_t tab_id, int64_t now_us) {
-  if (closing_) return;
-  TabEntry* e = FindEntry(tab_id);
-  if (!e) return;
-  CefRefPtr<CefBrowser> browser =
-      e->browser ? e->browser : (e->view ? e->view->GetBrowser() : nullptr);
-  if (!browser || !browser->GetHost()) return;
-  browser->GetHost()->ExecuteDevToolsMethod(0, "Memory.forciblyPurgeJavaScriptMemory", nullptr);
-  e->last_purge_us = now_us;
-}
-
-void KajoBrowserWindow::ApplyMemoryPlan(const ProcessTreeMemory& mem) {
-  mem_sweep_inflight_ = false;
-  if (!model_ || closing_) return;
+void KajoBrowserWindow::SweepIdleTabs() {
+  if (!model_ || closing_ || suspend_idle_min_ <= 0) return;
   const gint64 now = g_get_monotonic_time();
   if (window_active_) {
     if (KajoWebTabMeta* act = web_model_get_active(model_)) {
       act->last_active_us = now;
     }
   }
-
-  std::vector<LiveTabMemoryInfo> live;
-  live.reserve(tabs_.size());
+  std::vector<uint64_t> to_suspend;
   for (guint i = 0; i < model_->tabs->len; ++i) {
     const auto* t = static_cast<const KajoWebTabMeta*>(g_ptr_array_index(model_->tabs, i));
-    if (!t || t->suspended) continue;
-    TabEntry* e = FindEntry(t->id);
-    if (!e || !e->view) continue;
-    LiveTabMemoryInfo info;
-    info.tab_id = t->id;
-    info.last_active_us = t->last_active_us;
-    info.last_purge_us = e->last_purge_us;
-    info.is_active = (t->id == model_->active_id);
-    info.is_pinned = (t->pinned != FALSE);
-    info.is_audible = (t->audible != FALSE);
-    info.is_internal = (t->uri && g_str_has_prefix(t->uri, "kajo://"));
-    info.capture_active = (t->capture_active != FALSE);
-    info.download_active = (t->download_active != FALSE);
-    info.has_notifications = HasGrantedNotificationsForTab(t);
-    info.is_frozen = e->frozen;
-    live.push_back(info);
+    if (web_model_can_suspend(model_, t, suspend_idle_min_, now) &&
+        !HasGrantedNotificationsForTab(t)) {
+      to_suspend.push_back(t->id);
+    }
   }
-
-  const MemoryActionPlan plan =
-      EvaluateMemoryPlan(live, memory_limit_mb_, mem.PssMb(), suspend_idle_min_, now);
-
-  bool any_suspended = false;
-  for (uint64_t tid : plan.tabs_to_suspend) {
-    if (SuspendTab(tid, /*manual=*/true)) any_suspended = true;
+  bool any = false;
+  for (uint64_t tid : to_suspend) {
+    if (SuspendTab(tid, false)) any = true;
   }
-  for (uint64_t tid : plan.tabs_to_freeze) {
-    FreezeTab(tid);
-  }
-  for (uint64_t tid : plan.tabs_to_purge_only) {
-    PurgeTabMemory(tid, now);
-  }
-  if (any_suspended) {
-    g_debug("kajo-web: memory sweep (PSS=%.1f MB / limit=%d MB, procs=%d): "
-            "suspended=%zu frozen=%zu purged=%zu",
-            mem.PssMb(), memory_limit_mb_, mem.process_count,
-            plan.tabs_to_suspend.size(), plan.tabs_to_freeze.size(),
-            plan.tabs_to_purge_only.size());
-    PushStateToChrome();
-  }
-}
-
-void KajoBrowserWindow::SweepIdleTabs() {
-  if (!model_ || closing_ || mem_sweep_inflight_) return;
-  mem_sweep_inflight_ = true;
-  CefRefPtr<KajoBrowserWindow> self(this);
-  CefPostTask(TID_FILE_BACKGROUND, new UiTask([self]() {
-    ProcessTreeMemory mem = MeasureProcessTreeMemory();
-    CefPostTask(TID_UI, new UiTask([self, mem]() {
-      if (!self->closing_) self->ApplyMemoryPlan(mem);
-    }));
-  }));
+  if (any) PushStateToChrome();
 }
 
 void KajoBrowserWindow::ScheduleIdleSuspendTimer() {
@@ -1933,7 +1841,7 @@ void KajoBrowserWindow::ScheduleIdleSuspendTimer() {
     if (self->closing_ || self->suspend_timer_gen_ != gen) return;
     self->SweepIdleTabs();
     self->ScheduleIdleSuspendTimer();
-  }), 20000);
+  }), 60000);
 }
 
 void KajoBrowserWindow::PeekRailTemporarily(int duration_ms) {
