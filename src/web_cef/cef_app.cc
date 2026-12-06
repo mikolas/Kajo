@@ -12,6 +12,7 @@
 #include "include/cef_task.h"
 #include "include/cef_version.h"
 #include "include/wrapper/cef_helpers.h"
+#include "web_cef/cef_mem_ctrl.h"
 #include "web_cef/cef_prefs_helper.h"
 #include "web_cef/cef_webapps.h"
 
@@ -206,11 +207,15 @@ void KajoCefApp::OnBeforeCommandLineProcessing(const CefString& process_type,
 
   /* Respect kajo_config hardware acceleration & startup flags in browser process */
   bool hw_accel = cfg_.hw_accel_enabled;
+  int memory_limit_mb = 2048;
+  int suspend_idle_min = 15;
   if (process_type.empty()) {
     KajoConfigStore* cs = kajo_config_store_get_default();
     if (cs) {
       const KajoWebCfg* wcfg = kajo_config_store_acquire_web(cs);
       if (wcfg) {
+        memory_limit_mb = wcfg->memory_limit_mb;
+        suspend_idle_min = wcfg->suspend_idle_min;
         if (wcfg->hardware_acceleration == KAJO_WEB_HW_NEVER) {
           hw_accel = false;
           cfg_.hw_accel_enabled = false;
@@ -245,6 +250,39 @@ void KajoCefApp::OnBeforeCommandLineProcessing(const CefString& process_type,
         kajo_web_cfg_unref(wcfg);
       }
     }
+
+    /* Cap Chromium memory footprint & disable unused background subsystems/models */
+    const MemoryTuning mem = ComputeMemoryTuning(memory_limit_mb, suspend_idle_min);
+    if (!command_line->HasSwitch("disable-component-update")) {
+      command_line->AppendSwitch("disable-component-update");
+    }
+    if (!command_line->HasSwitch("disable-background-networking")) {
+      command_line->AppendSwitch("disable-background-networking");
+    }
+    if (!command_line->HasSwitch("disable-domain-reliability")) {
+      command_line->AppendSwitch("disable-domain-reliability");
+    }
+    if (!command_line->HasSwitch("disable-breakpad")) {
+      command_line->AppendSwitch("disable-breakpad");
+    }
+    if (!command_line->HasSwitch("disk-cache-size")) {
+      command_line->AppendSwitchWithValue(
+          "disk-cache-size", std::to_string(mem.disk_cache_size_bytes));
+    }
+    if (!command_line->HasSwitch("renderer-process-limit")) {
+      command_line->AppendSwitchWithValue(
+          "renderer-process-limit", std::to_string(mem.renderer_process_limit));
+    }
+    if (!command_line->HasSwitch("js-flags")) {
+      command_line->AppendSwitchWithValue(
+          "js-flags", "--max-old-space-size=" + std::to_string(mem.v8_max_old_space_mb));
+    }
+    AppendCommaFeature(
+        command_line,
+        "disable-features",
+        "BackForwardCache,SpareRendererForSitePerProcess,"
+        "OptimizationHints,OptimizationGuideModelDownloading,OptimizationTargetPrediction,"
+        "MediaRouter,Translate,AutofillServerCommunication,InterestFeedContentSuggestions");
   }
 
   if (hw_accel) {
@@ -866,6 +904,7 @@ void KajoCefApp::OnContextCreated(CefRefPtr<CefBrowser> browser,
     renderer_router_->OnContextCreated(browser, frame, context);
     return;
   }
+  if (!frame->IsMain()) return;
   if (url.rfind("http://", 0) != 0 && url.rfind("https://", 0) != 0) return;
 
   CefRefPtr<CefV8Value> global = context ? context->GetGlobal() : nullptr;

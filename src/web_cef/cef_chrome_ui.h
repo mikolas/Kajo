@@ -258,12 +258,18 @@ struct ChromeStateSnapshot {
   std::vector<ChromeFilterListView> filter_lists;
 };
 
+enum class ChromeJsonScope {
+  FULL = 0,
+  TOPBAR = 1,
+  RAIL = 2,
+};
+
 /* Thread-safe store shared between TID_UI (writers) and TID_IO (scheme readers). */
 class ChromeStateStore {
 public:
   void Update(const ChromeStateSnapshot& snapshot);
   ChromeStateSnapshot Snapshot() const;
-  std::string SnapshotJson() const;
+  std::string SnapshotJson(ChromeJsonScope scope = ChromeJsonScope::FULL) const;
   std::string RenderThemeCss() const;
   bool RenderKajoPage(const std::string& url,
                       std::string* out_body,

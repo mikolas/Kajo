@@ -141,7 +141,7 @@ static const KajoFieldSpec k_web_fields[] = {
     { NULL, KAJO_CFG_KEY_WEB_ENABLE_WEBGL,     KAJO_FIELD_BOOL,   offsetof(KajoWebCfg, enable_webgl),              .def.b = TRUE },
     { NULL, KAJO_CFG_KEY_WEB_GPU_PROC_WEBGL,   KAJO_FIELD_BOOL,   offsetof(KajoWebCfg, gpu_process_webgl),         .def.b = FALSE },
     { NULL, KAJO_CFG_KEY_WEB_SMOOTH_SCROLL,    KAJO_FIELD_BOOL,   offsetof(KajoWebCfg, smooth_scrolling),          .def.b = TRUE },
-    { NULL, KAJO_CFG_KEY_WEB_SUSPEND_IDLE_MIN, KAJO_FIELD_INT,    offsetof(KajoWebCfg, suspend_idle_min),          .def.i = 30,   .normalize_int = normalize_suspend_idle },
+    { NULL, KAJO_CFG_KEY_WEB_SUSPEND_IDLE_MIN, KAJO_FIELD_INT,    offsetof(KajoWebCfg, suspend_idle_min),          .def.i = 15,   .normalize_int = normalize_suspend_idle },
     { NULL, KAJO_CFG_KEY_WEB_MEMORY_LIMIT_MB,  KAJO_FIELD_INT,    offsetof(KajoWebCfg, memory_limit_mb),           .def.i = 2048, .min_int = 512, .max_int = 16384 },
 
     { NULL, KAJO_CFG_KEY_WEB_ADBLOCK_ENABLED,  KAJO_FIELD_BOOL,   offsetof(KajoWebCfg, adblock_enabled),           .def.b = TRUE },

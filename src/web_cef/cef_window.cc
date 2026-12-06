@@ -612,6 +612,7 @@ void KajoBrowserWindow::ReloadThemeAndConfig() {
     mono_font_size_px_ = CLAMP(w->mono_font_size_px, 10, 28);
     min_font_size_px_ = CLAMP(w->min_font_size_px, 0, 24);
     suspend_idle_min_ = (w->suspend_idle_min <= 0) ? 0 : CLAMP(w->suspend_idle_min, 5, 240);
+    memory_limit_mb_ = CLAMP(w->memory_limit_mb, 512, 16384);
     color_scheme_ = w->color_scheme;
     cookie_policy_ = w->cookie_policy;
     user_scripts_enabled_ = (w->user_scripts_enabled != FALSE);
@@ -814,24 +815,12 @@ void KajoBrowserWindow::OnWindowCreated(CefRefPtr<CefWindow> window) {
 
   CefRefPtr<CefClient> top_c(new ChromeViewClient(this, ROLE_TOPBAR));
   CefRefPtr<CefClient> rail_c(new ChromeViewClient(this, ROLE_RAIL));
-  CefRefPtr<CefClient> inf_c(new ChromeViewClient(this, ROLE_INFOBAR));
-  CefRefPtr<CefClient> ov_c(new ChromeViewClient(this, ROLE_OVERLAY));
-  CefRefPtr<CefClient> ctx_c(new ChromeViewClient(this, ROLE_CTXMENU));
-  CefRefPtr<CefClient> ac_c(new ChromeViewClient(this, ROLE_AC));
-  chrome_clients_ = {top_c, rail_c, inf_c, ov_c, ctx_c, ac_c};
+  chrome_clients_ = {top_c, rail_c};
 
   topbar_view_ = CefBrowserView::CreateBrowserView(
       top_c, "kajo-chrome://ui/topbar.html", bs, nullptr, request_context_, bv_delegate_);
   rail_view_ = CefBrowserView::CreateBrowserView(
       rail_c, "kajo-chrome://ui/rail.html", trans_bs, nullptr, request_context_, bv_delegate_);
-  infobar_view_ = CefBrowserView::CreateBrowserView(
-      inf_c, "kajo-chrome://ui/overlay.html?role=perm", bs, nullptr, request_context_, bv_delegate_);
-  overlay_view_ = CefBrowserView::CreateBrowserView(
-      ov_c, "kajo-chrome://ui/overlay.html", bs, nullptr, request_context_, bv_delegate_);
-  ctxmenu_view_ = CefBrowserView::CreateBrowserView(
-      ctx_c, "kajo-chrome://ui/ctxmenu.html", bs, nullptr, request_context_, bv_delegate_);
-  ac_view_ = CefBrowserView::CreateBrowserView(
-      ac_c, "kajo-chrome://ui/overlay.html?role=ac", bs, nullptr, request_context_, bv_delegate_);
 
   body_panel_ = CefPanel::CreatePanel(nullptr);
   rail_spacer_ = CefPanel::CreatePanel(panel_delegate_);
@@ -842,14 +831,6 @@ void KajoBrowserWindow::OnWindowCreated(CefRefPtr<CefWindow> window) {
 
   RebuildLayout();
   rail_ctrl_ = window_->AddOverlayView(rail_view_, CEF_DOCKING_MODE_CUSTOM, false);
-  infobar_ctrl_ = window_->AddOverlayView(infobar_view_, CEF_DOCKING_MODE_CUSTOM, false);
-  if (infobar_ctrl_) infobar_ctrl_->SetVisible(false);
-  ac_ctrl_ = window_->AddOverlayView(ac_view_, CEF_DOCKING_MODE_CUSTOM, false);
-  if (ac_ctrl_) ac_ctrl_->SetVisible(false);
-  overlay_ctrl_ = window_->AddOverlayView(overlay_view_, CEF_DOCKING_MODE_CUSTOM, true);
-  if (overlay_ctrl_) overlay_ctrl_->SetVisible(false);
-  ctxmenu_ctrl_ = window_->AddOverlayView(ctxmenu_view_, CEF_DOCKING_MODE_CUSTOM, true);
-  if (ctxmenu_ctrl_) ctxmenu_ctrl_->SetVisible(false);
 
   /* Register top-level window accelerators for chrome & content focus independence */
   window_->SetAccelerator(ACCEL_NEW_TAB, 'T', false, true, false, false);
@@ -1075,6 +1056,76 @@ void KajoBrowserWindow::ApplyRailSizing() {
   UpdateOverlayBounds();
 }
 
+void KajoBrowserWindow::EnsureInfobarView() {
+  if (closing_ || !window_ || infobar_view_) return;
+  CefBrowserSettings bs;
+  bs.background_color = CefColorSetARGB(255, 0x14, 0x14, 0x14);
+  CefRefPtr<CefClient> c(new ChromeViewClient(this, ROLE_INFOBAR));
+  chrome_clients_.push_back(c);
+  infobar_view_ = CefBrowserView::CreateBrowserView(
+      c, "kajo-chrome://ui/overlay.html?role=perm", bs, nullptr, request_context_, bv_delegate_);
+  if (infobar_view_) {
+    infobar_ctrl_ = window_->AddOverlayView(infobar_view_, CEF_DOCKING_MODE_CUSTOM, false);
+    if (infobar_ctrl_) infobar_ctrl_->SetVisible(false);
+  }
+}
+
+void KajoBrowserWindow::EnsureOverlayView() {
+  if (closing_ || !window_ || overlay_view_) return;
+  CefBrowserSettings bs;
+  bs.background_color = CefColorSetARGB(255, 0x14, 0x14, 0x14);
+  CefRefPtr<CefClient> c(new ChromeViewClient(this, ROLE_OVERLAY));
+  chrome_clients_.push_back(c);
+  overlay_view_ = CefBrowserView::CreateBrowserView(
+      c, "kajo-chrome://ui/overlay.html", bs, nullptr, request_context_, bv_delegate_);
+  if (overlay_view_) {
+    overlay_ctrl_ = window_->AddOverlayView(overlay_view_, CEF_DOCKING_MODE_CUSTOM, true);
+    if (overlay_ctrl_) overlay_ctrl_->SetVisible(false);
+  }
+}
+
+void KajoBrowserWindow::EnsureAcView() {
+  if (closing_ || !window_ || ac_view_) return;
+  CefBrowserSettings bs;
+  bs.background_color = CefColorSetARGB(255, 0x14, 0x14, 0x14);
+  CefRefPtr<CefClient> c(new ChromeViewClient(this, ROLE_AC));
+  chrome_clients_.push_back(c);
+  ac_view_ = CefBrowserView::CreateBrowserView(
+      c, "kajo-chrome://ui/overlay.html?role=ac", bs, nullptr, request_context_, bv_delegate_);
+  if (ac_view_) {
+    ac_ctrl_ = window_->AddOverlayView(ac_view_, CEF_DOCKING_MODE_CUSTOM, false);
+    if (ac_ctrl_) ac_ctrl_->SetVisible(false);
+  }
+}
+
+void KajoBrowserWindow::EnsureCtxMenuView() {
+  if (closing_ || !window_ || ctxmenu_view_) return;
+  CefBrowserSettings bs;
+  bs.background_color = CefColorSetARGB(255, 0x14, 0x14, 0x14);
+  CefRefPtr<CefClient> c(new ChromeViewClient(this, ROLE_CTXMENU));
+  chrome_clients_.push_back(c);
+  ctxmenu_view_ = CefBrowserView::CreateBrowserView(
+      c, "kajo-chrome://ui/ctxmenu.html", bs, nullptr, request_context_, bv_delegate_);
+  if (ctxmenu_view_) {
+    ctxmenu_ctrl_ = window_->AddOverlayView(ctxmenu_view_, CEF_DOCKING_MODE_CUSTOM, true);
+    if (ctxmenu_ctrl_) ctxmenu_ctrl_->SetVisible(false);
+  }
+}
+
+void KajoBrowserWindow::FlushPendingContextMenu() {
+  if (closing_ || !ctxmenu_ready_ || !ctxmenu_open_ || pending_ctxmenu_payload_.empty() ||
+      !ctxmenu_browser_ || !ctxmenu_browser_->GetMainFrame()) {
+    return;
+  }
+  const std::string payload = std::move(pending_ctxmenu_payload_);
+  pending_ctxmenu_payload_.clear();
+  UpdateContextMenuBounds(ctxmenu_w_, ctxmenu_h_);
+  if (ctxmenu_view_) ctxmenu_view_->RequestFocus();
+  const std::string js = "window.__kajoOpenCtxMenu && window.__kajoOpenCtxMenu(" + payload + ");";
+  ctxmenu_browser_->GetMainFrame()->ExecuteJavaScript(
+      js, ctxmenu_browser_->GetMainFrame()->GetURL(), 0);
+}
+
 void KajoBrowserWindow::UpdateOverlayBounds() {
   if (!window_) return;
   CefRect wb = window_->GetBounds();
@@ -1096,10 +1147,11 @@ void KajoBrowserWindow::UpdateOverlayBounds() {
     }
   }
 
-  if (infobar_ctrl_) {
-    if (pending_permissions_.empty() || IsFullscreen()) {
-      infobar_ctrl_->SetVisible(false);
-    } else {
+  if (pending_permissions_.empty() || IsFullscreen()) {
+    if (infobar_ctrl_) infobar_ctrl_->SetVisible(false);
+  } else {
+    EnsureInfobarView();
+    if (infobar_ctrl_) {
       const int rw = CurrentDockedRailWidth();
       const int x = b + (rail_side_ == KAJO_WEB_SIDE_LEFT ? rw : 0);
       const int w = std::max(240, inner_w - rw);
@@ -1109,10 +1161,11 @@ void KajoBrowserWindow::UpdateOverlayBounds() {
     }
   }
 
-  if (ac_ctrl_) {
-    if (!ac_visible_ || IsFullscreen()) {
-      ac_ctrl_->SetVisible(false);
-    } else {
+  if (!ac_visible_ || IsFullscreen()) {
+    if (ac_ctrl_) ac_ctrl_->SetVisible(false);
+  } else {
+    EnsureAcView();
+    if (ac_ctrl_) {
       int rw = CurrentDockedRailWidth();
       int x = b + (rail_side_ == KAJO_WEB_SIDE_LEFT ? rw : 0) + 120;
       int w = std::clamp(inner_w - rw - 240, 320, 740);
@@ -1122,10 +1175,11 @@ void KajoBrowserWindow::UpdateOverlayBounds() {
     }
   }
 
-  if (overlay_ctrl_) {
-    if (overlay_mode_.empty() || IsFullscreen()) {
-      overlay_ctrl_->SetVisible(false);
-    } else {
+  if (overlay_mode_.empty() || IsFullscreen()) {
+    if (overlay_ctrl_) overlay_ctrl_->SetVisible(false);
+  } else {
+    EnsureOverlayView();
+    if (overlay_ctrl_) {
       CefRect ob;
       if (overlay_mode_ == "find") {
         ob = CefRect(std::max(b + 12, wb.width - b - 392),
@@ -1315,14 +1369,28 @@ void KajoBrowserWindow::OnWindowActivationChanged(CefRefPtr<CefWindow> window, b
 }
 
 void KajoBrowserWindow::OnChromeBrowserCreated(int role, CefRefPtr<CefBrowser> browser) {
-  if (role == ROLE_TOPBAR) topbar_browser_ = browser;
-  else if (role == ROLE_RAIL) rail_browser_ = browser;
-  else if (role == ROLE_INFOBAR) infobar_browser_ = browser;
-  else if (role == ROLE_OVERLAY) overlay_browser_ = browser;
-  else if (role == ROLE_CTXMENU) {
+  if (role == ROLE_TOPBAR) {
+    topbar_browser_ = browser;
+    last_topbar_json_.clear();
+  } else if (role == ROLE_RAIL) {
+    rail_browser_ = browser;
+    last_rail_json_.clear();
+  } else if (role == ROLE_INFOBAR) {
+    infobar_browser_ = browser;
+  } else if (role == ROLE_OVERLAY) {
+    overlay_browser_ = browser;
+    if (!overlay_mode_.empty() && overlay_view_) {
+      overlay_view_->RequestFocus();
+      if (auto f = browser ? browser->GetMainFrame() : nullptr) {
+        f->ExecuteJavaScript("window.__kajoOverlayFocus && window.__kajoOverlayFocus();", f->GetURL(), 0);
+      }
+    }
+  } else if (role == ROLE_CTXMENU) {
     ctxmenu_browser_ = browser;
     return;
-  } else if (role == ROLE_AC) ac_browser_ = browser;
+  } else if (role == ROLE_AC) {
+    ac_browser_ = browser;
+  }
   PushStateImmediate();
 }
 
@@ -1648,6 +1716,9 @@ void KajoBrowserWindow::ActivateTab(uint64_t tab_id) {
   }
   for (auto& kv : tabs_) {
     const bool is_act = (kv.first == tab_id);
+    if (is_act && kv.second.frozen) {
+      UnfreezeTab(tab_id);
+    }
     if (kv.second.view) kv.second.view->SetVisible(is_act);
     if (is_act && kv.second.view && kv.second.browser && kv.second.browser->GetHost()) {
       kv.second.view->RequestFocus();
@@ -1793,6 +1864,8 @@ bool KajoBrowserWindow::SuspendTab(uint64_t tab_id, bool manual) {
     it->second.browser = nullptr;
     it->second.can_go_back = false;
     it->second.can_go_forward = false;
+    it->second.frozen = false;
+    it->second.last_purge_us = 0;
     it->second.media.clear();
     DestroyTabView(std::move(v), std::move(b), std::move(c));
   }
@@ -1802,27 +1875,113 @@ bool KajoBrowserWindow::SuspendTab(uint64_t tab_id, bool manual) {
   return true;
 }
 
-void KajoBrowserWindow::SweepIdleTabs() {
-  if (!model_ || closing_ || suspend_idle_min_ <= 0) return;
+bool KajoBrowserWindow::FreezeTab(uint64_t tab_id) {
+  if (closing_) return false;
+  TabEntry* e = FindEntry(tab_id);
+  if (!e || e->frozen) return false;
+  CefRefPtr<CefBrowser> browser =
+      e->browser ? e->browser : (e->view ? e->view->GetBrowser() : nullptr);
+  if (!browser || !browser->GetHost()) return false;
+
+  CefRefPtr<CefDictionaryValue> params = CefDictionaryValue::Create();
+  params->SetString("state", "frozen");
+  browser->GetHost()->ExecuteDevToolsMethod(0, "Page.setWebLifecycleState", params);
+  browser->GetHost()->ExecuteDevToolsMethod(0, "Memory.forciblyPurgeJavaScriptMemory", nullptr);
+  e->frozen = true;
+  e->last_purge_us = g_get_monotonic_time();
+  return true;
+}
+
+void KajoBrowserWindow::UnfreezeTab(uint64_t tab_id) {
+  if (closing_) return;
+  TabEntry* e = FindEntry(tab_id);
+  if (!e || !e->frozen) return;
+  e->frozen = false;
+  CefRefPtr<CefBrowser> browser =
+      e->browser ? e->browser : (e->view ? e->view->GetBrowser() : nullptr);
+  if (!browser || !browser->GetHost()) return;
+
+  CefRefPtr<CefDictionaryValue> params = CefDictionaryValue::Create();
+  params->SetString("state", "active");
+  browser->GetHost()->ExecuteDevToolsMethod(0, "Page.setWebLifecycleState", params);
+}
+
+void KajoBrowserWindow::PurgeTabMemory(uint64_t tab_id, int64_t now_us) {
+  if (closing_) return;
+  TabEntry* e = FindEntry(tab_id);
+  if (!e) return;
+  CefRefPtr<CefBrowser> browser =
+      e->browser ? e->browser : (e->view ? e->view->GetBrowser() : nullptr);
+  if (!browser || !browser->GetHost()) return;
+  browser->GetHost()->ExecuteDevToolsMethod(0, "Memory.forciblyPurgeJavaScriptMemory", nullptr);
+  e->last_purge_us = now_us;
+}
+
+void KajoBrowserWindow::ApplyMemoryPlan(const ProcessTreeMemory& mem) {
+  mem_sweep_inflight_ = false;
+  if (!model_ || closing_) return;
   const gint64 now = g_get_monotonic_time();
   if (window_active_) {
     if (KajoWebTabMeta* act = web_model_get_active(model_)) {
       act->last_active_us = now;
     }
   }
-  std::vector<uint64_t> to_suspend;
+
+  std::vector<LiveTabMemoryInfo> live;
+  live.reserve(tabs_.size());
   for (guint i = 0; i < model_->tabs->len; ++i) {
     const auto* t = static_cast<const KajoWebTabMeta*>(g_ptr_array_index(model_->tabs, i));
-    if (web_model_can_suspend(model_, t, suspend_idle_min_, now) &&
-        !HasGrantedNotificationsForTab(t)) {
-      to_suspend.push_back(t->id);
-    }
+    if (!t || t->suspended) continue;
+    TabEntry* e = FindEntry(t->id);
+    if (!e || !e->view) continue;
+    LiveTabMemoryInfo info;
+    info.tab_id = t->id;
+    info.last_active_us = t->last_active_us;
+    info.last_purge_us = e->last_purge_us;
+    info.is_active = (t->id == model_->active_id);
+    info.is_pinned = (t->pinned != FALSE);
+    info.is_audible = (t->audible != FALSE);
+    info.is_internal = (t->uri && g_str_has_prefix(t->uri, "kajo://"));
+    info.capture_active = (t->capture_active != FALSE);
+    info.download_active = (t->download_active != FALSE);
+    info.has_notifications = HasGrantedNotificationsForTab(t);
+    info.is_frozen = e->frozen;
+    live.push_back(info);
   }
-  bool any = false;
-  for (uint64_t tid : to_suspend) {
-    if (SuspendTab(tid, false)) any = true;
+
+  const MemoryActionPlan plan =
+      EvaluateMemoryPlan(live, memory_limit_mb_, mem.PssMb(), suspend_idle_min_, now);
+
+  bool any_suspended = false;
+  for (uint64_t tid : plan.tabs_to_suspend) {
+    if (SuspendTab(tid, /*manual=*/true)) any_suspended = true;
   }
-  if (any) PushStateToChrome();
+  for (uint64_t tid : plan.tabs_to_freeze) {
+    FreezeTab(tid);
+  }
+  for (uint64_t tid : plan.tabs_to_purge_only) {
+    PurgeTabMemory(tid, now);
+  }
+  if (any_suspended) {
+    g_debug("kajo-web: memory sweep (PSS=%.1f MB / limit=%d MB, procs=%d): "
+            "suspended=%zu frozen=%zu purged=%zu",
+            mem.PssMb(), memory_limit_mb_, mem.process_count,
+            plan.tabs_to_suspend.size(), plan.tabs_to_freeze.size(),
+            plan.tabs_to_purge_only.size());
+    PushStateToChrome();
+  }
+}
+
+void KajoBrowserWindow::SweepIdleTabs() {
+  if (!model_ || closing_ || mem_sweep_inflight_) return;
+  mem_sweep_inflight_ = true;
+  CefRefPtr<KajoBrowserWindow> self(this);
+  CefPostTask(TID_FILE_BACKGROUND, new UiTask([self]() {
+    ProcessTreeMemory mem = MeasureProcessTreeMemory();
+    CefPostTask(TID_UI, new UiTask([self, mem]() {
+      if (!self->closing_) self->ApplyMemoryPlan(mem);
+    }));
+  }));
 }
 
 void KajoBrowserWindow::ScheduleIdleSuspendTimer() {
@@ -1833,7 +1992,7 @@ void KajoBrowserWindow::ScheduleIdleSuspendTimer() {
     if (self->closing_ || self->suspend_timer_gen_ != gen) return;
     self->SweepIdleTabs();
     self->ScheduleIdleSuspendTimer();
-  }), 60000);
+  }), 20000);
 }
 
 void KajoBrowserWindow::PeekRailTemporarily(int duration_ms) {
@@ -2533,36 +2692,77 @@ void KajoBrowserWindow::PushStateImmediate() {
   s.palette_results = palette_results_;
 
   store_->Update(s);
-  const std::string json = store_->SnapshotJson();
-  const std::string js = "window.__kajoApply && window.__kajoApply(" + json + ");";
 
   const bool inf_vis = !pending_permissions_.empty() && !IsFullscreen();
   const bool ov_vis = !overlay_mode_.empty() && !IsFullscreen();
   const bool ac_vis = ac_visible_ && !IsFullscreen();
 
-  auto push_to = [&js](CefRefPtr<CefBrowser> b) {
+  auto push_js = [](CefRefPtr<CefBrowser> b, const std::string& js) {
     if (b && b->GetMainFrame()) {
       b->GetMainFrame()->ExecuteJavaScript(js, b->GetMainFrame()->GetURL(), 0);
     }
   };
-  push_to(topbar_browser_);
-  push_to(rail_browser_);
-  if (inf_vis || last_infobar_visible_) push_to(infobar_browser_);
-  if (ov_vis || last_overlay_visible_) push_to(overlay_browser_);
-  if (ac_vis || last_ac_visible_) push_to(ac_browser_);
-  last_infobar_visible_ = inf_vis;
-  last_overlay_visible_ = ov_vis;
-  last_ac_visible_ = ac_vis;
+  auto purge_chrome = [](CefRefPtr<CefBrowser> b) {
+    if (b && b->GetHost()) {
+      b->GetHost()->ExecuteDevToolsMethod(0, "Memory.forciblyPurgeJavaScriptMemory", nullptr);
+    }
+  };
 
-  const std::string dl_js = "window.__kajoDlUpdate && window.__kajoDlUpdate(" + json + ");";
+  if (topbar_browser_ && topbar_browser_->GetMainFrame()) {
+    const std::string top_json = store_->SnapshotJson(ChromeJsonScope::TOPBAR);
+    if (top_json != last_topbar_json_) {
+      last_topbar_json_ = top_json;
+      push_js(topbar_browser_, "window.__kajoApply && window.__kajoApply(" + top_json + ");");
+    }
+  }
+  if (rail_browser_ && rail_browser_->GetMainFrame()) {
+    const std::string rail_json = store_->SnapshotJson(ChromeJsonScope::RAIL);
+    if (rail_json != last_rail_json_) {
+      last_rail_json_ = rail_json;
+      push_js(rail_browser_, "window.__kajoApply && window.__kajoApply(" + rail_json + ");");
+    }
+  }
+
+  bool has_dl_tab = false;
   for (const auto& kv : tabs_) {
     KajoWebTabMeta* tm = web_model_find_tab(model_, kv.first);
     if (tm && tm->uri && strncmp(tm->uri, "kajo://downloads", 16) == 0 &&
         kv.second.browser && kv.second.browser->GetMainFrame()) {
-      kv.second.browser->GetMainFrame()->ExecuteJavaScript(
-          dl_js, kv.second.browser->GetMainFrame()->GetURL(), 0);
+      has_dl_tab = true;
+      break;
     }
   }
+
+  const bool need_full =
+      inf_vis || last_infobar_visible_ ||
+      ov_vis || last_overlay_visible_ ||
+      ac_vis || last_ac_visible_ ||
+      has_dl_tab;
+  if (need_full) {
+    const std::string full_json = store_->SnapshotJson(ChromeJsonScope::FULL);
+    const std::string full_js = "window.__kajoApply && window.__kajoApply(" + full_json + ");";
+    if (inf_vis || last_infobar_visible_) push_js(infobar_browser_, full_js);
+    if (ov_vis || last_overlay_visible_) push_js(overlay_browser_, full_js);
+    if (ac_vis || last_ac_visible_) push_js(ac_browser_, full_js);
+    if (has_dl_tab) {
+      const std::string dl_js = "window.__kajoDlUpdate && window.__kajoDlUpdate(" + full_json + ");";
+      for (const auto& kv : tabs_) {
+        KajoWebTabMeta* tm = web_model_find_tab(model_, kv.first);
+        if (tm && tm->uri && strncmp(tm->uri, "kajo://downloads", 16) == 0 &&
+            kv.second.browser && kv.second.browser->GetMainFrame()) {
+          kv.second.browser->GetMainFrame()->ExecuteJavaScript(
+              dl_js, kv.second.browser->GetMainFrame()->GetURL(), 0);
+        }
+      }
+    }
+  }
+
+  if (last_infobar_visible_ && !inf_vis) purge_chrome(infobar_browser_);
+  if (last_overlay_visible_ && !ov_vis) purge_chrome(overlay_browser_);
+  if (last_ac_visible_ && !ac_vis) purge_chrome(ac_browser_);
+  last_infobar_visible_ = inf_vis;
+  last_overlay_visible_ = ov_vis;
+  last_ac_visible_ = ac_vis;
 }
 
 double KajoBrowserWindow::DefaultZoomLevel() const {
@@ -2918,6 +3118,7 @@ bool KajoBrowserWindow::OnQuery(CefRefPtr<CefBrowser> browser,
     HideAutocomplete();
   } else if (cmd == "ctx_ready") {
     ctxmenu_ready_ = true;
+    FlushPendingContextMenu();
   } else if (cmd == "ctx_resize") {
     const uint64_t seq = static_cast<uint64_t>(get_int("seq"));
     const int w = static_cast<int>(get_int("w"));
@@ -4225,15 +4426,14 @@ bool KajoBrowserWindow::OpenContextMenuCommon(
     int y,
     const std::vector<ChromeContextMenuItem>& items,
     CefRefPtr<CefRunContextMenuCallback> callback) {
-  if (!window_ || !ctxmenu_ctrl_ || !ctxmenu_browser_ || !ctxmenu_ready_ || closing_ ||
-      items.empty()) {
+  if (!window_ || closing_ || items.empty()) {
     return false;
   }
+  EnsureCtxMenuView();
+  if (!ctxmenu_ctrl_) return false;
   if (ctxmenu_open_ || ctxmenu_cb_) {
     DismissContextMenu(false);
   }
-  CefRefPtr<CefFrame> mf = ctxmenu_browser_->GetMainFrame();
-  if (!mf) return false;
 
   CefPoint pt(x, y);
   if (source_view) source_view->ConvertPointToWindow(pt);
@@ -4250,8 +4450,8 @@ bool KajoBrowserWindow::OpenContextMenuCommon(
   ctxmenu_source_role_ = source_role;
 
   const ContextMenuSize sz = EstimateContextMenuSize(items, sub_size_px_, false);
-  UpdateContextMenuBounds(sz.width, sz.height);
-  if (ctxmenu_view_) ctxmenu_view_->RequestFocus();
+  ctxmenu_w_ = sz.width;
+  ctxmenu_h_ = sz.height;
 
   const std::string eff_accent =
       cfg_.private_mode ? std::string("#b146c2")
@@ -4259,8 +4459,15 @@ bool KajoBrowserWindow::OpenContextMenuCommon(
   const std::string payload = SerializeContextMenuPayloadJson(
       ctxmenu_seq_, items, eff_accent, ui_font_family_,
       ui_font_size_px_, sub_size_px_, badge_size_px_);
+  if (!ctxmenu_ready_ || !ctxmenu_browser_ || !ctxmenu_browser_->GetMainFrame()) {
+    pending_ctxmenu_payload_ = payload;
+    return true;
+  }
+  UpdateContextMenuBounds(sz.width, sz.height);
+  if (ctxmenu_view_) ctxmenu_view_->RequestFocus();
   const std::string js = "window.__kajoOpenCtxMenu && window.__kajoOpenCtxMenu(" + payload + ");";
-  mf->ExecuteJavaScript(js, mf->GetURL(), 0);
+  ctxmenu_browser_->GetMainFrame()->ExecuteJavaScript(
+      js, ctxmenu_browser_->GetMainFrame()->GetURL(), 0);
   return true;
 }
 
@@ -4295,11 +4502,16 @@ void KajoBrowserWindow::DismissContextMenu(bool restore_focus) {
   ctxmenu_open_ = false;
   ctxmenu_tab_id_ = 0;
   ctxmenu_source_role_ = 0;
+  pending_ctxmenu_payload_.clear();
 
   if (was_open && ctxmenu_browser_) {
     if (CefRefPtr<CefFrame> mf = ctxmenu_browser_->GetMainFrame()) {
       mf->ExecuteJavaScript("window.__kajoClearCtxMenu && window.__kajoClearCtxMenu();",
                             mf->GetURL(), 0);
+    }
+    if (ctxmenu_browser_->GetHost()) {
+      ctxmenu_browser_->GetHost()->ExecuteDevToolsMethod(
+          0, "Memory.forciblyPurgeJavaScriptMemory", nullptr);
     }
   }
   if (ctxmenu_ctrl_) ctxmenu_ctrl_->SetVisible(false);
@@ -4318,11 +4530,16 @@ void KajoBrowserWindow::CompleteContextMenu(int command_id, cef_event_flags_t ev
   ctxmenu_open_ = false;
   ctxmenu_tab_id_ = 0;
   ctxmenu_source_role_ = 0;
+  pending_ctxmenu_payload_.clear();
 
   if (ctxmenu_browser_) {
     if (CefRefPtr<CefFrame> mf = ctxmenu_browser_->GetMainFrame()) {
       mf->ExecuteJavaScript("window.__kajoClearCtxMenu && window.__kajoClearCtxMenu();",
                             mf->GetURL(), 0);
+    }
+    if (ctxmenu_browser_->GetHost()) {
+      ctxmenu_browser_->GetHost()->ExecuteDevToolsMethod(
+          0, "Memory.forciblyPurgeJavaScriptMemory", nullptr);
     }
   }
   if (ctxmenu_ctrl_) ctxmenu_ctrl_->SetVisible(false);
