@@ -237,11 +237,6 @@ private:
   void ApplyWebRtcPolicyToContext();
   void ReloadUserScripts();
   void RebuildLayout();
-  void EnsureInfobarView();
-  void EnsureOverlayView();
-  void EnsureAcView();
-  void EnsureCtxMenuView();
-  void FlushPendingContextMenu();
   void ApplyRailSizing();
   void ApplyTopbarSizing();
   void UpdateOverlayBounds();
@@ -370,7 +365,6 @@ private:
   int ctxmenu_anchor_y_ = 0;
   int ctxmenu_w_ = 224;
   int ctxmenu_h_ = 120;
-  std::string pending_ctxmenu_payload_;
   std::string last_topbar_json_;
   std::string last_rail_json_;
   uint64_t ctxmenu_tab_id_ = 0;

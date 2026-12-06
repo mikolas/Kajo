@@ -2053,14 +2053,22 @@ static const char* kOverlayHtml = R"KAJO(<!doctype html>
 <meta charset="utf-8">
 <link rel="stylesheet" href="kajo-chrome://ui/theme.css">
 <style>
-  html, body {
+  html {
+    width: 100vw;
     height: 100vh;
     overflow: hidden;
     background: var(--metro-surface-1);
     border: 1px solid var(--metro-accent);
   }
+  body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: var(--metro-surface-1);
+  }
   .panel {
-    height: 100vh;
+    width: 100%;
+    height: 100%;
     display: flex;
     flex-direction: column;
     background: var(--metro-surface-1);
@@ -2162,7 +2170,7 @@ static const char* kOverlayHtml = R"KAJO(<!doctype html>
     align-items: center;
     gap: 6px;
     padding: 6px 8px;
-    height: 100vh;
+    height: 100%;
   }
   .find-input {
     flex: 1;
@@ -2194,7 +2202,7 @@ static const char* kOverlayHtml = R"KAJO(<!doctype html>
   }
   .prog > div { height: 100%; background: var(--metro-accent); }
   .perm-bar {
-    height: 100vh;
+    height: 100%;
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -3090,12 +3098,19 @@ static const char* kCtxMenuHtml = R"KAJO(<!doctype html>
 <meta charset="utf-8">
 <link rel="stylesheet" href="kajo-chrome://ui/theme.css">
 <style>
-  html, body {
+  html {
     width: 100vw;
     height: 100vh;
     overflow: hidden;
     background: var(--metro-surface-1);
     border: 1px solid var(--metro-accent);
+    font-family: var(--metro-font);
+  }
+  body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: var(--metro-surface-1);
     font-family: var(--metro-font);
   }
   #ctxScroll {

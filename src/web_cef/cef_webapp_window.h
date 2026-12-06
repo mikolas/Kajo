@@ -169,9 +169,6 @@ private:
   void ClearPermissionCallbacks();
   void DeliverNotifyPermResult(int js_req_id, const std::string& origin, const std::string& perm);
   void ApplyZoomDelta(ZoomShortcutAction act);
-  void EnsureInfobarView();
-  void EnsureCtxMenuView();
-  void FlushPendingContextMenu();
   void DismissContextMenu(bool restore_focus);
   void CompleteContextMenu(int command_id, cef_event_flags_t event_flags);
   void UpdateContextMenuBounds(int menu_w, int menu_h);
@@ -206,7 +203,6 @@ private:
   int ctxmenu_anchor_y_ = 0;
   int ctxmenu_w_ = 224;
   int ctxmenu_h_ = 120;
-  std::string pending_ctxmenu_payload_;
 
   std::vector<PendingPermission> pending_permissions_;
   uint64_t next_perm_req_id_ = 1;
