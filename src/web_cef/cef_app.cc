@@ -245,6 +245,29 @@ void KajoCefApp::OnBeforeCommandLineProcessing(const CefString& process_type,
         kajo_web_cfg_unref(wcfg);
       }
     }
+
+    /* Disable unused Chromium background subsystems/models & cap disk cache */
+    if (!command_line->HasSwitch("disable-component-update")) {
+      command_line->AppendSwitch("disable-component-update");
+    }
+    if (!command_line->HasSwitch("disable-background-networking")) {
+      command_line->AppendSwitch("disable-background-networking");
+    }
+    if (!command_line->HasSwitch("disable-domain-reliability")) {
+      command_line->AppendSwitch("disable-domain-reliability");
+    }
+    if (!command_line->HasSwitch("disable-breakpad")) {
+      command_line->AppendSwitch("disable-breakpad");
+    }
+    if (!command_line->HasSwitch("disk-cache-size")) {
+      command_line->AppendSwitchWithValue("disk-cache-size", "268435456");
+    }
+    AppendCommaFeature(
+        command_line,
+        "disable-features",
+        "BackForwardCache,SpareRendererForSitePerProcess,"
+        "OptimizationHints,OptimizationGuideModelDownloading,OptimizationTargetPrediction,"
+        "MediaRouter,Translate,AutofillServerCommunication,InterestFeedContentSuggestions");
   }
 
   if (hw_accel) {
@@ -866,6 +889,7 @@ void KajoCefApp::OnContextCreated(CefRefPtr<CefBrowser> browser,
     renderer_router_->OnContextCreated(browser, frame, context);
     return;
   }
+  if (!frame->IsMain()) return;
   if (url.rfind("http://", 0) != 0 && url.rfind("https://", 0) != 0) return;
 
   CefRefPtr<CefV8Value> global = context ? context->GetGlobal() : nullptr;

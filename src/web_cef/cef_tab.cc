@@ -711,7 +711,10 @@ CefResourceRequestHandler::ReturnValue CefTabClient::OnBeforeResourceLoad(
   }
 
   if (is_http) {
-    const uint64_t req_id = request->GetIdentifier();
+    const ResourceTypeMask mapped_rt = MapCefResourceType(request->GetResourceType());
+    const bool maybe_media_or_manifest =
+        (mapped_rt & (RT_MEDIA | RT_XHR | RT_OTHER | RT_SUBDOCUMENT | RT_MAIN_FRAME)) != 0;
+    const uint64_t req_id = maybe_media_or_manifest ? request->GetIdentifier() : 0;
     if (req_id != 0) {
       CapturedReqHeaders cap;
       cap.ts_us = g_get_monotonic_time();
