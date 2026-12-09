@@ -10,12 +10,15 @@
 typedef struct {
   GMainLoop *loop;
   gboolean   got_hover;
+  gboolean   got_format;
   gboolean   got_error;
   gboolean   got_diag;
   gboolean   got_message;
   gboolean   stopped;
   gboolean   pending_failed;
   char      *hover_text;
+  guint      format_edits;
+  gboolean   format_has_tab;
   char      *error_text;
   int        diag_count;
 } Ctx;
@@ -30,6 +33,28 @@ on_hover(IdeLspClient *c, JsonNode *result, const char *err, gpointer ud)
   JsonObject *contents = json_object_get_object_member(json_node_get_object(result), "contents");
   x->hover_text = g_strdup(json_object_get_string_member(contents, "value"));
   x->got_hover = TRUE;
+}
+
+static void
+on_format(IdeLspClient *c, JsonNode *result, const char *err, gpointer ud)
+{
+  (void)c;
+  Ctx *x = ud;
+  g_assert_null(err);
+  if (result && JSON_NODE_HOLDS_ARRAY(result)) {
+    JsonArray *arr = json_node_get_array(result);
+    x->format_edits = json_array_get_length(arr);
+    for (guint i = 0; i < x->format_edits; i++) {
+      JsonObject *e = json_array_get_object_element(arr, i);
+      const char *nt = (e && json_object_has_member(e, "newText"))
+                           ? json_object_get_string_member(e, "newText")
+                           : NULL;
+      if (nt && strchr(nt, '\t') != NULL) {
+        x->format_has_tab = TRUE;
+      }
+    }
+  }
+  x->got_format = TRUE;
 }
 
 static void
@@ -393,6 +418,29 @@ test_real_m68k_lsp_server(void)
   g_autofree char *hover_lower = g_ascii_strdown(ctx.hover_text, -1);
   g_assert_nonnull(strstr(hover_lower, "move"));
   g_assert_cmpint(ide_lsp_client_get_state(c), ==, IDE_LSP_CLIENT_READY);
+  g_assert_true(ide_lsp_client_has_capability(c, "documentFormattingProvider"));
+
+  JsonBuilder *fb = json_builder_new();
+  json_builder_begin_object(fb);
+  json_builder_set_member_name(fb, "textDocument");
+  json_builder_begin_object(fb);
+  json_builder_set_member_name(fb, "uri");
+  json_builder_add_string_value(fb, "file:///tmp/test_m68k.s");
+  json_builder_end_object(fb);
+  json_builder_set_member_name(fb, "options");
+  json_builder_begin_object(fb);
+  json_builder_set_member_name(fb, "tabSize");
+  json_builder_add_int_value(fb, 8);
+  json_builder_set_member_name(fb, "insertSpaces");
+  json_builder_add_boolean_value(fb, FALSE);
+  json_builder_end_object(fb);
+  json_builder_end_object(fb);
+  JsonNode *fn = json_builder_get_root(fb);
+  g_object_unref(fb);
+  ide_lsp_client_request(c, "textDocument/formatting", fn, on_format, &ctx);
+  WAIT_UNTIL(ctx.got_format);
+  g_assert_cmpuint(ctx.format_edits, >, 0);
+  g_assert_true(ctx.format_has_tab);
 
   ide_lsp_client_stop(c);
   g_assert_true(ide_lsp_client_wait_exit(c, 3000));
