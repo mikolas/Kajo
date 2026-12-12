@@ -314,6 +314,8 @@ viewer_sidebar_new(ViewerSidebarPdfPageCb   pdf_cb,
     gtk_widget_set_valign(md_title, GTK_ALIGN_CENTER);
     gtk_widget_set_hexpand(md_title, TRUE);
     gtk_label_set_xalign(GTK_LABEL(md_title), 0.0f);
+    gtk_label_set_ellipsize(GTK_LABEL(md_title), PANGO_ELLIPSIZE_END);
+    gtk_label_set_width_chars(GTK_LABEL(md_title), 6);
 
     sb->md_count_badge = gtk_label_new("0");
     gtk_widget_add_css_class(sb->md_count_badge, "shell-popover-badge");
@@ -347,6 +349,8 @@ viewer_sidebar_new(ViewerSidebarPdfPageCb   pdf_cb,
     gtk_widget_set_valign(img_title, GTK_ALIGN_CENTER);
     gtk_widget_set_hexpand(img_title, TRUE);
     gtk_label_set_xalign(GTK_LABEL(img_title), 0.0f);
+    gtk_label_set_ellipsize(GTK_LABEL(img_title), PANGO_ELLIPSIZE_END);
+    gtk_label_set_width_chars(GTK_LABEL(img_title), 6);
 
     sb->img_kind_badge = gtk_label_new("IMAGE");
     gtk_widget_add_css_class(sb->img_kind_badge, "shell-popover-badge");
@@ -385,6 +389,14 @@ GtkWidget *
 viewer_sidebar_get_widget(ViewerSidebar *sb)
 {
     return sb ? sb->root_box : NULL;
+}
+
+void
+viewer_sidebar_set_narrow(ViewerSidebar *sb, gboolean narrow)
+{
+    if (!sb || !sb->root_box)
+        return;
+    gtk_widget_set_size_request(sb->root_box, narrow ? 180 : 240, -1);
 }
 
 void

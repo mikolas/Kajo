@@ -19,14 +19,19 @@ struct _KajoViewerWindow {
     char                *current_path;
     guint64              current_file_size;
     gboolean             sidebar_visible;
+    gboolean             sidebar_auto_collapsed;
+    gboolean             is_narrow;
     gboolean             find_visible;
     gboolean             find_case;
     gboolean             navigating_history;
     gboolean             updating_ui;
 
     /* Chrome widgets */
+    GtkWidget           *hdr_brand_lbl;
     GtkWidget           *hdr_filename_lbl;
     GtkWidget           *hdr_badge_lbl;
+    GtkWidget           *btn_open;
+    GtkWidget           *btn_float;
     GtkWidget           *btn_back;
     GtkWidget           *btn_forward;
     GtkWidget           *btn_sidebar;
@@ -67,6 +72,7 @@ struct _KajoViewerWindow {
     GtkWidget           *find_entry;
     GtkWidget           *find_case_btn;
     GtkWidget           *find_count_lbl;
+    GtkWidget           *find_close_btn;
     GtkWidget           *lock_bar;
     GtkWidget           *lock_entry;
 
@@ -469,6 +475,7 @@ on_sidebar_toggle(GtkButton *b G_GNUC_UNUSED, gpointer d)
 {
     KajoViewerWindow *self = KAJO_VIEWER_WINDOW(d);
     self->sidebar_visible = !self->sidebar_visible;
+    self->sidebar_auto_collapsed = FALSE;
     sync_all_ui(self);
 }
 
@@ -703,6 +710,78 @@ on_key_pressed(GtkEventControllerKey *ctrl G_GNUC_UNUSED,
     return FALSE;
 }
 
+/* ─── Responsive Width Adaptation (< 768px) ─── */
+
+static void
+update_responsive_width(KajoViewerWindow *self, int width)
+{
+    if (!self || width <= 0)
+        return;
+
+    gboolean narrow = (width < 768);
+    if (narrow == self->is_narrow)
+        return;
+
+    self->is_narrow = narrow;
+    if (narrow)
+        gtk_widget_add_css_class(GTK_WIDGET(self), "narrow-col");
+    else
+        gtk_widget_remove_css_class(GTK_WIDGET(self), "narrow-col");
+
+    if (self->hdr_brand_lbl)
+        gtk_label_set_text(GTK_LABEL(self->hdr_brand_lbl),
+                           narrow ? "▤ VIEWER" : "▤ KAJO VIEWER");
+    if (self->hdr_badge_lbl)
+        gtk_widget_set_visible(self->hdr_badge_lbl, !narrow);
+    if (self->btn_open)
+        gtk_button_set_label(GTK_BUTTON(self->btn_open),
+                             narrow ? "📂" : "📂 OPEN");
+    if (self->btn_float)
+        gtk_button_set_label(GTK_BUTTON(self->btn_float),
+                             narrow ? "🗗" : "🗗 FLOAT / TILE");
+    if (self->btn_sidebar)
+        gtk_button_set_label(GTK_BUTTON(self->btn_sidebar),
+                             narrow ? "☰" : "☰ SIDEBAR");
+    if (self->find_close_btn)
+        gtk_button_set_label(GTK_BUTTON(self->find_close_btn),
+                             narrow ? "✕" : "✕ CLOSE");
+    if (self->status_secondary_lbl)
+        gtk_widget_set_visible(self->status_secondary_lbl, !narrow);
+
+    viewer_sidebar_set_narrow(self->sidebar, narrow);
+
+    if (narrow) {
+        if (self->sidebar_visible) {
+            self->sidebar_visible = FALSE;
+            self->sidebar_auto_collapsed = TRUE;
+        }
+    } else if (self->sidebar_auto_collapsed) {
+        self->sidebar_visible = TRUE;
+        self->sidebar_auto_collapsed = FALSE;
+    }
+
+    sync_all_ui(self);
+}
+
+static void
+on_surface_width_changed(GdkSurface *surface, GParamSpec *pspec G_GNUC_UNUSED, gpointer user_data)
+{
+    KajoViewerWindow *self = KAJO_VIEWER_WINDOW(user_data);
+    update_responsive_width(self, gdk_surface_get_width(surface));
+}
+
+static void
+on_window_realize(GtkWidget *widget, gpointer user_data G_GNUC_UNUSED)
+{
+    KajoViewerWindow *self = KAJO_VIEWER_WINDOW(widget);
+    GdkSurface *surface = gtk_native_get_surface(GTK_NATIVE(widget));
+    if (surface) {
+        g_signal_connect_object(surface, "notify::width",
+                                G_CALLBACK(on_surface_width_changed), self, 0);
+        update_responsive_width(self, gdk_surface_get_width(surface));
+    }
+}
+
 static void
 kajo_viewer_window_dispose(GObject *obj)
 {
@@ -751,9 +830,9 @@ kajo_viewer_window_init(KajoViewerWindow *self)
     gtk_widget_add_css_class(hdr, "settings-header-bar");
     gtk_widget_set_valign(hdr, GTK_ALIGN_CENTER);
 
-    GtkWidget *brand = gtk_label_new("▤ KAJO VIEWER");
-    gtk_widget_add_css_class(brand, "settings-header-title");
-    gtk_widget_set_valign(brand, GTK_ALIGN_CENTER);
+    self->hdr_brand_lbl = gtk_label_new("▤ KAJO VIEWER");
+    gtk_widget_add_css_class(self->hdr_brand_lbl, "settings-header-title");
+    gtk_widget_set_valign(self->hdr_brand_lbl, GTK_ALIGN_CENTER);
 
     self->hdr_filename_lbl = gtk_label_new("No document opened");
     gtk_widget_add_css_class(self->hdr_filename_lbl, "viewer-hdr-filename");
@@ -761,29 +840,38 @@ kajo_viewer_window_init(KajoViewerWindow *self)
     gtk_widget_set_hexpand(self->hdr_filename_lbl, TRUE);
     gtk_label_set_xalign(GTK_LABEL(self->hdr_filename_lbl), 0.0f);
     gtk_label_set_ellipsize(GTK_LABEL(self->hdr_filename_lbl), PANGO_ELLIPSIZE_MIDDLE);
+    gtk_label_set_width_chars(GTK_LABEL(self->hdr_filename_lbl), 4);
 
     self->hdr_badge_lbl = gtk_label_new("READY · READ-ONLY");
     gtk_widget_add_css_class(self->hdr_badge_lbl, "shell-popover-badge");
     gtk_widget_set_valign(self->hdr_badge_lbl, GTK_ALIGN_CENTER);
 
-    GtkWidget *open_btn = make_tool_btn("📂 OPEN", G_CALLBACK(on_open_clicked), self);
-    GtkWidget *float_btn = make_tool_btn("🗗 FLOAT / TILE", G_CALLBACK(on_float_clicked), self);
+    self->btn_open = make_tool_btn("📂 OPEN", G_CALLBACK(on_open_clicked), self);
+    gtk_widget_set_tooltip_text(self->btn_open, "Open Document or Image (Ctrl+O)");
+    self->btn_float = make_tool_btn("🗗 FLOAT / TILE", G_CALLBACK(on_float_clicked), self);
+    gtk_widget_set_tooltip_text(self->btn_float, "Toggle Floating / Tiled");
     GtkWidget *close_btn = gtk_button_new_with_label("✕");
     gtk_widget_add_css_class(close_btn, "settings-close-btn");
     gtk_widget_set_can_focus(close_btn, FALSE);
     gtk_widget_set_valign(close_btn, GTK_ALIGN_CENTER);
     g_signal_connect(close_btn, "clicked", G_CALLBACK(on_close_clicked), self);
 
-    gtk_box_append(GTK_BOX(hdr), brand);
+    gtk_box_append(GTK_BOX(hdr), self->hdr_brand_lbl);
     gtk_box_append(GTK_BOX(hdr), self->hdr_filename_lbl);
     gtk_box_append(GTK_BOX(hdr), self->hdr_badge_lbl);
-    gtk_box_append(GTK_BOX(hdr), open_btn);
-    gtk_box_append(GTK_BOX(hdr), float_btn);
+    gtk_box_append(GTK_BOX(hdr), self->btn_open);
+    gtk_box_append(GTK_BOX(hdr), self->btn_float);
     gtk_box_append(GTK_BOX(hdr), close_btn);
     gtk_window_handle_set_child(GTK_WINDOW_HANDLE(handle), hdr);
     gtk_box_append(GTK_BOX(root), handle);
 
-    /* 2. Contextual Mode Ribbon */
+    /* 2. Contextual Mode Ribbon (horizontally scrollable in narrow tiled columns) */
+    GtkWidget *ribbon_scroll = gtk_scrolled_window_new();
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(ribbon_scroll),
+                                   GTK_POLICY_EXTERNAL, GTK_POLICY_NEVER);
+    gtk_scrolled_window_set_propagate_natural_width(GTK_SCROLLED_WINDOW(ribbon_scroll), FALSE);
+    gtk_widget_set_hexpand(ribbon_scroll, TRUE);
+
     GtkWidget *ribbon = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
     gtk_widget_add_css_class(ribbon, "viewer-mode-ribbon");
     gtk_widget_set_valign(ribbon, GTK_ALIGN_CENTER);
@@ -791,12 +879,14 @@ kajo_viewer_window_init(KajoViewerWindow *self)
     self->btn_back = make_tool_btn("◀", G_CALLBACK(on_back_clicked), self);
     self->btn_forward = make_tool_btn("▶", G_CALLBACK(on_forward_clicked), self);
     self->btn_sidebar = make_tool_btn("☰ SIDEBAR", G_CALLBACK(on_sidebar_toggle), self);
+    gtk_widget_set_tooltip_text(self->btn_sidebar, "Toggle Sidebar (Ctrl+B)");
     gtk_box_append(GTK_BOX(ribbon), self->btn_back);
     gtk_box_append(GTK_BOX(ribbon), self->btn_forward);
     gtk_box_append(GTK_BOX(ribbon), self->btn_sidebar);
     gtk_box_append(GTK_BOX(ribbon), make_sep());
 
     self->ribbon_stack = gtk_stack_new();
+    gtk_stack_set_hhomogeneous(GTK_STACK(self->ribbon_stack), FALSE);
     gtk_widget_set_hexpand(self->ribbon_stack, TRUE);
 
     GtkWidget *empty_r = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
@@ -934,7 +1024,8 @@ kajo_viewer_window_init(KajoViewerWindow *self)
     gtk_stack_add_named(GTK_STACK(self->ribbon_stack), img_r, "image");
 
     gtk_box_append(GTK_BOX(ribbon), self->ribbon_stack);
-    gtk_box_append(GTK_BOX(root), ribbon);
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(ribbon_scroll), ribbon);
+    gtk_box_append(GTK_BOX(root), ribbon_scroll);
 
     /* 3. Workspace Body (Sidebar + Main Column) */
     GtkWidget *body = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
@@ -958,16 +1049,18 @@ kajo_viewer_window_init(KajoViewerWindow *self)
     gtk_widget_add_css_class(flbl, "viewer-find-tag");
     self->find_entry = gtk_entry_new();
     gtk_widget_add_css_class(self->find_entry, "viewer-find-input");
-    gtk_widget_set_size_request(self->find_entry, 240, 24);
+    gtk_widget_set_size_request(self->find_entry, -1, 24);
+    gtk_widget_set_hexpand(self->find_entry, TRUE);
+    gtk_editable_set_width_chars(GTK_EDITABLE(self->find_entry), 8);
     gtk_entry_set_placeholder_text(GTK_ENTRY(self->find_entry), "Search document...");
     g_signal_connect(self->find_entry, "changed", G_CALLBACK(on_find_changed), self);
     g_signal_connect(self->find_entry, "activate", G_CALLBACK(on_find_next), self);
 
     self->find_case_btn = make_tool_btn("Aa", G_CALLBACK(on_find_case_clicked), self);
     self->find_count_lbl = gtk_label_new("0 / 0");
-    gtk_widget_set_size_request(self->find_count_lbl, 60, -1);
-    GtkWidget *f_sp = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
-    gtk_widget_set_hexpand(f_sp, TRUE);
+    gtk_widget_set_size_request(self->find_count_lbl, 52, -1);
+    self->find_close_btn = make_tool_btn("✕ CLOSE", G_CALLBACK(on_find_close_clicked), self);
+    gtk_widget_set_tooltip_text(self->find_close_btn, "Close Find Bar (Esc)");
 
     gtk_box_append(GTK_BOX(self->find_bar), flbl);
     gtk_box_append(GTK_BOX(self->find_bar), self->find_entry);
@@ -975,8 +1068,7 @@ kajo_viewer_window_init(KajoViewerWindow *self)
     gtk_box_append(GTK_BOX(self->find_bar), self->find_count_lbl);
     gtk_box_append(GTK_BOX(self->find_bar), make_tool_btn("▲", G_CALLBACK(on_find_prev), self));
     gtk_box_append(GTK_BOX(self->find_bar), make_tool_btn("▼", G_CALLBACK(on_find_next), self));
-    gtk_box_append(GTK_BOX(self->find_bar), f_sp);
-    gtk_box_append(GTK_BOX(self->find_bar), make_tool_btn("✕ CLOSE", G_CALLBACK(on_find_close_clicked), self));
+    gtk_box_append(GTK_BOX(self->find_bar), self->find_close_btn);
     gtk_box_append(GTK_BOX(main_col), self->find_bar);
 
     /* Encrypted PDF Lock Bar */
@@ -989,7 +1081,9 @@ kajo_viewer_window_init(KajoViewerWindow *self)
     gtk_widget_add_css_class(llbl, "viewer-warn-tag");
     self->lock_entry = gtk_password_entry_new();
     gtk_password_entry_set_show_peek_icon(GTK_PASSWORD_ENTRY(self->lock_entry), TRUE);
-    gtk_widget_set_size_request(self->lock_entry, 240, 24);
+    gtk_widget_set_size_request(self->lock_entry, -1, 24);
+    gtk_widget_set_hexpand(self->lock_entry, TRUE);
+    gtk_editable_set_width_chars(GTK_EDITABLE(self->lock_entry), 8);
     g_signal_connect(self->lock_entry, "activate", G_CALLBACK(on_unlock_pdf), self);
     gtk_box_append(GTK_BOX(self->lock_bar), llbl);
     gtk_box_append(GTK_BOX(self->lock_bar), self->lock_entry);
@@ -1010,8 +1104,12 @@ kajo_viewer_window_init(KajoViewerWindow *self)
     gtk_widget_add_css_class(ei, "viewer-empty-icon");
     GtkWidget *et = gtk_label_new("DROP A DOCUMENT OR IMAGE HERE");
     gtk_widget_add_css_class(et, "viewer-empty-title");
+    gtk_label_set_wrap(GTK_LABEL(et), TRUE);
+    gtk_label_set_justify(GTK_LABEL(et), GTK_JUSTIFY_CENTER);
     GtkWidget *es = gtk_label_new("Strictly read-only Aero + Metro viewer for PDF, Markdown (+ Mermaid), and Images.");
     gtk_widget_add_css_class(es, "viewer-empty-hint");
+    gtk_label_set_wrap(GTK_LABEL(es), TRUE);
+    gtk_label_set_justify(GTK_LABEL(es), GTK_JUSTIFY_CENTER);
     GtkWidget *eb = make_tool_btn("📂 OPEN FILE (Ctrl+O)", G_CALLBACK(on_open_clicked), self);
     gtk_widget_add_css_class(eb, "active");
     gtk_box_append(GTK_BOX(empty_box), ei);
@@ -1045,6 +1143,7 @@ kajo_viewer_window_init(KajoViewerWindow *self)
     gtk_widget_set_hexpand(self->status_path_lbl, TRUE);
     gtk_label_set_xalign(GTK_LABEL(self->status_path_lbl), 1.0f);
     gtk_label_set_ellipsize(GTK_LABEL(self->status_path_lbl), PANGO_ELLIPSIZE_START);
+    gtk_label_set_width_chars(GTK_LABEL(self->status_path_lbl), 4);
 
     gtk_box_append(GTK_BOX(status), self->status_primary_lbl);
     gtk_box_append(GTK_BOX(status), self->status_secondary_lbl);
@@ -1061,6 +1160,8 @@ kajo_viewer_window_init(KajoViewerWindow *self)
     gtk_event_controller_set_propagation_phase(keys, GTK_PHASE_CAPTURE);
     g_signal_connect(keys, "key-pressed", G_CALLBACK(on_key_pressed), self);
     gtk_widget_add_controller(GTK_WIDGET(self), keys);
+
+    g_signal_connect(self, "realize", G_CALLBACK(on_window_realize), NULL);
 
     sync_all_ui(self);
 }

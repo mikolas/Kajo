@@ -338,7 +338,11 @@ settings_update_descendant_scales(GtkWidget *root, gboolean narrow)
         return;
 
     if (g_object_get_data(G_OBJECT(root), "is-scale-wrap")) {
-        gtk_widget_set_size_request(root, narrow ? 135 : 165, -1);
+        gtk_widget_set_size_request(root, -1, -1);
+        gtk_widget_set_hexpand(root, FALSE);
+        GtkWidget *scale = g_object_get_data(G_OBJECT(root), "scale-widget");
+        if (scale && GTK_IS_WIDGET(scale))
+            gtk_widget_set_size_request(scale, narrow ? 80 : 112, -1);
     }
 
     if (GTK_IS_POPOVER(root))
@@ -616,14 +620,15 @@ create_scale_with_badge(double       min,
     GtkWidget *wrap = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
     gtk_widget_add_css_class(wrap, "kajo-scale-wrap");
     gtk_widget_set_valign(wrap, GTK_ALIGN_CENTER);
-    gtk_widget_set_size_request(wrap, 165, -1);
     g_object_set_data(G_OBJECT(wrap), "is-scale-wrap", GINT_TO_POINTER(1));
 
     GtkWidget *scale = gtk_scale_new_with_range(GTK_ORIENTATION_HORIZONTAL, min, max, step > 0.0 ? step : 1.0);
     gtk_scale_set_draw_value(GTK_SCALE(scale), FALSE);
     gtk_range_set_value(GTK_RANGE(scale), initial);
+    gtk_widget_set_size_request(scale, 108, -1);
     gtk_widget_set_hexpand(scale, TRUE);
     gtk_widget_set_valign(scale, GTK_ALIGN_CENTER);
+    g_object_set_data(G_OBJECT(wrap), "scale-widget", scale);
 
     g_autofree gchar *init_txt = badge_fmt ? g_strdup_printf(badge_fmt, initial) : g_strdup("");
     GtkWidget *badge = gtk_label_new(init_txt);
