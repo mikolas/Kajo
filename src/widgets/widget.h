@@ -20,6 +20,38 @@ typedef struct _ShellWidget {
     ShellApp               *app;
 } ShellWidget;
 
+/*
+ * ShellWidgetClass — GObject / GTK4 ownership & lifecycle contract:
+ *
+ * - create(compositor):
+ *     Allocates a ShellWidget and builds its GTK4 widget subtree. The root
+ *     GtkWidget returned by get_widget() has a floating reference (widgets do
+ *     not hold an extra reference on their root GtkWidget); shell_panel_add_widget()
+ *     sinks that floating reference into the panel container (box_left,
+ *     box_center, or box_right).
+ *
+ * - get_widget(widget):
+ *     Returns a borrowed (transfer none) pointer to the widget's root
+ *     GtkWidget. Valid from create() until destroy() returns.
+ *
+ * - enable(widget):
+ *     Activates timers, D-Bus/PulseAudio/compositor subscriptions, and mode
+ *     visibility after widget->klass, widget->app, and widget->mode are set.
+ *
+ * - disable(widget):
+ *     Stops timers, subscriptions, and live updates. Called by the shell
+ *     before destroy() while the widget's GTK4 subtree still has a positive
+ *     reference count.
+ *
+ * - destroy(widget):
+ *     Disconnects GTK signal handlers, clears dynamic child containers,
+ *     cancels in-flight async operations, and frees the ShellWidget struct.
+ *     Precondition: the shell guarantees the widget's GTK4 subtree remains
+ *     alive (positive reference count — either still parented in the panel or
+ *     held via a temporary reference during hot-reload) until destroy()
+ *     returns. Widgets must NOT unref their root GtkWidget; the shell drops
+ *     its final GTK reference only after destroy() completes.
+ */
 struct _ShellWidgetClass {
     const char *id;
     const char *name;
@@ -29,6 +61,37 @@ struct _ShellWidgetClass {
     void (*enable)(ShellWidget *widget);
     void (*disable)(ShellWidget *widget);
 };
+
+static inline void
+shell_widget_teardown(ShellWidget *widget)
+{
+    if (!widget || !widget->klass)
+        return;
+    if (widget->klass->disable)
+        widget->klass->disable(widget);
+    if (widget->klass->destroy)
+        widget->klass->destroy(widget);
+}
+
+/*
+ * Canonical widget teardown sequence shared by shell shutdown and live config
+ * reload: runs disable() and destroy() on every widget while its GTK4 subtree
+ * still has a positive reference count, and only afterwards releases any
+ * temporary GTK references held in held_gtk_widgets.
+ */
+static inline void
+shell_widgets_teardown(GPtrArray *widgets, GPtrArray *held_gtk_widgets)
+{
+    if (widgets) {
+        for (guint i = 0; i < widgets->len; i++) {
+            ShellWidget *w = g_ptr_array_index(widgets, i);
+            shell_widget_teardown(w);
+        }
+    }
+    if (held_gtk_widgets) {
+        g_ptr_array_unref(held_gtk_widgets);
+    }
+}
 
 static inline void
 shell_widget_apply_mode_visibility(ShellWidgetMode mode, GtkWidget *icon_img, GtkWidget *label)
