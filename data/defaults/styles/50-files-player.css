@@ -526,10 +526,53 @@ window.shell-player-window .player-timecode {
 }
 
 window.shell-player-window .player-play-btn {
-    min-width: 86px;
+    min-width: 82px;
     font-family: "Fira Code", "FiraCode Nerd Font", monospace;
     font-size: 12px;
     font-weight: 800;
+}
+
+window.shell-player-window.medium-col button.files-nav-btn,
+window.shell-player-window.medium-col menubutton.files-nav-btn > button {
+    padding: 2px 6px;
+}
+
+window.shell-player-window.medium-col .player-play-btn {
+    min-width: 44px;
+    padding: 2px 8px;
+}
+
+window.shell-player-window.narrow-col .player-header-bar {
+    padding: 4px 8px;
+}
+
+window.shell-player-window.narrow-col .player-transport-deck {
+    padding: 6px 10px 8px 10px;
+}
+
+window.shell-player-window.narrow-col button.files-nav-btn,
+window.shell-player-window.narrow-col menubutton.files-nav-btn > button {
+    min-width: 24px;
+    min-height: 26px;
+    padding: 2px 6px;
+    font-size: 11px;
+}
+
+window.shell-player-window.narrow-col .player-play-btn {
+    min-width: 38px;
+    min-height: 26px;
+    padding: 2px 8px;
+    font-size: 12px;
+}
+
+window.shell-player-window.narrow-col .player-audio-card {
+    padding: 20px 24px;
+}
+
+window.shell-player-window .player-queue-overlay {
+    background-color: rgba(18, 18, 18, 0.96);
+    border-left: 1px solid @metro-accent;
+    box-shadow: -8px 0 24px rgba(0, 0, 0, 0.72);
 }
 
 window.shell-settings-window .player-seek-scale trough,
