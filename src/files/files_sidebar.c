@@ -8,9 +8,12 @@ struct _KajoFilesSidebar {
     GtkListBox *list_box;
     GtkWidget *auth_revealer;
     GtkWidget *auth_title_lbl;
+    GtkWidget *auth_fields_box;
+    GtkWidget *auth_inputs_box;
     GtkWidget *auth_user_entry;
     GtkWidget *auth_domain_entry;
     GtkWidget *auth_pass_entry;
+    gboolean is_narrow;
 
     GVolumeMonitor *vol_monitor;
     GCancellable *alive; /* cancelled in _free(); async callbacks check it before touching self */
@@ -131,21 +134,39 @@ build_auth_banner_ui(KajoFilesSidebar *self)
     self->auth_title_lbl = gtk_label_new("🔒 AUTHENTICATION REQUIRED");
     gtk_widget_add_css_class(self->auth_title_lbl, "heading");
     gtk_widget_set_halign(self->auth_title_lbl, GTK_ALIGN_START);
+    gtk_label_set_xalign(GTK_LABEL(self->auth_title_lbl), 0.0f);
+    gtk_widget_set_hexpand(self->auth_title_lbl, TRUE);
+    gtk_label_set_wrap(GTK_LABEL(self->auth_title_lbl), TRUE);
+    gtk_label_set_wrap_mode(GTK_LABEL(self->auth_title_lbl), PANGO_WRAP_WORD_CHAR);
     gtk_box_append(GTK_BOX(card), self->auth_title_lbl);
 
-    GtkWidget *fields_hbox = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    self->auth_fields_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    self->auth_inputs_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_widget_set_hexpand(self->auth_inputs_box, TRUE);
 
     self->auth_user_entry = gtk_entry_new();
     gtk_entry_set_placeholder_text(GTK_ENTRY(self->auth_user_entry), "Username");
+    gtk_editable_set_width_chars(GTK_EDITABLE(self->auth_user_entry), 8);
     gtk_widget_set_hexpand(self->auth_user_entry, TRUE);
 
     self->auth_domain_entry = gtk_entry_new();
     gtk_entry_set_placeholder_text(GTK_ENTRY(self->auth_domain_entry), "Domain (WORKGROUP)");
+    gtk_editable_set_width_chars(GTK_EDITABLE(self->auth_domain_entry), 8);
+    gtk_widget_set_hexpand(self->auth_domain_entry, TRUE);
 
     self->auth_pass_entry = gtk_password_entry_new();
     gtk_password_entry_set_show_peek_icon(GTK_PASSWORD_ENTRY(self->auth_pass_entry), TRUE);
+    gtk_editable_set_width_chars(GTK_EDITABLE(self->auth_pass_entry), 8);
     gtk_widget_set_hexpand(self->auth_pass_entry, TRUE);
     g_signal_connect(self->auth_pass_entry, "activate", G_CALLBACK(on_auth_submit_clicked), self);
+
+    gtk_box_append(GTK_BOX(self->auth_inputs_box), self->auth_user_entry);
+    gtk_box_append(GTK_BOX(self->auth_inputs_box), self->auth_domain_entry);
+    gtk_box_append(GTK_BOX(self->auth_inputs_box), self->auth_pass_entry);
+
+    GtkWidget *actions_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_widget_set_halign(actions_box, GTK_ALIGN_END);
+    gtk_widget_set_valign(actions_box, GTK_ALIGN_CENTER);
 
     GtkWidget *btn_mount = gtk_button_new_with_label("MOUNT / UNLOCK");
     gtk_widget_add_css_class(btn_mount, "action-btn-primary");
@@ -155,14 +176,27 @@ build_auth_banner_ui(KajoFilesSidebar *self)
     gtk_widget_add_css_class(btn_cancel, "flat");
     g_signal_connect(btn_cancel, "clicked", G_CALLBACK(on_auth_cancel_clicked), self);
 
-    gtk_box_append(GTK_BOX(fields_hbox), self->auth_user_entry);
-    gtk_box_append(GTK_BOX(fields_hbox), self->auth_domain_entry);
-    gtk_box_append(GTK_BOX(fields_hbox), self->auth_pass_entry);
-    gtk_box_append(GTK_BOX(fields_hbox), btn_mount);
-    gtk_box_append(GTK_BOX(fields_hbox), btn_cancel);
+    gtk_box_append(GTK_BOX(actions_box), btn_mount);
+    gtk_box_append(GTK_BOX(actions_box), btn_cancel);
 
-    gtk_box_append(GTK_BOX(card), fields_hbox);
+    gtk_box_append(GTK_BOX(self->auth_fields_box), self->auth_inputs_box);
+    gtk_box_append(GTK_BOX(self->auth_fields_box), actions_box);
+
+    gtk_box_append(GTK_BOX(card), self->auth_fields_box);
     gtk_revealer_set_child(GTK_REVEALER(self->auth_revealer), card);
+}
+
+void
+kajo_files_sidebar_set_narrow(KajoFilesSidebar *self, gboolean narrow)
+{
+    if (!self || self->is_narrow == narrow)
+        return;
+    self->is_narrow = narrow;
+    GtkOrientation orient = narrow ? GTK_ORIENTATION_VERTICAL : GTK_ORIENTATION_HORIZONTAL;
+    if (self->auth_fields_box)
+        gtk_orientable_set_orientation(GTK_ORIENTABLE(self->auth_fields_box), orient);
+    if (self->auth_inputs_box)
+        gtk_orientable_set_orientation(GTK_ORIENTABLE(self->auth_inputs_box), orient);
 }
 
 static void

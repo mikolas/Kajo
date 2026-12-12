@@ -28,6 +28,7 @@ void kajo_files_sidebar_free(KajoFilesSidebar *self);
 
 void kajo_files_sidebar_refresh(KajoFilesSidebar *self);
 void kajo_files_sidebar_sync_active_uri(KajoFilesSidebar *self, const char *active_uri);
+void kajo_files_sidebar_set_narrow(KajoFilesSidebar *self, gboolean narrow);
 
 /* Mounts an unmounted GVFS URI (smb://, sftp://, etc.) using the inline Auth Banner */
 void kajo_files_sidebar_mount_uri(KajoFilesSidebar *self, GFile *target_file);
