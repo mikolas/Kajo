@@ -117,6 +117,9 @@ struct CompFxSystem {
     struct wlr_color_transform *hdr_screenshot_transform;
     float                       color_matrix[9];
     bool                        has_color_matrix;
+
+    struct wl_event_source     *idle_evict_timer;
+    bool                        idle_evict_armed;
 };
 
 typedef struct {
@@ -162,6 +165,17 @@ bool fx_compute_slot_pass_boxes(const CompFxSurface *fx,
                                 CompFxRect *out_pass_outer_buf,
                                 float *out_eff_scale,
                                 int *out_transform);
+
+void fx_arm_idle_evict_timer(CompFxSystem *sys);
+
+static inline void
+fx_target_release(CompFxSystem *sys, struct wlr_kfx_target *target)
+{
+    if (!target)
+        return;
+    wlr_kfx_target_release(target);
+    fx_arm_idle_evict_timer(sys);
+}
 
 void fx_glass_surface_clear_targets(CompFxSurface *fx);
 void fx_glass_system_invalidate_all(CompFxSystem *sys);

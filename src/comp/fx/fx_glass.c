@@ -22,14 +22,15 @@ glass_output_destroy(CompFxGlassOutput *go)
 {
     if (!go)
         return;
+    CompFxSystem *sys = go->surface ? go->surface->sys : NULL;
     wl_list_remove(&go->output_destroy.link);
     wl_list_init(&go->output_destroy.link);
     if (go->target) {
-        wlr_kfx_target_release(go->target);
+        fx_target_release(sys, go->target);
         go->target = NULL;
     }
     if (go->aux_target) {
-        wlr_kfx_target_release(go->aux_target);
+        fx_target_release(sys, go->aux_target);
         go->aux_target = NULL;
     }
     wl_list_remove(&go->link);
@@ -45,15 +46,18 @@ glass_resolve_style(const CompFxSystem *sys, const CompFxSurface *fx)
 }
 
 static bool
-ensure_pooled_target(struct wlr_renderer *r, struct wlr_kfx_target **slot,
-                     int req_w, int req_h)
+ensure_pooled_target(CompFxSystem *sys, struct wlr_renderer *r,
+                     struct wlr_kfx_target **slot, int req_w, int req_h)
 {
     if (*slot) {
         int cur_w = 0, cur_h = 0;
         wlr_kfx_target_get_size(*slot, &cur_w, &cur_h);
+        uint64_t cur_area = (cur_w > 0 && cur_h > 0) ? (uint64_t)cur_w * (uint64_t)cur_h : 0;
+        uint64_t req_area = (req_w > 0 && req_h > 0) ? (uint64_t)req_w * (uint64_t)req_h : 0;
         if (cur_w < req_w || cur_h < req_h ||
-            (cur_w > req_w + 256 && cur_h > req_h + 256)) {
-            wlr_kfx_target_release(*slot);
+            cur_w > req_w + 256 || cur_h > req_h + 256 ||
+            req_area * 2 < cur_area) {
+            fx_target_release(sys, *slot);
             *slot = NULL;
         }
     }
@@ -326,14 +330,14 @@ recompute_glass_target(CompFxSystem *sys,
     if (req_w < 1) req_w = 1;
     if (req_h < 1) req_h = 1;
 
-    if (!ensure_pooled_target(r, &go->target, req_w, req_h))
+    if (!ensure_pooled_target(sys, r, &go->target, req_w, req_h))
         return false;
 
     if (dual) {
-        if (!ensure_pooled_target(r, &go->aux_target, req_w, req_h))
+        if (!ensure_pooled_target(sys, r, &go->aux_target, req_w, req_h))
             return false;
     } else if (go->aux_target) {
-        wlr_kfx_target_release(go->aux_target);
+        fx_target_release(sys, go->aux_target);
         go->aux_target = NULL;
     }
 
@@ -478,7 +482,7 @@ recompute_glass_target(CompFxSystem *sys,
 
         for (int i = 1; i <= chain_steps; i++) {
             if (levels[i])
-                wlr_kfx_target_release(levels[i]);
+                fx_target_release(sys, levels[i]);
         }
         if (!ok)
             return false;
