@@ -393,22 +393,54 @@ begin_handshake(IdeDapView *dap, const char *adapter_id, JsonNode *launch_argume
   ide_dap_client_request(dap->client, "initialize", json_builder_get_root(b), on_initialize_response, s);
 }
 
+static DapAliveToken *
+dap_alive_ref(DapAliveToken *tok)
+{
+  if (tok != NULL) {
+    g_atomic_ref_count_inc(&tok->ref_count);
+  }
+  return tok;
+}
+
+static void
+dap_alive_unref(DapAliveToken *tok)
+{
+  if (tok == NULL) {
+    return;
+  }
+  if (g_atomic_ref_count_dec(&tok->ref_count)) {
+    g_free(tok);
+  }
+}
+
 typedef struct {
-  IdeDapView *dap;
-  guint       generation;
-  char       *file;
+  DapAliveToken *alive;
+  guint          generation;
+  char          *file;
 } JavaStart;
 
 typedef struct {
-  IdeDapView *dap;
-  char       *file;
+  DapAliveToken *alive;
+  char          *file;
 } JavaHost;
+
+static void
+java_start_free(gpointer p)
+{
+  JavaStart *js = p;
+  if (js != NULL) {
+    dap_alive_unref(js->alive);
+    g_free(js->file);
+    g_free(js);
+  }
+}
 
 static void
 java_host_free(gpointer p)
 {
   JavaHost *h = p;
   if (h != NULL) {
+    dap_alive_unref(h->alive);
     g_free(h->file);
     g_free(h);
   }
@@ -418,21 +450,22 @@ static gboolean
 java_host_exec(const char *command, JsonNode *arguments, IdeJavaExecCb cb, gpointer cb_data, gpointer host)
 {
   JavaHost *h = host;
-  if (h->dap->java_exec == NULL) {
-    json_node_unref(arguments);
+  IdeDapView *dap = h->alive != NULL ? h->alive->dap : NULL;
+  if (dap == NULL || dap->java_exec == NULL) {
+    if (arguments != NULL) {
+      json_node_unref(arguments);
+    }
     return FALSE;
   }
-  return h->dap->java_exec(h->file, command, arguments, cb, cb_data, h->dap->java_exec_data);
+  return dap->java_exec(h->file, command, arguments, cb, cb_data, dap->java_exec_data);
 }
 
 static void
 on_java_ready(GIOStream *conn, JsonNode *launch_args, const char *error, gpointer user_data)
 {
   JavaStart *js = user_data;
-  IdeDapView *dap = js->dap;
-  gboolean current = js->generation == dap->generation && dap->state == DAP_STARTING;
-  g_free(js->file);
-  g_free(js);
+  IdeDapView *dap = js->alive != NULL ? js->alive->dap : NULL;
+  gboolean current = dap != NULL && js->generation == dap->generation && dap->state == DAP_STARTING;
 
   if (error != NULL || !current) {
     if (conn != NULL) {
@@ -476,21 +509,22 @@ start_java_session(IdeDapView *dap, const char *active_file)
   dap_set_status(dap, "STARTING (jdtls)");
 
   JavaStart *js = g_new0(JavaStart, 1);
-  js->dap = dap;
+  js->alive = dap_alive_ref(dap->alive);
   js->generation = dap->generation;
   js->file = g_strdup(active_file);
-  JavaHost *host = g_new0(JavaHost, 1); /* lives as long as the process: tiny, freed with the view */
-  host->dap = dap;
+
+  JavaHost *host = g_new0(JavaHost, 1);
+  host->alive = dap_alive_ref(dap->alive);
   host->file = g_strdup(active_file);
-  java_host_free(dap->java_host_cache);
-  dap->java_host_cache = host;
+
   if (dap->java_cancel != NULL) {
     g_cancellable_cancel(dap->java_cancel);
     g_clear_object(&dap->java_cancel);
   }
   dap->java_cancel = g_cancellable_new();
   ide_java_debug_prepare_cancellable(active_file, dap->workspace_root, dap->java_cancel,
-                                     java_host_exec, host, on_java_ready, js);
+                                     java_host_exec, host, java_host_free,
+                                     on_java_ready, js, java_start_free);
 }
 
 void
@@ -537,7 +571,7 @@ ide_dap_view_start_session(IdeDapView *dap, IdeBuffer *active_buf)
   IdeDapLaunch *launch = ide_dap_launch_resolve(dap->workspace_root, active, has_bp);
   gtk_label_set_text(GTK_LABEL(dap->adapter_badge),
                      launch->adapter_label ? launch->adapter_label : ide_dap_detect_adapter_for_file(active));
-  if (launch->error != NULL || launch->adapter_argv == NULL) {
+  if (launch->error != NULL || (!launch->java && launch->adapter_argv == NULL)) {
     g_autofree char *m = g_strdup_printf("[dap] Cannot start: %s", launch->error ? launch->error : "no adapter");
     dap_append_console(dap, m);
     dap_set_status(dap, "NOT STARTED");
@@ -805,6 +839,9 @@ IdeDapView *
 ide_dap_view_new(IdeDapActionCb action_cb, gpointer user_data)
 {
   IdeDapView *dap = g_new0(IdeDapView, 1);
+  dap->alive = g_new0(DapAliveToken, 1);
+  g_atomic_ref_count_init(&dap->alive->ref_count);
+  dap->alive->dap = dap;
   dap->frames = g_ptr_array_new_with_free_func(ide_dap_frame_free);
   dap->var_roots = g_ptr_array_new_with_free_func(ide_dap_var_node_free);
   dap->watches = g_ptr_array_new_with_free_func(ide_dap_watch_item_free);
@@ -836,8 +873,11 @@ ide_dap_view_free(IdeDapView *dap)
   if (dap == NULL) {
     return;
   }
+  if (dap->alive != NULL) {
+    dap->alive->dap = NULL;
+  }
   teardown_client(dap);
-  java_host_free(dap->java_host_cache);
+  g_clear_pointer(&dap->alive, dap_alive_unref);
   g_clear_pointer(&dap->frames, g_ptr_array_unref);
   g_clear_pointer(&dap->var_roots, g_ptr_array_unref);
   g_clear_pointer(&dap->watches, g_ptr_array_unref);

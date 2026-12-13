@@ -51,6 +51,11 @@ typedef struct {
   GPtrArray *children;          /* DapVarNode* */
 } DapWatchItem;
 
+typedef struct {
+  gatomicrefcount ref_count;
+  IdeDapView     *dap; /* cleared to NULL in ide_dap_view_free */
+} DapAliveToken;
+
 struct _IdeDapView {
   IdeDapActionCb action_cb;
   gpointer       cb_data;
@@ -87,7 +92,7 @@ struct _IdeDapView {
   gboolean      seen_initialized; /* adapter banner output precedes this */
   IdeDapJavaExecFn java_exec;
   gpointer      java_exec_data;
-  gpointer      java_host_cache;   /* JavaHost of the last Java session */
+  DapAliveToken *alive;
   GCancellable *java_cancel;
 };
 
