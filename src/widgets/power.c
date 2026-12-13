@@ -4,6 +4,7 @@
 #include <unistd.h>
 #include <stdio.h>
 #include "widget.h"
+#include "../common/alive_token.h"
 #include "../shell.h"
 #include "../compositor/compositor.h"
 
@@ -23,6 +24,7 @@ typedef struct {
     GtkWidget    *uptime_label;
     GtkWidget    *settings_btn;
     GDBusProxy   *logind_proxy;
+    KajoAliveToken *alive;
     GCancellable *cancellable;
     const gchar  *pending_action; /* "PowerOff" or "Reboot" */
 } PowerWidget;
@@ -205,26 +207,22 @@ static void power_logind_proxy_ready(GObject *source G_GNUC_UNUSED,
                                      GAsyncResult *res,
                                      gpointer user_data)
 {
-    PowerWidget *pw = user_data;
-    GError *error = NULL;
+    g_autoptr(KajoAliveToken) tok = user_data;
+    g_autoptr(GError) error = NULL;
+    g_autoptr(GDBusProxy) proxy = g_dbus_proxy_new_for_bus_finish(res, &error);
 
-    GDBusProxy *proxy = g_dbus_proxy_new_for_bus_finish(res, &error);
-    if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
-        if (error) g_clear_error(&error);
-        if (proxy) g_object_unref(proxy);
+    PowerWidget *pw = kajo_alive_token_get(tok);
+    if (!pw || g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
         return;
-    }
 
     if (!proxy) {
-        if (error) {
+        if (error)
             g_warning("power: failed to connect to logind: %s", error->message);
-            g_clear_error(&error);
-        }
         return;
     }
 
     g_clear_object(&pw->logind_proxy);
-    pw->logind_proxy = proxy;
+    pw->logind_proxy = g_steal_pointer(&proxy);
 }
 
 /* --- Widget interface --- */
@@ -232,6 +230,7 @@ static void power_logind_proxy_ready(GObject *source G_GNUC_UNUSED,
 static ShellWidget *power_create(ShellCompositor *compositor G_GNUC_UNUSED)
 {
     PowerWidget *pw = g_new0(PowerWidget, 1);
+    pw->alive = kajo_alive_token_new(pw);
 
     pw->icon_img = gtk_image_new_from_icon_name("tb-power-symbolic");
     pw->label = gtk_label_new("Power");
@@ -349,6 +348,8 @@ static void power_destroy(ShellWidget *widget)
     }
     if (pw->popover)
         g_signal_handlers_disconnect_by_data(pw->popover, pw);
+    kajo_alive_token_invalidate(pw->alive);
+    g_clear_pointer(&pw->alive, kajo_alive_token_unref);
     if (pw->cancellable) {
         g_cancellable_cancel(pw->cancellable);
         g_object_unref(pw->cancellable);
@@ -382,7 +383,7 @@ static void power_enable(ShellWidget *widget)
                                  LOGIND_MANAGER_IF,
                                  pw->cancellable,
                                  power_logind_proxy_ready,
-                                 pw);
+                                 kajo_alive_token_ref(pw->alive));
     }
 
     power_update_uptime(pw);

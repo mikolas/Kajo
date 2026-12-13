@@ -238,6 +238,7 @@ shell_dbus_bluez_device_action(const char *dev_path, const char *action)
 void
 shell_dbus_bluez_device_action_async(const char *dev_path,
                                      const char *action,
+                                     GCancellable *cancellable,
                                      GAsyncReadyCallback callback,
                                      gpointer user_data)
 {
@@ -247,7 +248,7 @@ shell_dbus_bluez_device_action_async(const char *dev_path,
     }
 
     GError *error = NULL;
-    GDBusConnection *bus = g_bus_get_sync(G_BUS_TYPE_SYSTEM, NULL, &error);
+    GDBusConnection *bus = g_bus_get_sync(G_BUS_TYPE_SYSTEM, cancellable, &error);
     if (!bus) {
         if (error) g_clear_error(&error);
         if (callback) callback(NULL, NULL, user_data);
@@ -258,7 +259,7 @@ shell_dbus_bluez_device_action_async(const char *dev_path,
         gchar *adapter_path = NULL;
         GDBusProxy *dev_proxy = g_dbus_proxy_new_sync(
             bus, G_DBUS_PROXY_FLAGS_NONE, NULL,
-            "org.bluez", dev_path, "org.bluez.Device1", NULL, NULL);
+            "org.bluez", dev_path, "org.bluez.Device1", cancellable, NULL);
         if (dev_proxy) {
             GVariant *prop = g_dbus_proxy_get_cached_property(dev_proxy, "Adapter");
             if (prop) {
@@ -280,7 +281,7 @@ shell_dbus_bluez_device_action_async(const char *dev_path,
                 bus, "org.bluez", adapter_path,
                 "org.bluez.Adapter1", "RemoveDevice",
                 g_variant_new("(o)", dev_path),
-                NULL, G_DBUS_CALL_FLAGS_NONE, 15000, NULL, callback, user_data);
+                NULL, G_DBUS_CALL_FLAGS_NONE, 15000, cancellable, callback, user_data);
             g_free(adapter_path);
         } else if (callback) {
             callback(NULL, NULL, user_data);
@@ -292,7 +293,7 @@ shell_dbus_bluez_device_action_async(const char *dev_path,
     g_dbus_connection_call(
         bus, "org.bluez", dev_path,
         "org.bluez.Device1", action,
-        NULL, NULL, G_DBUS_CALL_FLAGS_NONE, 15000, NULL, callback, user_data);
+        NULL, NULL, G_DBUS_CALL_FLAGS_NONE, 15000, cancellable, callback, user_data);
     g_object_unref(bus);
 }
 

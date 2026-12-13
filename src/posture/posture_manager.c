@@ -1,4 +1,5 @@
 #include "posture_manager.h"
+#include "../common/alive_token.h"
 #include "../compositor/compositor.h"
 #include "../config.h"
 #include "../hardware/hw_caps.h"
@@ -27,6 +28,7 @@ struct _ShellPostureManager {
     gulong             sensor_sig_id;
     gboolean           accel_claimed;
     gchar             *last_transform;
+    KajoAliveToken    *alive;
     GCancellable      *cancellable;
 };
 
@@ -240,19 +242,13 @@ on_sensor_proxy_ready(GObject      *source G_GNUC_UNUSED,
                       GAsyncResult *res,
                       gpointer      user_data)
 {
-    ShellPostureManager *self = (ShellPostureManager *)user_data;
-    GError *error = NULL;
-    GDBusProxy *proxy = g_dbus_proxy_new_for_bus_finish(res, &error);
-    if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
-        g_clear_error(&error);
-        if (proxy)
-            g_object_unref(proxy);
+    g_autoptr(KajoAliveToken) tok = user_data;
+    g_autoptr(GError) error = NULL;
+    g_autoptr(GDBusProxy) proxy = g_dbus_proxy_new_for_bus_finish(res, &error);
+
+    ShellPostureManager *self = kajo_alive_token_get(tok);
+    if (!self || !proxy || g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
         return;
-    }
-    if (!proxy) {
-        g_clear_error(&error);
-        return;
-    }
 
     if (self->sensor_proxy) {
         if (self->sensor_sig_id > 0) {
@@ -261,8 +257,8 @@ on_sensor_proxy_ready(GObject      *source G_GNUC_UNUSED,
         }
         g_clear_object(&self->sensor_proxy);
     }
-    self->sensor_proxy = proxy;
-    self->sensor_sig_id = g_signal_connect(proxy,
+    self->sensor_proxy = g_steal_pointer(&proxy);
+    self->sensor_sig_id = g_signal_connect(self->sensor_proxy,
                                            "g-properties-changed",
                                            G_CALLBACK(on_sensor_proxy_properties_changed),
                                            self);
@@ -308,6 +304,7 @@ shell_posture_manager_new(ShellApp *app)
         return self;
     }
 
+    self->alive = kajo_alive_token_new(self);
     self->cancellable = g_cancellable_new();
     g_dbus_proxy_new_for_bus(G_BUS_TYPE_SYSTEM,
                              G_DBUS_PROXY_FLAGS_NONE,
@@ -317,7 +314,7 @@ shell_posture_manager_new(ShellApp *app)
                              SENSOR_PROXY_IFACE,
                              self->cancellable,
                              on_sensor_proxy_ready,
-                             self);
+                             kajo_alive_token_ref(self->alive));
 
     if (caps->has_hinge_sensor) {
         posture_tick(self);
@@ -356,6 +353,9 @@ shell_posture_manager_destroy(ShellPostureManager *self)
         g_source_remove(self->timer_id);
         self->timer_id = 0;
     }
+
+    kajo_alive_token_invalidate(self->alive);
+    g_clear_pointer(&self->alive, kajo_alive_token_unref);
 
     if (self->cancellable) {
         g_cancellable_cancel(self->cancellable);

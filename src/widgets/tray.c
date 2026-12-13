@@ -1,4 +1,5 @@
 #include "widget.h"
+#include "../common/alive_token.h"
 #include <gio/gio.h>
 #include <gtk/gtk.h>
 #include <stdio.h>
@@ -12,7 +13,11 @@
 
 extern const ShellWidgetClass tray_widget_class;
 
+typedef struct _TrayWidget TrayWidget;
+
 typedef struct {
+    TrayWidget *tray;
+    KajoAliveToken *alive;
     gchar *service;
     gchar *object_path;
     GDBusProxy *proxy;
@@ -27,7 +32,7 @@ typedef struct {
     guint name_watcher_id;
 } TrayItem;
 
-typedef struct {
+struct _TrayWidget {
     ShellWidget base;
     ShellCompositor *compositor;
     GtkWidget *box;
@@ -36,7 +41,7 @@ typedef struct {
     GDBusConnection *bus;
     guint watcher_owner_id;
     guint watcher_reg_id;
-} TrayWidget;
+};
 
 typedef struct {
     TrayWidget *tray;
@@ -88,29 +93,22 @@ on_sni_proxy_ready(GObject *source G_GNUC_UNUSED,
                    GAsyncResult *res,
                    gpointer user_data)
 {
-    GError *error = NULL;
-    GDBusProxy *proxy = g_dbus_proxy_new_for_bus_finish(res, &error);
-    if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
-        g_clear_error(&error);
-        if (proxy)
-            g_object_unref(proxy);
+    g_autoptr(KajoAliveToken) tok = user_data;
+    g_autoptr(GError) error = NULL;
+    g_autoptr(GDBusProxy) proxy = g_dbus_proxy_new_for_bus_finish(res, &error);
+    TrayItem *item = kajo_alive_token_get(tok);
+    if (!item || g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
         return;
-    }
 
-    TrayPair *pair = user_data;
     if (!proxy) {
-        g_clear_error(&error);
-        if (pair && pair->tray && pair->item) {
-            remove_tray_item(pair->tray, pair->item->service);
-        }
+        remove_tray_item(item->tray, item->service);
         return;
     }
 
-    TrayItem *item = pair->item;
     g_dbus_proxy_set_default_timeout(proxy, 1000);
-    item->proxy = proxy;
-    item->signal_id = g_signal_connect(item->proxy, "g-signal", G_CALLBACK(on_sni_signal), pair);
-    refresh_tray_item(pair->tray, item);
+    item->proxy = g_steal_pointer(&proxy);
+    item->signal_id = g_signal_connect(item->proxy, "g-signal", G_CALLBACK(on_sni_signal), item->signal_pair);
+    refresh_tray_item(item->tray, item);
 }
 
 static void
@@ -147,6 +145,8 @@ add_tray_item(TrayWidget *tray, const gchar *service)
     }
 
     TrayItem *item = g_new0(TrayItem, 1);
+    item->tray = tray;
+    item->alive = kajo_alive_token_new(item);
     item->service = parsed_service;
     item->object_path = parsed_path;
 
@@ -183,7 +183,7 @@ add_tray_item(TrayWidget *tray, const gchar *service)
     g_dbus_proxy_new_for_bus(
         G_BUS_TYPE_SESSION, G_DBUS_PROXY_FLAGS_NONE, NULL,
         item->service, item->object_path, SNI_INTERFACE,
-        item->cancellable, on_sni_proxy_ready, pair);
+        item->cancellable, on_sni_proxy_ready, kajo_alive_token_ref(item->alive));
 }
 
 static void
@@ -206,6 +206,8 @@ remove_tray_item(TrayWidget *tray, const gchar *service)
     for (guint i = 0; i < tray->items->len; i++) {
         TrayItem *it = g_ptr_array_index(tray->items, i);
         if (g_strcmp0(it->service, service) == 0) {
+            kajo_alive_token_invalidate(it->alive);
+            g_clear_pointer(&it->alive, kajo_alive_token_unref);
             if (it->cancellable) {
                 g_cancellable_cancel(it->cancellable);
                 g_clear_object(&it->cancellable);
@@ -540,6 +542,8 @@ tray_widget_destroy(ShellWidget *widget)
     if (tray->items) {
         for (guint i = 0; i < tray->items->len; i++) {
             TrayItem *it = g_ptr_array_index(tray->items, i);
+            kajo_alive_token_invalidate(it->alive);
+            g_clear_pointer(&it->alive, kajo_alive_token_unref);
             if (it->cancellable) {
                 g_cancellable_cancel(it->cancellable);
                 g_clear_object(&it->cancellable);
