@@ -6,53 +6,87 @@
 #include <pango/pangocairo.h>
 
 typedef struct {
-    gboolean has_live_pcm;
-    int      n_pcm;
-    float    pcm_l[KAJO_MOD_SCOPE_SAMPLES];
-    float    pcm_r[KAJO_MOD_SCOPE_SAMPLES];
-    gboolean has_live_fft;
-    float    fft_bands[KAJO_MOD_FFT_BANDS];
-    float    fft_peaks[KAJO_MOD_FFT_BANDS];
+    gboolean              has_live_pcm;
+    int                   n_pcm;
+    float                 pcm_l[KAJO_MOD_SCOPE_SAMPLES];
+    float                 pcm_r[KAJO_MOD_SCOPE_SAMPLES];
+    gboolean              has_live_fft;
+    float                 fft_bands[KAJO_MOD_FFT_BANDS];
+    float                 fft_peaks[KAJO_MOD_FFT_BANDS];
+
+    PangoFontDescription *header_font;
+    PangoLayout          *header_layout;
+    guint                 header_ctx_serial;
+    cairo_pattern_t      *fft_grad;
 } KajoModVisState;
+
+static void
+vis_invalidate_text_cache(KajoModVisState *st)
+{
+    if (!st) return;
+    g_clear_pointer(&st->header_font, pango_font_description_free);
+    g_clear_object(&st->header_layout);
+    st->header_ctx_serial = 0;
+}
 
 static void
 vis_state_free(gpointer data)
 {
-    g_free(data);
+    KajoModVisState *st = (KajoModVisState *)data;
+    if (!st) return;
+    vis_invalidate_text_cache(st);
+    g_clear_pointer(&st->fft_grad, cairo_pattern_destroy);
+    g_free(st);
 }
 
 static void
-draw_vis_header(cairo_t     *cr,
-                GtkWidget   *widget,
-                int          width,
-                const gchar *left_text,
-                const gchar *right_text,
-                double       right_r,
-                double       right_g,
-                double       right_b)
+draw_vis_header(cairo_t         *cr,
+                GtkWidget       *widget,
+                KajoModVisState *st,
+                int              width,
+                const gchar     *left_text,
+                const gchar     *right_text,
+                double           right_r,
+                double           right_g,
+                double           right_b)
 {
-    g_autofree gchar *font_stack = shell_ide_font_stack("Fira Code");
-    g_autoptr(PangoFontDescription) desc = pango_font_description_new();
-    pango_font_description_set_family(desc, font_stack);
-    pango_font_description_set_weight(desc, PANGO_WEIGHT_BOLD);
-    pango_font_description_set_size(desc, (int)(9.5 * 0.75 * PANGO_SCALE));
+    if (!st) return;
 
-    g_autoptr(PangoLayout) layout = gtk_widget_create_pango_layout(widget, left_text);
-    pango_layout_set_font_description(layout, desc);
+    PangoContext *ctx = gtk_widget_get_pango_context(widget);
+    guint ctx_serial = ctx ? pango_context_get_serial(ctx) : 0;
+    if (st->header_layout &&
+        (pango_layout_get_context(st->header_layout) != ctx ||
+         st->header_ctx_serial != ctx_serial)) {
+        vis_invalidate_text_cache(st);
+    }
+    if (!st->header_font) {
+        g_autofree gchar *font_stack = shell_ide_font_stack("Fira Code");
+        st->header_font = pango_font_description_new();
+        pango_font_description_set_family(st->header_font, font_stack);
+        pango_font_description_set_weight(st->header_font, PANGO_WEIGHT_BOLD);
+        pango_font_description_set_size(st->header_font, (int)(9.5 * 0.75 * PANGO_SCALE));
+    }
+    if (!st->header_layout) {
+        st->header_layout = gtk_widget_create_pango_layout(widget, NULL);
+        pango_layout_set_font_description(st->header_layout, st->header_font);
+        st->header_ctx_serial = ctx_serial;
+    }
+
+    pango_layout_set_text(st->header_layout, left_text, -1);
     int lw = 0, lh = 0;
-    pango_layout_get_pixel_size(layout, &lw, &lh);
+    pango_layout_get_pixel_size(st->header_layout, &lw, &lh);
 
     cairo_set_source_rgb(cr, 0.62, 0.62, 0.62);
     cairo_move_to(cr, 6.0, 3.0);
-    pango_cairo_show_layout(cr, layout);
+    pango_cairo_show_layout(cr, st->header_layout);
 
-    pango_layout_set_text(layout, right_text, -1);
+    pango_layout_set_text(st->header_layout, right_text, -1);
     int rw = 0, rh = 0;
-    pango_layout_get_pixel_size(layout, &rw, &rh);
+    pango_layout_get_pixel_size(st->header_layout, &rw, &rh);
     if (width - rw - 6 > lw + 12) {
         cairo_set_source_rgb(cr, right_r, right_g, right_b);
         cairo_move_to(cr, (double)(width - rw - 6), 3.0);
-        pango_cairo_show_layout(cr, layout);
+        pango_cairo_show_layout(cr, st->header_layout);
     }
 }
 
@@ -70,7 +104,7 @@ on_draw_scope(GtkDrawingArea *area,
     cairo_set_source_rgb(cr, 0.047, 0.047, 0.047);
     cairo_paint(cr);
 
-    draw_vis_header(cr, GTK_WIDGET(area), width,
+    draw_vis_header(cr, GTK_WIDGET(area), st, width,
                     "STEREO OSCILLOSCOPE (L / R)",
                     "512 SMP • 60 FPS",
                     0.0, 0.847, 0.941);
@@ -143,7 +177,7 @@ on_draw_fft(GtkDrawingArea *area,
     cairo_set_source_rgb(cr, 0.047, 0.047, 0.047);
     cairo_paint(cr);
 
-    draw_vis_header(cr, GTK_WIDGET(area), width,
+    draw_vis_header(cr, GTK_WIDGET(area), st, width,
                     "16-BAND LOG FFT SPECTRUM",
                     "PEAK HOLD • -60..0 dB",
                     0.063, 0.537, 0.243);
@@ -155,6 +189,13 @@ on_draw_fft(GtkDrawingArea *area,
     const double gap = 2.0;
     const double bar_w = (usable_w - gap * 15.0) / 16.0;
     if (bar_w < 2.0) return;
+
+    if (st && !st->fft_grad) {
+        st->fft_grad = cairo_pattern_create_linear(0.0, 0.0, 0.0, 1.0);
+        cairo_pattern_add_color_stop_rgb(st->fft_grad, 0.0, 0.0, 0.847, 0.941);   /* @metro-telemetry */
+        cairo_pattern_add_color_stop_rgb(st->fft_grad, 0.45, 0.0, 0.471, 0.831);  /* @metro-accent */
+        cairo_pattern_add_color_stop_rgb(st->fft_grad, 1.0, 0.063, 0.537, 0.243); /* @metro-success */
+    }
 
     for (int i = 0; i < 16; i++) {
         double level = 0.03;
@@ -168,15 +209,16 @@ on_draw_fft(GtkDrawingArea *area,
         double bx = 6.0 + (double)i * (bar_w + gap);
         double by = (double)height - bot_pad - bh;
 
-        cairo_pattern_t *pat = cairo_pattern_create_linear(bx, by, bx, by + bh);
-        cairo_pattern_add_color_stop_rgb(pat, 0.0, 0.0, 0.847, 0.941);   /* @metro-telemetry */
-        cairo_pattern_add_color_stop_rgb(pat, 0.45, 0.0, 0.471, 0.831);  /* @metro-accent */
-        cairo_pattern_add_color_stop_rgb(pat, 1.0, 0.063, 0.537, 0.243); /* @metro-success */
-
-        cairo_set_source(cr, pat);
+        if (st && st->fft_grad) {
+            cairo_matrix_t mat;
+            cairo_matrix_init(&mat, 1.0, 0.0, 0.0, 1.0 / bh, 0.0, -by / bh);
+            cairo_pattern_set_matrix(st->fft_grad, &mat);
+            cairo_set_source(cr, st->fft_grad);
+        } else {
+            cairo_set_source_rgb(cr, 0.0, 0.471, 0.831);
+        }
         cairo_rectangle(cr, bx, by, bar_w, bh);
         cairo_fill(cr);
-        cairo_pattern_destroy(pat);
 
         /* Peak-hold cap line */
         cairo_set_source_rgb(cr, 1.0, 1.0, 1.0);
@@ -207,8 +249,12 @@ kajo_mod_scope_clear(GtkWidget *scope)
     if (!GTK_IS_DRAWING_AREA(scope)) return;
     KajoModVisState *st = g_object_get_data(G_OBJECT(scope), "vis-state");
     if (!st) return;
-    memset(st, 0, sizeof(*st));
-    gtk_widget_queue_draw(scope);
+    st->has_live_pcm = FALSE;
+    st->n_pcm = 0;
+    memset(st->pcm_l, 0, sizeof(st->pcm_l));
+    memset(st->pcm_r, 0, sizeof(st->pcm_r));
+    if (gtk_widget_get_mapped(scope))
+        gtk_widget_queue_draw(scope);
 }
 
 void
@@ -222,7 +268,8 @@ kajo_mod_scope_set_pcm(GtkWidget *scope, const float *left, const float *right, 
     memcpy(st->pcm_r, right, (size_t)count * sizeof(float));
     st->n_pcm        = count;
     st->has_live_pcm = TRUE;
-    gtk_widget_queue_draw(scope);
+    if (gtk_widget_get_mapped(scope))
+        gtk_widget_queue_draw(scope);
 }
 
 GtkWidget *
@@ -247,8 +294,11 @@ kajo_mod_fft_clear(GtkWidget *fft)
     if (!GTK_IS_DRAWING_AREA(fft)) return;
     KajoModVisState *st = g_object_get_data(G_OBJECT(fft), "vis-state");
     if (!st) return;
-    memset(st, 0, sizeof(*st));
-    gtk_widget_queue_draw(fft);
+    st->has_live_fft = FALSE;
+    memset(st->fft_bands, 0, sizeof(st->fft_bands));
+    memset(st->fft_peaks, 0, sizeof(st->fft_peaks));
+    if (gtk_widget_get_mapped(fft))
+        gtk_widget_queue_draw(fft);
 }
 
 void
@@ -264,5 +314,6 @@ kajo_mod_fft_set_bands(GtkWidget *fft, const float bands[KAJO_MOD_FFT_BANDS], co
         memcpy(st->fft_peaks, bands, sizeof(st->fft_peaks));
     }
     st->has_live_fft = TRUE;
-    gtk_widget_queue_draw(fft);
+    if (gtk_widget_get_mapped(fft))
+        gtk_widget_queue_draw(fft);
 }
