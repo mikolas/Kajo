@@ -58,6 +58,10 @@ template $KajoPlayerWindow : ApplicationWindow {
 
           Label {
             label: "Open a video or audio file (.mkv, .mp4, .webm, .mp3, .flac) to begin playback";
+            wrap: true;
+            justify: center;
+            margin-start: 16;
+            margin-end: 16;
 
             styles [
               "shell-popover-subtitle",
@@ -148,18 +152,21 @@ template $KajoPlayerWindow : ApplicationWindow {
             ]
           }
         }
-      }
 
-      /* Right Toggleable Queue & Chapters Drawer (240px, Hidden by Default) */
-      Box queue_vbox {
-        orientation: vertical;
-        spacing: 0;
-        width-request: 240;
-        visible: false;
+        /* Right Toggleable Queue & Chapters Drawer (240px side-by-side when wide, overlay when narrow) */
+        [overlay]
+        Box queue_vbox {
+          orientation: vertical;
+          spacing: 0;
+          halign: end;
+          valign: fill;
+          hexpand: false;
+          width-request: 240;
+          visible: false;
 
-        styles [
-          "files-inspector-pane",
-        ]
+          styles [
+            "files-inspector-pane",
+          ]
 
         /* Optional Chapters Section (Auto-Shown When Media Has Chapters) */
         Box chapters_card {
@@ -267,6 +274,7 @@ template $KajoPlayerWindow : ApplicationWindow {
             }
           }
         }
+        }
       }
     }
 
@@ -287,7 +295,9 @@ template $KajoPlayerWindow : ApplicationWindow {
 
         Label title_label {
           label: "🎬 KAJO PLAYER";
-          halign: start;
+          hexpand: true;
+          halign: fill;
+          xalign: 0.0;
           ellipsize: middle;
           valign: center;
 
@@ -298,8 +308,9 @@ template $KajoPlayerWindow : ApplicationWindow {
 
         Label stream_badge {
           label: "[ IDLE ]";
-          hexpand: true;
+          hexpand: false;
           halign: end;
+          ellipsize: end;
           valign: center;
 
           styles [
@@ -342,6 +353,7 @@ template $KajoPlayerWindow : ApplicationWindow {
 
         Button btn_float {
           label: "🗗 FLOAT / TILE";
+          tooltip-text: "Toggle Floating / Tiled Window";
           valign: center;
 
           styles [
@@ -352,6 +364,7 @@ template $KajoPlayerWindow : ApplicationWindow {
 
         Button btn_close {
           label: "✕";
+          tooltip-text: "Close (Ctrl+Q)";
           valign: center;
 
           styles [
@@ -409,13 +422,20 @@ template $KajoPlayerWindow : ApplicationWindow {
         }
       }
 
-      /* Row 2: Transport Buttons, Speed, Subtitles, Audio, Volume & Fullscreen */
-      Box {
+      /* Row 2: Transport Buttons, Speed, Subtitles, Audio, Volume & Fullscreen
+       * Switches from horizontal (1 row) when wide to vertical (2 rows) when narrow. */
+      Box transport_controls_box {
         orientation: horizontal;
         spacing: 6;
         valign: center;
 
-        Button btn_prev {
+        Box transport_primary_row {
+          orientation: horizontal;
+          spacing: 6;
+          hexpand: true;
+          valign: center;
+
+          Button btn_prev {
           label: "⏮";
           tooltip-text: "Previous in Queue (PageUp)";
           valign: center;
@@ -492,6 +512,12 @@ template $KajoPlayerWindow : ApplicationWindow {
             "shell-popover-subtitle",
           ]
         }
+        }
+
+        Box transport_secondary_row {
+          orientation: horizontal;
+          spacing: 6;
+          valign: center;
 
         /* Playback Speed & Frame Step MenuButton */
         MenuButton btn_speed {
@@ -978,7 +1004,7 @@ template $KajoPlayerWindow : ApplicationWindow {
 
         Scale volume_scale {
           orientation: horizontal;
-          width-request: 88;
+          width-request: 80;
           draw-value: false;
           valign: center;
 
@@ -989,7 +1015,7 @@ template $KajoPlayerWindow : ApplicationWindow {
 
         Label volume_pct_lbl {
           label: "100%";
-          width-request: 40;
+          width-request: 38;
           halign: end;
           valign: center;
 
@@ -1007,6 +1033,7 @@ template $KajoPlayerWindow : ApplicationWindow {
             "flat",
             "files-nav-btn",
           ]
+        }
         }
       }
     }
