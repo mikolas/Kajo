@@ -94,11 +94,12 @@ inline void ReapDetachedBrowserView(CefRefPtr<CefBrowserView> view,
     return;
   }
   if (view) {
+    CefRefPtr<CefBrowser> fallback_browser = browser;
     CefRefPtr<DetachedViewReaperWindowDelegate> reaper(
         new DetachedViewReaperWindowDelegate(std::move(view), std::move(browser)));
     CefRefPtr<CefWindow> rw = CefWindow::CreateTopLevelWindow(reaper);
-    if (!rw && browser && browser->GetHost()) {
-      browser->GetHost()->CloseBrowser(true);
+    if (!rw && fallback_browser && fallback_browser->GetHost()) {
+      fallback_browser->GetHost()->CloseBrowser(true);
     }
   } else if (browser && browser->GetHost()) {
     browser->GetHost()->CloseBrowser(true);

@@ -3092,6 +3092,7 @@ bool KajoBrowserWindow::OnQuery(CefRefPtr<CefBrowser> browser,
   } else if (cmd == "overlay_ready") {
     const std::string role = get_str("role");
     if (role == "perm") {
+      if (!infobar_browser_ && infobar_view_) infobar_browser_ = browser;
       infobar_ready_ = true;
       if (!pending_permissions_.empty() && !IsFullscreen()) {
         PushStateImmediate();
@@ -3101,6 +3102,7 @@ bool KajoBrowserWindow::OnQuery(CefRefPtr<CefBrowser> browser,
         ScheduleOverlayReap(ROLE_INFOBAR);
       }
     } else if (role == "ac") {
+      if (!ac_browser_ && ac_view_) ac_browser_ = browser;
       ac_ready_ = true;
       if (ac_visible_ && !IsFullscreen()) {
         PushStateImmediate();
@@ -3110,6 +3112,7 @@ bool KajoBrowserWindow::OnQuery(CefRefPtr<CefBrowser> browser,
         ScheduleOverlayReap(ROLE_AC);
       }
     } else if (role == "overlay") {
+      if (!overlay_browser_ && overlay_view_) overlay_browser_ = browser;
       overlay_ready_ = true;
       if (!overlay_mode_.empty() && !IsFullscreen()) {
         PushStateImmediate();
@@ -3127,6 +3130,7 @@ bool KajoBrowserWindow::OnQuery(CefRefPtr<CefBrowser> browser,
       }
     }
   } else if (cmd == "ctx_ready") {
+    if (!ctxmenu_browser_ && ctxmenu_view_) ctxmenu_browser_ = browser;
     ctxmenu_ready_ = true;
     if (ctxmenu_open_ && pending_ctxmenu_seq_ == ctxmenu_seq_ &&
         !pending_ctxmenu_payload_.empty() && ctxmenu_browser_ &&

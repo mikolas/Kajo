@@ -682,7 +682,7 @@ void KajoWebAppWindow::DispatchNotificationEvent(const std::string& js_notif_id,
   content_browser_->GetMainFrame()->SendProcessMessage(PID_RENDERER, msg);
 }
 
-bool KajoWebAppWindow::OnQuery(CefRefPtr<CefBrowser> /*browser*/,
+bool KajoWebAppWindow::OnQuery(CefRefPtr<CefBrowser> browser,
                                CefRefPtr<CefFrame> frame,
                                int64_t /*query_id*/,
                                const CefString& request,
@@ -720,6 +720,7 @@ bool KajoWebAppWindow::OnQuery(CefRefPtr<CefBrowser> /*browser*/,
                              ? json_object_get_string_member(obj, "role")
                              : nullptr;
     if (role_c && std::string(role_c) == "perm") {
+      if (!infobar_browser_ && infobar_view_) infobar_browser_ = browser;
       infobar_ready_ = true;
       if (!pending_permissions_.empty() && !fullscreen_) {
         PushInfobarState();
@@ -733,6 +734,7 @@ bool KajoWebAppWindow::OnQuery(CefRefPtr<CefBrowser> /*browser*/,
     return true;
   }
   if (cmd == "ctx_ready") {
+    if (!ctxmenu_browser_ && ctxmenu_view_) ctxmenu_browser_ = browser;
     ctxmenu_ready_ = true;
     if (ctxmenu_open_ && pending_ctxmenu_seq_ == ctxmenu_seq_ &&
         !pending_ctxmenu_payload_.empty() && ctxmenu_browser_ &&
