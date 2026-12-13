@@ -313,9 +313,11 @@ test_player_and_files_subviews_detach(void)
 int
 main(int argc, char **argv)
 {
-    /* Avoid AT-SPI D-Bus launch warnings and slow software GL in headless tests. */
+    /* Avoid AT-SPI D-Bus launch warnings, GVFS daemon probe warnings under
+     * isolated XDG_RUNTIME_DIR, and slow software GL in headless tests. */
     g_setenv("GTK_A11Y", "none", FALSE);
     g_setenv("GSK_RENDERER", "cairo", FALSE);
+    g_setenv("GIO_USE_VFS", "local", FALSE);
 
     g_test_init(&argc, &argv, NULL);
 
