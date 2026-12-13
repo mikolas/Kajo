@@ -141,22 +141,29 @@ src/
 │   ├── ide_mermaid.h/c             Pure C11 Cairo/Pango vector Mermaid diagram engine & SVG exporter
 │   └── ide_agent_ipc.h/c           AI Agent JSON-RPC 2.0 Unix socket & atomic multi-file diff review
 ├── amiga/                          kajo-amiga M68k/C IDE & Amiberry debugger (docs/spec_kajo_amiga.md, docs/kajo_amiga_toolchain.md)
-│   ├── main.c                      Standalone entry point (org.kajo.Amiga, --attach, --build, --preview-mode)
-│   ├── amiga_window.h/c            Main IDE window, workspace layout, toolbar, LSP (`clangd` / `m68k-lsp-server`) & build orchestration
+│   ├── main.c                      Standalone entry point (org.kajo.Amiga, --attach, --build, --disasm, --preview-mode)
+│   ├── amiga_window.h/c            Main IDE window, workspace layout, modal editor, buffer tabs & build orchestration
+│   ├── amiga_window_chrome.c       Header bar, sidebar, half-screen switcher & status bar builders
 │   ├── amiga_window_debug.c        Amiberry 8.5+ RSP debug loop, breakpoints, stepping, attach task/segment list & patch actions
+│   ├── amiga_window_disasm.c       Offline Hunk/ELF & live RSP disassembly tab controller
+│   ├── amiga_window_drawer.c       Bottom build log, diagnostics, memory & console drawer
 │   ├── amiga_window_inspector.c    Hardware inspector stack sync, sample/live snapshot routing & watchpoints
+│   ├── amiga_window_lsp.c          Async `clangd` / `m68k-lsp-server` sync, diagnostics & document formatting
+│   ├── amiga_window_manifest.c     Live `GFileMonitor` watcher & selection-preserving `kajo-amiga.toml` reloader
 │   ├── amiga_window_preview.c      Standalone UI preview-mode seeder (`--preview-mode`)
+│   ├── amiga_window_search.c       Workspace ripgrep search & HRM quick-doc lookup
 │   ├── amiga_window_private.h      Internal window struct & helpers shared across amiga_window_*.c
-│   ├── amiga_project.h/c           `kajo-amiga.toml` schema, presets, multi-target (`hunk_exe`/`raw_bin`), toolchain probe & `seeandseedee` import
-│   ├── amiga_project_ui.c/h        Welcome view, New Project Wizard & Project Setup editor
-│   ├── amiga_build.h/c             Option D native C/ASM DAG build + depfiles, external `make`/`{target}` runner & `DH0:` staging
-│   ├── amiga_adf.h/c               OFS/FFS/raw bootable ADF creation via `adflib` + Kickstart 1.3–3.1 bootblock
+│   ├── amiga_project.h/c           `kajo-amiga.toml` schema, presets, multi-target (`exe_dh0`/`exe_adf`/`flat_bin`), split C/ASM includes & toolchain probe
+│   ├── amiga_project_ui.c/h        Welcome view, New Project Wizard & `[⚙ kajo-amiga.toml]` Project Setup editor
+│   ├── amiga_build.h/c             Option D native C/ASM DAG build + depfiles + manifest-mtime invalidation, external `make`/`{target}` runner & `DH0:` staging
+│   ├── amiga_adf.h/c               OFS/FFS bootable ADF creation via `adflib` + Kickstart 1.3–3.1 bootblock
 │   ├── amiga_runner.h/c            Amiberry 8.5+ / FS-UAE launcher, UAE config generator & async stdout/stderr log forwarding
 │   ├── amiga_rsp.h/c               GTK-free async Amiberry GDB RSP client (`qRcmd`, `vCont;r`, `QSetExceptionMask`, RLE, register/mem parsers)
 │   ├── amiga_symbols.h/c           Amiga Hunk (`HUNK_SYMBOL`/`DEBUG`/`LINE`) + ELF/DWARF3 (`libelf`/`libdw`) + linker `.map` symbol resolver
 │   ├── amiga_disasm.h/c            Amiberry `qd` text & fallback M68k disassembler with symbol + LVO enrichment
+│   ├── amiga_hunk_disasm.h/c       Offline Amiga Hunk / ELF disassembly runner (`m68k-amiga-elf-objdump`) & section parser
 │   ├── amiga_decode.h/c            Pure Amiga chipset/SR/cycle/Copper/Blitter/Sprite/Audio/Bitplane/DMA budget decoders
-│   ├── amiga_cpu_strip.h/c         D0-D7/A0-A7/PC/SR diff-highlighting CPU register strip & exception mask toggles
+│   ├── amiga_debug_sidebar.h/c     D0-D7/A0-A7/PC/SR diff-highlighting CPU register sidebar & exception mask toggles
 │   ├── amiga_disasm_view.h/c       Disassembly view with gutter breakpoints, PC arrow, TO CURSOR/SET PC/PATCH/TRACE controls
 │   ├── amiga_bitplane_view.h/c     Live planar Chip RAM + COLORxx OCS/ECS/AGA framebuffer & plane mask inspector
 │   ├── amiga_copper_view.h/c       Decoded Copperlist WAIT/MOVE/SKIP view with COPCON/BLT flags & `qRcmd` scan hits
@@ -336,9 +343,9 @@ tests/
 ├── test_ide_strip.c                Kajo IDE 60/25/15 Code Strip layout math, magnetic follow, springs, trails & 1,000-tile stress tests
 ├── test_ide_strip_graph.c          Kajo IDE workspace-only call-graph indexer, Tree-sitter extractor, 4 lenses & mock-LSP bridge tests
 ├── test_amiga_decode.c             Kajo Amiga pure chipset, M68k cycles, Copper, Blitter, bitplane & DMA budget decoder tests
-├── test_amiga_project.c            `kajo-amiga.toml` roundtrip, presets, target artifacts, `seeandseedee` templates & toolchain probe tests
-├── test_amiga_adf.c                `adflib` OFS/FFS bootable ADF roundtrip, Kickstart 1.3–3.1 bootblock & raw ADF tests
-├── test_amiga_build.c              Option D depfile/mtime rebuild, `{target}`/`{file_stem}` external builds, diagnostics & `DH0:` staging tests
+├── test_amiga_project.c            `kajo-amiga.toml` roundtrip, presets, target kinds (`exe_dh0`/`exe_adf`/`flat_bin`), templates & toolchain probe tests
+├── test_amiga_adf.c                `adflib` OFS/FFS bootable ADF roundtrip & Kickstart 1.3–3.1 bootblock tests
+├── test_amiga_build.c              Option D depfile/manifest-mtime rebuild, `{target}`/`{file_stem}` external builds, diagnostics & `DH0:` staging tests
 ├── test_amiga_rsp.c                Amiberry RSP RLE/framing/parsers & async mock RSP server session tests
 ├── test_amiga_symbols.c            Hunk debug/line/reloc, ELF/DWARF3 loader & linker map symbol/outline tests
 ├── test_amiga_disasm.c             Amiga disassembler output parsing & LVO/symbol/HW-register enrichment tests
@@ -443,9 +450,9 @@ systemctl --user restart xdg-desktop-portal
 | `ide-tasks` | `test-ide-tasks` | Build/test/run/clean command resolution for every supported build system. |
 | `lsp-client` | `test-lsp-client` | Async LSP client against the scripted mock server. The `ide-ipc` suite additionally drives `IdeLspManager` end to end (diagnostics, rename, format, definition, references, signature help, call hierarchy, raw request bridge) and unit-tests text edits, snippets and the server registry. |
 | `amiga-decode` | `test-amiga-decode` | Pure Amiga decoders: CPU `SR` flags, M68k cycle estimator, hardware register/LVO/Blitter/RGB tables, Copper disassembly/scan, bitplane rendering/probing & DMA budget. |
-| `amiga-project` | `test-amiga-project` | `kajo-amiga.toml` TOML roundtrip, presets, target artifacts (`hunk_exe`/`raw_bin`), `seeandseedee`/Makefile templates & toolchain probe. |
-| `amiga-adf` | `test-amiga-adf` | `adflib` OFS/FFS bootable ADF roundtrip, Kickstart 1.3–3.1 `FindResident("dos.library")` bootblock & raw ADF/error handling. |
-| `amiga-build` | `test-amiga-build` | Depfile/mtime incremental rebuilds, compiler diagnostics, automatic `DH0:` staging & async external build success/fail/cancel. |
+| `amiga-project` | `test-amiga-project` | `kajo-amiga.toml` TOML roundtrip, presets, target kinds (`exe_dh0`/`exe_adf`/`flat_bin`), Makefile fallback templates & toolchain probe. |
+| `amiga-adf` | `test-amiga-adf` | `adflib` OFS/FFS bootable ADF roundtrip & Kickstart 1.3–3.1 `FindResident("dos.library")` bootblock handling. |
+| `amiga-build` | `test-amiga-build` | Depfile/manifest-mtime incremental rebuilds, `shared_sources`, compiler diagnostics, automatic `DH0:` staging & async external build success/fail/cancel. |
 | `amiga-rsp` | `test-amiga-rsp` | Amiberry RSP packet framing, RLE decoding/register/memory parsers & async mock RSP server session (breakpoints, `vCont`, `qRcmd`). |
 | `amiga-symbols` | `test-amiga-symbols` | Amiga Hunk `SYMBOL`/`DEBUG`/`LINE` + relocation, ELF/DWARF3 loader (`libelf`/`libdw`) & linker `.map` symbol/outline lookups. |
 | `amiga-disasm` | `test-amiga-disasm` | Amiga disassembly block parsing with symbol, LVO (`exec.library`), and custom-chip register enrichment. |

@@ -14,7 +14,7 @@
 ## 🧩 Suite Highlights & CLI Commands
 
 ### `kajo-comp` (`org.kajo.comp`) — Wayland Compositor
-Scrollable-tiling Wayland compositor (`wlroots-0.20` + Vulkan `kajo-0.20.2-fx11`) with analytical springs, tabbed columns, 3-finger touch/touchpad strip drags, Vulkan SDF shadows, 7 glass backdrop shaders, window transitions, 10-bit PQ HDR10 (`off`/`auto`/`on`), `Mod+O` zoomed overview, `Alt+Tab` live switcher, and screenshot UI ([Spec](docs/spec_kajo_comp.md) • **[Full CLI & IPC Reference](docs/kajo_comp_cli.md)**).
+Scrollable-tiling Wayland compositor (`wlroots-0.20` + Vulkan `kajo-0.20.2-fx13`) with analytical springs, tabbed columns, 3-finger touch/touchpad strip drags, Vulkan SDF shadows, 7 glass backdrop shaders, window transitions, bounded KFX target pool + idle eviction, 10-bit PQ HDR10 (`off`/`auto`/`on`), `Mod+O` zoomed overview, `Alt+Tab` live switcher, and screenshot UI ([Spec](docs/spec_kajo_comp.md) • **[Full CLI & IPC Reference](docs/kajo_comp_cli.md)**).
 
 ```bash
 kajo-comp [--session] [--greeter-mode] [-c|--config PATH] [--mod alt|super] \
@@ -48,12 +48,13 @@ kajo-ide [DIR | FILES...]
 ```
 
 ### `kajo-amiga` (`org.kajo.Amiga`) — Amiga M68k/C IDE & Hardware Debugger
-Standalone Amiga 500/1200 C & Motorola 68000 IDE and hardware debugger built on shared `kajo-ide` editor/LSP cores (`clangd` + `m68k-lsp-server`), supporting relocatable `hunk_exe` and fixed-address `raw_bin` targets, `vasm`/`vlink`/`m68k-amigaos-gcc`/`vbcc`/external `make` builds, `adflib` OFS/FFS/raw bootable ADF creation, Amiberry 8.5+ GDB RSP debugging, live Bitplane/Copper/Chips/DMA/Memory visualizers, and offline HRM register reference ([Spec](docs/spec_kajo_amiga.md) • [Toolchain Guide](docs/kajo_amiga_toolchain.md)).
+Standalone Amiga 500/1200 C & Motorola 68000 IDE and hardware debugger built on shared `kajo-ide` editor/LSP cores (`clangd` + `m68k-lsp-server` with formatting), supporting `exe_dh0`, `exe_adf`, and `flat_bin` targets, `vasm`/`vlink`/`m68k-amiga-elf-gcc` + `elf2hunk`/`objcopy` and external `make` builds, live `kajo-amiga.toml` reload + manifest-mtime build invalidation, `adflib` OFS/FFS bootable ADF creation, offline Hunk/ELF disassembly, 68k cycle gutter, Amiberry 8.5+ GDB RSP debugging, live Bitplane/Copper/Chips/DMA/Memory visualizers, and offline HRM register reference ([Spec](docs/spec_kajo_amiga.md) • [Toolchain Guide](docs/kajo_amiga_toolchain.md)).
 
 ```bash
 kajo-amiga [PROJECT_DIR]
 kajo-amiga --attach [HOST:PORT]            # Attach directly to Amiberry RSP (default 127.0.0.1:2345)
 kajo-amiga --build [TARGET [PROJECT_DIR]]  # Headless CLI build
+kajo-amiga --disasm <HUNK_OR_ELF_FILE>     # Open offline M68k Hunk/ELF disassembler
 kajo-amiga --preview-mode project|setup|attach|wizard|bitplanes|copper|chips|dma|hrm
 ```
 
@@ -126,7 +127,7 @@ kajo-session [--compositor kajo-comp|niri] [--profile release|debug|asan] \
 | **[`docs/spec_comp_effects.md`](docs/spec_comp_effects.md)** & **[`spec_comp_hdr.md`](docs/spec_comp_hdr.md)** | Vulkan visual effects, 7 glass materials ([styles](docs/spec_comp_glass_styles.md)), transitions, `wlroots` fork ([spec](docs/spec_wlroots_fork.md)), HDR10 PQ pipeline, and [storyboard](docs/kajo-comp-storyboard.html). |
 | **[`docs/spec_toml_config.md`](docs/spec_toml_config.md)** | Per-domain TOML 1.1 config store and `conf.d/` overlay specification. |
 | **[`docs/kajo_ide_manual.md`](docs/kajo_ide_manual.md)** & **[`spec_ide_code_strip.md`](docs/spec_ide_code_strip.md)** | `kajo-ide` manual, Call-Depth Code Strip spec, [mockup](docs/kajo-ide-strip-mockup.html), and [storyboard](docs/kajo-ide-strip-storyboard.html). |
-| **[`docs/spec_kajo_amiga.md`](docs/spec_kajo_amiga.md)** & **[`docs/kajo_amiga_toolchain.md`](docs/kajo_amiga_toolchain.md)** | `kajo-amiga` IDE/RSP architecture, target artifacts, `seeandseedee` workflow, toolchain guide, and [mockup](docs/kajo-amiga-mockup.html). |
+| **[`docs/spec_kajo_amiga.md`](docs/spec_kajo_amiga.md)** & **[`docs/kajo_amiga_toolchain.md`](docs/kajo_amiga_toolchain.md)** | `kajo-amiga` IDE/RSP architecture, `exe_dh0`/`exe_adf`/`flat_bin` targets, toolchain guide, [mastering note](docs/spec_kajo_amiga_mastering.md), and [mockup](docs/kajo-amiga-mockup.html). |
 | **[`docs/spec_kajo_mod.md`](docs/spec_kajo_mod.md)** / **[`spec_kajo_web.md`](docs/spec_kajo_web.md)** / **[`spec_kajo_viewer.md`](docs/spec_kajo_viewer.md)** | App specs (plus interactive mockups/storyboards under `docs/`). |
 | **[`docs/script_widgets.md`](docs/script_widgets.md)** | Custom panel script widget guide for `kajo`. |
 | **[`DEVELOPMENT.md`](DEVELOPMENT.md)** / **[`ROADMAP.md`](ROADMAP.md)** / **[`HARDWARE_FINDINGS.md`](HARDWARE_FINDINGS.md)** | Build/test handbook, roadmap, and 2-in-1 sensor/EC register notes. |
@@ -149,7 +150,7 @@ paru -S --needed uade bencodetools tree-sitter-cpp tree-sitter-css tree-sitter-g
     tree-sitter-yaml tree-sitter-m68k tree-sitter-systemverilog-git
 ```
 
-- **Optional dependencies:** Install CEF Linux x86\_64 under `/usr/{lib,include,src}/cef` (or `-Dcef_lib_dir=... -Dcef_include_dir=... -Dcef_src_dir=...`) for `kajo-web`; `glycin-2`/`glycin-gtk4-2`/`librsvg`/`libexif` for full `kajo-viewer` image support; `elfutils` (`libelf`/`libdw`) for `kajo-amiga` DWARF3 symbol loading; `ripgrep`/`clang`/`gopls`/`rust-analyzer`/`pyright`/`slang-server`/`verible-verilog-ls`/`gdb`/`lldb`/`delve` (plus `m68k-lsp-server`/`vasmm68k_mot`/`vlink`/`m68k-amigaos-gcc`/`amiberry`) for `kajo-ide` and `kajo-amiga`. Missing optional Tree-sitter grammars fall back to the built-in lexer. (`adflib` is built via `cmake` from `subprojects/adflib.wrap` if not installed system-wide.)
+- **Optional dependencies:** Install CEF Linux x86\_64 under `/usr/{lib,include,src}/cef` (or `-Dcef_lib_dir=... -Dcef_include_dir=... -Dcef_src_dir=...`) for `kajo-web`; `glycin-2`/`glycin-gtk4-2`/`librsvg`/`libexif` for full `kajo-viewer` image support; `elfutils` (`libelf`/`libdw`) for `kajo-amiga` DWARF3 symbol loading; `ripgrep`/`clang`/`gopls`/`rust-analyzer`/`pyright`/`slang-server`/`verible-verilog-ls`/`gdb`/`lldb`/`delve` (plus `m68k-lsp-server`/`vasmm68k_mot`/`vlink`/`m68k-amiga-elf-gcc`/`elf2hunk`/`amiberry`) for `kajo-ide` and `kajo-amiga`. Missing optional Tree-sitter grammars fall back to the built-in lexer. (`adflib` is built via `cmake` from `subprojects/adflib.wrap` if not installed system-wide.)
 
 ```bash
 git clone --recursive https://github.com/mikolas/Kajo.git
