@@ -538,6 +538,7 @@ create_mock_audio_engine(int chunks_remaining, double duration_sec)
 typedef struct {
     GMainLoop *loop;
     int        ended_count;
+    guint      timeout_id;
 } SongEndedTestCtx;
 
 static void
@@ -551,7 +552,9 @@ on_test_audio_song_ended(gpointer user_data)
 static gboolean
 on_test_loop_timeout(gpointer user_data)
 {
-    g_main_loop_quit((GMainLoop *)user_data);
+    SongEndedTestCtx *ctx = (SongEndedTestCtx *)user_data;
+    ctx->timeout_id = 0;
+    g_main_loop_quit(ctx->loop);
     return G_SOURCE_REMOVE;
 }
 
@@ -562,16 +565,16 @@ test_audio_song_ended_callback_without_polling(void)
     g_assert_nonnull(audio);
 
     GMainLoop *loop = g_main_loop_new(NULL, FALSE);
-    SongEndedTestCtx ctx = { .loop = loop, .ended_count = 0 };
+    SongEndedTestCtx ctx = { .loop = loop, .ended_count = 0, .timeout_id = 0 };
     kajo_mod_audio_set_song_ended_callback(audio, on_test_audio_song_ended, &ctx, NULL);
 
     /* Unmapped state: no UI tick polling, song_ended must still fire via g_idle_add */
     kajo_mod_audio_set_vis_mapped(audio, FALSE);
     kajo_mod_audio_set_engine(audio, create_mock_audio_engine(2, 1.0), TRUE);
 
-    guint timeout_id = g_timeout_add(3000, on_test_loop_timeout, loop);
+    ctx.timeout_id = g_timeout_add(3000, on_test_loop_timeout, &ctx);
     g_main_loop_run(loop);
-    g_source_remove(timeout_id);
+    g_clear_handle_id(&ctx.timeout_id, g_source_remove);
 
     g_assert_cmpint(ctx.ended_count, ==, 1);
 
