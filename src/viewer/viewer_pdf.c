@@ -4,7 +4,8 @@
 #include <math.h>
 #include <string.h>
 
-#define PDF_LRU_CAPACITY 12
+#define PDF_LRU_CAPACITY  12
+#define PDF_LRU_MAX_BYTES ((gsize)192 * 1024 * 1024)
 
 typedef struct {
     int        page_index;
@@ -13,6 +14,7 @@ typedef struct {
     int        tone;
     guint      search_gen;
     guint64    last_use;
+    gsize      byte_size;
     GdkTexture *texture;
 } PdfCacheEntry;
 
@@ -71,6 +73,7 @@ struct _ViewerPdfView {
     GPtrArray       *slots;         /* PdfPageSlot* */
     GArray          *lru_cache;     /* PdfCacheEntry */
     guint64          lru_clock;
+    gsize            lru_bytes;
 
     int              current_page;
     int              n_pages;
@@ -103,6 +106,71 @@ notify_state(ViewerPdfView *view)
         view->state_cb(view->user_data);
 }
 
+static gsize
+texture_byte_size(GdkTexture *tex)
+{
+    if (!tex)
+        return 0;
+    int w = gdk_texture_get_width(tex);
+    int h = gdk_texture_get_height(tex);
+    if (w <= 0 || h <= 0)
+        return 0;
+    return (gsize)w * (gsize)h * 4u;
+}
+
+static gsize
+estimate_slot_render_bytes(const PdfPageSlot *slot, double render_scale, int rotation_deg)
+{
+    if (!slot || slot->page_w <= 1.0 || slot->page_h <= 1.0)
+        return 0;
+    double clamped_scale = CLAMP(render_scale, 0.1, 8.0);
+    int rot = ((rotation_deg % 360) + 360) % 360;
+    rot = (rot / 90) * 90;
+    double out_pw = (rot == 90 || rot == 270) ? slot->page_h : slot->page_w;
+    double out_ph = (rot == 90 || rot == 270) ? slot->page_w : slot->page_h;
+    int w = MAX(1, (int)(out_pw * clamped_scale + 0.5));
+    int h = MAX(1, (int)(out_ph * clamped_scale + 0.5));
+    return (gsize)w * (gsize)h * 4u;
+}
+
+static void
+apply_slot_tone_class(GtkWidget *overlay, KajoPdfPaperTone tone)
+{
+    if (!overlay)
+        return;
+    gtk_widget_remove_css_class(overlay, "tone-paper");
+    gtk_widget_remove_css_class(overlay, "tone-sepia");
+    gtk_widget_remove_css_class(overlay, "tone-dark");
+    switch (tone) {
+    case KAJO_PDF_TONE_SEPIA:
+        gtk_widget_add_css_class(overlay, "tone-sepia");
+        break;
+    case KAJO_PDF_TONE_DARK:
+        gtk_widget_add_css_class(overlay, "tone-dark");
+        break;
+    case KAJO_PDF_TONE_PAPER:
+    default:
+        gtk_widget_add_css_class(overlay, "tone-paper");
+        break;
+    }
+}
+
+static void
+clear_slot_paintable(ViewerPdfView *view, int page_index)
+{
+    if (!view || !view->slots || page_index < 0 || page_index >= (int)view->slots->len)
+        return;
+    PdfPageSlot *slot = g_ptr_array_index(view->slots, (guint)page_index);
+    if (!slot)
+        return;
+    if (slot->picture)
+        gtk_picture_set_paintable(GTK_PICTURE(slot->picture), NULL);
+    slot->rendered_key_pct = 0;
+    slot->rendered_rot = 0;
+    slot->rendered_tone = 0;
+    slot->rendered_search_gen = 0;
+}
+
 static void
 clear_lru_cache(ViewerPdfView *view)
 {
@@ -110,9 +178,48 @@ clear_lru_cache(ViewerPdfView *view)
         return;
     for (guint i = 0; i < view->lru_cache->len; i++) {
         PdfCacheEntry *e = &g_array_index(view->lru_cache, PdfCacheEntry, i);
+        clear_slot_paintable(view, e->page_index);
         g_clear_object(&e->texture);
     }
     g_array_set_size(view->lru_cache, 0);
+    view->lru_bytes = 0;
+}
+
+static void
+lru_enforce_limits(ViewerPdfView *view, int first_vis, int last_vis)
+{
+    if (!view || !view->lru_cache)
+        return;
+
+    while (view->lru_cache->len > PDF_LRU_CAPACITY || view->lru_bytes > PDF_LRU_MAX_BYTES) {
+        gboolean found = FALSE;
+        guint oldest_idx = 0;
+        guint64 oldest_tick = G_MAXUINT64;
+
+        for (guint i = 0; i < view->lru_cache->len; i++) {
+            PdfCacheEntry *e = &g_array_index(view->lru_cache, PdfCacheEntry, i);
+            if (first_vis >= 0 && last_vis >= first_vis &&
+                e->page_index >= first_vis && e->page_index <= last_vis) {
+                continue;
+            }
+            if (e->last_use < oldest_tick) {
+                oldest_tick = e->last_use;
+                oldest_idx = i;
+                found = TRUE;
+            }
+        }
+
+        if (!found)
+            break;
+
+        PdfCacheEntry *ev = &g_array_index(view->lru_cache, PdfCacheEntry, oldest_idx);
+        int ev_page = ev->page_index;
+        gsize ev_bytes = ev->byte_size;
+        g_clear_object(&ev->texture);
+        g_array_remove_index_fast(view->lru_cache, oldest_idx);
+        view->lru_bytes = (view->lru_bytes >= ev_bytes) ? (view->lru_bytes - ev_bytes) : 0;
+        clear_slot_paintable(view, ev_page);
+    }
 }
 
 static GdkTexture *
@@ -133,37 +240,37 @@ lru_lookup(ViewerPdfView *view, int page_idx, int scale_pct, int rot, int tone, 
     return NULL;
 }
 
-static void
-lru_insert(ViewerPdfView *view, int page_idx, int scale_pct, int rot, int tone, guint search_gen, GdkTexture *tex)
+static gboolean
+lru_insert(ViewerPdfView *view,
+           int            page_idx,
+           int            scale_pct,
+           int            rot,
+           int            tone,
+           guint          search_gen,
+           GdkTexture    *tex,
+           int            first_vis,
+           int            last_vis)
 {
     if (!tex)
-        return;
+        return FALSE;
+
+    gsize byte_size = texture_byte_size(tex);
+
     for (guint i = 0; i < view->lru_cache->len; i++) {
         PdfCacheEntry *e = &g_array_index(view->lru_cache, PdfCacheEntry, i);
         if (e->page_index == page_idx) {
+            view->lru_bytes = (view->lru_bytes >= e->byte_size) ? (view->lru_bytes - e->byte_size) : 0;
             g_set_object(&e->texture, tex);
             e->scale_pct = scale_pct;
             e->rotation_deg = rot;
             e->tone = tone;
             e->search_gen = search_gen;
             e->last_use = ++view->lru_clock;
-            return;
+            e->byte_size = byte_size;
+            view->lru_bytes += byte_size;
+            lru_enforce_limits(view, first_vis, last_vis);
+            return lru_lookup(view, page_idx, scale_pct, rot, tone, search_gen) != NULL;
         }
-    }
-
-    if (view->lru_cache->len >= PDF_LRU_CAPACITY) {
-        guint oldest_idx = 0;
-        guint64 oldest_tick = G_MAXUINT64;
-        for (guint i = 0; i < view->lru_cache->len; i++) {
-            PdfCacheEntry *e = &g_array_index(view->lru_cache, PdfCacheEntry, i);
-            if (e->last_use < oldest_tick) {
-                oldest_tick = e->last_use;
-                oldest_idx = i;
-            }
-        }
-        PdfCacheEntry *ev = &g_array_index(view->lru_cache, PdfCacheEntry, oldest_idx);
-        g_clear_object(&ev->texture);
-        g_array_remove_index_fast(view->lru_cache, oldest_idx);
     }
 
     PdfCacheEntry entry = {
@@ -173,9 +280,14 @@ lru_insert(ViewerPdfView *view, int page_idx, int scale_pct, int rot, int tone, 
         .tone         = tone,
         .search_gen   = search_gen,
         .last_use     = ++view->lru_clock,
+        .byte_size    = byte_size,
         .texture      = g_object_ref(tex),
     };
     g_array_append_val(view->lru_cache, entry);
+    view->lru_bytes += byte_size;
+
+    lru_enforce_limits(view, first_vis, last_vis);
+    return lru_lookup(view, page_idx, scale_pct, rot, tone, search_gen) != NULL;
 }
 
 static void
@@ -481,6 +593,8 @@ pdf_render_worker(GTask        *task,
         g_task_return_pointer(task, NULL, NULL);
 }
 
+static void update_current_page_from_scroll(ViewerPdfView *view, int *out_first_vis, int *out_last_vis);
+
 static void
 on_pdf_render_done(GObject      *source G_GNUC_UNUSED,
                    GAsyncResult *res,
@@ -501,30 +615,49 @@ on_pdf_render_done(GObject      *source G_GNUC_UNUSED,
     g_autoptr(GError) err = NULL;
     g_autoptr(GdkTexture) tex = g_task_propagate_pointer(G_TASK(res), &err);
 
+    gboolean keep_scheduling = TRUE;
     if (!err &&
         job->doc_gen == view->doc_gen &&
         tex != NULL &&
         job->page_index >= 0 &&
         job->page_index < (int)view->slots->len) {
-        lru_insert(view, job->page_index, job->scale_pct, job->rotation_deg,
-                   job->tone, job->search_gen, tex);
-
         int scale_factor = MAX(1, gtk_widget_get_scale_factor(view->root_scroll));
         int cur_pct = (int)(view->zoom * 100.0 * (double)scale_factor + 0.5);
-        PdfPageSlot *slot = g_ptr_array_index(view->slots, (guint)job->page_index);
+        int first_vis = 0, last_vis = 0;
+        update_current_page_from_scroll(view, &first_vis, &last_vis);
+
         if (job->scale_pct == cur_pct &&
             job->rotation_deg == view->rotation_deg &&
             job->tone == view->paper_tone &&
             job->search_gen == view->search_gen) {
-            gtk_picture_set_paintable(GTK_PICTURE(slot->picture), GDK_PAINTABLE(tex));
-            slot->rendered_key_pct = job->scale_pct;
-            slot->rendered_rot = job->rotation_deg;
-            slot->rendered_tone = job->tone;
-            slot->rendered_search_gen = job->search_gen;
+            if (lru_insert(view, job->page_index, job->scale_pct, job->rotation_deg,
+                           job->tone, job->search_gen, tex, first_vis, last_vis)) {
+                PdfPageSlot *slot = g_ptr_array_index(view->slots, (guint)job->page_index);
+                gtk_picture_set_paintable(GTK_PICTURE(slot->picture), GDK_PAINTABLE(tex));
+                slot->rendered_key_pct = job->scale_pct;
+                slot->rendered_rot = job->rotation_deg;
+                slot->rendered_tone = job->tone;
+                slot->rendered_search_gen = job->search_gen;
+            } else if (job->page_index < first_vis || job->page_index > last_vis) {
+                /* Non-visible prefetch page did not fit within the byte/entry budget;
+                 * avoid re-scheduling unless a visible page still needs rendering. */
+                keep_scheduling = FALSE;
+                for (int i = first_vis; i <= last_vis && i < (int)view->slots->len; i++) {
+                    PdfPageSlot *s = g_ptr_array_index(view->slots, (guint)i);
+                    if (s->rendered_key_pct != cur_pct ||
+                        s->rendered_rot != view->rotation_deg ||
+                        s->rendered_tone != (int)view->paper_tone ||
+                        s->rendered_search_gen != view->search_gen) {
+                        keep_scheduling = TRUE;
+                        break;
+                    }
+                }
+            }
         }
     }
 
-    schedule_viewport_render(view);
+    if (keep_scheduling)
+        schedule_viewport_render(view);
     g_object_unref(scroll);
 }
 
@@ -608,6 +741,7 @@ on_viewport_render_idle(gpointer user_data)
 
     int first_vis = 0, last_vis = 0;
     update_current_page_from_scroll(view, &first_vis, &last_vis);
+    lru_enforce_limits(view, first_vis, last_vis);
 
     int scale_factor = MAX(1, gtk_widget_get_scale_factor(view->root_scroll));
     double render_scale = view->zoom * (double)scale_factor;
@@ -615,6 +749,19 @@ on_viewport_render_idle(gpointer user_data)
 
     int start = MAX(0, first_vis - 2);
     int end = MIN((int)view->slots->len - 1, last_vis + 2);
+
+    /* Measure the visible working set so we never render a non-visible prefetch
+     * page that would immediately be evicted by PDF_LRU_CAPACITY / PDF_LRU_MAX_BYTES. */
+    guint vis_count = 0;
+    gsize vis_bytes = 0;
+    for (int i = first_vis; i <= last_vis && i < (int)view->slots->len; i++) {
+        PdfPageSlot *s = g_ptr_array_index(view->slots, (guint)i);
+        vis_count++;
+        GdkTexture *t = lru_lookup(view, i, scale_pct, view->rotation_deg,
+                                   view->paper_tone, view->search_gen);
+        vis_bytes += t ? texture_byte_size(t)
+                       : estimate_slot_render_bytes(s, render_scale, view->rotation_deg);
+    }
 
     int pick = -1;
     for (int i = start; i <= end; i++) {
@@ -633,8 +780,16 @@ on_viewport_render_idle(gpointer user_data)
             slot->rendered_rot = view->rotation_deg;
             slot->rendered_tone = view->paper_tone;
             slot->rendered_search_gen = view->search_gen;
-        } else if (pick < 0 || (i >= first_vis && i <= last_vis && (pick < first_vis || pick > last_vis))) {
-            pick = i;
+        } else {
+            gboolean is_vis = (i >= first_vis && i <= last_vis);
+            if (!is_vis) {
+                gsize est_bytes = estimate_slot_render_bytes(slot, render_scale, view->rotation_deg);
+                if (vis_count + 1 > PDF_LRU_CAPACITY || vis_bytes + est_bytes > PDF_LRU_MAX_BYTES)
+                    continue;
+            }
+            if (pick < 0 || (is_vis && (pick < first_vis || pick > last_vis))) {
+                pick = i;
+            }
         }
     }
 
@@ -785,8 +940,8 @@ clear_current_doc(ViewerPdfView *view)
     while ((child = gtk_widget_get_first_child(view->pages_box)) != NULL)
         gtk_box_remove(GTK_BOX(view->pages_box), child);
 
-    g_ptr_array_set_size(view->slots, 0);
     clear_lru_cache(view);
+    g_ptr_array_set_size(view->slots, 0);
     g_array_set_size(view->matches, 0);
     g_clear_pointer(&view->search_query, g_free);
     g_clear_pointer(&view->doc_path, g_free);
@@ -864,6 +1019,7 @@ viewer_pdf_view_load_file(ViewerPdfView *view,
         slot->overlay = gtk_overlay_new();
         g_object_ref_sink(slot->overlay);
         gtk_widget_add_css_class(slot->overlay, "viewer-pdf-sheet");
+        apply_slot_tone_class(slot->overlay, view->paper_tone);
         gtk_widget_set_halign(slot->overlay, GTK_ALIGN_CENTER);
         gtk_widget_set_hexpand(slot->overlay, FALSE);
 
@@ -898,6 +1054,14 @@ PopplerDocument *
 viewer_pdf_view_get_document(ViewerPdfView *view)
 {
     return view ? view->doc : NULL;
+}
+
+PopplerDocument *
+viewer_pdf_view_get_render_document(ViewerPdfView *view)
+{
+    if (!view)
+        return NULL;
+    return view->render_doc ? view->render_doc : view->doc;
 }
 
 void
@@ -1024,6 +1188,13 @@ viewer_pdf_view_set_tone(ViewerPdfView *view, KajoPdfPaperTone tone)
     if (!view || view->paper_tone == tone)
         return;
     view->paper_tone = tone;
+    if (view->slots) {
+        for (guint i = 0; i < view->slots->len; i++) {
+            PdfPageSlot *slot = g_ptr_array_index(view->slots, i);
+            if (slot && slot->overlay)
+                apply_slot_tone_class(slot->overlay, tone);
+        }
+    }
     schedule_viewport_render(view);
     notify_state(view);
 }

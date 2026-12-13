@@ -38,6 +38,14 @@ GdkTexture *kajo_pdf_render_page_scaled(PopplerDocument           *doc,
                                         const KajoPdfHighlightRect *highlights,
                                         size_t                     n_highlights);
 
+/* Renders one PDF page scaled to fit within max_w x max_h px (scale clamped to
+ * 0.1x..2.5x) on a white background. Safe to call from a worker thread; page
+ * size lookup and rendering happen under the shared Poppler render lock. */
+GdkTexture *kajo_pdf_render_page_fit(PopplerDocument *doc,
+                                     int              page_index,
+                                     double           max_w,
+                                     double           max_h);
+
 G_END_DECLS
 
 #endif /* KAJO_PDF_RENDER_H */

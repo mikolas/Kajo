@@ -392,6 +392,7 @@ open_file_internal(KajoViewerWindow *self, GFile *file, gboolean push_hist, int 
             gtk_widget_grab_focus(self->lock_entry);
         } else if (res == VIEWER_PDF_LOAD_OK) {
             viewer_sidebar_set_pdf_doc(self->sidebar, viewer_pdf_view_get_document(self->pdf_view));
+            viewer_sidebar_set_pdf_render_doc(self->sidebar, viewer_pdf_view_get_render_document(self->pdf_view));
             if (page_hint > 0)
                 viewer_pdf_view_jump_to_page(self->pdf_view, page_hint);
         }
@@ -550,6 +551,7 @@ on_unlock_pdf(GtkWidget *w G_GNUC_UNUSED, gpointer d)
     if (res == VIEWER_PDF_LOAD_OK) {
         gtk_widget_set_visible(self->lock_bar, FALSE);
         viewer_sidebar_set_pdf_doc(self->sidebar, viewer_pdf_view_get_document(self->pdf_view));
+        viewer_sidebar_set_pdf_render_doc(self->sidebar, viewer_pdf_view_get_render_document(self->pdf_view));
         sync_all_ui(self);
     } else {
         gtk_widget_grab_focus(self->lock_entry);
