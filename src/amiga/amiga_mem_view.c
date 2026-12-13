@@ -45,15 +45,30 @@ static void
 amiga_mem_view_dispose(GObject *obj)
 {
   AmigaMemView *self = AMIGA_MEM_VIEW(obj);
+  self->read_cb = NULL;
+  self->write_cb = NULL;
+  self->watch_cb = NULL;
+  self->dma_watch_cb = NULL;
+  self->dma_ud = NULL;
+  self->user_data = NULL;
+  G_OBJECT_CLASS(amiga_mem_view_parent_class)->dispose(obj);
+}
+
+static void
+amiga_mem_view_finalize(GObject *obj)
+{
+  AmigaMemView *self = AMIGA_MEM_VIEW(obj);
   g_clear_pointer(&self->cur_bytes, g_byte_array_unref);
   g_clear_pointer(&self->prev_bytes, g_byte_array_unref);
-  G_OBJECT_CLASS(amiga_mem_view_parent_class)->dispose(obj);
+  G_OBJECT_CLASS(amiga_mem_view_parent_class)->finalize(obj);
 }
 
 static void
 amiga_mem_view_class_init(AmigaMemViewClass *klass)
 {
-  G_OBJECT_CLASS(klass)->dispose = amiga_mem_view_dispose;
+  GObjectClass *oc = G_OBJECT_CLASS(klass);
+  oc->dispose = amiga_mem_view_dispose;
+  oc->finalize = amiga_mem_view_finalize;
 }
 
 static bool

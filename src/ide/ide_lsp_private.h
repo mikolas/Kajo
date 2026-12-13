@@ -4,15 +4,11 @@
 #include "ide_lsp.h"
 #include "ide_picker.h"
 #include "ide_search.h"
+#include "../common/alive_token.h"
 
 G_BEGIN_DECLS
 
 typedef struct _DocState DocState;
-
-typedef struct {
-  gatomicrefcount ref_count;
-  IdeLspManager  *mgr; /* cleared to NULL in ide_lsp_manager_free */
-} LspAliveToken;
 
 typedef struct {
   IdeLspClient *client;
@@ -35,7 +31,7 @@ typedef enum {
 
 typedef struct {
   IdeLspManager *mgr;
-  LspAliveToken *alive;      /* non-NULL for detached async requests (e.g. ripgrep) */
+  KajoAliveToken *alive;     /* non-NULL for detached async requests (e.g. ripgrep) */
   CtxKind        kind;
   char          *uri;
   guint          token;
@@ -124,7 +120,7 @@ struct _IdeLspManager {
   guint                inflight_id;
   RequestCtx          *inflight_ctx;
   GCancellable        *rg_cancellable;
-  LspAliveToken       *alive;
+  KajoAliveToken      *alive;
 };
 
 /* ide_lsp_parse.c */
@@ -136,8 +132,6 @@ IdeCompletionItem *ide_lsp_parse_completion_item(JsonObject *o, const char *pref
 gint               ide_lsp_completion_cmp(gconstpointer a, gconstpointer b);
 
 /* ide_lsp.c */
-LspAliveToken     *ide_lsp_alive_ref(LspAliveToken *tok);
-void               ide_lsp_alive_unref(LspAliveToken *tok);
 RequestCtx        *ide_lsp_ctx_new(IdeLspManager *mgr, CtxKind kind, const char *uri);
 RequestCtx        *ide_lsp_ctx_new_detached(IdeLspManager *mgr, CtxKind kind, const char *uri);
 void               ide_lsp_ctx_done(RequestCtx *ctx);

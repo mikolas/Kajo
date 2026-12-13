@@ -461,8 +461,16 @@ struct _AmigaProjectSetupView {
 G_DEFINE_FINAL_TYPE(AmigaProjectSetupView, amiga_project_setup_view, GTK_TYPE_BOX)
 
 static void
-amiga_project_setup_view_class_init(AmigaProjectSetupViewClass *klass G_GNUC_UNUSED)
+amiga_project_setup_view_dispose(GObject *obj)
 {
+  amiga_project_setup_view_detach(AMIGA_PROJECT_SETUP_VIEW(obj));
+  G_OBJECT_CLASS(amiga_project_setup_view_parent_class)->dispose(obj);
+}
+
+static void
+amiga_project_setup_view_class_init(AmigaProjectSetupViewClass *klass)
+{
+  G_OBJECT_CLASS(klass)->dispose = amiga_project_setup_view_dispose;
 }
 
 static void
@@ -995,4 +1003,14 @@ amiga_project_setup_view_bind(AmigaProjectSetupView      *self,
 
   g_autofree char *toml = amiga_project_serialize_toml(proj);
   gtk_text_buffer_set_text(gtk_text_view_get_buffer(GTK_TEXT_VIEW(self->raw_view)), toml ? toml : "", -1);
+}
+
+void
+amiga_project_setup_view_detach(AmigaProjectSetupView *self)
+{
+  if (!self) return;
+  self->proj = NULL;
+  self->tc = NULL;
+  self->on_saved = NULL;
+  self->user_data = NULL;
 }

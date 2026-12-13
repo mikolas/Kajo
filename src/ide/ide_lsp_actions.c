@@ -122,7 +122,7 @@ spawn_rg_fallback(IdeLspManager       *lsp,
     return FALSE;
   }
   /* Ownership: cb takes sole ownership of detached ctx (with its own
-   * LspAliveToken ref); GIO refs proc and lsp->rg_cancellable until cb runs. */
+   * KajoAliveToken ref); GIO refs proc and lsp->rg_cancellable until cb runs. */
   g_subprocess_communicate_utf8_async(proc, NULL, lsp->rg_cancellable, cb, ctx);
   return TRUE;
 }
@@ -136,7 +136,7 @@ on_legacy_hover_done(GObject *source, GAsyncResult *res, gpointer user_data)
   g_autoptr(GError) err = NULL;
   g_subprocess_communicate_utf8_finish(proc, res, &out, NULL, &err);
 
-  IdeLspManager *mgr = ctx->alive != NULL ? ctx->alive->mgr : NULL;
+  IdeLspManager *mgr = kajo_alive_token_get(ctx->alive);
   if (mgr == NULL || mgr->shutting_down || g_error_matches(err, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
     ide_lsp_ctx_free_detached(ctx);
     return;
@@ -245,7 +245,7 @@ on_legacy_definition_done(GObject *source, GAsyncResult *res, gpointer user_data
   g_autoptr(GError) err = NULL;
   g_subprocess_communicate_utf8_finish(proc, res, &out, NULL, &err);
 
-  IdeLspManager *mgr = ctx->alive != NULL ? ctx->alive->mgr : NULL;
+  IdeLspManager *mgr = kajo_alive_token_get(ctx->alive);
   if (mgr == NULL || mgr->shutting_down || g_error_matches(err, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
     ide_lsp_ctx_free_detached(ctx);
     return;

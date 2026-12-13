@@ -78,7 +78,7 @@ struct _KajoAmigaWindow {
   bool                  narrow_mode;
   int                   last_alloc_w;
   int                   active_half_pane;
-  bool                  reflow_idle_queued;
+  guint                 reflow_idle_id;
   guint                 toast_timer_id;
   guint                 leader_timer_id;
   guint                 cfg_sub_id;
@@ -325,6 +325,7 @@ void       amiga_window_drawer_append_rcmd(KajoAmigaWindow *self, const char *cm
 /* Debug / RSP / LSP engine (amiga_window_debug.c) */
 void amiga_window_debug_init(KajoAmigaWindow *self);
 void amiga_window_debug_dispose(KajoAmigaWindow *self);
+void amiga_window_debug_finalize(KajoAmigaWindow *self);
 void amiga_window_debug_reload_symbols(KajoAmigaWindow *self);
 void amiga_window_debug_sync_ui(KajoAmigaWindow *self);
 void amiga_window_debug_refresh_snapshot(KajoAmigaWindow *self);

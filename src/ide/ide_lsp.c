@@ -15,33 +15,13 @@ client_entry_free(gpointer data)
   }
 }
 
-LspAliveToken *
-ide_lsp_alive_ref(LspAliveToken *tok)
-{
-  if (tok != NULL) {
-    g_atomic_ref_count_inc(&tok->ref_count);
-  }
-  return tok;
-}
-
-void
-ide_lsp_alive_unref(LspAliveToken *tok)
-{
-  if (tok == NULL) {
-    return;
-  }
-  if (g_atomic_ref_count_dec(&tok->ref_count)) {
-    g_free(tok);
-  }
-}
-
 static void
 request_ctx_free(RequestCtx *ctx)
 {
   if (ctx->anchor != NULL) {
     g_object_remove_weak_pointer(G_OBJECT(ctx->anchor), (gpointer *)&ctx->anchor);
   }
-  g_clear_pointer(&ctx->alive, ide_lsp_alive_unref);
+  g_clear_pointer(&ctx->alive, kajo_alive_token_unref);
   g_free(ctx->uri);
   g_free(ctx->prefix);
   g_free(ctx->new_name);
@@ -63,7 +43,7 @@ RequestCtx *
 ide_lsp_ctx_new_detached(IdeLspManager *mgr, CtxKind kind, const char *uri)
 {
   RequestCtx *ctx = g_new0(RequestCtx, 1);
-  ctx->alive = ide_lsp_alive_ref(mgr->alive);
+  ctx->alive = kajo_alive_token_ref(mgr->alive);
   ctx->kind = kind;
   ctx->uri = g_strdup(uri);
   return ctx;
@@ -736,9 +716,7 @@ ide_lsp_manager_new(const char *workspace_root, IdeLspJumpCb jump_cb, IdeLspStat
   lsp->docs_by_uri = g_hash_table_new(g_str_hash, g_str_equal);
   lsp->missing = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
   lsp->live_ctx = g_hash_table_new(g_direct_hash, g_direct_equal);
-  lsp->alive = g_new0(LspAliveToken, 1);
-  g_atomic_ref_count_init(&lsp->alive->ref_count);
-  lsp->alive->mgr = lsp;
+  lsp->alive = kajo_alive_token_new(lsp);
   return lsp;
 }
 
@@ -774,9 +752,7 @@ ide_lsp_manager_free(IdeLspManager *lsp)
     return;
   }
   lsp->shutting_down = TRUE;
-  if (lsp->alive != NULL) {
-    lsp->alive->mgr = NULL;
-  }
+  kajo_alive_token_invalidate(lsp->alive);
   ide_lsp_manager_cancel_popover(lsp);
 
   /* Detach buffers so their free doesn't call back into a dead manager. */
@@ -837,7 +813,7 @@ ide_lsp_manager_free(IdeLspManager *lsp)
     g_string_free(lsp->rename_input, TRUE);
   }
   g_free(lsp->rename_old);
-  g_clear_pointer(&lsp->alive, ide_lsp_alive_unref);
+  g_clear_pointer(&lsp->alive, kajo_alive_token_unref);
   g_free(lsp);
 }
 

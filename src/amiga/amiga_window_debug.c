@@ -88,6 +88,11 @@ amiga_window_debug_dispose(KajoAmigaWindow *self)
 {
   g_clear_handle_id(&self->connect_retry_timer_id, g_source_remove);
   amiga_window_lsp_shutdown(self);
+}
+
+void
+amiga_window_debug_finalize(KajoAmigaWindow *self)
+{
   g_clear_pointer(&self->source_bps, g_ptr_array_unref);
   g_clear_pointer(&self->watches, g_ptr_array_unref);
   g_clear_pointer(&self->watchpoints, g_ptr_array_unref);
