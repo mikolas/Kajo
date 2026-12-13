@@ -1213,7 +1213,67 @@ static void
 update_responsive_width(KajoFilesWindow *self, int width)
 {
     if (!self || width <= 0) return;
+
+    /* Compact the header bar before the wide-mode minimum width (~860px) is reached,
+     * otherwise Wayland compositors obeying xdg_toplevel.set_min_size cannot shrink
+     * the surface past the 768px narrow breakpoint. */
+    gboolean compact_hdr = (width < 980);
     gboolean narrow = (width < 768);
+
+    if (compact_hdr != self->header_compact) {
+        self->header_compact = compact_hdr;
+        if (self->header_bar)
+            gtk_box_set_spacing(GTK_BOX(self->header_bar), compact_hdr ? 4 : 8);
+        if (self->btn_float)
+            gtk_button_set_label(GTK_BUTTON(self->btn_float),
+                                 compact_hdr ? "🗗" : "🗗 FLOAT / TILE");
+        if (self->header_bar && self->header_sub_bar) {
+            if (compact_hdr) {
+                reparent_header_child(self->search_entry, self->header_bar, self->header_sub_bar, NULL);
+                reparent_header_child(self->btn_view_grid, self->header_bar, self->header_sub_bar, NULL);
+                reparent_header_child(self->btn_view_list, self->header_bar, self->header_sub_bar, NULL);
+                if (self->search_entry)
+                    gtk_widget_set_hexpand(self->search_entry, TRUE);
+                gtk_widget_set_visible(self->header_sub_bar, TRUE);
+            } else {
+                reparent_header_child(self->search_entry, self->header_sub_bar, self->header_bar,
+                                      GTK_WIDGET(self->location_stack));
+                reparent_header_child(self->btn_view_grid, self->header_sub_bar, self->header_bar,
+                                      self->search_entry);
+                reparent_header_child(self->btn_view_list, self->header_sub_bar, self->header_bar,
+                                      self->btn_view_grid);
+                if (self->search_entry)
+                    gtk_widget_set_hexpand(self->search_entry, FALSE);
+                gtk_widget_set_visible(self->header_sub_bar, FALSE);
+            }
+        }
+        if (self->search_entry) {
+            gtk_editable_set_width_chars(GTK_EDITABLE(self->search_entry), compact_hdr ? 5 : 12);
+            gtk_search_entry_set_placeholder_text(
+                GTK_SEARCH_ENTRY(self->search_entry),
+                compact_hdr ? "Filter..." : "Filter (Ctrl+F)..."
+            );
+        }
+
+        /* Stack inline banners at the same < 980px threshold so hidden/open
+         * slide-down revealers never pin body_hbox min-width above 768px. */
+        GtkOrientation banner_orient = compact_hdr ? GTK_ORIENTATION_VERTICAL : GTK_ORIENTATION_HORIZONTAL;
+        if (self->connect_controls_box)
+            gtk_orientable_set_orientation(GTK_ORIENTABLE(self->connect_controls_box), banner_orient);
+        if (self->prompt_controls_box)
+            gtk_orientable_set_orientation(GTK_ORIENTABLE(self->prompt_controls_box), banner_orient);
+        if (self->trash_banner_card) {
+            gtk_orientable_set_orientation(GTK_ORIENTABLE(self->trash_banner_card), banner_orient);
+            gtk_box_set_spacing(GTK_BOX(self->trash_banner_card), compact_hdr ? 8 : 12);
+        }
+        if (self->archive_banner_card) {
+            gtk_orientable_set_orientation(GTK_ORIENTABLE(self->archive_banner_card), banner_orient);
+            gtk_box_set_spacing(GTK_BOX(self->archive_banner_card), compact_hdr ? 8 : 12);
+        }
+        if (self->sidebar)
+            kajo_files_sidebar_set_narrow(self->sidebar, compact_hdr);
+    }
+
     if (narrow == self->is_narrow) return;
 
     self->is_narrow = narrow;
@@ -1224,53 +1284,6 @@ update_responsive_width(KajoFilesWindow *self, int width)
     gtk_widget_set_visible(self->inspector_vbox, self->inspector_visible && !narrow);
     if (self->btn_inspector)
         gtk_widget_set_visible(self->btn_inspector, !narrow);
-    if (self->header_bar)
-        gtk_box_set_spacing(GTK_BOX(self->header_bar), narrow ? 4 : 8);
-    if (self->btn_float)
-        gtk_button_set_label(GTK_BUTTON(self->btn_float), narrow ? "🗗" : "🗗 FLOAT / TILE");
-    if (self->header_bar && self->header_sub_bar) {
-        if (narrow) {
-            reparent_header_child(self->search_entry, self->header_bar, self->header_sub_bar, NULL);
-            reparent_header_child(self->btn_view_grid, self->header_bar, self->header_sub_bar, NULL);
-            reparent_header_child(self->btn_view_list, self->header_bar, self->header_sub_bar, NULL);
-            if (self->search_entry)
-                gtk_widget_set_hexpand(self->search_entry, TRUE);
-            gtk_widget_set_visible(self->header_sub_bar, TRUE);
-        } else {
-            reparent_header_child(self->search_entry, self->header_sub_bar, self->header_bar,
-                                  GTK_WIDGET(self->location_stack));
-            reparent_header_child(self->btn_view_grid, self->header_sub_bar, self->header_bar,
-                                  self->search_entry);
-            reparent_header_child(self->btn_view_list, self->header_sub_bar, self->header_bar,
-                                  self->btn_view_grid);
-            if (self->search_entry)
-                gtk_widget_set_hexpand(self->search_entry, FALSE);
-            gtk_widget_set_visible(self->header_sub_bar, FALSE);
-        }
-    }
-    if (self->search_entry) {
-        gtk_editable_set_width_chars(GTK_EDITABLE(self->search_entry), narrow ? 5 : 14);
-        gtk_search_entry_set_placeholder_text(
-            GTK_SEARCH_ENTRY(self->search_entry),
-            narrow ? "Filter..." : "Filter (Ctrl+F)..."
-        );
-    }
-
-    GtkOrientation banner_orient = narrow ? GTK_ORIENTATION_VERTICAL : GTK_ORIENTATION_HORIZONTAL;
-    if (self->connect_controls_box)
-        gtk_orientable_set_orientation(GTK_ORIENTABLE(self->connect_controls_box), banner_orient);
-    if (self->prompt_controls_box)
-        gtk_orientable_set_orientation(GTK_ORIENTABLE(self->prompt_controls_box), banner_orient);
-    if (self->trash_banner_card) {
-        gtk_orientable_set_orientation(GTK_ORIENTABLE(self->trash_banner_card), banner_orient);
-        gtk_box_set_spacing(GTK_BOX(self->trash_banner_card), narrow ? 8 : 12);
-    }
-    if (self->archive_banner_card) {
-        gtk_orientable_set_orientation(GTK_ORIENTABLE(self->archive_banner_card), banner_orient);
-        gtk_box_set_spacing(GTK_BOX(self->archive_banner_card), narrow ? 8 : 12);
-    }
-    if (self->sidebar)
-        kajo_files_sidebar_set_narrow(self->sidebar, narrow);
 
     files_window_sync_status_bar_layout(self);
 }
@@ -1444,7 +1457,7 @@ kajo_files_window_init(KajoFilesWindow *self)
     files_window_views_setup_models(self);
 
     if (self->search_entry)
-        gtk_editable_set_width_chars(GTK_EDITABLE(self->search_entry), 14);
+        gtk_editable_set_width_chars(GTK_EDITABLE(self->search_entry), 12);
 
     files_window_set_widget_active_class(self->btn_view_grid, self->view_mode == KAJO_VIEW_GRID);
     files_window_set_widget_active_class(self->btn_view_list, self->view_mode == KAJO_VIEW_LIST);

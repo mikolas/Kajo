@@ -172,6 +172,7 @@ struct _KajoFilesWindow {
     gboolean sort_folders_first;
     gboolean show_hidden;
     gboolean inspector_visible;
+    gboolean header_compact;
     gboolean is_narrow;
     gboolean has_fs_usage;
 };

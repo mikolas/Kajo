@@ -894,7 +894,7 @@ chooser_update_responsive_width(KajoFilesChooser *self, int width)
     GtkOrientation orient = narrow ? GTK_ORIENTATION_VERTICAL : GTK_ORIENTATION_HORIZONTAL;
     if (self->toolbar_outer) {
         gtk_orientable_set_orientation(GTK_ORIENTABLE(self->toolbar_outer), orient);
-        gtk_box_set_spacing(GTK_BOX(self->toolbar_outer), narrow ? 6 : 6);
+        gtk_box_set_spacing(GTK_BOX(self->toolbar_outer), 6);
     }
     if (self->search_entry) {
         gtk_widget_set_hexpand(self->search_entry, narrow);
