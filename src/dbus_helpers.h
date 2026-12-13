@@ -75,6 +75,7 @@ gboolean shell_dbus_bluez_get_powered(void);
 gboolean shell_dbus_bluez_device_action(const char *dev_path, const char *action);
 void shell_dbus_bluez_device_action_async(const char *dev_path,
                                           const char *action,
+                                          GCancellable *cancellable,
                                           GAsyncReadyCallback callback,
                                           gpointer user_data);
 GPtrArray *shell_dbus_bluez_get_devices(void);

@@ -280,6 +280,7 @@ kajo_core = static_library(
     'src/theme.c',
     'src/theme_export.c',
     'src/icons.c',
+    'src/common/alive_token.c',
     'src/common/spawn_detached.c',
     'src/compositor/niri.c',
     'src/compositor/kajo_comp_ipc.c',
@@ -974,6 +975,7 @@ widget_sources = kajo_config_sources + files(
   'src/audio/pa_conn.c',
   'src/theme.c',
   'src/icons.c',
+  'src/common/alive_token.c',
   'src/common/spawn_detached.c',
   'src/dbus_helpers.c',
   'src/hardware/hw_caps.c',
@@ -1071,6 +1073,14 @@ test_spawn_detached_exe = executable(
   build_by_default: false,
 )
 test('spawn-detached', test_spawn_detached_exe)
+
+test_alive_token_exe = executable(
+  'test-alive-token',
+  files('tests/test_alive_token.c', 'src/common/alive_token.c', 'src/dbus_helpers.c'),
+  dependencies: [gio_dep, gio_unix_dep],
+  build_by_default: false,
+)
+test('alive-token', test_alive_token_exe)
 
 test_player_queue_exe = executable(
   'test-player-queue',

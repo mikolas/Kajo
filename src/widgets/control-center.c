@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "widget.h"
+#include "../common/alive_token.h"
 #include "../audio/pa_conn.h"
 #include "../shell.h"
 #include "../panel.h"
@@ -73,6 +74,7 @@ typedef struct {
     guint32       volume_percent;
 
     /* State & D-Bus */
+    KajoAliveToken *alive;
     GCancellable *cancellable;
     GDBusProxy    *profiles_proxy;
     GDBusProxy    *nm_proxy;
@@ -194,27 +196,19 @@ static void cc_update_profile_radios(ControlCenterWidget *cc);
 static void
 cc_profiles_proxy_ready(GObject *source G_GNUC_UNUSED, GAsyncResult *res, gpointer user_data)
 {
-    GError *error = NULL;
-    GDBusProxy *proxy = g_dbus_proxy_new_for_bus_finish(res, &error);
+    g_autoptr(KajoAliveToken) tok = user_data;
+    g_autoptr(GError) error = NULL;
+    g_autoptr(GDBusProxy) proxy = g_dbus_proxy_new_for_bus_finish(res, &error);
 
-    if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
-        g_clear_error(&error);
-        if (proxy) g_object_unref(proxy);
+    ControlCenterWidget *cc = kajo_alive_token_get(tok);
+    if (!cc || !proxy || g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
         return;
-    }
 
-    if (!proxy || !user_data) {
-        g_clear_error(&error);
-        if (proxy) g_object_unref(proxy);
-        return;
-    }
-
-    ControlCenterWidget *cc = user_data;
     if (cc->profiles_proxy) {
         g_signal_handlers_disconnect_by_data(cc->profiles_proxy, cc);
         g_clear_object(&cc->profiles_proxy);
     }
-    cc->profiles_proxy = proxy;
+    cc->profiles_proxy = g_steal_pointer(&proxy);
     g_signal_connect_swapped(cc->profiles_proxy, "g-properties-changed", G_CALLBACK(cc_update_profile_radios), cc);
     cc_update_profile_radios(cc);
 }
@@ -814,11 +808,13 @@ control_center_create(ShellCompositor *compositor G_GNUC_UNUSED)
     /* Connect PulseAudio C API */
     shell_pa_conn_open(&cc->pa, "shell-control-center", cc_context_state_cb, NULL, cc);
 
+    cc->alive = kajo_alive_token_new(cc);
     cc->cancellable = g_cancellable_new();
     g_dbus_proxy_new_for_bus(
         G_BUS_TYPE_SYSTEM, G_DBUS_PROXY_FLAGS_NONE, NULL,
         "net.hadess.PowerProfiles", "/net/hadess/PowerProfiles",
-        "net.hadess.PowerProfiles", cc->cancellable, cc_profiles_proxy_ready, cc);
+        "net.hadess.PowerProfiles", cc->cancellable, cc_profiles_proxy_ready,
+        kajo_alive_token_ref(cc->alive));
 
     return (ShellWidget *)cc;
 }
@@ -865,6 +861,8 @@ control_center_destroy(ShellWidget *widget)
             g_signal_handlers_disconnect_by_data(pop->btn_power, cc);
     }
 
+    kajo_alive_token_invalidate(cc->alive);
+    g_clear_pointer(&cc->alive, kajo_alive_token_unref);
     if (cc->cancellable) {
         g_cancellable_cancel(cc->cancellable);
         g_clear_object(&cc->cancellable);

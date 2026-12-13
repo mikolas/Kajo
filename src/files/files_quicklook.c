@@ -1,5 +1,6 @@
 #include "files_quicklook.h"
 #include "files_ops.h"
+#include "../common/alive_token.h"
 #include "../common/pdf_render.h"
 #include "../player/player_mpv.h"
 #include <poppler.h>
@@ -22,6 +23,7 @@ struct _KajoQuickLook {
 
     KajoFileItem *current_item;
     GFile *current_dir;
+    KajoAliveToken *alive;
     GCancellable *preview_cancel;
     GCancellable *insp_thumb_cancel;
 
@@ -416,14 +418,16 @@ on_archive_preview_ready(GObject *source G_GNUC_UNUSED,
                          GAsyncResult *res,
                          gpointer user_data)
 {
+    g_autoptr(KajoAliveToken) tok = user_data;
     g_autoptr(GError) error = NULL;
     ArchivePreviewData *data = g_task_propagate_pointer(G_TASK(res), &error);
-    if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+    KajoQuickLook *self = kajo_alive_token_get(tok);
+    if (!self) {
+        archive_preview_data_free(data);
         return;
-
-    KajoQuickLook *self = user_data;
+    }
     if (!data) {
-        if (self && self->ql_folder_summary_lbl) {
+        if (!g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED) && self->ql_folder_summary_lbl) {
             gtk_label_set_text(GTK_LABEL(self->ql_folder_summary_lbl), error ? error->message : "Failed to inspect archive");
         }
         return;
@@ -483,7 +487,7 @@ populate_archive_preview(KajoQuickLook *self, GFile *file)
     gtk_label_set_text(GTK_LABEL(self->ql_folder_summary_lbl), "Scanning archive...");
     gtk_stack_set_visible_child_name(GTK_STACK(self->ql_stack), "folder");
 
-    g_autoptr(GTask) task = g_task_new(file, self->preview_cancel, on_archive_preview_ready, self);
+    g_autoptr(GTask) task = g_task_new(file, self->preview_cancel, on_archive_preview_ready, kajo_alive_token_ref(self->alive));
     g_task_run_in_thread(task, archive_preview_thread_cb);
     return TRUE;
 }
@@ -1062,13 +1066,12 @@ on_ql_image_ready(GObject *source G_GNUC_UNUSED,
                   GAsyncResult *res,
                   gpointer user_data)
 {
+    g_autoptr(KajoAliveToken) tok = user_data;
     g_autoptr(GError) error = NULL;
     g_autoptr(GdkTexture) tex = g_task_propagate_pointer(G_TASK(res), &error);
-    if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
-        return;
-
-    KajoQuickLook *self = user_data;
-    if (!self || !self->ql_picture || !self->ql_img_info_lbl)
+    KajoQuickLook *self = kajo_alive_token_get(tok);
+    if (!self || g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED) ||
+        !self->ql_picture || !self->ql_img_info_lbl)
         return;
 
     const QuickLookImageTaskData *meta = g_task_get_task_data(G_TASK(res));
@@ -1094,19 +1097,19 @@ on_ql_image_ready(GObject *source G_GNUC_UNUSED,
 static void
 on_text_bytes_ready(GObject *source, GAsyncResult *res, gpointer user_data)
 {
+    g_autoptr(KajoAliveToken) tok = user_data;
     g_autoptr(GError) error = NULL;
     g_autoptr(GBytes) bytes = g_input_stream_read_bytes_finish(G_INPUT_STREAM(source), res, &error);
     g_input_stream_close(G_INPUT_STREAM(source), NULL, NULL);
 
-    if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
-        return;
-
-    KajoQuickLook *self = user_data;
+    KajoQuickLook *self = kajo_alive_token_get(tok);
     if (!self || !self->ql_text_buf)
         return;
 
     if (error) {
-        gtk_text_buffer_set_text(self->ql_text_buf, error->message, -1);
+        if (!g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
+            gtk_text_buffer_set_text(self->ql_text_buf, error->message, -1);
+        }
         return;
     }
 
@@ -1124,19 +1127,16 @@ on_text_bytes_ready(GObject *source, GAsyncResult *res, gpointer user_data)
 static void
 on_text_open_ready(GObject *source, GAsyncResult *res, gpointer user_data)
 {
+    g_autoptr(KajoAliveToken) tok = user_data;
     g_autoptr(GError) error = NULL;
-    GFileInputStream *stream = g_file_read_finish(G_FILE(source), res, &error);
+    g_autoptr(GFileInputStream) stream = g_file_read_finish(G_FILE(source), res, &error);
 
-    if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
-        g_clear_object(&stream);
+    KajoQuickLook *self = kajo_alive_token_get(tok);
+    if (!self)
         return;
-    }
 
-    KajoQuickLook *self = user_data;
-    if (!self) {
-        g_clear_object(&stream);
+    if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
         return;
-    }
 
     if (!stream) {
         if (self->ql_text_buf)
@@ -1150,26 +1150,24 @@ on_text_open_ready(GObject *source, GAsyncResult *res, gpointer user_data)
         G_PRIORITY_DEFAULT,
         self->preview_cancel,
         on_text_bytes_ready,
-        self
+        kajo_alive_token_ref(self->alive)
     );
-    g_object_unref(stream);
 }
 
 static void
 on_folder_preview_enum_ready(GPtrArray *items, GError *error, gpointer user_data)
 {
-    if (error && g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
-        return;
-
-    KajoQuickLook *self = user_data;
+    g_autoptr(KajoAliveToken) tok = user_data;
+    KajoQuickLook *self = kajo_alive_token_get(tok);
     if (!self) {
         if (items)
             g_ptr_array_unref(items);
         return;
     }
-
     if (error) {
-        if (self->ql_folder_summary_lbl)
+        if (items)
+            g_ptr_array_unref(items);
+        if (!g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED) && self->ql_folder_summary_lbl)
             gtk_label_set_text(GTK_LABEL(self->ql_folder_summary_lbl), error->message);
         return;
     }
@@ -1311,7 +1309,7 @@ populate_quicklook_modal_file(KajoQuickLook *self, KajoFileItem *item, GFile *fi
         meta->type_desc = g_strdup(kajo_file_item_get_type_description(item));
         meta->size_str = g_strdup(sz_str);
 
-        g_autoptr(GTask) task = g_task_new(file, self->preview_cancel, on_ql_image_ready, self);
+        g_autoptr(GTask) task = g_task_new(file, self->preview_cancel, on_ql_image_ready, kajo_alive_token_ref(self->alive));
         g_task_set_task_data(task, meta, quicklook_image_task_data_free);
         g_task_run_in_thread(task, ql_image_decode_thread_cb);
         return;
@@ -1336,7 +1334,7 @@ populate_quicklook_modal_file(KajoQuickLook *self, KajoFileItem *item, GFile *fi
     if (kajo_files_is_text_or_code(ctype, name)) {
         gtk_stack_set_visible_child_name(GTK_STACK(self->ql_stack), "text");
         gtk_text_buffer_set_text(self->ql_text_buf, "Loading preview...", -1);
-        g_file_read_async(file, G_PRIORITY_DEFAULT, self->preview_cancel, on_text_open_ready, self);
+        g_file_read_async(file, G_PRIORITY_DEFAULT, self->preview_cancel, on_text_open_ready, kajo_alive_token_ref(self->alive));
         return;
     }
 
@@ -1347,11 +1345,15 @@ populate_quicklook_modal_file(KajoQuickLook *self, KajoFileItem *item, GFile *fi
 static void
 on_ql_archive_temp_ready(GFile *temp_file, GError *error, gpointer user_data)
 {
+    g_autoptr(KajoAliveToken) tok = user_data;
+    KajoQuickLook *self = kajo_alive_token_get(tok);
+    if (!self)
+        return;
+
     if (error && g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
         return;
 
-    KajoQuickLook *self = user_data;
-    if (!self || !self->current_item)
+    if (!self->current_item)
         return;
 
     if (temp_file && !error) {
@@ -1406,7 +1408,7 @@ populate_quicklook_modal(KajoQuickLook *self)
     if (is_dir) {
         gtk_stack_set_visible_child_name(GTK_STACK(self->ql_stack), "folder");
         gtk_label_set_text(GTK_LABEL(self->ql_folder_summary_lbl), "Scanning folder...");
-        kajo_files_enumerate_async(file, self->preview_cancel, on_folder_preview_enum_ready, self);
+        kajo_files_enumerate_async(file, self->preview_cancel, on_folder_preview_enum_ready, kajo_alive_token_ref(self->alive));
         return;
     }
 
@@ -1419,7 +1421,7 @@ populate_quicklook_modal(KajoQuickLook *self)
             item_uri,
             self->preview_cancel,
             on_ql_archive_temp_ready,
-            self
+            kajo_alive_token_ref(self->alive)
         );
         return;
     }
@@ -1517,13 +1519,14 @@ on_insp_image_thumb_ready(GObject *source G_GNUC_UNUSED,
                           GAsyncResult *res,
                           gpointer user_data)
 {
+    g_autoptr(KajoAliveToken) tok = user_data;
     g_autoptr(GError) error = NULL;
     g_autoptr(GdkTexture) tex = g_task_propagate_pointer(G_TASK(res), &error);
-    if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED) || !tex)
+    KajoQuickLook *self = kajo_alive_token_get(tok);
+    if (!self || !tex || g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
         return;
 
-    KajoQuickLook *self = user_data;
-    if (self && self->insp_picture && self->insp_preview_stack) {
+    if (self->insp_picture && self->insp_preview_stack) {
         gtk_picture_set_paintable(GTK_PICTURE(self->insp_picture), GDK_PAINTABLE(tex));
         gtk_stack_set_visible_child_name(GTK_STACK(self->insp_preview_stack), "image");
     }
@@ -1561,13 +1564,14 @@ on_insp_pdf_thumb_ready(GObject *source G_GNUC_UNUSED,
                         GAsyncResult *res,
                         gpointer user_data)
 {
+    g_autoptr(KajoAliveToken) tok = user_data;
     g_autoptr(GError) error = NULL;
     g_autoptr(GdkTexture) tex = g_task_propagate_pointer(G_TASK(res), &error);
-    if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED) || !tex)
+    KajoQuickLook *self = kajo_alive_token_get(tok);
+    if (!self || !tex || g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
         return;
 
-    KajoQuickLook *self = user_data;
-    if (self && self->insp_picture && self->insp_preview_stack) {
+    if (self->insp_picture && self->insp_preview_stack) {
         gtk_picture_set_paintable(GTK_PICTURE(self->insp_picture), GDK_PAINTABLE(tex));
         gtk_stack_set_visible_child_name(GTK_STACK(self->insp_preview_stack), "image");
     }
@@ -1679,7 +1683,7 @@ kajo_quicklook_set_item(KajoQuickLook *self, KajoFileItem *item, GFile *current_
             self->insp_thumb_cancel = g_cancellable_new();
             int scale = self->insp_picture ? gtk_widget_get_scale_factor(self->insp_picture) : 1;
             int max_px = CLAMP(scale, 1, 2) * QUICKLOOK_INSP_THUMB_BASE_PX;
-            g_autoptr(GTask) task = g_task_new(file, self->insp_thumb_cancel, on_insp_image_thumb_ready, self);
+            g_autoptr(GTask) task = g_task_new(file, self->insp_thumb_cancel, on_insp_image_thumb_ready, kajo_alive_token_ref(self->alive));
             g_task_set_task_data(task, GINT_TO_POINTER(max_px), NULL);
             g_task_run_in_thread(task, insp_image_thumb_thread_cb);
         }
@@ -1689,7 +1693,7 @@ kajo_quicklook_set_item(KajoQuickLook *self, KajoFileItem *item, GFile *current_
         gtk_stack_set_visible_child_name(GTK_STACK(self->insp_preview_stack), "icon");
         if (file) {
             self->insp_thumb_cancel = g_cancellable_new();
-            g_autoptr(GTask) task = g_task_new(file, self->insp_thumb_cancel, on_insp_pdf_thumb_ready, self);
+            g_autoptr(GTask) task = g_task_new(file, self->insp_thumb_cancel, on_insp_pdf_thumb_ready, kajo_alive_token_ref(self->alive));
             g_task_run_in_thread(task, insp_pdf_thumb_thread_cb);
         }
     } else {
@@ -1783,6 +1787,7 @@ kajo_quicklook_new(GtkOverlay *parent_overlay,
                    gpointer user_data)
 {
     KajoQuickLook *self = g_new0(KajoQuickLook, 1);
+    self->alive = kajo_alive_token_new(self);
     g_weak_ref_init(&self->ql_surface_ref, NULL);
     self->overlay = parent_overlay;
     self->inspector_box = inspector_container;
@@ -1799,6 +1804,8 @@ void
 kajo_quicklook_free(KajoQuickLook *self)
 {
     if (!self) return;
+    kajo_alive_token_invalidate(self->alive);
+    g_clear_pointer(&self->alive, kajo_alive_token_unref);
     g_autoptr(GdkSurface) surface = g_weak_ref_get(&self->ql_surface_ref);
     if (surface) {
         if (self->ql_surf_w_id > 0)

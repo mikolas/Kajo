@@ -1,6 +1,7 @@
 #include <gtk/gtk.h>
 #include <gio/gio.h>
 #include "widget.h"
+#include "../common/alive_token.h"
 #include "../compositor/compositor.h"
 #include "../hardware/hw_caps.h"
 
@@ -48,6 +49,7 @@ typedef struct {
     /* Backlight */
     gboolean       updating_profile;
     gboolean       updating_brightness;
+    KajoAliveToken *alive;
     GCancellable  *cancellable;
 } BatteryWidget;
 
@@ -301,23 +303,20 @@ static void battery_upower_proxy_ready(GObject *source G_GNUC_UNUSED,
                                        GAsyncResult *res,
                                        gpointer user_data)
 {
-    GError *error = NULL;
-    GDBusProxy *proxy = g_dbus_proxy_new_for_bus_finish(res, &error);
+    g_autoptr(KajoAliveToken) tok = user_data;
+    g_autoptr(GError) error = NULL;
+    g_autoptr(GDBusProxy) proxy = g_dbus_proxy_new_for_bus_finish(res, &error);
 
-    if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
-        g_clear_error(&error);
-        if (proxy) g_object_unref(proxy);
+    BatteryWidget *batt = kajo_alive_token_get(tok);
+    if (!batt || g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
         return;
-    }
 
     if (!proxy) {
         g_warning("battery: failed to connect to UPower: %s",
                   error ? error->message : "unknown");
-        g_clear_error(&error);
         return;
     }
 
-    BatteryWidget *batt = user_data;
     if (batt->upower_proxy) {
         if (batt->upower_signal_id > 0) {
             g_signal_handler_disconnect(batt->upower_proxy, batt->upower_signal_id);
@@ -325,7 +324,7 @@ static void battery_upower_proxy_ready(GObject *source G_GNUC_UNUSED,
         }
         g_clear_object(&batt->upower_proxy);
     }
-    batt->upower_proxy = proxy;
+    batt->upower_proxy = g_steal_pointer(&proxy);
     batt->upower_signal_id = g_signal_connect(batt->upower_proxy, "g-properties-changed",
                                               G_CALLBACK(battery_properties_changed), batt);
     battery_update(batt);
@@ -335,23 +334,20 @@ static void battery_profiles_proxy_ready(GObject *source G_GNUC_UNUSED,
                                          GAsyncResult *res,
                                          gpointer user_data)
 {
-    GError *error = NULL;
-    GDBusProxy *proxy = g_dbus_proxy_new_for_bus_finish(res, &error);
+    g_autoptr(KajoAliveToken) tok = user_data;
+    g_autoptr(GError) error = NULL;
+    g_autoptr(GDBusProxy) proxy = g_dbus_proxy_new_for_bus_finish(res, &error);
 
-    if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
-        g_clear_error(&error);
-        if (proxy) g_object_unref(proxy);
+    BatteryWidget *batt = kajo_alive_token_get(tok);
+    if (!batt || g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
         return;
-    }
 
     if (!proxy) {
         g_warning("battery: failed to connect to PowerProfiles: %s",
                   error ? error->message : "unknown");
-        g_clear_error(&error);
         return;
     }
 
-    BatteryWidget *batt = user_data;
     if (batt->profiles_proxy) {
         if (batt->profiles_signal_id > 0) {
             g_signal_handler_disconnect(batt->profiles_proxy, batt->profiles_signal_id);
@@ -359,7 +355,7 @@ static void battery_profiles_proxy_ready(GObject *source G_GNUC_UNUSED,
         }
         g_clear_object(&batt->profiles_proxy);
     }
-    batt->profiles_proxy = proxy;
+    batt->profiles_proxy = g_steal_pointer(&proxy);
     batt->profiles_signal_id = g_signal_connect(batt->profiles_proxy, "g-properties-changed",
                                                 G_CALLBACK(profiles_properties_changed), batt);
     battery_update_profile_radios(batt);
@@ -503,6 +499,7 @@ static GtkWidget *battery_build_popover_content(BatteryWidget *batt)
 static ShellWidget *battery_create(ShellCompositor *compositor G_GNUC_UNUSED)
 {
     BatteryWidget *batt = g_new0(BatteryWidget, 1);
+    batt->alive = kajo_alive_token_new(batt);
 
     /* Panel: icon + label */
     batt->panel_image = gtk_image_new_from_icon_name("tb-battery-4-symbolic");
@@ -558,6 +555,8 @@ static void battery_destroy(ShellWidget *widget)
         g_source_remove(batt->timer_id);
         batt->timer_id = 0;
     }
+    kajo_alive_token_invalidate(batt->alive);
+    g_clear_pointer(&batt->alive, kajo_alive_token_unref);
     if (batt->cancellable) {
         g_cancellable_cancel(batt->cancellable);
         g_object_unref(batt->cancellable);
@@ -604,7 +603,7 @@ static void battery_enable(ShellWidget *widget)
                                  UPOWER_DEVICE_IFACE,
                                  batt->cancellable,
                                  battery_upower_proxy_ready,
-                                 batt);
+                                 kajo_alive_token_ref(batt->alive));
     }
 
     if (!batt->profiles_proxy) {
@@ -616,7 +615,7 @@ static void battery_enable(ShellWidget *widget)
                                  POWER_PROFILES_IFACE,
                                  batt->cancellable,
                                  battery_profiles_proxy_ready,
-                                 batt);
+                                 kajo_alive_token_ref(batt->alive));
     }
 
     if (batt->timer_id == 0) {
