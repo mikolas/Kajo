@@ -121,6 +121,8 @@ spawn_rg_fallback(IdeLspManager       *lsp,
   if (proc == NULL) {
     return FALSE;
   }
+  /* Ownership: cb takes sole ownership of detached ctx (with its own
+   * LspAliveToken ref); GIO refs proc and lsp->rg_cancellable until cb runs. */
   g_subprocess_communicate_utf8_async(proc, NULL, lsp->rg_cancellable, cb, ctx);
   return TRUE;
 }
@@ -130,13 +132,13 @@ on_legacy_hover_done(GObject *source, GAsyncResult *res, gpointer user_data)
 {
   GSubprocess *proc = G_SUBPROCESS(source);
   RequestCtx *ctx = user_data;
-  IdeLspManager *mgr = ctx->mgr;
   g_autofree char *out = NULL;
   g_autoptr(GError) err = NULL;
   g_subprocess_communicate_utf8_finish(proc, res, &out, NULL, &err);
 
-  if (mgr->shutting_down || g_error_matches(err, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
-    ide_lsp_ctx_done(ctx);
+  IdeLspManager *mgr = ctx->alive != NULL ? ctx->alive->mgr : NULL;
+  if (mgr == NULL || mgr->shutting_down || g_error_matches(err, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
+    ide_lsp_ctx_free_detached(ctx);
     return;
   }
   GtkWidget *anchor = ctx->anchor;
@@ -146,7 +148,7 @@ on_legacy_hover_done(GObject *source, GAsyncResult *res, gpointer user_data)
   g_autofree char *symbol = g_strdup(ctx->prefix);
   gboolean current = (ctx->token == mgr->popover_token) &&
                      (g_hash_table_contains(mgr->docs, buf));
-  ide_lsp_ctx_done(ctx);
+  ide_lsp_ctx_free_detached(ctx);
   if (!current || anchor == NULL || buf == NULL) {
     return;
   }
@@ -166,7 +168,7 @@ ide_lsp_legacy_hover(IdeLspManager *lsp, GtkWidget *anchor_view, IdeBuffer *buf,
 {
   g_autofree char *symbol = ide_lsp_extract_word_at_cursor(buf, NULL);
   if (symbol != NULL && symbol[0] != '\0' && lsp->workspace_root != NULL) {
-    RequestCtx *ctx = ide_lsp_ctx_new(lsp, CTX_HOVER, NULL);
+    RequestCtx *ctx = ide_lsp_ctx_new_detached(lsp, CTX_HOVER, NULL);
     ctx->token = lsp->popover_token;
     ctx->buf = buf;
     ctx->line_1based = line_1based;
@@ -176,7 +178,7 @@ ide_lsp_legacy_hover(IdeLspManager *lsp, GtkWidget *anchor_view, IdeBuffer *buf,
     if (spawn_rg_fallback(lsp, ide_buffer_get_file_path(buf), symbol, FALSE, on_legacy_hover_done, ctx)) {
       return;
     }
-    ide_lsp_ctx_done(ctx);
+    ide_lsp_ctx_free_detached(ctx);
   }
   ide_lsp_show_hover_card(lsp, anchor_view, buf, line_1based, col_1based, symbol, NULL,
                           "No language server active.", TRUE);
@@ -239,16 +241,16 @@ on_legacy_definition_done(GObject *source, GAsyncResult *res, gpointer user_data
 {
   GSubprocess *proc = G_SUBPROCESS(source);
   RequestCtx *ctx = user_data;
-  IdeLspManager *mgr = ctx->mgr;
   g_autofree char *out = NULL;
   g_autoptr(GError) err = NULL;
   g_subprocess_communicate_utf8_finish(proc, res, &out, NULL, &err);
 
-  if (mgr->shutting_down || g_error_matches(err, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
-    ide_lsp_ctx_done(ctx);
+  IdeLspManager *mgr = ctx->alive != NULL ? ctx->alive->mgr : NULL;
+  if (mgr == NULL || mgr->shutting_down || g_error_matches(err, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
+    ide_lsp_ctx_free_detached(ctx);
     return;
   }
-  ide_lsp_ctx_done(ctx);
+  ide_lsp_ctx_free_detached(ctx);
 
   if (out != NULL && out[0] != '\0') {
     g_auto(GStrv) parts = g_strsplit(out, ":", 4);
@@ -270,9 +272,9 @@ legacy_definition(IdeLspManager *lsp, IdeBuffer *buf)
   if (symbol == NULL || symbol[0] == '\0') {
     return;
   }
-  RequestCtx *ctx = ide_lsp_ctx_new(lsp, CTX_DEFINITION, NULL);
+  RequestCtx *ctx = ide_lsp_ctx_new_detached(lsp, CTX_DEFINITION, NULL);
   if (!spawn_rg_fallback(lsp, ide_buffer_get_file_path(buf), symbol, TRUE, on_legacy_definition_done, ctx)) {
-    ide_lsp_ctx_done(ctx);
+    ide_lsp_ctx_free_detached(ctx);
   }
 }
 

@@ -1070,6 +1070,136 @@ static void test_lsp_manager_request_raw(void) {
   g_unsetenv("KAJO_LSP_MOCK_CMD");
 }
 
+static gboolean spin_timeout_cb(gpointer data) {
+  *(gboolean *)data = TRUE;
+  return G_SOURCE_REMOVE;
+}
+
+static void spin_for_ms(guint ms) {
+  gboolean done = FALSE;
+  g_timeout_add(ms, spin_timeout_cb, &done);
+  while (!done) {
+    g_main_context_iteration(NULL, TRUE);
+  }
+}
+
+static void test_lsp_ripgrep_fallback_cancel_on_manager_free(void) {
+  g_autofree char *ws = g_dir_make_tmp("kajo-lsp-rg-cancel-XXXXXX", NULL);
+  g_autofree char *path = g_build_filename(ws, "notes.txt", NULL);
+  g_assert_true(g_file_set_contents(path, "alpha_symbol beta_symbol\n", -1, NULL));
+
+  /* 1. Cancel ripgrep fallback definition during ide_lsp_manager_free. */
+  {
+    MgrProbe probe = { 0 };
+    IdeLspManager *lsp = ide_lsp_manager_new(ws, probe_jump, probe_status, &probe);
+    ide_lsp_manager_set_callbacks(lsp, probe_diag, probe_msg, probe_ui, &probe);
+    IdeBuffer *buf = ide_buffer_new(path);
+    g_assert_true(ide_buffer_load_from_disk(buf, NULL));
+    ide_lsp_manager_notify_open(lsp, buf);
+    g_assert_false(ide_lsp_manager_has_server(lsp, buf));
+
+    ide_lsp_manager_request_definition(lsp, buf, 1, 1);
+    ide_lsp_manager_free(lsp);
+    ide_buffer_free(buf);
+
+    /* Spin so the cancelled g_subprocess_communicate_utf8_async callback runs. */
+    spin_for_ms(150);
+    g_free(probe.last_msg);
+    g_free(probe.jump_path);
+  }
+
+  /* 2. Cancel ripgrep fallback hover during ide_lsp_manager_free. */
+  {
+    MgrProbe probe = { 0 };
+    IdeLspManager *lsp = ide_lsp_manager_new(ws, probe_jump, probe_status, &probe);
+    ide_lsp_manager_set_callbacks(lsp, probe_diag, probe_msg, probe_ui, &probe);
+    IdeBuffer *buf = ide_buffer_new(path);
+    g_assert_true(ide_buffer_load_from_disk(buf, NULL));
+    ide_lsp_manager_notify_open(lsp, buf);
+    g_assert_false(ide_lsp_manager_has_server(lsp, buf));
+
+    ide_lsp_manager_request_hover(lsp, NULL, buf, 1, 1);
+    ide_lsp_manager_free(lsp);
+    ide_buffer_free(buf);
+
+    spin_for_ms(150);
+    g_free(probe.last_msg);
+    g_free(probe.jump_path);
+  }
+
+  unlink(path);
+  rmdir(ws);
+}
+
+typedef struct {
+  IdeJavaExecCb cb;
+  gpointer      cb_data;
+  int          *delivered;
+} DeferredJavaExec;
+
+static gboolean deliver_java_exec(gpointer data) {
+  DeferredJavaExec *d = data;
+  g_autoptr(JsonNode) res = json_from_string("[]", NULL);
+  d->cb(res, NULL, d->cb_data);
+  (*d->delivered)++;
+  g_free(d);
+  return G_SOURCE_REMOVE;
+}
+
+static gboolean fake_dap_java_exec(const char *file_path, const char *command,
+                                   JsonNode *arguments, IdeJavaExecCb cb,
+                                   gpointer cb_data, gpointer user_data) {
+  (void)file_path;
+  (void)command;
+  if (arguments != NULL) {
+    json_node_unref(arguments);
+  }
+  DeferredJavaExec *d = g_new0(DeferredJavaExec, 1);
+  d->cb = cb;
+  d->cb_data = cb_data;
+  d->delivered = user_data;
+  g_idle_add(deliver_java_exec, d);
+  return TRUE;
+}
+
+static void test_dap_view_java_restart_and_free_during_prepare(void) {
+  if (!gtk_init_check() || gdk_display_get_default() == NULL) {
+    g_test_skip("GTK display unavailable");
+    return;
+  }
+
+  g_autofree char *ws = g_dir_make_tmp("kajo-dap-java-free-XXXXXX", NULL);
+  g_autofree char *java_path = g_build_filename(ws, "App.java", NULL);
+  g_autofree char *jar_path = g_build_filename(ws, "java-debug.jar", NULL);
+  g_assert_true(g_file_set_contents(java_path, "class App { public static void main(String[] a) {} }\n", -1, NULL));
+  g_assert_true(g_file_set_contents(jar_path, "jar", -1, NULL));
+  g_setenv("KAJO_JAVA_DEBUG_JAR", jar_path, TRUE);
+
+  IdeBuffer *buf = ide_buffer_new(java_path);
+  g_assert_true(ide_buffer_load_from_disk(buf, NULL));
+
+  int delivered = 0;
+  IdeDapView *dap = ide_dap_view_new(NULL, NULL);
+  ide_dap_view_set_context(dap, ws, NULL, NULL, NULL, NULL);
+  ide_dap_view_set_java_exec(dap, fake_dap_java_exec, &delivered);
+
+  /* Start, stop and restart (cancelling first attempt), then free view while both are pending. */
+  ide_dap_view_start_session(dap, buf);
+  ide_dap_view_stop(dap, buf);
+  ide_dap_view_start_session(dap, buf);
+  ide_dap_view_free(dap);
+
+  /* Spin until both deferred jdtls callbacks fire against the freed IdeDapView. */
+  SPIN_UNTIL(delivered == 2);
+  spin_for_ms(50);
+
+  ide_buffer_free(buf);
+  g_unsetenv("KAJO_JAVA_DEBUG_JAR");
+  unlink(java_path);
+  unlink(jar_path);
+  rmdir(ws);
+}
+
 int main(int argc, char **argv) {
   g_test_init(&argc, &argv, NULL);
   g_test_add_func("/ide/ipc/jsonrpc-framing",
@@ -1095,5 +1225,9 @@ int main(int argc, char **argv) {
   g_test_add_func("/ide/lsp/manager-mock-server", test_lsp_manager_with_mock_server);
   g_test_add_func("/ide/lsp/manager-without-server", test_lsp_manager_without_server);
   g_test_add_func("/ide/lsp/manager-request-raw", test_lsp_manager_request_raw);
+  g_test_add_func("/ide/lsp/ripgrep-fallback-cancel-on-free",
+                  test_lsp_ripgrep_fallback_cancel_on_manager_free);
+  g_test_add_func("/ide/dap/java-restart-and-free-during-prepare",
+                  test_dap_view_java_restart_and_free_during_prepare);
   return g_test_run();
 }

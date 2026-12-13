@@ -9,6 +9,9 @@ typedef struct {
 } Pending;
 
 struct _IdeDapClient {
+  gatomicrefcount ref_count;
+  gboolean        disposed;
+
   GStrv           argv;
   char           *cwd;
   GSubprocess    *proc;
@@ -47,11 +50,43 @@ node_to_string(JsonNode *node)
   return json_generator_to_data(gen, NULL);
 }
 
+static IdeDapClient *
+dap_client_ref(IdeDapClient *c)
+{
+  g_atomic_ref_count_inc(&c->ref_count);
+  return c;
+}
+
+static void
+dap_client_unref(IdeDapClient *c)
+{
+  if (c == NULL) {
+    return;
+  }
+  if (!g_atomic_ref_count_dec(&c->ref_count)) {
+    return;
+  }
+  g_clear_object(&c->proc);
+  g_clear_object(&c->in);
+  g_clear_object(&c->out);
+  g_clear_object(&c->cancellable);
+  g_clear_pointer(&c->rx, g_byte_array_unref);
+  g_clear_pointer(&c->pending, g_hash_table_destroy);
+  if (c->write_queue != NULL) {
+    g_queue_free_full(c->write_queue, g_free);
+    c->write_queue = NULL;
+  }
+  g_strfreev(c->argv);
+  g_free(c->cwd);
+  g_free(c);
+}
+
 IdeDapClient *
 ide_dap_client_new_process(const char *const *argv, const char *cwd)
 {
   g_return_val_if_fail(argv != NULL && argv[0] != NULL, NULL);
   IdeDapClient *c = g_new0(IdeDapClient, 1);
+  g_atomic_ref_count_init(&c->ref_count);
   c->argv = g_strdupv((char **)argv);
   c->cwd = g_strdup(cwd);
   c->cancellable = g_cancellable_new();
@@ -67,6 +102,7 @@ ide_dap_client_new_streams(GInputStream *in, GOutputStream *out)
 {
   g_return_val_if_fail(in != NULL && out != NULL, NULL);
   IdeDapClient *c = g_new0(IdeDapClient, 1);
+  g_atomic_ref_count_init(&c->ref_count);
   c->in = g_object_ref(in);
   c->out = g_object_ref(out);
   c->cancellable = g_cancellable_new();
@@ -117,15 +153,17 @@ fail_all_pending(IdeDapClient *c, const char *why)
 static void
 mark_exited(IdeDapClient *c)
 {
-  if (c->exited) {
+  if (c->disposed || c->exited) {
     return;
   }
+  dap_client_ref(c);
   c->exited = TRUE;
   c->alive = FALSE;
   fail_all_pending(c, "debug adapter exited");
-  if (c->exit_cb != NULL) {
+  if (!c->disposed && c->exit_cb != NULL) {
     c->exit_cb(c, c->cb_data);
   }
+  dap_client_unref(c);
 }
 
 /* ─── writing ─── */
@@ -135,7 +173,7 @@ static void on_write_done(GObject *src, GAsyncResult *res, gpointer user_data);
 static void
 pump_writer(IdeDapClient *c)
 {
-  if (c->writing || c->out == NULL) {
+  if (c->disposed || c->writing || c->out == NULL) {
     return;
   }
   char *framed = g_queue_pop_head(c->write_queue);
@@ -144,8 +182,10 @@ pump_writer(IdeDapClient *c)
   }
   c->writing = TRUE;
   GBytes *bytes = g_bytes_new_take(framed, strlen(framed));
+  /* Ownership: on_write_done takes one client ref (keeps client & cancellable
+   * alive); GIO refs bytes and cancellable for the duration of the write. */
   g_output_stream_write_bytes_async(c->out, bytes, G_PRIORITY_DEFAULT, c->cancellable,
-                                    on_write_done, c);
+                                    on_write_done, dap_client_ref(c));
   g_bytes_unref(bytes);
 }
 
@@ -155,12 +195,19 @@ on_write_done(GObject *src, GAsyncResult *res, gpointer user_data)
   IdeDapClient *c = user_data;
   GError *error = NULL;
   g_output_stream_write_bytes_finish(G_OUTPUT_STREAM(src), res, &error);
+  if (c->disposed || g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
+    g_clear_error(&error);
+    dap_client_unref(c);
+    return;
+  }
   c->writing = FALSE;
   if (error != NULL) {
     g_error_free(error);
+    dap_client_unref(c);
     return;
   }
   pump_writer(c);
+  dap_client_unref(c);
 }
 
 static void
@@ -178,8 +225,13 @@ static void on_read_done(GObject *src, GAsyncResult *res, gpointer user_data);
 static void
 start_read(IdeDapClient *c)
 {
+  if (c->disposed || c->in == NULL) {
+    return;
+  }
+  /* Ownership: on_read_done takes one client ref so inline read_buf[8192] and
+   * c->cancellable stay valid until the worker-thread read finishes. */
   g_input_stream_read_async(c->in, c->read_buf, sizeof c->read_buf, G_PRIORITY_DEFAULT,
-                            c->cancellable, on_read_done, c);
+                            c->cancellable, on_read_done, dap_client_ref(c));
 }
 
 static void
@@ -258,7 +310,7 @@ drain_rx(IdeDapClient *c)
       }
     }
     g_free(body);
-    if (c->exited) {
+    if (c->disposed || c->exited) {
       break;
     }
   }
@@ -270,23 +322,28 @@ on_read_done(GObject *src, GAsyncResult *res, gpointer user_data)
   IdeDapClient *c = user_data;
   GError *error = NULL;
   gssize n = g_input_stream_read_finish(G_INPUT_STREAM(src), res, &error);
-  if (n < 0) {
-    gboolean cancelled = error != NULL && g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED);
+  if (c->disposed || g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
     g_clear_error(&error);
-    if (!cancelled) {
-      mark_exited(c);
-    }
+    dap_client_unref(c);
+    return;
+  }
+  if (n < 0) {
+    g_clear_error(&error);
+    mark_exited(c);
+    dap_client_unref(c);
     return;
   }
   if (n == 0) {
     mark_exited(c);
+    dap_client_unref(c);
     return;
   }
   g_byte_array_append(c->rx, c->read_buf, (guint)n);
   drain_rx(c);
-  if (!c->exited) {
+  if (!c->disposed && !c->exited) {
     start_read(c);
   }
+  dap_client_unref(c);
 }
 
 static void
@@ -295,11 +352,18 @@ on_process_exited(GObject *src, GAsyncResult *res, gpointer user_data)
   IdeDapClient *c = user_data;
   GError *error = NULL;
   g_subprocess_wait_finish(G_SUBPROCESS(src), res, &error);
+  if (c->disposed || g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
+    g_clear_error(&error);
+    dap_client_unref(c);
+    return;
+  }
   if (error != NULL) {
     g_error_free(error);
+    dap_client_unref(c);
     return;
   }
   mark_exited(c);
+  dap_client_unref(c);
 }
 
 /* ─── lifecycle ─── */
@@ -324,7 +388,8 @@ ide_dap_client_start(IdeDapClient *c, GError **error)
     }
     c->in = g_object_ref(g_subprocess_get_stdout_pipe(c->proc));
     c->out = g_object_ref(g_subprocess_get_stdin_pipe(c->proc));
-    g_subprocess_wait_async(c->proc, c->cancellable, on_process_exited, c);
+    /* Ownership: on_process_exited takes one client ref; GIO refs proc & cancellable. */
+    g_subprocess_wait_async(c->proc, c->cancellable, on_process_exited, dap_client_ref(c));
   }
   c->started = TRUE;
   c->alive = TRUE;
@@ -336,6 +401,7 @@ void
 ide_dap_client_stop(IdeDapClient *c)
 {
   g_return_if_fail(c != NULL);
+  dap_client_ref(c);
   if (c->proc != NULL) {
     g_subprocess_force_exit(c->proc);
   }
@@ -345,6 +411,8 @@ ide_dap_client_stop(IdeDapClient *c)
   if (c->alive) {
     c->alive = FALSE;
   }
+  fail_all_pending(c, "debug adapter stopped");
+  dap_client_unref(c);
 }
 
 gboolean
@@ -366,22 +434,19 @@ ide_dap_client_free(IdeDapClient *c)
   if (c == NULL) {
     return;
   }
-  g_cancellable_cancel(c->cancellable);
+  c->disposed = TRUE;
+  c->alive = FALSE;
+  c->event_cb = NULL;
+  c->exit_cb = NULL;
+  c->cb_data = NULL;
+  fail_all_pending(c, "debug adapter stopped");
+  if (c->cancellable != NULL) {
+    g_cancellable_cancel(c->cancellable);
+  }
   if (c->proc != NULL) {
     g_subprocess_force_exit(c->proc);
-    g_object_unref(c->proc);
   }
-  g_clear_object(&c->in);
-  g_clear_object(&c->out);
-  g_clear_object(&c->cancellable);
-  g_clear_pointer(&c->rx, g_byte_array_unref);
-  g_clear_pointer(&c->pending, g_hash_table_destroy);
-  if (c->write_queue != NULL) {
-    g_queue_free_full(c->write_queue, g_free);
-  }
-  g_strfreev(c->argv);
-  g_free(c->cwd);
-  g_free(c);
+  dap_client_unref(c);
 }
 
 guint
@@ -390,7 +455,7 @@ ide_dap_client_request(IdeDapClient *c, const char *command, JsonNode *arguments
 {
   g_return_val_if_fail(c != NULL && command != NULL, 0);
   g_autoptr(JsonNode) args = arguments;
-  if (c->exited || !c->started) {
+  if (c->disposed || c->exited || !c->started || !c->alive) {
     if (cb != NULL) {
       cb(c, FALSE, NULL, "debug adapter not running", user_data);
     }

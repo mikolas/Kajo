@@ -15,12 +15,33 @@ client_entry_free(gpointer data)
   }
 }
 
+LspAliveToken *
+ide_lsp_alive_ref(LspAliveToken *tok)
+{
+  if (tok != NULL) {
+    g_atomic_ref_count_inc(&tok->ref_count);
+  }
+  return tok;
+}
+
+void
+ide_lsp_alive_unref(LspAliveToken *tok)
+{
+  if (tok == NULL) {
+    return;
+  }
+  if (g_atomic_ref_count_dec(&tok->ref_count)) {
+    g_free(tok);
+  }
+}
+
 static void
 request_ctx_free(RequestCtx *ctx)
 {
   if (ctx->anchor != NULL) {
     g_object_remove_weak_pointer(G_OBJECT(ctx->anchor), (gpointer *)&ctx->anchor);
   }
+  g_clear_pointer(&ctx->alive, ide_lsp_alive_unref);
   g_free(ctx->uri);
   g_free(ctx->prefix);
   g_free(ctx->new_name);
@@ -38,6 +59,16 @@ ide_lsp_ctx_new(IdeLspManager *mgr, CtxKind kind, const char *uri)
   return ctx;
 }
 
+RequestCtx *
+ide_lsp_ctx_new_detached(IdeLspManager *mgr, CtxKind kind, const char *uri)
+{
+  RequestCtx *ctx = g_new0(RequestCtx, 1);
+  ctx->alive = ide_lsp_alive_ref(mgr->alive);
+  ctx->kind = kind;
+  ctx->uri = g_strdup(uri);
+  return ctx;
+}
+
 void
 ide_lsp_ctx_done(RequestCtx *ctx)
 {
@@ -49,6 +80,14 @@ ide_lsp_ctx_done(RequestCtx *ctx)
   }
   g_hash_table_remove(mgr->live_ctx, ctx);
   request_ctx_free(ctx);
+}
+
+void
+ide_lsp_ctx_free_detached(RequestCtx *ctx)
+{
+  if (ctx != NULL) {
+    request_ctx_free(ctx);
+  }
 }
 
 void
@@ -697,6 +736,9 @@ ide_lsp_manager_new(const char *workspace_root, IdeLspJumpCb jump_cb, IdeLspStat
   lsp->docs_by_uri = g_hash_table_new(g_str_hash, g_str_equal);
   lsp->missing = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
   lsp->live_ctx = g_hash_table_new(g_direct_hash, g_direct_equal);
+  lsp->alive = g_new0(LspAliveToken, 1);
+  g_atomic_ref_count_init(&lsp->alive->ref_count);
+  lsp->alive->mgr = lsp;
   return lsp;
 }
 
@@ -732,6 +774,9 @@ ide_lsp_manager_free(IdeLspManager *lsp)
     return;
   }
   lsp->shutting_down = TRUE;
+  if (lsp->alive != NULL) {
+    lsp->alive->mgr = NULL;
+  }
   ide_lsp_manager_cancel_popover(lsp);
 
   /* Detach buffers so their free doesn't call back into a dead manager. */
@@ -754,6 +799,15 @@ ide_lsp_manager_free(IdeLspManager *lsp)
     ide_lsp_client_wait_exit(((ClientEntry *)v)->client, 1500);
   }
 
+  if (lsp->rg_cancellable != NULL) {
+    g_cancellable_cancel(lsp->rg_cancellable);
+    g_clear_object(&lsp->rg_cancellable);
+  }
+
+  /* Destroy clients before live_ctx so ide_lsp_client_free -> fail_all_pending
+   * cleans up pending LSP RequestCtx entries via ide_lsp_ctx_done(). */
+  g_hash_table_destroy(lsp->clients);
+
   GHashTableIter cit;
   g_hash_table_iter_init(&cit, lsp->live_ctx);
   GPtrArray *ctxs = g_ptr_array_new();
@@ -766,14 +820,9 @@ ide_lsp_manager_free(IdeLspManager *lsp)
   g_ptr_array_free(ctxs, TRUE);
   g_hash_table_destroy(lsp->live_ctx);
 
-  g_hash_table_destroy(lsp->clients);
   g_hash_table_destroy(lsp->docs_by_uri);
   g_hash_table_destroy(lsp->docs);
   g_hash_table_destroy(lsp->missing);
-  if (lsp->rg_cancellable != NULL) {
-    g_cancellable_cancel(lsp->rg_cancellable);
-    g_clear_object(&lsp->rg_cancellable);
-  }
   g_free(lsp->workspace_root);
   g_free(lsp->active_server_name);
   g_free(lsp->comp_prefix);
@@ -788,6 +837,7 @@ ide_lsp_manager_free(IdeLspManager *lsp)
     g_string_free(lsp->rename_input, TRUE);
   }
   g_free(lsp->rename_old);
+  g_clear_pointer(&lsp->alive, ide_lsp_alive_unref);
   g_free(lsp);
 }
 

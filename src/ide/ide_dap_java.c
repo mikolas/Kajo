@@ -8,8 +8,10 @@ typedef struct {
   GCancellable       *cancellable;
   IdeJavaExecFn       exec;
   gpointer            host;
+  GDestroyNotify      host_destroy;
   IdeJavaDebugReadyCb ready_cb;
   gpointer            ready_data;
+  GDestroyNotify      ready_destroy;
 
   char               *main_class;
   char               *project_name;
@@ -24,6 +26,12 @@ prep_free(Prep *p)
   g_free(p->file_path);
   g_free(p->workspace_root);
   g_clear_object(&p->cancellable);
+  if (p->host_destroy != NULL) {
+    p->host_destroy(p->host);
+  }
+  if (p->ready_destroy != NULL) {
+    p->ready_destroy(p->ready_data);
+  }
   g_free(p->main_class);
   g_free(p->project_name);
   if (p->module_paths) json_node_unref(p->module_paths);
@@ -44,8 +52,13 @@ fail(Prep *p, const char *fmt, ...)
   va_end(ap);
   IdeJavaDebugReadyCb cb = p->ready_cb;
   gpointer ud = p->ready_data;
+  GDestroyNotify ud_destroy = p->ready_destroy;
+  p->ready_destroy = NULL;
   prep_free(p);
   cb(NULL, NULL, msg, ud);
+  if (ud_destroy != NULL) {
+    ud_destroy(ud);
+  }
 }
 
 /* jdtls answers an unknown command with this; it means the bundle isn't loaded. */
@@ -128,6 +141,16 @@ on_connected(GObject *src, GAsyncResult *res, gpointer user_data)
   GError *error = NULL;
   GSocketConnection *conn = g_socket_client_connect_to_host_finish(G_SOCKET_CLIENT(src), res, &error);
   g_object_unref(src);
+  if (g_cancellable_is_cancelled(p->cancellable) ||
+      g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
+    g_clear_error(&error);
+    if (conn != NULL) {
+      g_io_stream_close(G_IO_STREAM(conn), NULL, NULL);
+      g_object_unref(conn);
+    }
+    prep_free(p);
+    return;
+  }
   if (conn == NULL) {
     fail(p, "cannot connect to the Java debug server: %s", error ? error->message : "?");
     g_clear_error(&error);
@@ -136,14 +159,23 @@ on_connected(GObject *src, GAsyncResult *res, gpointer user_data)
   JsonNode *launch = build_launch_args(p);
   IdeJavaDebugReadyCb cb = p->ready_cb;
   gpointer ud = p->ready_data;
+  GDestroyNotify ud_destroy = p->ready_destroy;
+  p->ready_destroy = NULL;
   prep_free(p);
   cb(G_IO_STREAM(conn), launch, NULL, ud);
+  if (ud_destroy != NULL) {
+    ud_destroy(ud);
+  }
 }
 
 static void
 on_start_session(JsonNode *result, const char *error, gpointer user_data)
 {
   Prep *p = user_data;
+  if (g_cancellable_is_cancelled(p->cancellable)) {
+    prep_free(p);
+    return;
+  }
   gint64 port = 0;
   if (error == NULL && result != NULL && JSON_NODE_HOLDS_VALUE(result)) {
     port = json_node_get_int(result);
@@ -154,6 +186,8 @@ on_start_session(JsonNode *result, const char *error, gpointer user_data)
   }
   GSocketClient *client = g_socket_client_new();
   g_socket_client_set_timeout(client, 10);
+  /* Ownership: on_connected owns `client` (unreffed on finish) and `p` (freed
+   * in on_connected); `p->cancellable` is held by `p` and reffed by GIO. */
   g_socket_client_connect_to_host_async(client, "127.0.0.1", (guint16)port, p->cancellable, on_connected, p);
 }
 
@@ -161,6 +195,10 @@ static void
 on_java_exec(JsonNode *result, const char *error, gpointer user_data)
 {
   Prep *p = user_data;
+  if (g_cancellable_is_cancelled(p->cancellable)) {
+    prep_free(p);
+    return;
+  }
   /* Not fatal: jdtls falls back to its own JVM when no executable is given. */
   if (error == NULL && result != NULL && JSON_NODE_HOLDS_VALUE(result) && json_node_get_string(result) != NULL) {
     p->java_exec = g_strdup(json_node_get_string(result));
@@ -174,6 +212,10 @@ static void
 on_classpath(JsonNode *result, const char *error, gpointer user_data)
 {
   Prep *p = user_data;
+  if (g_cancellable_is_cancelled(p->cancellable)) {
+    prep_free(p);
+    return;
+  }
   if (error != NULL || result == NULL || !JSON_NODE_HOLDS_ARRAY(result) ||
       json_array_get_length(json_node_get_array(result)) < 2) {
     fail_command(p, "resolving the classpath", error ? error : "unexpected result");
@@ -192,6 +234,10 @@ static void
 on_main_classes(JsonNode *result, const char *error, gpointer user_data)
 {
   Prep *p = user_data;
+  if (g_cancellable_is_cancelled(p->cancellable)) {
+    prep_free(p);
+    return;
+  }
   if (error != NULL || result == NULL || !JSON_NODE_HOLDS_ARRAY(result)) {
     fail_command(p, "resolving main classes", error ? error : "unexpected result");
     return;
@@ -227,8 +273,9 @@ on_main_classes(JsonNode *result, const char *error, gpointer user_data)
 void
 ide_java_debug_prepare_cancellable(const char *file_path, const char *workspace_root,
                                    GCancellable *cancellable, IdeJavaExecFn exec,
-                                   gpointer host_data, IdeJavaDebugReadyCb ready_cb,
-                                   gpointer user_data)
+                                   gpointer host_data, GDestroyNotify host_destroy,
+                                   IdeJavaDebugReadyCb ready_cb, gpointer user_data,
+                                   GDestroyNotify user_destroy)
 {
   g_return_if_fail(exec != NULL && ready_cb != NULL);
   Prep *p = g_new0(Prep, 1);
@@ -237,8 +284,15 @@ ide_java_debug_prepare_cancellable(const char *file_path, const char *workspace_
   p->cancellable = cancellable ? g_object_ref(cancellable) : NULL;
   p->exec = exec;
   p->host = host_data;
+  p->host_destroy = host_destroy;
   p->ready_cb = ready_cb;
   p->ready_data = user_data;
+  p->ready_destroy = user_destroy;
+
+  if (g_cancellable_is_cancelled(p->cancellable)) {
+    prep_free(p);
+    return;
+  }
 
   g_autofree char *root_uri = g_filename_to_uri(p->workspace_root, NULL, NULL);
   if (!exec("vscode.java.resolveMainClass", string_array_node(root_uri ? root_uri : ""), on_main_classes, p, host_data)) {
@@ -250,5 +304,6 @@ void
 ide_java_debug_prepare(const char *file_path, const char *workspace_root, IdeJavaExecFn exec,
                        gpointer host_data, IdeJavaDebugReadyCb ready_cb, gpointer user_data)
 {
-  ide_java_debug_prepare_cancellable(file_path, workspace_root, NULL, exec, host_data, ready_cb, user_data);
+  ide_java_debug_prepare_cancellable(file_path, workspace_root, NULL, exec, host_data, NULL,
+                                     ready_cb, user_data, NULL);
 }
