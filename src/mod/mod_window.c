@@ -174,6 +174,22 @@ create_scale_widget(double min_v, double max_v, double init_v, const char *css,
     return s;
 }
 
+static gboolean on_ui_tick(gpointer user_data);
+static void     sync_ui_from_snapshot(KajoModWindow *self);
+
+static void
+sync_ui_tick_state(KajoModWindow *self)
+{
+    if (!self) return;
+    gboolean should_run = self->playing && gtk_widget_get_mapped(GTK_WIDGET(self));
+    if (should_run && self->tick_id == 0) {
+        self->tick_id = g_timeout_add(50, on_ui_tick, self);
+    } else if (!should_run && self->tick_id != 0) {
+        g_source_remove(self->tick_id);
+        self->tick_id = 0;
+    }
+}
+
 void
 mod_window_reset_ui_to_idle(KajoModWindow *self)
 {
@@ -204,6 +220,7 @@ mod_window_reset_ui_to_idle(KajoModWindow *self)
 
     self->playing = FALSE;
     gtk_button_set_label(GTK_BUTTON(self->btn_play), "▶ PLAY");
+    sync_ui_tick_state(self);
 
     for (int i = 0; i < 4; i++) {
         g_autofree gchar *cname = g_strdup_printf("CH %d", i + 1);
@@ -374,6 +391,9 @@ switch_subsong(KajoModWindow *self, int target_sub)
         kajo_mod_metadata_init(&updated);
         if (kajo_mod_audio_set_subsong(self->audio, self->sub_cur, &updated)) {
             apply_metadata_to_ui(self, &updated);
+            self->playing = TRUE;
+            gtk_button_set_label(GTK_BUTTON(self->btn_play), "▶ PLAY");
+            sync_ui_tick_state(self);
         }
         kajo_mod_metadata_clear(&updated);
     }
@@ -414,12 +434,14 @@ static void on_play_toggle_clicked(GtkButton *b G_GNUC_UNUSED, gpointer d) {
     self->playing = !self->playing;
     kajo_mod_audio_set_paused(self->audio, !self->playing);
     gtk_button_set_label(GTK_BUTTON(self->btn_play), self->playing ? "▶ PLAY" : "❚❚ PAUSED");
+    sync_ui_tick_state(self);
 }
 
 static void on_stop_clicked(GtkButton *b G_GNUC_UNUSED, gpointer d) {
     KajoModWindow *self = KAJO_MOD_WINDOW(d);
     self->playing = FALSE;
     kajo_mod_audio_stop(self->audio);
+    sync_ui_tick_state(self);
     gtk_button_set_label(GTK_BUTTON(self->btn_play), "❚❚ STOPPED");
     self->updating_seek = TRUE;
     gtk_range_set_value(GTK_RANGE(self->seek_scale), 0.0);
@@ -434,7 +456,10 @@ static void on_stop_clicked(GtkButton *b G_GNUC_UNUSED, gpointer d) {
 
 static void on_seek_value_changed(GtkRange *range, gpointer d) {
     KajoModWindow *self = KAJO_MOD_WINDOW(d);
-    if (!self->updating_seek) kajo_mod_audio_seek(self->audio, gtk_range_get_value(range));
+    if (self->updating_seek) return;
+    kajo_mod_audio_seek(self->audio, gtk_range_get_value(range));
+    if (!self->playing)
+        sync_ui_from_snapshot(self);
 }
 
 static void on_vol_changed(GtkRange *range, gpointer d) {
@@ -531,31 +556,56 @@ static void on_window_realize(GtkWidget *widget, gpointer d G_GNUC_UNUSED) {
 }
 
 static void on_window_map(GtkWidget *w, gpointer d G_GNUC_UNUSED) {
-    kajo_mod_audio_set_vis_mapped(KAJO_MOD_WINDOW(w)->audio, TRUE);
+    KajoModWindow *self = KAJO_MOD_WINDOW(w);
+    kajo_mod_audio_set_vis_mapped(self->audio, TRUE);
+    sync_ui_from_snapshot(self);
+    sync_ui_tick_state(self);
 }
 
 static void on_window_unmap(GtkWidget *w, gpointer d G_GNUC_UNUSED) {
-    kajo_mod_audio_set_vis_mapped(KAJO_MOD_WINDOW(w)->audio, FALSE);
+    KajoModWindow *self = KAJO_MOD_WINDOW(w);
+    kajo_mod_audio_set_vis_mapped(self->audio, FALSE);
+    sync_ui_tick_state(self);
 }
 
-static gboolean
-on_ui_tick(gpointer user_data)
+static void
+on_audio_song_ended(gpointer user_data)
 {
-    KajoModWindow *self = KAJO_MOD_WINDOW(user_data);
+    GWeakRef *wr = (GWeakRef *)user_data;
+    g_autoptr(KajoModWindow) self = g_weak_ref_get(wr);
+    if (!self) return;
+
+    if (self->dsp.end_action == KAJO_MOD_END_NEXT_SUB && self->sub_cur < self->sub_max) {
+        switch_subsong(self, self->sub_cur + 1);
+    } else if (self->playlist && self->active_pl_index + 1 < (int)self->playlist->items->len) {
+        mod_window_activate_playlist_index(self, self->active_pl_index + 1);
+    } else {
+        self->playing = FALSE;
+        gtk_button_set_label(GTK_BUTTON(self->btn_play), "▶ PLAY");
+        sync_ui_tick_state(self);
+    }
+}
+
+static void
+sync_ui_from_snapshot(KajoModWindow *self)
+{
     KajoModAudioSnapshot snap;
     if (!kajo_mod_audio_get_snapshot(self->audio, &snap)) {
-        return G_SOURCE_CONTINUE;
+        return;
     }
 
     int cur_s = (int)MAX(0.0, snap.pos_sec);
     int dur_s = (int)MAX(1.0, snap.duration_sec);
-    g_autofree gchar *s_t0  = g_strdup_printf("%02d:%02d", cur_s / 60, cur_s % 60);
-    g_autofree gchar *s_t1  = g_strdup_printf("%02d:%02d", dur_s / 60, dur_s % 60);
-    g_autofree gchar *s_cnt = g_strdup_printf("%s/%s", s_t0, s_t1);
+    char s_t0[16];
+    char s_t1[16];
+    char s_cnt[32];
+    g_snprintf(s_t0, sizeof(s_t0), "%02d:%02d", cur_s / 60, cur_s % 60);
+    g_snprintf(s_t1, sizeof(s_t1), "%02d:%02d", dur_s / 60, dur_s % 60);
+    g_snprintf(s_cnt, sizeof(s_cnt), "%s/%s", s_t0, s_t1);
 
-    gtk_label_set_text(GTK_LABEL(self->lbl_t0), s_t0);
-    gtk_label_set_text(GTK_LABEL(self->lbl_t1), s_t1);
-    gtk_label_set_text(GTK_LABEL(self->cnt_time), s_cnt);
+    mod_label_set_text_if_changed(self->lbl_t0, s_t0);
+    mod_label_set_text_if_changed(self->lbl_t1, s_t1);
+    mod_label_set_text_if_changed(self->cnt_time, s_cnt);
 
     self->updating_seek = TRUE;
     gtk_range_set_value(GTK_RANGE(self->seek_scale), CLAMP(snap.pos_sec, 0.0, snap.duration_sec));
@@ -567,28 +617,24 @@ on_ui_tick(gpointer user_data)
     }
 
     if (snap.telemetry.cnt_timing[0])
-        gtk_label_set_text(GTK_LABEL(self->cnt_timing), snap.telemetry.cnt_timing);
+        mod_label_set_text_if_changed(self->cnt_timing, snap.telemetry.cnt_timing);
     if (snap.telemetry.cnt_clock[0])
-        gtk_label_set_text(GTK_LABEL(self->cnt_clock), snap.telemetry.cnt_clock);
+        mod_label_set_text_if_changed(self->cnt_clock, snap.telemetry.cnt_clock);
     if (snap.telemetry.bdg_chip[0])
-        gtk_label_set_text(GTK_LABEL(self->bdg_chip), snap.telemetry.bdg_chip);
+        mod_label_set_text_if_changed(self->bdg_chip, snap.telemetry.bdg_chip);
     mod_inspector_update_live_rows(self, &snap.telemetry);
 
     if (snap.playing) {
         kajo_mod_scope_set_pcm(self->scope_area, snap.scope_l, snap.scope_r, KAJO_MOD_SCOPE_SAMPLES);
         kajo_mod_fft_set_bands(self->fft_area, snap.fft_bands, snap.fft_peaks);
     }
+}
 
-    if (snap.song_ended) {
-        if (self->dsp.end_action == KAJO_MOD_END_NEXT_SUB && self->sub_cur < self->sub_max) {
-            switch_subsong(self, self->sub_cur + 1);
-        } else if (self->playlist && self->active_pl_index + 1 < (int)self->playlist->items->len) {
-            mod_window_activate_playlist_index(self, self->active_pl_index + 1);
-        } else {
-            self->playing = FALSE;
-            gtk_button_set_label(GTK_BUTTON(self->btn_play), "▶ PLAY");
-        }
-    }
+static gboolean
+on_ui_tick(gpointer user_data)
+{
+    KajoModWindow *self = KAJO_MOD_WINDOW(user_data);
+    sync_ui_from_snapshot(self);
     return G_SOURCE_CONTINUE;
 }
 
@@ -616,6 +662,7 @@ mod_window_activate_playlist_index(KajoModWindow *self, int idx)
     self->playing = TRUE;
     gtk_button_set_label(GTK_BUTTON(self->btn_play), "▶ PLAY");
     kajo_mod_audio_set_engine(self->audio, eng, TRUE);
+    sync_ui_tick_state(self);
 
     GtkListBoxRow *row = gtk_list_box_get_row_at_index(GTK_LIST_BOX(self->pl_listbox), idx);
     if (row && gtk_list_box_get_selected_row(GTK_LIST_BOX(self->pl_listbox)) != row) {
@@ -1033,6 +1080,10 @@ kajo_mod_window_init(KajoModWindow *self)
     kajo_mod_dsp_config_init(&self->dsp);
     apply_shell_config_to_mod(self, FALSE);
     self->audio           = kajo_mod_audio_new();
+    kajo_mod_audio_set_song_ended_callback(self->audio,
+                                           on_audio_song_ended,
+                                           mod_window_weak_ref_new(self),
+                                           mod_window_weak_ref_free);
     self->playlist        = kajo_mod_playlist_new();
     self->active_pl_index = -1;
     self->sub_cur         = 0;
@@ -1107,8 +1158,6 @@ kajo_mod_window_init(KajoModWindow *self)
 
     mod_window_reset_ui_to_idle(self);
     mod_inspector_rebuild_playlist_rows(self);
-
-    self->tick_id = g_timeout_add(50, on_ui_tick, self);
 }
 
 static void

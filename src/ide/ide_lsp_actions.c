@@ -12,6 +12,7 @@ ide_lsp_apply_edits_to_buffer(IdeLspManager *mgr, IdeBuffer *buf, const GPtrArra
   }
   GtkTextBuffer *tbuf = GTK_TEXT_BUFFER(ide_buffer_get_source_buffer(buf));
   ide_lsp_buffer_apply_edits(tbuf, edits);
+  ide_buffer_schedule_diff_recompute(buf);
   ide_lsp_manager_notify_change(mgr, buf);
 }
 

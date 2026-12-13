@@ -925,9 +925,19 @@ on_dir_monitor_changed(GFileMonitor *monitor G_GNUC_UNUSED,
 static void
 on_directory_enumerated(GPtrArray *items, GError *error, gpointer user_data)
 {
-    KajoFilesWindow *self = user_data;
+    GWeakRef *wr = user_data;
+    g_autoptr(KajoFilesWindow) self = g_weak_ref_get(wr);
+    g_weak_ref_clear(wr);
+    g_free(wr);
+    if (!self) {
+        if (items)
+            g_ptr_array_unref(items);
+        return;
+    }
 
     if (error) {
+        if (items)
+            g_ptr_array_unref(items);
         if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
             return;
 
@@ -1029,7 +1039,7 @@ files_window_reload_directory(KajoFilesWindow *self)
     gtk_widget_set_sensitive(self->btn_paste, !read_only && kajo_files_clipboard_has_files());
     if (is_network)
         files_window_set_status_message(self, "Scanning local network...", FALSE);
-    kajo_files_enumerate_async(self->current_dir, self->enum_cancel, on_directory_enumerated, self);
+    kajo_files_enumerate_async(self->current_dir, self->enum_cancel, on_directory_enumerated, files_window_op_weak_new(self));
 }
 
 void

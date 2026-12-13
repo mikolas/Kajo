@@ -50,7 +50,7 @@ static void execute_buffer_motion_or_edit(KajoIdeWindow   *self,
       gtk_text_view_scroll_mark_onscreen(GTK_TEXT_VIEW(av),
                                          gtk_text_buffer_get_insert(tbuf));
   } else if (res == IDE_EDITOR_OP_POST_EDIT) {
-    ide_buffer_recompute_diffs(buf);
+    ide_buffer_schedule_diff_recompute(buf);
     ide_lsp_manager_notify_change(self->lsp, buf);
     if (self->strip_view) ide_strip_view_notify_buffer_changed(self->strip_view, buf);
     ide_window_schedule_markdown_sync(self);

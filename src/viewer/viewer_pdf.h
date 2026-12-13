@@ -32,6 +32,7 @@ ViewerPdfLoadResult viewer_pdf_view_load_file(ViewerPdfView *view,
                                               const char    *password,
                                               GError       **error);
 PopplerDocument    *viewer_pdf_view_get_document(ViewerPdfView *view);
+PopplerDocument    *viewer_pdf_view_get_render_document(ViewerPdfView *view);
 
 void           viewer_pdf_view_jump_to_page(ViewerPdfView *view, int page_index);
 void           viewer_pdf_view_step_page(ViewerPdfView *view, int delta);

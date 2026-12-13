@@ -280,6 +280,7 @@ kajo_core = static_library(
     'src/theme.c',
     'src/theme_export.c',
     'src/icons.c',
+    'src/common/alive_token.c',
     'src/common/spawn_detached.c',
     'src/compositor/niri.c',
     'src/compositor/kajo_comp_ipc.c',
@@ -974,6 +975,7 @@ widget_sources = kajo_config_sources + files(
   'src/audio/pa_conn.c',
   'src/theme.c',
   'src/icons.c',
+  'src/common/alive_token.c',
   'src/common/spawn_detached.c',
   'src/dbus_helpers.c',
   'src/hardware/hw_caps.c',
@@ -1071,6 +1073,14 @@ test_spawn_detached_exe = executable(
   build_by_default: false,
 )
 test('spawn-detached', test_spawn_detached_exe)
+
+test_alive_token_exe = executable(
+  'test-alive-token',
+  files('tests/test_alive_token.c', 'src/common/alive_token.c', 'src/dbus_helpers.c'),
+  dependencies: [gio_dep, gio_unix_dep],
+  build_by_default: false,
+)
+test('alive-token', test_alive_token_exe)
 
 test_player_queue_exe = executable(
   'test-player-queue',
@@ -1310,6 +1320,21 @@ test_viewer_model_exe = executable(
   build_by_default: false,
 )
 test('viewer-model', test_viewer_model_exe)
+
+test_viewer_pdf_exe = executable(
+  'test-viewer-pdf',
+  files(
+    'tests/test_viewer_pdf.c',
+    'src/viewer/viewer_pdf.c',
+    'src/viewer/viewer_sidebar.c',
+    'src/viewer/viewer_model.c',
+    'src/common/pdf_render.c',
+    'src/common/spawn_detached.c',
+  ),
+  dependencies: [gtk4_dep, gio_dep, poppler_dep, m_dep],
+  build_by_default: false,
+)
+test('viewer-pdf', test_viewer_pdf_exe, timeout: 60)
 
 test_window_lifecycle_exe = executable(
   'test-window-lifecycle',
@@ -1740,6 +1765,46 @@ test_comp_hdr_exe = executable(
   build_by_default: false,
 )
 test('comp-hdr', test_comp_hdr_exe)
+
+test_comp_window_info_exe = executable(
+  'test-comp-window-info',
+  files(
+    'tests/test_comp_window_info.c',
+    'src/comp/comp_listen.c',
+    'src/comp/comp_server.c',
+    'src/comp/comp_output.c',
+    'src/comp/comp_window.c',
+    'src/comp/comp_window_chrome.c',
+    'src/comp/comp_layer.c',
+    'src/comp/comp_lock_idle.c',
+    'src/comp/comp_protocols.c',
+    'src/comp/comp_xwayland.c',
+    'src/comp/comp_input.c',
+    'src/comp/comp_drag.c',
+    'src/comp/comp_ipc.c',
+    'src/comp/comp_ipc_watch.c',
+    'src/comp/comp_spawn.c',
+    'src/comp/comp_text.c',
+    'src/comp/comp_switcher.c',
+    'src/comp/comp_overview.c',
+    'src/comp/comp_screenshot.c',
+    'src/comp/comp_screenshot_ui.c',
+  ),
+  comp_fx_sources,
+  comp_fx_shader_headers,
+  wlr_layer_shell_server_h,
+  wlr_output_power_server_h,
+  c_args: comp_strict_args + ['-DWLR_USE_UNSTABLE'],
+  dependencies: [comp_core_dep, comp_wlroots_dep, comp_wl_server_dep, comp_talloc_dep,
+                 dependency('libinput', include_type: 'system'),
+                 dependency('xkbcommon', include_type: 'system'),
+                 dependency('cairo', include_type: 'system'),
+                 dependency('pangocairo', include_type: 'system'),
+                 dependency('libpng', include_type: 'system'),
+                 gio_dep],
+  build_by_default: false,
+)
+test('comp-window-info', test_comp_window_info_exe)
 
 test('comp-headless', find_program('tests/comp/comp_headless_smoke.sh'),
   args: [kajo_comp_exe, comp_test_client_exe],

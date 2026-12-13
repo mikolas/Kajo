@@ -848,7 +848,6 @@ ide_lsp_manager_notify_change(IdeLspManager *lsp, IdeBuffer *buf)
   if (buf == NULL) {
     return;
   }
-  ide_buffer_recompute_diffs(buf);
 
   DocState *doc = g_hash_table_lookup(lsp->docs, buf);
   if (doc == NULL || doc->client == NULL || !doc->sent_open) {

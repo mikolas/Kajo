@@ -289,7 +289,9 @@ collect_candidates(CompServer *s, CompSwitchScope scope, const char *filter_app_
     if (!s || !s->layout)
         return 0;
 
-    size_t max_w = comp_layout_window_count(s->layout) + 4;
+    size_t max_w = comp_window_list_info(s, NULL, 0);
+    if (max_w == 0)
+        return 0;
     CompWindowInfo *all = talloc_zero_array(s->switcher, CompWindowInfo, (unsigned)max_w);
     if (!all)
         return 0;
@@ -411,14 +413,9 @@ comp_switcher_step(CompServer *s, bool forward, CompSwitchScope scope,
         talloc_free(sw->filter_app_id);
         sw->filter_app_id = NULL;
         if (same_app && sw->initial_focused_id != 0) {
-            CompWindowInfo info[64];
-            size_t ni = comp_window_list_info(s, info, 64);
-            for (size_t i = 0; i < ni; i++) {
-                if (info[i].id == sw->initial_focused_id && info[i].app_id) {
-                    sw->filter_app_id = talloc_strdup(sw, info[i].app_id);
-                    break;
-                }
-            }
+            CompWindowInfo info;
+            if (comp_window_get_info(s, sw->initial_focused_id, &info) && info.app_id)
+                sw->filter_app_id = talloc_strdup(sw, info.app_id);
         }
 
         talloc_free(sw->items);

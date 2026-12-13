@@ -128,6 +128,8 @@ execute_motion(IdeEditorHost   *host,
       g_autofree char *prefix = gtk_text_buffer_get_text(tbuf, &start_it, ins, TRUE);
       cur_byte = strlen(prefix);
       gboolean inside = (act->arg1[0] == 'i');
+      /* Flush any coalesced highlight/edit queue so Tree-sitter sees the latest AST. */
+      ide_buffer_flush_highlight(host->buffer);
       const IdeTsDoc *ts_doc =
           ide_highlight_get_ts_doc(ide_buffer_get_source_buffer(host->buffer));
       gboolean found = ts_doc != NULL &&

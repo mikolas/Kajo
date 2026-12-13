@@ -1,15 +1,19 @@
 #include "files_quicklook.h"
 #include "files_ops.h"
 #include "../common/kajo_widget_detach.h"
+#include "../common/alive_token.h"
 #include "../common/pdf_render.h"
 #include "../player/player_mpv.h"
 #include <poppler.h>
 #include <archive.h>
 #include <archive_entry.h>
 #include <cairo.h>
+#include <gdk-pixbuf/gdk-pixbuf.h>
 #include <string.h>
 
 #define QUICKLOOK_MAX_TEXT_BYTES (64 * 1024)
+#define QUICKLOOK_MEDIA_IDLE_TEARDOWN_SEC 30
+#define QUICKLOOK_INSP_THUMB_BASE_PX 96
 
 struct _KajoQuickLook {
     GtkOverlay *overlay;
@@ -20,6 +24,7 @@ struct _KajoQuickLook {
 
     KajoFileItem *current_item;
     GFile *current_dir;
+    KajoAliveToken *alive;
     GCancellable *preview_cancel;
     GCancellable *insp_thumb_cancel;
 
@@ -58,7 +63,9 @@ struct _KajoQuickLook {
     GtkWidget *ql_pdf_prev_btn;
     GtkWidget *ql_pdf_next_btn;
     KajoPlayerMpv *ql_mpv;
+    GtkWidget *ql_media_page;
     GtkWidget *ql_gl_area;
+    guint media_idle_teardown_id;
     GtkWidget *ql_media_play_btn;
     GtkWidget *ql_media_seek_scale;
     GtkWidget *ql_media_time_lbl;
@@ -79,11 +86,138 @@ struct _KajoQuickLook {
     gboolean ql_compact;
 };
 
+static void on_ql_mpv_state_changed(const KajoMpvState *st, gpointer user_data);
+
+static void
+reset_media_controls(KajoQuickLook *self)
+{
+    if (!self)
+        return;
+
+    if (self->ql_media_play_btn)
+        gtk_button_set_label(GTK_BUTTON(self->ql_media_play_btn), "▶");
+
+    if (self->ql_media_seek_scale) {
+        self->ql_updating_seek = TRUE;
+        gtk_range_set_value(GTK_RANGE(self->ql_media_seek_scale), 0.0);
+        self->ql_updating_seek = FALSE;
+    }
+
+    if (self->ql_media_time_lbl)
+        gtk_label_set_text(GTK_LABEL(self->ql_media_time_lbl), "00:00 / 00:00");
+}
+
+static void
+cancel_media_idle_teardown(KajoQuickLook *self)
+{
+    if (self && self->media_idle_teardown_id > 0) {
+        g_source_remove(self->media_idle_teardown_id);
+        self->media_idle_teardown_id = 0;
+    }
+}
+
+static void
+teardown_quicklook_mpv(KajoQuickLook *self)
+{
+    if (!self)
+        return;
+
+    cancel_media_idle_teardown(self);
+
+    if (self->ql_mpv) {
+        kajo_player_mpv_stop(self->ql_mpv);
+        g_clear_pointer(&self->ql_mpv, kajo_player_mpv_free);
+    }
+
+    if (self->ql_gl_area) {
+        if (self->ql_media_page &&
+            gtk_widget_get_parent(self->ql_gl_area) == self->ql_media_page) {
+            gtk_box_remove(GTK_BOX(self->ql_media_page), self->ql_gl_area);
+        }
+        self->ql_gl_area = NULL;
+    }
+
+    reset_media_controls(self);
+}
+
+static gboolean
+on_media_idle_teardown_timeout(gpointer user_data)
+{
+    KajoQuickLook *self = user_data;
+    self->media_idle_teardown_id = 0;
+    teardown_quicklook_mpv(self);
+    return G_SOURCE_REMOVE;
+}
+
+static void
+schedule_media_idle_teardown(KajoQuickLook *self)
+{
+    if (!self || (!self->ql_mpv && !self->ql_gl_area))
+        return;
+
+    if (self->media_idle_teardown_id == 0) {
+        self->media_idle_teardown_id = g_timeout_add_seconds(
+            QUICKLOOK_MEDIA_IDLE_TEARDOWN_SEC,
+            on_media_idle_teardown_timeout,
+            self
+        );
+    }
+}
+
+static gboolean
+ensure_quicklook_mpv(KajoQuickLook *self)
+{
+    if (!self || !self->ql_media_page)
+        return FALSE;
+
+    if (!self->ql_gl_area) {
+        self->ql_gl_area = gtk_gl_area_new();
+        gtk_widget_set_hexpand(self->ql_gl_area, TRUE);
+        gtk_widget_set_vexpand(self->ql_gl_area, TRUE);
+        gtk_box_prepend(GTK_BOX(self->ql_media_page), self->ql_gl_area);
+    }
+
+    if (!self->ql_mpv) {
+        self->ql_mpv = kajo_player_mpv_new(
+            GTK_GL_AREA(self->ql_gl_area),
+            on_ql_mpv_state_changed,
+            self
+        );
+    }
+
+    return self->ql_mpv != NULL;
+}
+
 static void
 stop_media_playback(KajoQuickLook *self)
 {
     if (self && self->ql_mpv)
         kajo_player_mpv_stop(self->ql_mpv);
+}
+
+static void
+clear_quicklook_preview_state(KajoQuickLook *self)
+{
+    if (!self)
+        return;
+
+    if (self->ql_picture)
+        gtk_picture_set_paintable(GTK_PICTURE(self->ql_picture), NULL);
+    if (self->ql_img_info_lbl)
+        gtk_label_set_text(GTK_LABEL(self->ql_img_info_lbl), "");
+    if (self->ql_pdf_picture)
+        gtk_picture_set_paintable(GTK_PICTURE(self->ql_pdf_picture), NULL);
+    if (self->ql_text_buf)
+        gtk_text_buffer_set_text(self->ql_text_buf, "", 0);
+    if (self->ql_folder_list) {
+        GtkWidget *child;
+        while ((child = gtk_widget_get_first_child(self->ql_folder_list)) != NULL) {
+            gtk_box_remove(GTK_BOX(self->ql_folder_list), child);
+        }
+    }
+    g_clear_object(&self->pdf_doc);
+    self->pdf_page_idx = 0;
+    self->pdf_n_pages = 0;
 }
 
 static char *
@@ -285,11 +419,16 @@ on_archive_preview_ready(GObject *source G_GNUC_UNUSED,
                          GAsyncResult *res,
                          gpointer user_data)
 {
-    KajoQuickLook *self = user_data;
+    g_autoptr(KajoAliveToken) tok = user_data;
     g_autoptr(GError) error = NULL;
     ArchivePreviewData *data = g_task_propagate_pointer(G_TASK(res), &error);
+    KajoQuickLook *self = kajo_alive_token_get(tok);
+    if (!self) {
+        archive_preview_data_free(data);
+        return;
+    }
     if (!data) {
-        if (!g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED) && self && self->ql_folder_summary_lbl) {
+        if (!g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED) && self->ql_folder_summary_lbl) {
             gtk_label_set_text(GTK_LABEL(self->ql_folder_summary_lbl), error ? error->message : "Failed to inspect archive");
         }
         return;
@@ -349,7 +488,7 @@ populate_archive_preview(KajoQuickLook *self, GFile *file)
     gtk_label_set_text(GTK_LABEL(self->ql_folder_summary_lbl), "Scanning archive...");
     gtk_stack_set_visible_child_name(GTK_STACK(self->ql_stack), "folder");
 
-    g_autoptr(GTask) task = g_task_new(file, self->preview_cancel, on_archive_preview_ready, self);
+    g_autoptr(GTask) task = g_task_new(file, self->preview_cancel, on_archive_preview_ready, kajo_alive_token_ref(self->alive));
     g_task_run_in_thread(task, archive_preview_thread_cb);
     return TRUE;
 }
@@ -753,20 +892,15 @@ build_quicklook_overlay_ui(KajoQuickLook *self)
     gtk_box_append(GTK_BOX(pdf_page), pdf_bar);
     gtk_stack_add_named(GTK_STACK(self->ql_stack), pdf_page, "pdf");
 
-    /* Page C: Audio / Video Preview (libmpv + GtkGLArea) */
-    GtkWidget *media_page = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
-    gtk_widget_add_css_class(media_page, "shell-popover-body");
-
-    self->ql_gl_area = gtk_gl_area_new();
-    gtk_widget_set_hexpand(self->ql_gl_area, TRUE);
-    gtk_widget_set_vexpand(self->ql_gl_area, TRUE);
-    gtk_box_append(GTK_BOX(media_page), self->ql_gl_area);
+    /* Page C: Audio / Video Preview (libmpv + GtkGLArea, initialized lazily) */
+    self->ql_media_page = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_widget_add_css_class(self->ql_media_page, "shell-popover-body");
 
     GtkWidget *media_bar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
     gtk_widget_add_css_class(media_bar, "shell-popover-header");
     gtk_widget_set_valign(media_bar, GTK_ALIGN_CENTER);
 
-    self->ql_media_play_btn = gtk_button_new_with_label("⏸");
+    self->ql_media_play_btn = gtk_button_new_with_label("▶");
     gtk_widget_add_css_class(self->ql_media_play_btn, "flat");
     gtk_widget_add_css_class(self->ql_media_play_btn, "files-nav-btn");
     gtk_widget_set_valign(self->ql_media_play_btn, GTK_ALIGN_CENTER);
@@ -786,10 +920,9 @@ build_quicklook_overlay_ui(KajoQuickLook *self)
     gtk_box_append(GTK_BOX(media_bar), self->ql_media_play_btn);
     gtk_box_append(GTK_BOX(media_bar), self->ql_media_seek_scale);
     gtk_box_append(GTK_BOX(media_bar), self->ql_media_time_lbl);
-    gtk_box_append(GTK_BOX(media_page), media_bar);
+    gtk_box_append(GTK_BOX(self->ql_media_page), media_bar);
 
-    self->ql_mpv = kajo_player_mpv_new(GTK_GL_AREA(self->ql_gl_area), on_ql_mpv_state_changed, self);
-    gtk_stack_add_named(GTK_STACK(self->ql_stack), media_page, "media");
+    gtk_stack_add_named(GTK_STACK(self->ql_stack), self->ql_media_page, "media");
 
     /* Page D: Text / Code Preview */
     GtkWidget *text_scroll = gtk_scrolled_window_new();
@@ -881,19 +1014,103 @@ build_quicklook_overlay_ui(KajoQuickLook *self)
 
 /* ─── Async Quick Look Content Loaders ─── */
 
+typedef struct {
+    char *type_desc;
+    char *size_str;
+} QuickLookImageTaskData;
+
+static void
+quicklook_image_task_data_free(gpointer data)
+{
+    QuickLookImageTaskData *d = data;
+    if (!d)
+        return;
+    g_free(d->type_desc);
+    g_free(d->size_str);
+    g_free(d);
+}
+
+static void
+ql_image_decode_thread_cb(GTask *task,
+                          gpointer source_object,
+                          gpointer task_data G_GNUC_UNUSED,
+                          GCancellable *cancellable)
+{
+    GFile *file = G_FILE(source_object);
+    GError *err = NULL;
+
+    if (g_cancellable_set_error_if_cancelled(cancellable, &err)) {
+        g_task_return_error(task, err);
+        return;
+    }
+
+    GdkTexture *tex = gdk_texture_new_from_file(file, &err);
+    if (!tex) {
+        g_task_return_error(
+            task,
+            err ? err : g_error_new_literal(G_IO_ERROR, G_IO_ERROR_FAILED, "Image decode failed")
+        );
+        return;
+    }
+
+    if (g_cancellable_set_error_if_cancelled(cancellable, &err)) {
+        g_object_unref(tex);
+        g_task_return_error(task, err);
+        return;
+    }
+
+    g_task_return_pointer(task, tex, g_object_unref);
+}
+
+static void
+on_ql_image_ready(GObject *source G_GNUC_UNUSED,
+                  GAsyncResult *res,
+                  gpointer user_data)
+{
+    g_autoptr(KajoAliveToken) tok = user_data;
+    g_autoptr(GError) error = NULL;
+    g_autoptr(GdkTexture) tex = g_task_propagate_pointer(G_TASK(res), &error);
+    KajoQuickLook *self = kajo_alive_token_get(tok);
+    if (!self || g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED) ||
+        !self->ql_picture || !self->ql_img_info_lbl)
+        return;
+
+    const QuickLookImageTaskData *meta = g_task_get_task_data(G_TASK(res));
+    const char *type_desc = (meta && meta->type_desc) ? meta->type_desc : "Image";
+    const char *size_str = (meta && meta->size_str) ? meta->size_str : "";
+
+    if (tex) {
+        gtk_picture_set_paintable(GTK_PICTURE(self->ql_picture), GDK_PAINTABLE(tex));
+        g_autofree char *dim = g_strdup_printf(
+            "%d × %d px  •  %s  •  %s",
+            gdk_texture_get_width(tex),
+            gdk_texture_get_height(tex),
+            type_desc,
+            size_str
+        );
+        gtk_label_set_text(GTK_LABEL(self->ql_img_info_lbl), dim);
+    } else {
+        gtk_picture_set_paintable(GTK_PICTURE(self->ql_picture), NULL);
+        gtk_label_set_text(GTK_LABEL(self->ql_img_info_lbl), type_desc);
+    }
+}
+
 static void
 on_text_bytes_ready(GObject *source, GAsyncResult *res, gpointer user_data)
 {
-    KajoQuickLook *self = user_data;
-    GError *error = NULL;
+    g_autoptr(KajoAliveToken) tok = user_data;
+    g_autoptr(GError) error = NULL;
     g_autoptr(GBytes) bytes = g_input_stream_read_bytes_finish(G_INPUT_STREAM(source), res, &error);
     g_input_stream_close(G_INPUT_STREAM(source), NULL, NULL);
+
+    KajoQuickLook *self = kajo_alive_token_get(tok);
+    if (!self || !self->ql_text_buf)
+        return;
 
     if (error) {
         if (!g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
             gtk_text_buffer_set_text(self->ql_text_buf, error->message, -1);
         }
-        g_clear_error(&error);
         return;
     }
 
@@ -911,15 +1128,20 @@ on_text_bytes_ready(GObject *source, GAsyncResult *res, gpointer user_data)
 static void
 on_text_open_ready(GObject *source, GAsyncResult *res, gpointer user_data)
 {
-    KajoQuickLook *self = user_data;
-    GError *error = NULL;
-    GFileInputStream *stream = g_file_read_finish(G_FILE(source), res, &error);
+    g_autoptr(KajoAliveToken) tok = user_data;
+    g_autoptr(GError) error = NULL;
+    g_autoptr(GFileInputStream) stream = g_file_read_finish(G_FILE(source), res, &error);
+
+    KajoQuickLook *self = kajo_alive_token_get(tok);
+    if (!self)
+        return;
+
+    if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+        return;
 
     if (!stream) {
-        if (!g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
+        if (self->ql_text_buf)
             gtk_text_buffer_set_text(self->ql_text_buf, error ? error->message : "Unable to read file", -1);
-        }
-        g_clear_error(&error);
         return;
     }
 
@@ -929,19 +1151,25 @@ on_text_open_ready(GObject *source, GAsyncResult *res, gpointer user_data)
         G_PRIORITY_DEFAULT,
         self->preview_cancel,
         on_text_bytes_ready,
-        self
+        kajo_alive_token_ref(self->alive)
     );
-    g_object_unref(stream);
 }
 
 static void
 on_folder_preview_enum_ready(GPtrArray *items, GError *error, gpointer user_data)
 {
-    KajoQuickLook *self = user_data;
+    g_autoptr(KajoAliveToken) tok = user_data;
+    KajoQuickLook *self = kajo_alive_token_get(tok);
+    if (!self) {
+        if (items)
+            g_ptr_array_unref(items);
+        return;
+    }
     if (error) {
-        if (!g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
+        if (items)
+            g_ptr_array_unref(items);
+        if (!g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED) && self->ql_folder_summary_lbl)
             gtk_label_set_text(GTK_LABEL(self->ql_folder_summary_lbl), error->message);
-        }
         return;
     }
 
@@ -1073,32 +1301,28 @@ populate_quicklook_modal_file(KajoQuickLook *self, KajoFileItem *item, GFile *fi
         }
     }
 
-    /* 3. Image Preview */
+    /* 3. Image Preview (single async off-thread decode) */
     if (ctype && g_str_has_prefix(ctype, "image/")) {
         gtk_stack_set_visible_child_name(GTK_STACK(self->ql_stack), "image");
-        gtk_picture_set_file(GTK_PICTURE(self->ql_picture), file);
+        gtk_label_set_text(GTK_LABEL(self->ql_img_info_lbl), "Loading image...");
 
-        g_autoptr(GError) tex_err = NULL;
-        g_autoptr(GdkTexture) tex = gdk_texture_new_from_file(file, &tex_err);
-        if (tex) {
-            g_autofree char *dim = g_strdup_printf(
-                "%d × %d px  •  %s  •  %s",
-                gdk_texture_get_width(tex),
-                gdk_texture_get_height(tex),
-                kajo_file_item_get_type_description(item),
-                sz_str
-            );
-            gtk_label_set_text(GTK_LABEL(self->ql_img_info_lbl), dim);
-        } else {
-            gtk_label_set_text(GTK_LABEL(self->ql_img_info_lbl), kajo_file_item_get_type_description(item));
-        }
+        QuickLookImageTaskData *meta = g_new0(QuickLookImageTaskData, 1);
+        meta->type_desc = g_strdup(kajo_file_item_get_type_description(item));
+        meta->size_str = g_strdup(sz_str);
+
+        g_autoptr(GTask) task = g_task_new(file, self->preview_cancel, on_ql_image_ready, kajo_alive_token_ref(self->alive));
+        g_task_set_task_data(task, meta, quicklook_image_task_data_free);
+        g_task_run_in_thread(task, ql_image_decode_thread_cb);
         return;
     }
 
-    /* 4. Audio & Video Preview (libmpv + GtkGLArea) */
+    /* 4. Audio & Video Preview (lazy libmpv + GtkGLArea) */
     if (is_media) {
+        cancel_media_idle_teardown(self);
         gtk_stack_set_visible_child_name(GTK_STACK(self->ql_stack), "media");
-        kajo_player_mpv_load_file(self->ql_mpv, file);
+        if (ensure_quicklook_mpv(self)) {
+            kajo_player_mpv_load_file(self->ql_mpv, file);
+        }
         return;
     }
 
@@ -1111,7 +1335,7 @@ populate_quicklook_modal_file(KajoQuickLook *self, KajoFileItem *item, GFile *fi
     if (kajo_files_is_text_or_code(ctype, name)) {
         gtk_stack_set_visible_child_name(GTK_STACK(self->ql_stack), "text");
         gtk_text_buffer_set_text(self->ql_text_buf, "Loading preview...", -1);
-        g_file_read_async(file, G_PRIORITY_DEFAULT, self->preview_cancel, on_text_open_ready, self);
+        g_file_read_async(file, G_PRIORITY_DEFAULT, self->preview_cancel, on_text_open_ready, kajo_alive_token_ref(self->alive));
         return;
     }
 
@@ -1122,16 +1346,22 @@ populate_quicklook_modal_file(KajoQuickLook *self, KajoFileItem *item, GFile *fi
 static void
 on_ql_archive_temp_ready(GFile *temp_file, GError *error, gpointer user_data)
 {
+    g_autoptr(KajoAliveToken) tok = user_data;
+    KajoQuickLook *self = kajo_alive_token_get(tok);
+    if (!self)
+        return;
+
     if (error && g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
         return;
 
-    KajoQuickLook *self = user_data;
-    if (!self || !self->current_item)
+    if (!self->current_item)
         return;
 
     if (temp_file && !error) {
         populate_quicklook_modal_file(self, self->current_item, temp_file);
     } else {
+        stop_media_playback(self);
+        schedule_media_idle_teardown(self);
         populate_quicklook_info_card(self, self->current_item);
     }
 }
@@ -1149,17 +1379,20 @@ populate_quicklook_modal(KajoQuickLook *self)
     gboolean is_media = (!is_dir && ctype &&
                          (g_str_has_prefix(ctype, "video/") || g_str_has_prefix(ctype, "audio/")));
 
-    if (!is_media)
+    if (is_media) {
+        cancel_media_idle_teardown(self);
+    } else {
         stop_media_playback(self);
-    g_clear_object(&self->pdf_doc);
-    if (!ctype || !g_str_has_prefix(ctype, "image/"))
-        gtk_picture_set_file(GTK_PICTURE(self->ql_picture), NULL);
+        schedule_media_idle_teardown(self);
+    }
 
     if (self->preview_cancel) {
         g_cancellable_cancel(self->preview_cancel);
         g_clear_object(&self->preview_cancel);
     }
     self->preview_cancel = g_cancellable_new();
+
+    clear_quicklook_preview_state(self);
 
     g_autofree char *hdr_title = g_strdup_printf("QUICK LOOK // %s", disp);
     gtk_label_set_text(GTK_LABEL(self->ql_title_lbl), hdr_title);
@@ -1176,7 +1409,7 @@ populate_quicklook_modal(KajoQuickLook *self)
     if (is_dir) {
         gtk_stack_set_visible_child_name(GTK_STACK(self->ql_stack), "folder");
         gtk_label_set_text(GTK_LABEL(self->ql_folder_summary_lbl), "Scanning folder...");
-        kajo_files_enumerate_async(file, self->preview_cancel, on_folder_preview_enum_ready, self);
+        kajo_files_enumerate_async(file, self->preview_cancel, on_folder_preview_enum_ready, kajo_alive_token_ref(self->alive));
         return;
     }
 
@@ -1189,7 +1422,7 @@ populate_quicklook_modal(KajoQuickLook *self)
             item_uri,
             self->preview_cancel,
             on_ql_archive_temp_ready,
-            self
+            kajo_alive_token_ref(self->alive)
         );
         return;
     }
@@ -1199,6 +1432,107 @@ populate_quicklook_modal(KajoQuickLook *self)
 
 /* ─── Public API ─── */
 
+static GdkTexture *
+pixbuf_to_memory_texture(GdkPixbuf *pixbuf)
+{
+    if (!pixbuf)
+        return NULL;
+    if (gdk_pixbuf_get_colorspace(pixbuf) != GDK_COLORSPACE_RGB ||
+        gdk_pixbuf_get_bits_per_sample(pixbuf) != 8)
+        return NULL;
+
+    int w = gdk_pixbuf_get_width(pixbuf);
+    int h = gdk_pixbuf_get_height(pixbuf);
+    int stride = gdk_pixbuf_get_rowstride(pixbuf);
+    if (w <= 0 || h <= 0 || stride <= 0)
+        return NULL;
+
+    GdkMemoryFormat fmt = gdk_pixbuf_get_has_alpha(pixbuf)
+        ? GDK_MEMORY_R8G8B8A8
+        : GDK_MEMORY_R8G8B8;
+
+    const guchar *pixels = gdk_pixbuf_read_pixels(pixbuf);
+    gsize byte_len = gdk_pixbuf_get_byte_length(pixbuf);
+    g_autoptr(GBytes) bytes = g_bytes_new(pixels, byte_len);
+    return gdk_memory_texture_new(w, h, fmt, bytes, (gsize)stride);
+}
+
+static void
+insp_image_thumb_thread_cb(GTask *task,
+                           gpointer source_object,
+                           gpointer task_data,
+                           GCancellable *cancellable)
+{
+    GFile *file = G_FILE(source_object);
+    int max_px = CLAMP(GPOINTER_TO_INT(task_data), QUICKLOOK_INSP_THUMB_BASE_PX, QUICKLOOK_INSP_THUMB_BASE_PX * 2);
+    GError *err = NULL;
+
+    if (g_cancellable_set_error_if_cancelled(cancellable, &err)) {
+        g_task_return_error(task, err);
+        return;
+    }
+
+    g_autofree char *local_path = g_file_get_path(file);
+    GdkTexture *tex = NULL;
+
+    if (local_path) {
+        int src_w = 0;
+        int src_h = 0;
+        g_autoptr(GdkPixbuf) pb = NULL;
+        g_autoptr(GError) pb_err = NULL;
+
+        if (gdk_pixbuf_get_file_info(local_path, &src_w, &src_h) != NULL &&
+            (src_w > max_px || src_h > max_px)) {
+            pb = gdk_pixbuf_new_from_file_at_scale(local_path, max_px, max_px, TRUE, &pb_err);
+        } else {
+            pb = gdk_pixbuf_new_from_file(local_path, &pb_err);
+        }
+
+        if (pb) {
+            g_autoptr(GdkPixbuf) oriented = gdk_pixbuf_apply_embedded_orientation(pb);
+            tex = pixbuf_to_memory_texture(oriented ? oriented : pb);
+        }
+    }
+
+    if (!tex && !g_cancellable_is_cancelled(cancellable)) {
+        tex = gdk_texture_new_from_file(file, &err);
+    }
+
+    if (!tex) {
+        g_task_return_error(
+            task,
+            err ? err : g_error_new_literal(G_IO_ERROR, G_IO_ERROR_FAILED, "Inspector thumbnail decode failed")
+        );
+        return;
+    }
+
+    if (g_cancellable_set_error_if_cancelled(cancellable, &err)) {
+        g_object_unref(tex);
+        g_task_return_error(task, err);
+        return;
+    }
+
+    g_task_return_pointer(task, tex, g_object_unref);
+}
+
+static void
+on_insp_image_thumb_ready(GObject *source G_GNUC_UNUSED,
+                          GAsyncResult *res,
+                          gpointer user_data)
+{
+    g_autoptr(KajoAliveToken) tok = user_data;
+    g_autoptr(GError) error = NULL;
+    g_autoptr(GdkTexture) tex = g_task_propagate_pointer(G_TASK(res), &error);
+    KajoQuickLook *self = kajo_alive_token_get(tok);
+    if (!self || !tex || g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+        return;
+
+    if (self->insp_picture && self->insp_preview_stack) {
+        gtk_picture_set_paintable(GTK_PICTURE(self->insp_picture), GDK_PAINTABLE(tex));
+        gtk_stack_set_visible_child_name(GTK_STACK(self->insp_preview_stack), "image");
+    }
+}
+
 static void
 insp_pdf_thumb_thread_cb(GTask *task,
                          gpointer source_object,
@@ -1207,12 +1541,13 @@ insp_pdf_thumb_thread_cb(GTask *task,
 {
     GFile *file = G_FILE(source_object);
     GError *err = NULL;
-    g_autoptr(PopplerDocument) doc = poppler_document_new_from_gfile(file, NULL, cancellable, &err);
+    PopplerDocument *doc = poppler_document_new_from_gfile(file, NULL, cancellable, &err);
     if (!doc) {
         g_task_return_error(task, err ? err : g_error_new_literal(G_IO_ERROR, G_IO_ERROR_FAILED, "PDF open failed"));
         return;
     }
     GdkTexture *tex = kajo_pdf_render_page_texture(doc, 0, 160);
+    g_object_unref(doc);
     if (!tex) {
         g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_FAILED, "PDF page render failed");
         return;
@@ -1230,13 +1565,14 @@ on_insp_pdf_thumb_ready(GObject *source G_GNUC_UNUSED,
                         GAsyncResult *res,
                         gpointer user_data)
 {
-    KajoQuickLook *self = user_data;
+    g_autoptr(KajoAliveToken) tok = user_data;
     g_autoptr(GError) error = NULL;
     g_autoptr(GdkTexture) tex = g_task_propagate_pointer(G_TASK(res), &error);
-    if (!tex || g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+    KajoQuickLook *self = kajo_alive_token_get(tok);
+    if (!self || !tex || g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
         return;
 
-    if (self && self->insp_picture && self->insp_preview_stack) {
+    if (self->insp_picture && self->insp_preview_stack) {
         gtk_picture_set_paintable(GTK_PICTURE(self->insp_picture), GDK_PAINTABLE(tex));
         gtk_stack_set_visible_child_name(GTK_STACK(self->insp_preview_stack), "image");
     }
@@ -1264,6 +1600,9 @@ kajo_quicklook_set_item(KajoQuickLook *self, KajoFileItem *item, GFile *current_
         }
         return;
     }
+
+    if (self->insp_picture)
+        gtk_picture_set_paintable(GTK_PICTURE(self->insp_picture), NULL);
 
     g_autofree char *cur_uri = current_dir ? g_file_get_uri(current_dir) : NULL;
     g_autofree char *arch_path = NULL;
@@ -1335,15 +1674,27 @@ kajo_quicklook_set_item(KajoQuickLook *self, KajoFileItem *item, GFile *current_
     }
 
     if (ctype && g_str_has_prefix(ctype, "image/") && local_path != NULL) {
-        gtk_picture_set_file(GTK_PICTURE(self->insp_picture), file);
-        gtk_stack_set_visible_child_name(GTK_STACK(self->insp_preview_stack), "image");
+        GIcon *insp_gicon = kajo_file_item_get_gicon(item);
+        if (insp_gicon)
+            gtk_image_set_from_gicon(GTK_IMAGE(self->insp_icon), insp_gicon);
+        else
+            gtk_image_set_from_icon_name(GTK_IMAGE(self->insp_icon), kajo_file_item_get_icon_name(item));
+        gtk_stack_set_visible_child_name(GTK_STACK(self->insp_preview_stack), "icon");
+        if (file) {
+            self->insp_thumb_cancel = g_cancellable_new();
+            int scale = self->insp_picture ? gtk_widget_get_scale_factor(self->insp_picture) : 1;
+            int max_px = CLAMP(scale, 1, 2) * QUICKLOOK_INSP_THUMB_BASE_PX;
+            g_autoptr(GTask) task = g_task_new(file, self->insp_thumb_cancel, on_insp_image_thumb_ready, kajo_alive_token_ref(self->alive));
+            g_task_set_task_data(task, GINT_TO_POINTER(max_px), NULL);
+            g_task_run_in_thread(task, insp_image_thumb_thread_cb);
+        }
     } else if (((ctype && g_strcmp0(ctype, "application/pdf") == 0) ||
                 (name && g_str_has_suffix(name, ".pdf"))) && local_path != NULL) {
         gtk_image_set_from_icon_name(GTK_IMAGE(self->insp_icon), kajo_file_item_get_icon_name(item));
         gtk_stack_set_visible_child_name(GTK_STACK(self->insp_preview_stack), "icon");
         if (file) {
             self->insp_thumb_cancel = g_cancellable_new();
-            g_autoptr(GTask) task = g_task_new(file, self->insp_thumb_cancel, on_insp_pdf_thumb_ready, self);
+            g_autoptr(GTask) task = g_task_new(file, self->insp_thumb_cancel, on_insp_pdf_thumb_ready, kajo_alive_token_ref(self->alive));
             g_task_run_in_thread(task, insp_pdf_thumb_thread_cb);
         }
     } else {
@@ -1409,7 +1760,8 @@ kajo_quicklook_hide(KajoQuickLook *self)
         g_clear_object(&self->preview_cancel);
     }
     stop_media_playback(self);
-    g_clear_object(&self->pdf_doc);
+    schedule_media_idle_teardown(self);
+    clear_quicklook_preview_state(self);
     gtk_widget_set_visible(self->ql_backdrop, FALSE);
 }
 
@@ -1436,6 +1788,7 @@ kajo_quicklook_new(GtkOverlay *parent_overlay,
                    gpointer user_data)
 {
     KajoQuickLook *self = g_new0(KajoQuickLook, 1);
+    self->alive = kajo_alive_token_new(self);
     g_weak_ref_init(&self->ql_surface_ref, NULL);
     self->overlay = parent_overlay;
     self->inspector_box = inspector_container;
@@ -1452,6 +1805,8 @@ void
 kajo_quicklook_detach(KajoQuickLook *self)
 {
     if (!self) return;
+    kajo_alive_token_invalidate(self->alive);
+    g_clear_pointer(&self->alive, kajo_alive_token_unref);
     g_autoptr(GdkSurface) surface = g_weak_ref_get(&self->ql_surface_ref);
     if (surface) {
         if (self->ql_surf_w_id > 0) {
@@ -1472,6 +1827,7 @@ kajo_quicklook_detach(KajoQuickLook *self)
         g_cancellable_cancel(self->insp_thumb_cancel);
         g_clear_object(&self->insp_thumb_cancel);
     }
+    cancel_media_idle_teardown(self);
     stop_media_playback(self);
     kajo_player_mpv_detach(self->ql_mpv);
     if (self->inspector_box) {
@@ -1508,6 +1864,7 @@ kajo_quicklook_detach(KajoQuickLook *self)
     self->ql_pdf_page_lbl = NULL;
     self->ql_pdf_prev_btn = NULL;
     self->ql_pdf_next_btn = NULL;
+    self->ql_media_page = NULL;
     self->ql_gl_area = NULL;
     self->ql_media_play_btn = NULL;
     self->ql_media_seek_scale = NULL;
@@ -1531,6 +1888,7 @@ kajo_quicklook_free(KajoQuickLook *self)
     kajo_quicklook_detach(self);
     g_weak_ref_clear(&self->ql_surface_ref);
     g_clear_pointer(&self->ql_mpv, kajo_player_mpv_free);
+    self->ql_gl_area = NULL;
     g_clear_object(&self->pdf_doc);
     g_clear_object(&self->current_item);
     g_clear_object(&self->current_dir);

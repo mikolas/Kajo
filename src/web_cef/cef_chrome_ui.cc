@@ -2047,6 +2047,341 @@ send('get_state').then(s => { if (s) window.__kajoApply(s); });
 </html>
 )KAJO";
 
+static const char* kPermHtml = R"KAJO(<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<link rel="stylesheet" href="kajo-chrome://ui/theme.css">
+<style>
+  html {
+    width: 100vw;
+    height: 100vh;
+    overflow: hidden;
+    background: var(--metro-surface-1);
+    border: 1px solid var(--metro-accent);
+  }
+  body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: var(--metro-surface-1);
+  }
+  .panel {
+    width: 100%;
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    background: var(--metro-surface-1);
+  }
+  .xbtn {
+    background: var(--metro-surface-2);
+    border: 1px solid var(--metro-border);
+    color: var(--metro-fg);
+    padding: 4px 10px;
+    cursor: pointer;
+    font-size: var(--metro-badge-size);
+  }
+  .xbtn:hover { background: var(--metro-urgent); border-color: var(--metro-urgent); }
+  .btn {
+    padding: 5px 10px;
+    background: var(--metro-surface-2);
+    border: 1px solid var(--metro-border-strong);
+    color: var(--metro-fg);
+    cursor: pointer;
+    font-size: var(--metro-sub-size);
+  }
+  .btn:hover { background: var(--metro-surface-4); border-color: var(--metro-accent); }
+  .btn.primary { background: var(--metro-accent); border-color: var(--metro-accent); color: #ffffff; }
+  .btn.bad:hover { background: var(--metro-urgent); border-color: var(--metro-urgent); color: #ffffff; }
+  .perm-bar {
+    height: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 0 10px;
+    background: var(--metro-surface-0);
+    border-left: 4px solid var(--metro-warning);
+  }
+  .perm-msg {
+    flex: 1;
+    min-width: 0;
+    font-size: var(--metro-font-size);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .perm-msg strong { color: #ffffff; }
+</style>
+</head>
+<body>
+<div id="root" class="panel"></div>
+<script>
+const send = (cmd, extra = {}) => {
+  if (!window.cefQuery) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    window.cefQuery({
+      request: JSON.stringify({ cmd, ...extra }),
+      onSuccess: (res) => { try { resolve(JSON.parse(res)); } catch { resolve(null); } },
+      onFailure: () => resolve(null)
+    });
+  });
+};
+
+const root = document.getElementById('root');
+
+window.__kajoApply = (s) => {
+  if (!s) return;
+  const ds = document.documentElement.style;
+  const acc = s.private_mode ? '#b146c2' : (s.profile_accent || s.accent_color || '#0078d4');
+  ds.setProperty('--metro-accent', acc);
+  if (s.accent_color) ds.setProperty('--metro-theme-accent', s.accent_color);
+  if (s.ui_font_family) ds.setProperty('--metro-font', '"' + s.ui_font_family + '", "Fira Code", monospace');
+  if (s.ui_font_size_px) ds.setProperty('--metro-font-size', s.ui_font_size_px + 'px');
+  if (s.heading_size_px) ds.setProperty('--metro-heading-size', s.heading_size_px + 'px');
+  if (s.sub_size_px) ds.setProperty('--metro-sub-size', s.sub_size_px + 'px');
+  if (s.badge_size_px) ds.setProperty('--metro-badge-size', s.badge_size_px + 'px');
+  if (s.topbar_height_px) ds.setProperty('--metro-topbar-h', s.topbar_height_px + 'px');
+  if (s.control_height_px) ds.setProperty('--metro-ctrl-h', s.control_height_px + 'px');
+  if (s.icon_size_px) ds.setProperty('--metro-icon-size', s.icon_size_px + 'px');
+
+  root.innerHTML = '';
+  const ap = s.active_permission || {};
+  if (!ap.req_id) return;
+  const bar = document.createElement('div');
+  bar.className = 'perm-bar';
+  const msg = document.createElement('div');
+  msg.className = 'perm-msg';
+  const s1 = document.createElement('strong');
+  s1.textContent = ap.origin || 'Site';
+  const mid = document.createTextNode(' requests ');
+  const s2 = document.createElement('strong');
+  s2.textContent = ap.label || 'Permission';
+  msg.append('⚠ ', s1, mid, s2);
+
+  const bOnce = document.createElement('button');
+  bOnce.className = 'btn';
+  bOnce.textContent = 'Allow Once';
+  bOnce.onclick = () => send('perm_respond', { req_id: ap.req_id, decision: 'once' });
+
+  const bAlways = document.createElement('button');
+  bAlways.className = 'btn primary';
+  bAlways.textContent = 'Always Allow';
+  bAlways.onclick = () => send('perm_respond', { req_id: ap.req_id, decision: 'always' });
+
+  const bDeny = document.createElement('button');
+  bDeny.className = 'btn bad';
+  bDeny.textContent = 'Deny';
+  bDeny.onclick = () => send('perm_respond', { req_id: ap.req_id, decision: 'deny' });
+
+  const bClose = document.createElement('button');
+  bClose.className = 'xbtn';
+  bClose.textContent = '✕';
+  bClose.onclick = () => send('perm_respond', { req_id: ap.req_id, decision: 'dismiss' });
+
+  bar.append(msg, bOnce, bAlways, bDeny, bClose);
+  root.appendChild(bar);
+};
+
+send('get_state').then((s) => {
+  if (s) window.__kajoApply(s);
+  send('overlay_ready', { role: 'perm' });
+});
+</script>
+</body>
+</html>
+)KAJO";
+
+static const char* kAcHtml = R"KAJO(<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<link rel="stylesheet" href="kajo-chrome://ui/theme.css">
+<style>
+  html {
+    width: 100vw;
+    height: 100vh;
+    overflow: hidden;
+    background: var(--metro-surface-1);
+    border: 1px solid var(--metro-accent);
+  }
+  body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: var(--metro-surface-1);
+  }
+  .panel {
+    width: 100%;
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    background: var(--metro-surface-1);
+  }
+  .hdr {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 8px 12px;
+    background: var(--metro-surface-0);
+    border-bottom: 1px solid var(--metro-border);
+    font-size: var(--metro-heading-size);
+    letter-spacing: 0.7px;
+    text-transform: uppercase;
+  }
+  .hdr-title { color: #ffffff; font-weight: 600; }
+  .xbtn {
+    background: var(--metro-surface-2);
+    border: 1px solid var(--metro-border);
+    color: var(--metro-fg);
+    padding: 4px 10px;
+    cursor: pointer;
+    font-size: var(--metro-badge-size);
+  }
+  .xbtn:hover { background: var(--metro-urgent); border-color: var(--metro-urgent); }
+  .list {
+    flex: 1 1 auto;
+    overflow-y: auto;
+    padding: 4px;
+  }
+  .item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 10px;
+    border-left: 3px solid transparent;
+    cursor: pointer;
+    border-bottom: 1px solid #1e1e1e;
+  }
+  .item:hover, .item.sel {
+    background: var(--metro-surface-3);
+    border-left-color: var(--metro-accent);
+  }
+  .item-main { min-width: 0; flex: 1; }
+  .item-title {
+    color: #ffffff;
+    font-size: var(--metro-font-size);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .item-sub {
+    color: var(--metro-fg-dim);
+    font-size: var(--metro-sub-size);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .badge {
+    padding: 2px 6px;
+    font-size: var(--metro-badge-size);
+    border: 1px solid var(--metro-border-strong);
+    background: var(--metro-surface-2);
+    color: var(--metro-fg-dim);
+    text-transform: uppercase;
+    flex-shrink: 0;
+  }
+  .badge.accent { border-color: var(--metro-accent); color: #ffffff; }
+</style>
+</head>
+<body>
+<div id="root" class="panel"></div>
+<script>
+const send = (cmd, extra = {}) => {
+  if (!window.cefQuery) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    window.cefQuery({
+      request: JSON.stringify({ cmd, ...extra }),
+      onSuccess: (res) => { try { resolve(JSON.parse(res)); } catch { resolve(null); } },
+      onFailure: () => resolve(null)
+    });
+  });
+};
+
+const root = document.getElementById('root');
+
+function ensureChrome() {
+  let listEl = root.querySelector('#listEl');
+  if (listEl) return listEl;
+  root.innerHTML = '';
+  const hdr = document.createElement('div');
+  hdr.className = 'hdr';
+  const t = document.createElement('span');
+  t.className = 'hdr-title';
+  t.textContent = 'OMNIBAR SUGGESTIONS';
+  const x = document.createElement('button');
+  x.className = 'xbtn';
+  x.textContent = 'ESC';
+  x.onclick = () => send('ac_close');
+  hdr.append(t, x);
+  root.appendChild(hdr);
+  listEl = document.createElement('div');
+  listEl.id = 'listEl';
+  listEl.className = 'list';
+  root.appendChild(listEl);
+  return listEl;
+}
+
+window.__kajoApply = (s) => {
+  if (!s) return;
+  const ds = document.documentElement.style;
+  const acc = s.private_mode ? '#b146c2' : (s.profile_accent || s.accent_color || '#0078d4');
+  ds.setProperty('--metro-accent', acc);
+  if (s.accent_color) ds.setProperty('--metro-theme-accent', s.accent_color);
+  if (s.ui_font_family) ds.setProperty('--metro-font', '"' + s.ui_font_family + '", "Fira Code", monospace');
+  if (s.ui_font_size_px) ds.setProperty('--metro-font-size', s.ui_font_size_px + 'px');
+  if (s.heading_size_px) ds.setProperty('--metro-heading-size', s.heading_size_px + 'px');
+  if (s.sub_size_px) ds.setProperty('--metro-sub-size', s.sub_size_px + 'px');
+  if (s.badge_size_px) ds.setProperty('--metro-badge-size', s.badge_size_px + 'px');
+  if (s.topbar_height_px) ds.setProperty('--metro-topbar-h', s.topbar_height_px + 'px');
+  if (s.control_height_px) ds.setProperty('--metro-ctrl-h', s.control_height_px + 'px');
+  if (s.icon_size_px) ds.setProperty('--metro-icon-size', s.icon_size_px + 'px');
+
+  const listEl = ensureChrome();
+  listEl.innerHTML = '';
+  const itemsData = s.autocomplete || [];
+  const activeIdx = s.ac_selected_idx ?? -1;
+  itemsData.forEach((it, idx) => {
+    const row = document.createElement('div');
+    row.className = 'item' + (idx === activeIdx ? ' sel' : '');
+    const m = document.createElement('div');
+    m.className = 'item-main';
+    const t = document.createElement('div');
+    t.className = 'item-title';
+    t.textContent = it.label || it.payload;
+    const sub = document.createElement('div');
+    sub.className = 'item-sub';
+    sub.textContent = it.sublabel || '';
+    m.append(t, sub);
+    const b = document.createElement('span');
+    b.className = 'badge' + (it.kind === 'tab' ? ' accent' : '');
+    b.textContent = it.kind;
+    row.append(m, b);
+    row.onmousedown = (e) => {
+      e.preventDefault();
+      send('run_suggestion', { action: it.action, payload: it.payload, tab_id: it.tab_id });
+    };
+    listEl.appendChild(row);
+  });
+};
+
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') {
+    e.preventDefault();
+    send('ac_close');
+  }
+});
+
+send('get_state').then((s) => {
+  if (s) window.__kajoApply(s);
+  send('overlay_ready', { role: 'ac' });
+});
+</script>
+</body>
+</html>
+)KAJO";
+
 static const char* kOverlayHtml = R"KAJO(<!doctype html>
 <html>
 <head>
@@ -2201,25 +2536,6 @@ static const char* kOverlayHtml = R"KAJO(<!doctype html>
     border: 1px solid var(--metro-border);
   }
   .prog > div { height: 100%; background: var(--metro-accent); }
-  .perm-bar {
-    height: 100%;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    padding: 0 10px;
-    background: var(--metro-surface-0);
-    border-left: 4px solid var(--metro-warning);
-  }
-  .perm-msg {
-    flex: 1;
-    min-width: 0;
-    font-size: var(--metro-font-size);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-  .perm-msg strong { color: #ffffff; }
   .form-body {
     padding: 12px;
     display: flex;
@@ -2261,9 +2577,6 @@ const send = (cmd, extra = {}) => {
 };
 
 const root = document.getElementById('root');
-const roleParam = new URLSearchParams(location.search).get('role');
-const isAcRole = roleParam === 'ac';
-const isPermRole = roleParam === 'perm';
 let curState = null;
 let selectedIdx = 0;
 let editingProfileId = '';
@@ -2278,7 +2591,6 @@ window.__kajoOverlayStep = (delta) => {
 };
 
 window.__kajoOverlayFocus = () => {
-  if (isAcRole || isPermRole) return;
   const inp = root.querySelector('input');
   if (inp) { inp.focus(); inp.select(); }
 };
@@ -2292,7 +2604,7 @@ function renderHeader(title) {
   const x = document.createElement('button');
   x.className = 'xbtn';
   x.textContent = 'ESC';
-  x.onclick = () => send(isAcRole ? 'ac_close' : 'close_overlay');
+  x.onclick = () => send('close_overlay');
   hdr.append(t, x);
   return hdr;
 }
@@ -2310,46 +2622,6 @@ window.__kajoApply = (s) => {
   if (s.topbar_height_px) ds.setProperty('--metro-topbar-h', s.topbar_height_px + 'px');
   if (s.control_height_px) ds.setProperty('--metro-ctrl-h', s.control_height_px + 'px');
   if (s.icon_size_px) ds.setProperty('--metro-icon-size', s.icon_size_px + 'px');
-  if (isPermRole) {
-    curState = s;
-    root.innerHTML = '';
-    const ap = s.active_permission || {};
-    if (!ap.req_id) return;
-    const bar = document.createElement('div');
-    bar.className = 'perm-bar';
-    const msg = document.createElement('div');
-    msg.className = 'perm-msg';
-    const s1 = document.createElement('strong');
-    s1.textContent = ap.origin || 'Site';
-    const mid = document.createTextNode(' requests ');
-    const s2 = document.createElement('strong');
-    s2.textContent = ap.label || 'Permission';
-    msg.append('⚠ ', s1, mid, s2);
-
-    const bOnce = document.createElement('button');
-    bOnce.className = 'btn';
-    bOnce.textContent = 'Allow Once';
-    bOnce.onclick = () => send('perm_respond', { req_id: ap.req_id, decision: 'once' });
-
-    const bAlways = document.createElement('button');
-    bAlways.className = 'btn primary';
-    bAlways.textContent = 'Always Allow';
-    bAlways.onclick = () => send('perm_respond', { req_id: ap.req_id, decision: 'always' });
-
-    const bDeny = document.createElement('button');
-    bDeny.className = 'btn bad';
-    bDeny.textContent = 'Deny';
-    bDeny.onclick = () => send('perm_respond', { req_id: ap.req_id, decision: 'deny' });
-
-    const bClose = document.createElement('button');
-    bClose.className = 'xbtn';
-    bClose.textContent = '✕';
-    bClose.onclick = () => send('perm_respond', { req_id: ap.req_id, decision: 'dismiss' });
-
-    bar.append(msg, bOnce, bAlways, bDeny, bClose);
-    root.appendChild(bar);
-    return;
-  }
 
   const modeChanged = !curState || curState.overlay_mode !== s.overlay_mode;
   curState = s;
@@ -2358,7 +2630,7 @@ window.__kajoApply = (s) => {
     editingProfileId = '';
     confirmDeleteProfileId = '';
   }
-  const mode = isAcRole ? 'autocomplete' : (s.overlay_mode || '');
+  const mode = s.overlay_mode || '';
 
   if (mode === 'find') {
     if (!modeChanged && root.querySelector('#findInput')) {
@@ -2406,34 +2678,30 @@ window.__kajoApply = (s) => {
     return;
   }
 
-  if (mode === 'palette' || mode === 'autocomplete') {
-    const itemsData = mode === 'palette' ? (s.palette_results || []) : (s.autocomplete || []);
+  if (mode === 'palette') {
+    const itemsData = s.palette_results || [];
     let listEl = root.querySelector('#listEl');
     let searchEl = root.querySelector('#searchEl');
     if (modeChanged || !listEl) {
       root.innerHTML = '';
-      if (mode === 'palette') {
-        root.appendChild(renderHeader('⌘ COMMAND & TAB PALETTE'));
-        searchEl = document.createElement('input');
-        searchEl.id = 'searchEl';
-        searchEl.className = 'search-box';
-        searchEl.placeholder = 'Type command, open tab, bookmark or URL...';
-        searchEl.addEventListener('input', () => send('palette_query', { query: searchEl.value }));
-        searchEl.addEventListener('keydown', (e) => {
-          if (e.key === 'ArrowDown') { e.preventDefault(); window.__kajoOverlayStep(1); }
-          else if (e.key === 'ArrowUp') { e.preventDefault(); window.__kajoOverlayStep(-1); }
-          else if (e.key === 'Escape') { e.preventDefault(); send('close_overlay'); }
-          else if (e.key === 'Enter') {
-            e.preventDefault();
-            const cur = (curState.palette_results || [])[selectedIdx];
-            if (cur) send('run_suggestion', { action: cur.action, payload: cur.payload, tab_id: cur.tab_id });
-          }
-        });
-        root.appendChild(searchEl);
-        setTimeout(() => searchEl.focus(), 10);
-      } else {
-        root.appendChild(renderHeader('OMNIBAR SUGGESTIONS'));
-      }
+      root.appendChild(renderHeader('⌘ COMMAND & TAB PALETTE'));
+      searchEl = document.createElement('input');
+      searchEl.id = 'searchEl';
+      searchEl.className = 'search-box';
+      searchEl.placeholder = 'Type command, open tab, bookmark or URL...';
+      searchEl.addEventListener('input', () => send('palette_query', { query: searchEl.value }));
+      searchEl.addEventListener('keydown', (e) => {
+        if (e.key === 'ArrowDown') { e.preventDefault(); window.__kajoOverlayStep(1); }
+        else if (e.key === 'ArrowUp') { e.preventDefault(); window.__kajoOverlayStep(-1); }
+        else if (e.key === 'Escape') { e.preventDefault(); send('close_overlay'); }
+        else if (e.key === 'Enter') {
+          e.preventDefault();
+          const cur = (curState.palette_results || [])[selectedIdx];
+          if (cur) send('run_suggestion', { action: cur.action, payload: cur.payload, tab_id: cur.tab_id });
+        }
+      });
+      root.appendChild(searchEl);
+      setTimeout(() => searchEl.focus(), 10);
       listEl = document.createElement('div');
       listEl.id = 'listEl';
       listEl.className = 'list';
@@ -2441,11 +2709,10 @@ window.__kajoApply = (s) => {
     }
 
     listEl.innerHTML = '';
-    const activeIdx = (mode === 'autocomplete') ? (s.ac_selected_idx ?? -1) : selectedIdx;
-    if (mode === 'palette' && selectedIdx >= itemsData.length) selectedIdx = 0;
+    if (selectedIdx >= itemsData.length) selectedIdx = 0;
     itemsData.forEach((it, idx) => {
       const row = document.createElement('div');
-      row.className = 'item' + (idx === activeIdx ? ' sel' : '');
+      row.className = 'item' + (idx === selectedIdx ? ' sel' : '');
       const m = document.createElement('div');
       m.className = 'item-main';
       const t = document.createElement('div');
@@ -3086,7 +3353,10 @@ document.addEventListener('keydown', (e) => {
   }
 });
 
-send('get_state').then(s => { if (s) window.__kajoApply(s); });
+send('get_state').then((s) => {
+  if (s) window.__kajoApply(s);
+  send('overlay_ready', { role: 'overlay' });
+});
 </script>
 </body>
 </html>
@@ -3525,6 +3795,16 @@ bool ChromeStateStore::RenderChromeAsset(const std::string& url,
   if (path == "ui/rail.html") {
     *out_mime = "text/html";
     *out_body = kRailHtml;
+    return true;
+  }
+  if (path == "ui/perm.html") {
+    *out_mime = "text/html";
+    *out_body = kPermHtml;
+    return true;
+  }
+  if (path == "ui/ac.html") {
+    *out_mime = "text/html";
+    *out_body = kAcHtml;
     return true;
   }
   if (path == "ui/overlay.html") {

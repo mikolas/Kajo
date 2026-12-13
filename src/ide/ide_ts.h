@@ -75,6 +75,18 @@ IdeTsDoc   *ide_ts_doc_new(IdeTsLang lang);
 void        ide_ts_doc_free(IdeTsDoc *doc);
 IdeTsLang   ide_ts_doc_get_lang(const IdeTsDoc *doc);
 
+typedef struct {
+  guint32 start_byte;
+  guint32 old_end_byte;
+  guint32 new_end_byte;
+  guint32 start_row;
+  guint32 start_col;
+  guint32 old_end_row;
+  guint32 old_end_col;
+  guint32 new_end_row;
+  guint32 new_end_col;
+} IdeTsEdit;
+
 /* Parses `text`. When the document already holds a tree the edit is derived
  * from the common prefix/suffix of old and new text and the parse is
  * incremental. *dirty_start / *dirty_end receive the byte range whose tokens
@@ -84,6 +96,18 @@ gboolean    ide_ts_doc_update(IdeTsDoc   *doc,
                               gsize       len,
                               gsize      *dirty_start,
                               gsize      *dirty_end);
+
+/* Incremental update using exact forwarded edits (byte + point coordinates),
+ * avoiding O(N) prefix/suffix and point_at scans. Falls back to prefix/suffix
+ * diffing when `edits` is NULL, `n_edits` is 0, or the edits do not match
+ * `len`. */
+gboolean    ide_ts_doc_update_edits(IdeTsDoc        *doc,
+                                    const char      *text,
+                                    gsize            len,
+                                    const IdeTsEdit *edits,
+                                    gsize            n_edits,
+                                    gsize           *dirty_start,
+                                    gsize           *dirty_end);
 
 /* Emits the tokens overlapping [from, to) in source order. */
 void        ide_ts_doc_walk(const IdeTsDoc *doc,

@@ -15,6 +15,7 @@
 #include "include/views/cef_window_delegate.h"
 #include "include/wrapper/cef_message_router.h"
 #include "web_cef/cef_chrome_ui.h"
+#include "web_cef/cef_overlay_reaper.h"
 #include "web_cef/cef_site_util.h"
 #include "web_cef/cef_tab.h"
 #include "web_cef/cef_webapps.h"
@@ -163,6 +164,10 @@ private:
 
   void UpdateWindowBorderAndTitle();
   void UpdateInfobarOverlayBounds();
+  bool EnsureInfobarView();
+  bool EnsureCtxMenuView();
+  void ScheduleOverlayReap(int slot);
+  void ReapOverlay(int slot);
   void PushInfobarState();
   void RespondToPermission(uint64_t req_id, bool allow, bool remember);
   void ResolvePermission(PendingPermission& req, bool allow, bool remember);
@@ -183,6 +188,8 @@ private:
   CefRefPtr<CefMessageRouterBrowserSide> router_;
 
   CefRefPtr<CefWindow> window_;
+  CefRefPtr<CefPanel> infobar_host_;
+  CefRefPtr<CefPanel> ctxmenu_host_;
   CefRefPtr<CefBrowserView> content_view_;
   CefRefPtr<CefBrowserView> infobar_view_;
   CefRefPtr<CefBrowserView> ctxmenu_view_;
@@ -196,13 +203,17 @@ private:
   CefRefPtr<CefClient> ctxmenu_client_;
   CefRefPtr<CefBrowserViewDelegate> bv_delegate_;
   CefRefPtr<CefRunContextMenuCallback> ctxmenu_cb_;
+  bool infobar_ready_ = false;
   bool ctxmenu_ready_ = false;
   bool ctxmenu_open_ = false;
   uint64_t ctxmenu_seq_ = 0;
+  std::string pending_ctxmenu_payload_;
+  uint64_t pending_ctxmenu_seq_ = 0;
   int ctxmenu_anchor_x_ = 0;
   int ctxmenu_anchor_y_ = 0;
   int ctxmenu_w_ = 224;
   int ctxmenu_h_ = 120;
+  IdleOverlayReaper overlay_reaper_;
 
   std::vector<PendingPermission> pending_permissions_;
   uint64_t next_perm_req_id_ = 1;
