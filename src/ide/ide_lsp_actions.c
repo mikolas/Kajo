@@ -11,28 +11,7 @@ ide_lsp_apply_edits_to_buffer(IdeLspManager *mgr, IdeBuffer *buf, const GPtrArra
     return;
   }
   GtkTextBuffer *tbuf = GTK_TEXT_BUFFER(ide_buffer_get_source_buffer(buf));
-
-  g_autoptr(GPtrArray) sorted = g_ptr_array_new();
-  for (guint i = 0; i < edits->len; i++) {
-    g_ptr_array_add(sorted, g_ptr_array_index((GPtrArray *)edits, i));
-  }
-  g_ptr_array_sort(sorted, ide_lsp_edit_cmp);
-
-  /* Descending order keeps earlier positions valid while editing. */
-  gtk_text_buffer_begin_user_action(tbuf);
-  for (guint i = sorted->len; i > 0; i--) {
-    const IdeLspTextEdit *e = g_ptr_array_index(sorted, i - 1);
-    GtkTextIter s, en;
-    ide_lsp_buffer_iter_at_pos(tbuf, e->line_start, e->char_start, &s);
-    ide_lsp_buffer_iter_at_pos(tbuf, e->line_end, e->char_end, &en);
-    if (gtk_text_iter_compare(&s, &en) < 0) {
-      gtk_text_buffer_delete(tbuf, &s, &en);
-    }
-    if (e->new_text[0] != '\0') {
-      gtk_text_buffer_insert(tbuf, &s, e->new_text, -1);
-    }
-  }
-  gtk_text_buffer_end_user_action(tbuf);
+  ide_lsp_buffer_apply_edits(tbuf, edits);
   ide_lsp_manager_notify_change(mgr, buf);
 }
 
