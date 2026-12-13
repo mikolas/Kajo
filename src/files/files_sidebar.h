@@ -24,6 +24,7 @@ void kajo_files_sidebar_set_drop_handler(KajoFilesSidebar *self,
                                          KajoSidebarDropFunc drop_cb,
                                          gpointer user_data);
 
+void kajo_files_sidebar_detach(KajoFilesSidebar *self);
 void kajo_files_sidebar_free(KajoFilesSidebar *self);
 
 void kajo_files_sidebar_refresh(KajoFilesSidebar *self);

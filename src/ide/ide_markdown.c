@@ -1,5 +1,6 @@
 #include "ide_markdown_private.h"
 #include "ide_buffer.h"
+#include "../common/kajo_widget_detach.h"
 #include "../common/spawn_detached.h"
 #include <gio/gio.h>
 #include <gtksourceview/gtksource.h>
@@ -1111,9 +1112,23 @@ IdeMarkdownView *ide_markdown_view_new(IdeMarkdownJumpCb       jump_cb,
   return md;
 }
 
-void ide_markdown_view_free(IdeMarkdownView *md) {
+void ide_markdown_view_detach(IdeMarkdownView *md) {
   if (!md) return;
   g_clear_handle_id(&md->scroll_restore_id, g_source_remove);
+  if (md->root_box) {
+    kajo_widget_disconnect_tree_by_data(md->root_box, md);
+  }
+  md->root_box = NULL;
+  md->header_bar = NULL;
+  md->scroll_win = NULL;
+  md->doc_box = NULL;
+  md->doc_badge = NULL;
+  md->task_badge = NULL;
+}
+
+void ide_markdown_view_free(IdeMarkdownView *md) {
+  if (!md) return;
+  ide_markdown_view_detach(md);
   g_free(md->current_markdown);
   g_free(md->doc_file_path);
   g_free(md->doc_dir);

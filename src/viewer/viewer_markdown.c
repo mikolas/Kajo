@@ -1,4 +1,5 @@
 #include "viewer_markdown.h"
+#include "../common/kajo_widget_detach.h"
 #include "../common/spawn_detached.h"
 
 #include <string.h>
@@ -382,19 +383,37 @@ clear_monitor_and_cancel(ViewerMarkdownView *view)
 }
 
 void
-viewer_markdown_view_free(ViewerMarkdownView *view)
+viewer_markdown_view_detach(ViewerMarkdownView *view)
 {
     if (!view)
         return;
+    clear_monitor_and_cancel(view);
     if (view->stack) {
         g_object_set_data(G_OBJECT(view->stack), "viewer-md-self", NULL);
+        g_object_set_data(G_OBJECT(view->stack), "viewer-md-init-frac", NULL);
+        kajo_widget_disconnect_tree_by_data(view->stack, view);
     }
-    clear_monitor_and_cancel(view);
+    if (view->md_view) {
+        ide_markdown_view_detach(view->md_view);
+    }
     GdkDisplay *disp = gdk_display_get_default();
     if (disp && view->font_css) {
         gtk_style_context_remove_provider_for_display(disp, GTK_STYLE_PROVIDER(view->font_css));
     }
     g_clear_object(&view->font_css);
+    view->stack = NULL;
+    view->raw_scroll = NULL;
+    view->raw_view = NULL;
+    view->tag_match = NULL;
+    view->tag_active = NULL;
+}
+
+void
+viewer_markdown_view_free(ViewerMarkdownView *view)
+{
+    if (!view)
+        return;
+    viewer_markdown_view_detach(view);
     g_free(view->scale_class);
     g_free(view->doc_path);
     g_free(view->raw_text);

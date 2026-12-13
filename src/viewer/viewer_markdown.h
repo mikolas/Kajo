@@ -20,6 +20,7 @@ typedef void (*ViewerMdOpenTargetCb)(const char *path, gpointer user_data);
 ViewerMarkdownView *viewer_markdown_view_new(ViewerMdStateCb      state_cb,
                                              ViewerMdOpenTargetCb open_cb,
                                              gpointer             user_data);
+void                viewer_markdown_view_detach(ViewerMarkdownView *view);
 void                viewer_markdown_view_free(ViewerMarkdownView *view);
 
 GtkWidget          *viewer_markdown_view_get_widget(ViewerMarkdownView *view);

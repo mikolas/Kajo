@@ -15,6 +15,7 @@ GHashTable *ide_tree_parse_git_porcelain(const char *porcelain_text);
 IdeTree    *ide_tree_new(const char       *workspace_root,
                          IdeTreeFileOpenCb open_cb,
                          gpointer          user_data);
+void        ide_tree_detach(IdeTree *tree);
 void        ide_tree_free(IdeTree *tree);
 
 GtkWidget  *ide_tree_get_widget(IdeTree *tree);

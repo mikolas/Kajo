@@ -1323,6 +1323,8 @@ kajo_files_window_dispose(GObject *object)
 {
     KajoFilesWindow *self = KAJO_FILES_WINDOW(object);
 
+    /* Phase 1: cancel timers/cancellables, unparent popovers, and detach
+     * plain-C subviews while GTK4 template widgets are still alive. */
     if (self->monitor_debounce_id > 0) {
         g_source_remove(self->monitor_debounce_id);
         self->monitor_debounce_id = 0;
@@ -1348,17 +1350,40 @@ kajo_files_window_dispose(GObject *object)
         g_clear_object(&self->dir_monitor);
     }
 
+    g_clear_pointer(&self->breadcrumb_popover, gtk_widget_unparent);
+    g_clear_pointer(&self->context_popover, gtk_widget_unparent);
+    kajo_files_sidebar_detach(self->sidebar);
+    kajo_quicklook_detach(self->quicklook);
+
+    if (self->selection_model) {
+        g_signal_handlers_disconnect_by_data(self->selection_model, self);
+        g_clear_object(&self->selection_model);
+    }
+    g_clear_object(&self->current_dir);
+    g_clear_object(&self->selected_item);
+    g_clear_object(&self->visible_store);
+
+    /* Phase 2: dispose template widgets and chain up to parent dispose. */
+    if (!self->template_disposed) {
+        self->template_disposed = TRUE;
+        gtk_window_set_child(GTK_WINDOW(self), NULL);
+        gtk_widget_dispose_template(GTK_WIDGET(self), KAJO_TYPE_FILES_WINDOW);
+    }
+
+    G_OBJECT_CLASS(kajo_files_window_parent_class)->dispose(object);
+}
+
+static void
+kajo_files_window_finalize(GObject *object)
+{
+    KajoFilesWindow *self = KAJO_FILES_WINDOW(object);
+
+    /* Phase 3: free detached plain-C subviews after widget teardown completes. */
     g_clear_pointer(&self->bc_pop_target_uri, g_free);
     g_clear_pointer(&self->last_mount_attempt_uri, g_free);
     g_clear_pointer(&self->nested_archive_origin, g_hash_table_destroy);
-    g_clear_pointer(&self->breadcrumb_popover, gtk_widget_unparent);
-    g_clear_pointer(&self->context_popover, gtk_widget_unparent);
     g_clear_pointer(&self->sidebar, kajo_files_sidebar_free);
     g_clear_pointer(&self->quicklook, kajo_quicklook_free);
-    g_clear_object(&self->current_dir);
-    g_clear_object(&self->selected_item);
-    g_clear_object(&self->selection_model);
-    g_clear_object(&self->visible_store);
 
     if (self->all_items) {
         g_ptr_array_unref(self->all_items);
@@ -1373,7 +1398,7 @@ kajo_files_window_dispose(GObject *object)
         self->history = NULL;
     }
 
-    G_OBJECT_CLASS(kajo_files_window_parent_class)->dispose(object);
+    G_OBJECT_CLASS(kajo_files_window_parent_class)->finalize(object);
 }
 
 static void
@@ -1383,6 +1408,7 @@ kajo_files_window_class_init(KajoFilesWindowClass *klass)
     GtkWidgetClass *widget_class = GTK_WIDGET_CLASS(klass);
 
     object_class->dispose = kajo_files_window_dispose;
+    object_class->finalize = kajo_files_window_finalize;
 
     gtk_widget_class_set_template_from_resource(widget_class, "/org/kajo/shell/ui/files_window.ui");
 

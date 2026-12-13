@@ -40,6 +40,7 @@ KajoPlayerQueue *kajo_player_queue_new(GtkListBox *list_box,
                                        KajoQueueTrackSelectedFunc select_cb,
                                        gpointer user_data);
 
+void kajo_player_queue_detach(KajoPlayerQueue *self);
 void kajo_player_queue_free(KajoPlayerQueue *self);
 
 void                  kajo_player_queue_load_file_and_siblings(KajoPlayerQueue *self, GFile *target_file);

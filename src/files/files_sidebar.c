@@ -2,6 +2,7 @@
 #include "files_model.h"
 #include "files_network.h"
 #include "files_dnd.h"
+#include "../common/kajo_widget_detach.h"
 #include <string.h>
 
 struct _KajoFilesSidebar {
@@ -808,15 +809,38 @@ kajo_files_sidebar_set_drop_handler(KajoFilesSidebar *self,
 }
 
 void
-kajo_files_sidebar_free(KajoFilesSidebar *self)
+kajo_files_sidebar_detach(KajoFilesSidebar *self)
 {
     if (!self) return;
-    g_cancellable_cancel(self->alive);
-    g_clear_object(&self->alive);
+    if (self->alive) {
+        g_cancellable_cancel(self->alive);
+        g_clear_object(&self->alive);
+    }
     if (self->vol_monitor) {
         g_signal_handlers_disconnect_by_data(self->vol_monitor, self);
         g_clear_object(&self->vol_monitor);
     }
+    if (self->list_box) {
+        kajo_widget_disconnect_tree_by_data(GTK_WIDGET(self->list_box), self);
+    }
+    if (self->auth_revealer) {
+        kajo_widget_disconnect_tree_by_data(self->auth_revealer, self);
+    }
+    self->list_box = NULL;
+    self->auth_revealer = NULL;
+    self->auth_title_lbl = NULL;
+    self->auth_fields_box = NULL;
+    self->auth_inputs_box = NULL;
+    self->auth_user_entry = NULL;
+    self->auth_domain_entry = NULL;
+    self->auth_pass_entry = NULL;
+}
+
+void
+kajo_files_sidebar_free(KajoFilesSidebar *self)
+{
+    if (!self) return;
+    kajo_files_sidebar_detach(self);
     g_clear_object(&self->active_mount_op);
     g_clear_object(&self->pending_nav_file);
     g_free(self->current_uri);

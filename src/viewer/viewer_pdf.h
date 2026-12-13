@@ -22,6 +22,7 @@ typedef void (*ViewerPdfNavigateUriCb)(const char *uri, gpointer user_data);
 ViewerPdfView *viewer_pdf_view_new(ViewerPdfStateCb       state_cb,
                                    ViewerPdfNavigateUriCb nav_cb,
                                    gpointer               user_data);
+void           viewer_pdf_view_detach(ViewerPdfView *view);
 void           viewer_pdf_view_free(ViewerPdfView *view);
 
 GtkWidget     *viewer_pdf_view_get_widget(ViewerPdfView *view);

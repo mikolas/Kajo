@@ -34,6 +34,7 @@ typedef void (*ViewerSidebarMdHeadingCb)(guint line_1based, guint total_lines, g
 ViewerSidebar *viewer_sidebar_new(ViewerSidebarPdfPageCb   pdf_cb,
                                   ViewerSidebarMdHeadingCb md_cb,
                                   gpointer                 user_data);
+void           viewer_sidebar_detach(ViewerSidebar *sb);
 void           viewer_sidebar_free(ViewerSidebar *sb);
 
 GtkWidget     *viewer_sidebar_get_widget(ViewerSidebar *sb);

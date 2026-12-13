@@ -1,4 +1,5 @@
 #include "viewer_sidebar.h"
+#include "../common/kajo_widget_detach.h"
 #include "../common/pdf_render.h"
 
 struct _ViewerSidebar {
@@ -528,15 +529,41 @@ viewer_sidebar_new(ViewerSidebarPdfPageCb   pdf_cb,
 }
 
 void
+viewer_sidebar_detach(ViewerSidebar *sb)
+{
+    if (!sb)
+        return;
+    pause_pdf_thumb_queue(sb);
+    if (sb->root_box) {
+        g_object_set_data(G_OBJECT(sb->root_box), "viewer-sidebar-self", NULL);
+        kajo_widget_disconnect_tree_by_data(sb->root_box, sb);
+    }
+    if (sb->pdf_outline_rows)
+        g_ptr_array_set_size(sb->pdf_outline_rows, 0);
+    if (sb->pdf_thumb_cards)
+        g_ptr_array_set_size(sb->pdf_thumb_cards, 0);
+    if (sb->md_heading_rows)
+        g_ptr_array_set_size(sb->md_heading_rows, 0);
+    sb->root_box = NULL;
+    sb->stack = NULL;
+    sb->pdf_outline_btn = NULL;
+    sb->pdf_pages_btn = NULL;
+    sb->pdf_inner_stack = NULL;
+    sb->pdf_outline_list = NULL;
+    sb->pdf_thumb_list = NULL;
+    sb->md_count_badge = NULL;
+    sb->md_outline_list = NULL;
+    sb->md_meta_box = NULL;
+    sb->img_kind_badge = NULL;
+    sb->img_meta_box = NULL;
+}
+
+void
 viewer_sidebar_free(ViewerSidebar *sb)
 {
     if (!sb)
         return;
-    if (sb->root_box) {
-        g_signal_handlers_disconnect_by_data(sb->root_box, sb);
-        g_object_set_data(G_OBJECT(sb->root_box), "viewer-sidebar-self", NULL);
-    }
-    pause_pdf_thumb_queue(sb);
+    viewer_sidebar_detach(sb);
     g_clear_object(&sb->pdf_render_doc);
     g_clear_object(&sb->pdf_doc);
     g_ptr_array_free(sb->pdf_outline_rows, TRUE);

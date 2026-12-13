@@ -1,4 +1,5 @@
 #include "ide_dap_private.h"
+#include "../common/kajo_widget_detach.h"
 
 #include <string.h>
 
@@ -868,7 +869,7 @@ ide_dap_view_new(IdeDapActionCb action_cb, gpointer user_data)
 }
 
 void
-ide_dap_view_free(IdeDapView *dap)
+ide_dap_view_detach(IdeDapView *dap)
 {
   if (dap == NULL) {
     return;
@@ -877,6 +878,27 @@ ide_dap_view_free(IdeDapView *dap)
     dap->alive->dap = NULL;
   }
   teardown_client(dap);
+  if (dap->root_box != NULL) {
+    kajo_widget_disconnect_tree_by_data(dap->root_box, dap);
+  }
+  dap->root_box = NULL;
+  dap->status_badge = NULL;
+  dap->adapter_badge = NULL;
+  dap->stack_list_box = NULL;
+  dap->locals_list_box = NULL;
+  dap->watch_list_box = NULL;
+  dap->watch_entry = NULL;
+  dap->console_view = NULL;
+  dap->repl_entry = NULL;
+}
+
+void
+ide_dap_view_free(IdeDapView *dap)
+{
+  if (dap == NULL) {
+    return;
+  }
+  ide_dap_view_detach(dap);
   g_clear_pointer(&dap->alive, dap_alive_unref);
   g_clear_pointer(&dap->frames, g_ptr_array_unref);
   g_clear_pointer(&dap->var_roots, g_ptr_array_unref);

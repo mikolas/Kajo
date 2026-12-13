@@ -118,6 +118,7 @@ struct _KajoPlayerWindow {
     gboolean muted;
     gboolean loop_enabled;
     gboolean queue_visible;
+    gboolean template_disposed;
     gboolean stats_visible;
     gboolean is_fullscreen;
     gboolean syncing_fullscreen;

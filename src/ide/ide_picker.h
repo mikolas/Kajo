@@ -39,6 +39,7 @@ IdePicker *ide_picker_new(const char         *workspace_root,
                           IdePickerOpenFileCb open_file_cb,
                           IdePickerCommandCb  command_cb,
                           gpointer            user_data);
+void       ide_picker_detach(IdePicker *picker);
 void       ide_picker_free(IdePicker *picker);
 void       ide_picker_set_workspace_root(IdePicker  *picker,
                                          const char *workspace_root);

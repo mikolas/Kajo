@@ -1,5 +1,6 @@
 #include "ide_picker.h"
 #include "ide_buffer.h"
+#include "../common/kajo_widget_detach.h"
 
 #include <gtksourceview/gtksource.h>
 #include <string.h>
@@ -1311,13 +1312,14 @@ ide_picker_new(const char         *workspace_root,
 }
 
 void
-ide_picker_free(IdePicker *picker)
+ide_picker_detach(IdePicker *picker)
 {
   if (picker == NULL) {
     return;
   }
   if (picker->backdrop_box != NULL) {
     g_object_set_data(G_OBJECT(picker->backdrop_box), "ide-picker", NULL);
+    kajo_widget_disconnect_tree_by_data(picker->backdrop_box, picker);
     g_object_remove_weak_pointer(G_OBJECT(picker->backdrop_box),
                                  (gpointer *)&picker->backdrop_box);
     picker->backdrop_box = NULL;
@@ -1330,6 +1332,36 @@ ide_picker_free(IdePicker *picker)
   }
   g_clear_object(&picker->grep_proc);
   g_clear_object(&picker->grep_cancel);
+  picker->card_box = NULL;
+  picker->header_title = NULL;
+  picker->count_badge = NULL;
+  picker->search_entry = NULL;
+  picker->category_scroll = NULL;
+  picker->category_bar = NULL;
+  picker->help_col_header = NULL;
+  picker->col_chord = NULL;
+  picker->col_cmd = NULL;
+  picker->col_cat = NULL;
+  picker->col_desc = NULL;
+  picker->paned = NULL;
+  picker->list_scroll = NULL;
+  picker->list_box = NULL;
+  picker->preview_pane = NULL;
+  picker->preview_header_lbl = NULL;
+  picker->preview_scrolled = NULL;
+  picker->preview_view = NULL;
+  picker->footer_left_lbl = NULL;
+  picker->footer_mid_lbl = NULL;
+  picker->footer_right_lbl = NULL;
+}
+
+void
+ide_picker_free(IdePicker *picker)
+{
+  if (picker == NULL) {
+    return;
+  }
+  ide_picker_detach(picker);
   g_free(picker->grep_done_query);
   g_free(picker->workspace_root);
   g_free(picker->active_category);

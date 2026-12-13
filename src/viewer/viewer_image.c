@@ -1,4 +1,5 @@
 #include "viewer_image.h"
+#include "../common/kajo_widget_detach.h"
 
 #include <cairo.h>
 #include <math.h>
@@ -734,12 +735,36 @@ viewer_image_view_new(ViewerImageStateCb state_cb, gpointer user_data)
 }
 
 void
+viewer_image_view_detach(ViewerImageView *view)
+{
+    if (!view)
+        return;
+    stop_anim_timer(view);
+    if (view->load_cancel) {
+        g_cancellable_cancel(view->load_cancel);
+        g_clear_object(&view->load_cancel);
+    }
+    if (view->canvas) {
+        gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(view->canvas), NULL, NULL, NULL);
+        g_object_set_data(G_OBJECT(view->canvas), "viewer-image-self", NULL);
+    }
+    if (view->root_box) {
+        kajo_widget_disconnect_tree_by_data(view->root_box, view);
+    }
+    if (view->film_buttons)
+        g_ptr_array_set_size(view->film_buttons, 0);
+    view->root_box = NULL;
+    view->canvas = NULL;
+    view->filmstrip_scroll = NULL;
+    view->filmstrip_box = NULL;
+}
+
+void
 viewer_image_view_free(ViewerImageView *view)
 {
     if (!view)
         return;
-    if (view->canvas)
-        g_object_set_data(G_OBJECT(view->canvas), "viewer-image-self", NULL);
+    viewer_image_view_detach(view);
     clear_image_payload(view);
     g_clear_pointer(&view->checker_pattern, cairo_pattern_destroy);
     g_free(view->current_path);
