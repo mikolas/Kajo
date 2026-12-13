@@ -18,6 +18,9 @@ typedef struct {
 } QueuedMessage;
 
 struct _IdeLspClient {
+  gatomicrefcount     ref_count;
+  gboolean            disposed;
+
   char               *server_id;
   GStrv               argv;
   char               *root_path;
@@ -68,6 +71,42 @@ queued_message_free(gpointer data)
   }
 }
 
+static IdeLspClient *
+lsp_client_ref(IdeLspClient *client)
+{
+  g_atomic_ref_count_inc(&client->ref_count);
+  return client;
+}
+
+static void
+lsp_client_unref(IdeLspClient *client)
+{
+  if (client == NULL) {
+    return;
+  }
+  if (!g_atomic_ref_count_dec(&client->ref_count)) {
+    return;
+  }
+  g_clear_object(&client->proc);
+  g_clear_object(&client->cancellable);
+  g_clear_pointer(&client->rx, g_byte_array_unref);
+  g_clear_pointer(&client->pending, g_hash_table_destroy);
+  if (client->preinit_queue != NULL) {
+    g_queue_free_full(client->preinit_queue, queued_message_free);
+    client->preinit_queue = NULL;
+  }
+  if (client->write_queue != NULL) {
+    g_queue_free_full(client->write_queue, g_free);
+    client->write_queue = NULL;
+  }
+  g_clear_pointer(&client->init_result, json_node_unref);
+  g_clear_pointer(&client->init_options, json_node_unref);
+  g_strfreev(client->argv);
+  g_free(client->server_id);
+  g_free(client->root_path);
+  g_free(client);
+}
+
 static char *
 node_to_string(JsonNode *node)
 {
@@ -107,16 +146,18 @@ fail_all_pending(IdeLspClient *client)
 static void
 set_state(IdeLspClient *client, IdeLspClientState state)
 {
-  if (client->state == state) {
+  if (client->disposed || client->state == state) {
     return;
   }
+  lsp_client_ref(client);
   client->state = state;
   if (state == IDE_LSP_CLIENT_STOPPED) {
     fail_all_pending(client);
   }
-  if (client->state_cb != NULL) {
+  if (!client->disposed && client->state_cb != NULL) {
     client->state_cb(client, state, client->cb_data);
   }
+  lsp_client_unref(client);
 }
 
 /* ─── construction ─── */
@@ -127,6 +168,7 @@ ide_lsp_client_new(const char *server_id, const char *const *argv, const char *r
 {
   g_return_val_if_fail(argv != NULL && argv[0] != NULL, NULL);
   IdeLspClient *client = g_new0(IdeLspClient, 1);
+  g_atomic_ref_count_init(&client->ref_count);
   client->server_id = g_strdup(server_id ? server_id : argv[0]);
   client->argv = g_strdupv((char **)argv);
   client->root_path = g_strdup(root_path ? root_path : ".");
@@ -164,7 +206,7 @@ static void on_write_done(GObject *src, GAsyncResult *res, gpointer user_data);
 static void
 pump_writer(IdeLspClient *client)
 {
-  if (client->writing || client->stdin_stream == NULL) {
+  if (client->disposed || client->writing || client->stdin_stream == NULL) {
     return;
   }
   char *body = g_queue_pop_head(client->write_queue);
@@ -173,8 +215,10 @@ pump_writer(IdeLspClient *client)
   }
   client->writing = TRUE;
   GBytes *bytes = g_bytes_new_take(body, strlen(body));
+  /* Ownership: on_write_done takes one client ref (keeps client & cancellable
+   * alive); GIO refs bytes and cancellable for the duration of the write. */
   g_output_stream_write_bytes_async(client->stdin_stream, bytes, G_PRIORITY_DEFAULT,
-                                    client->cancellable, on_write_done, client);
+                                    client->cancellable, on_write_done, lsp_client_ref(client));
   g_bytes_unref(bytes);
 }
 
@@ -184,16 +228,21 @@ on_write_done(GObject *src, GAsyncResult *res, gpointer user_data)
   IdeLspClient *client = user_data;
   GError *error = NULL;
   g_output_stream_write_bytes_finish(G_OUTPUT_STREAM(src), res, &error);
+  if (client->disposed || g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
+    g_clear_error(&error);
+    lsp_client_unref(client);
+    return;
+  }
   if (error != NULL) {
-    if (!g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
-      g_debug("ide-lsp[%s]: write failed: %s", client->server_id, error->message);
-    }
+    g_debug("ide-lsp[%s]: write failed: %s", client->server_id, error->message);
     g_error_free(error);
     client->writing = FALSE;
+    lsp_client_unref(client);
     return;
   }
   client->writing = FALSE;
   pump_writer(client);
+  lsp_client_unref(client);
 }
 
 static void
@@ -232,11 +281,14 @@ static void on_read_done(GObject *src, GAsyncResult *res, gpointer user_data);
 static void
 start_read(IdeLspClient *client)
 {
-  if (client->stdout_stream == NULL) {
+  if (client->disposed || client->stdout_stream == NULL) {
     return;
   }
+  /* Ownership: on_read_done takes one client ref so inline read_buf[8192] and
+   * client->cancellable stay valid until the worker-thread read finishes. */
   g_input_stream_read_async(client->stdout_stream, client->read_buf, sizeof client->read_buf,
-                            G_PRIORITY_DEFAULT, client->cancellable, on_read_done, client);
+                            G_PRIORITY_DEFAULT, client->cancellable, on_read_done,
+                            lsp_client_ref(client));
 }
 
 static void handle_message(IdeLspClient *client, JsonNode *root);
@@ -245,6 +297,9 @@ static void
 drain_rx(IdeLspClient *client)
 {
   for (;;) {
+    if (client->disposed) {
+      break;
+    }
     gsize consumed = 0;
     char *body = ide_jsonrpc_extract_body((const char *)client->rx->data, client->rx->len, &consumed);
     if (body == NULL) {
@@ -269,20 +324,30 @@ on_read_done(GObject *src, GAsyncResult *res, gpointer user_data)
   IdeLspClient *client = user_data;
   GError *error = NULL;
   gssize n = g_input_stream_read_finish(G_INPUT_STREAM(src), res, &error);
+  if (client->disposed || g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
+    g_clear_error(&error);
+    lsp_client_unref(client);
+    return;
+  }
   if (n < 0) {
-    if (error != NULL && !g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
+    if (error != NULL) {
       g_debug("ide-lsp[%s]: read failed: %s", client->server_id, error->message);
     }
     g_clear_error(&error);
+    lsp_client_unref(client);
     return;
   }
   if (n == 0) { /* EOF: server closed stdout */
     set_state(client, IDE_LSP_CLIENT_STOPPED);
+    lsp_client_unref(client);
     return;
   }
   g_byte_array_append(client->rx, client->read_buf, (guint)n);
   drain_rx(client);
-  start_read(client);
+  if (!client->disposed) {
+    start_read(client);
+  }
+  lsp_client_unref(client);
 }
 
 /* ─── dispatch ─── */
@@ -434,6 +499,9 @@ on_initialize_response(IdeLspClient *client, JsonNode *result, const char *error
                        gpointer user_data)
 {
   (void)user_data;
+  if (client->disposed) {
+    return;
+  }
   if (error_message != NULL || result == NULL || !JSON_NODE_HOLDS_OBJECT(result)) {
     g_debug("ide-lsp[%s]: initialize failed: %s", client->server_id,
             error_message ? error_message : "no result");
@@ -520,12 +588,19 @@ on_process_exited(GObject *src, GAsyncResult *res, gpointer user_data)
   IdeLspClient *client = user_data;
   GError *error = NULL;
   g_subprocess_wait_finish(G_SUBPROCESS(src), res, &error);
+  if (client->disposed || g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
+    g_clear_error(&error);
+    lsp_client_unref(client);
+    return;
+  }
   if (error != NULL) {
-    g_error_free(error); /* cancelled during free */
+    g_error_free(error);
+    lsp_client_unref(client);
     return;
   }
   client->exited = TRUE;
   set_state(client, IDE_LSP_CLIENT_STOPPED);
+  lsp_client_unref(client);
 }
 
 gboolean
@@ -552,7 +627,9 @@ ide_lsp_client_start(IdeLspClient *client, GError **error)
   client->stdout_stream = g_subprocess_get_stdout_pipe(client->proc);
 
   set_state(client, IDE_LSP_CLIENT_STARTING);
-  g_subprocess_wait_async(client->proc, client->cancellable, on_process_exited, client);
+  /* Ownership: on_process_exited takes one client ref; GIO refs proc & cancellable. */
+  g_subprocess_wait_async(client->proc, client->cancellable, on_process_exited,
+                          lsp_client_ref(client));
   start_read(client);
   send_initialize(client);
   return TRUE;
@@ -563,7 +640,7 @@ on_kill_grace_elapsed(gpointer data)
 {
   IdeLspClient *client = data;
   client->kill_timeout_id = 0;
-  if (client->proc != NULL) {
+  if (!client->disposed && client->proc != NULL) {
     g_subprocess_force_exit(client->proc);
   }
   return G_SOURCE_REMOVE;
@@ -573,10 +650,11 @@ void
 ide_lsp_client_stop(IdeLspClient *client)
 {
   g_return_if_fail(client != NULL);
-  if (client->state == IDE_LSP_CLIENT_STOPPED) {
+  if (client->disposed || client->state == IDE_LSP_CLIENT_STOPPED) {
     return;
   }
 
+  lsp_client_ref(client);
   gboolean was_ready = (client->state == IDE_LSP_CLIENT_READY);
   if (was_ready && client->stdin_stream != NULL) {
     int id = (int)client->next_id++;
@@ -587,11 +665,14 @@ ide_lsp_client_stop(IdeLspClient *client)
   }
   set_state(client, IDE_LSP_CLIENT_STOPPED);
 
-  if (client->proc != NULL && !was_ready) {
-    g_subprocess_force_exit(client->proc); /* never initialized: nothing to flush */
-  } else if (client->proc != NULL && client->kill_timeout_id == 0) {
-    client->kill_timeout_id = g_timeout_add(1500, on_kill_grace_elapsed, client);
+  if (!client->disposed) {
+    if (client->proc != NULL && !was_ready) {
+      g_subprocess_force_exit(client->proc); /* never initialized: nothing to flush */
+    } else if (client->proc != NULL && client->kill_timeout_id == 0) {
+      client->kill_timeout_id = g_timeout_add(1500, on_kill_grace_elapsed, client);
+    }
   }
+  lsp_client_unref(client);
 }
 
 gboolean
@@ -616,31 +697,24 @@ ide_lsp_client_free(IdeLspClient *client)
   if (client == NULL) {
     return;
   }
-  g_cancellable_cancel(client->cancellable);
+  client->disposed = TRUE;
+  client->state = IDE_LSP_CLIENT_STOPPED;
+  client->notification_cb = NULL;
+  client->server_request_cb = NULL;
+  client->state_cb = NULL;
+  client->cb_data = NULL;
   if (client->kill_timeout_id != 0) {
     g_source_remove(client->kill_timeout_id);
+    client->kill_timeout_id = 0;
+  }
+  fail_all_pending(client);
+  if (client->cancellable != NULL) {
+    g_cancellable_cancel(client->cancellable);
   }
   if (client->proc != NULL) {
     g_subprocess_force_exit(client->proc);
-    g_object_unref(client->proc);
   }
-  g_clear_object(&client->cancellable);
-  g_clear_pointer(&client->rx, g_byte_array_unref);
-  g_clear_pointer(&client->pending, g_hash_table_destroy);
-  if (client->preinit_queue != NULL) {
-    g_queue_free_full(client->preinit_queue, queued_message_free);
-  }
-  if (client->write_queue != NULL) {
-    g_queue_free_full(client->write_queue, g_free);
-  }
-  g_clear_pointer(&client->init_result, json_node_unref);
-  if (client->init_options != NULL) {
-    json_node_unref(client->init_options);
-  }
-  g_strfreev(client->argv);
-  g_free(client->server_id);
-  g_free(client->root_path);
-  g_free(client);
+  lsp_client_unref(client);
 }
 
 /* ─── requests / notifications ─── */

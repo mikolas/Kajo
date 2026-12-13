@@ -249,6 +249,134 @@ test_missing_binary_fails_cleanly(void)
   g_main_loop_unref(ctx.loop);
 }
 
+typedef struct {
+  int  *failed_count;
+  int  *freed_count;
+  char *payload;
+} LspPendingTracker;
+
+static void
+on_tracked_lsp_response(IdeLspClient *c, JsonNode *result, const char *err, gpointer ud)
+{
+  (void)c;
+  (void)result;
+  LspPendingTracker *t = ud;
+  if (err != NULL) {
+    (*t->failed_count)++;
+  }
+  (*t->freed_count)++;
+  g_free(t->payload);
+  g_free(t);
+}
+
+static void
+on_notif_must_not_fire(IdeLspClient *c, const char *method, JsonNode *params, gpointer ud)
+{
+  (void)c;
+  (void)method;
+  (void)params;
+  gboolean *after_free = ud;
+  g_assert_false(*after_free);
+}
+
+static JsonNode *
+on_sreq_must_not_fire(IdeLspClient *c, const char *method, JsonNode *params, gpointer ud)
+{
+  (void)c;
+  (void)method;
+  (void)params;
+  gboolean *after_free = ud;
+  g_assert_false(*after_free);
+  return NULL;
+}
+
+static void
+on_state_must_not_fire(IdeLspClient *c, IdeLspClientState s, gpointer ud)
+{
+  (void)c;
+  (void)s;
+  gboolean *after_free = ud;
+  g_assert_false(*after_free);
+}
+
+static void
+spin_ms(guint ms)
+{
+  gboolean done = FALSE;
+  g_timeout_add(ms, on_timeout, &done);
+  while (!done) {
+    g_main_context_iteration(NULL, TRUE);
+  }
+}
+
+static void
+test_free_mid_flight_cancels_and_fails_pending(void)
+{
+  /* 1. Free immediately during STARTING while initialize + preinit writes/reads are in flight. */
+  {
+    gboolean after_free = FALSE;
+    int failed = 0;
+    int freed = 0;
+    g_autofree char *script = g_build_filename(KAJO_SOURCE_DIR, "tests", "mock_lsp_server.py", NULL);
+    const char *argv[] = { "python3", script, NULL };
+    IdeLspClient *c = ide_lsp_client_new("mock-starting", argv, g_get_tmp_dir(), NULL);
+    ide_lsp_client_set_callbacks(c, on_notif_must_not_fire, on_sreq_must_not_fire,
+                                 on_state_must_not_fire, &after_free);
+    g_assert_true(ide_lsp_client_start(c, NULL));
+
+    for (int i = 0; i < 4; i++) {
+      LspPendingTracker *t = g_new0(LspPendingTracker, 1);
+      t->failed_count = &failed;
+      t->freed_count = &freed;
+      t->payload = g_strdup_printf("preinit-%d", i);
+      ide_lsp_client_request(c, "textDocument/hover",
+                             ide_lsp_position_params("file:///tmp/a.go", 0, 0),
+                             on_tracked_lsp_response, t);
+    }
+
+    after_free = TRUE;
+    ide_lsp_client_free(c);
+    g_assert_cmpint(failed, ==, 4);
+    g_assert_cmpint(freed, ==, 4);
+
+    /* Spin the main loop so cancelled read/write/wait callbacks finish and unref. */
+    spin_ms(150);
+  }
+
+  /* 2. Free while READY with active writes, reads, and pending requests. */
+  {
+    gboolean after_free = FALSE;
+    int failed = 0;
+    int freed = 0;
+    g_autofree char *script = g_build_filename(KAJO_SOURCE_DIR, "tests", "mock_lsp_server.py", NULL);
+    const char *argv[] = { "python3", script, NULL };
+    IdeLspClient *c = ide_lsp_client_new("mock-ready", argv, g_get_tmp_dir(), NULL);
+    ide_lsp_client_set_callbacks(c, on_notif_must_not_fire, on_sreq_must_not_fire,
+                                 on_state_must_not_fire, &after_free);
+    g_assert_true(ide_lsp_client_start(c, NULL));
+    WAIT_UNTIL(ide_lsp_client_get_state(c) == IDE_LSP_CLIENT_READY);
+
+    g_autofree char *big = g_strnfill(32768, 'x');
+    ide_lsp_client_notify(c, "textDocument/didOpen", did_open_params("file:///tmp/big.go", big));
+    for (int i = 0; i < 6; i++) {
+      LspPendingTracker *t = g_new0(LspPendingTracker, 1);
+      t->failed_count = &failed;
+      t->freed_count = &freed;
+      t->payload = g_strdup_printf("inflight-%d", i);
+      ide_lsp_client_request(c, "textDocument/hover",
+                             ide_lsp_position_params("file:///tmp/big.go", 0, 0),
+                             on_tracked_lsp_response, t);
+    }
+
+    after_free = TRUE;
+    ide_lsp_client_free(c);
+    g_assert_cmpint(failed, ==, 6);
+    g_assert_cmpint(freed, ==, 6);
+
+    spin_ms(150);
+  }
+}
+
 /* A temp directory, optionally marked as an m68k project (.m68krc.json). */
 static char *
 m68k_tmp_project(gboolean marked)
@@ -535,6 +663,7 @@ main(int argc, char **argv)
   g_test_init(&argc, &argv, NULL);
   g_test_add_func("/ide/lsp-client/handshake-queueing-responses", test_handshake_queueing_and_responses);
   g_test_add_func("/ide/lsp-client/cancel-and-server-death", test_cancel_and_server_death);
+  g_test_add_func("/ide/lsp-client/free-mid-flight", test_free_mid_flight_cancels_and_fails_pending);
   g_test_add_func("/ide/lsp-client/missing-binary", test_missing_binary_fails_cleanly);
   g_test_add_func("/ide/lsp-client/m68k-opt-in", test_m68k_is_opt_in_per_project);
   g_test_add_func("/ide/lsp-client/fallback-patterns", test_fallback_patterns_are_language_scoped);

@@ -46,8 +46,10 @@ void ide_java_debug_prepare_cancellable(const char          *file_path,
                                         GCancellable        *cancellable,
                                         IdeJavaExecFn        exec,
                                         gpointer             host_data,
+                                        GDestroyNotify       host_destroy,
                                         IdeJavaDebugReadyCb  ready_cb,
-                                        gpointer             user_data);
+                                        gpointer             user_data,
+                                        GDestroyNotify       user_destroy);
 
 G_END_DECLS
 

@@ -589,6 +589,301 @@ test_java_prepare_errors(void)
   g_ptr_array_unref(c.commands);
 }
 
+typedef struct {
+  int  *failed_count;
+  int  *freed_count;
+  char *payload;
+} DapPendingTracker;
+
+static void
+on_tracked_dap_resp(IdeDapClient *c, gboolean ok, JsonObject *body, const char *msg, gpointer ud)
+{
+  (void)c;
+  (void)body;
+  DapPendingTracker *t = ud;
+  if (!ok && msg != NULL) {
+    (*t->failed_count)++;
+  }
+  (*t->freed_count)++;
+  g_free(t->payload);
+  g_free(t);
+}
+
+static void
+on_dap_event_must_not_fire(IdeDapClient *c, const char *event, JsonObject *body, gpointer ud)
+{
+  (void)c;
+  (void)event;
+  (void)body;
+  gboolean *after_free = ud;
+  g_assert_false(*after_free);
+}
+
+static void
+on_dap_exit_must_not_fire(IdeDapClient *c, gpointer ud)
+{
+  (void)c;
+  gboolean *after_free = ud;
+  g_assert_false(*after_free);
+}
+
+static void
+spin_ms(guint ms)
+{
+  gboolean done = FALSE;
+  g_timeout_add(ms, to_cb, &done);
+  while (!done) {
+    g_main_context_iteration(NULL, TRUE);
+  }
+}
+
+static void
+test_dap_stop_and_free_mid_flight(void)
+{
+  /* 1. ide_dap_client_stop fails all pending requests synchronously. */
+  {
+    Probe p = { .events = g_ptr_array_new_with_free_func(g_free) };
+    IdeDapClient *c = make_client(&p);
+    g_assert_true(ide_dap_client_start(c, NULL));
+    REQUEST_WAIT(c, "initialize", obj1("adapterID", "mock", 0), &p);
+    g_assert_true(p.ok);
+
+    int failed = 0;
+    int freed = 0;
+    for (int i = 0; i < 4; i++) {
+      DapPendingTracker *t = g_new0(DapPendingTracker, 1);
+      t->failed_count = &failed;
+      t->freed_count = &freed;
+      t->payload = g_strdup_printf("stop-req-%d", i);
+      ide_dap_client_request(c, "threads", NULL, on_tracked_dap_resp, t);
+    }
+
+    ide_dap_client_stop(c);
+    g_assert_cmpint(failed, ==, 4);
+    g_assert_cmpint(freed, ==, 4);
+
+    ide_dap_client_free(c);
+    spin_ms(150);
+    probe_clear(&p);
+  }
+
+  /* 2. ide_dap_client_free mid-read and mid-write fails pending and avoids UAF. */
+  {
+    gboolean after_free = FALSE;
+    g_autofree char *script = g_build_filename(KAJO_SOURCE_DIR, "tests", "mock_dap_adapter.py", NULL);
+    const char *argv[] = { "python3", script, NULL };
+    IdeDapClient *c = ide_dap_client_new_process(argv, g_get_tmp_dir());
+    ide_dap_client_set_callbacks(c, on_dap_event_must_not_fire, on_dap_exit_must_not_fire, &after_free);
+    g_assert_true(ide_dap_client_start(c, NULL));
+
+    int failed = 0;
+    int freed = 0;
+    g_autofree char *big = g_strnfill(32768, 'a');
+    for (int i = 0; i < 6; i++) {
+      DapPendingTracker *t = g_new0(DapPendingTracker, 1);
+      t->failed_count = &failed;
+      t->freed_count = &freed;
+      t->payload = g_strdup_printf("free-req-%d", i);
+      ide_dap_client_request(c, "evaluate", obj1("expression", big, 0), on_tracked_dap_resp, t);
+    }
+
+    after_free = TRUE;
+    ide_dap_client_free(c);
+    g_assert_cmpint(failed, ==, 6);
+    g_assert_cmpint(freed, ==, 6);
+
+    spin_ms(150);
+  }
+}
+
+typedef struct {
+  GCancellable *cancel;
+  const char   *cancel_on_cmd;
+  guint16       port;
+  int           exec_count;
+  int          *host_freed;
+  char         *label;
+} CancelJavaHost;
+
+typedef struct {
+  int  *ready_called;
+  int  *user_freed;
+  char *tag;
+} CancelJavaUser;
+
+typedef struct {
+  IdeJavaExecCb  cb;
+  gpointer       cb_data;
+  JsonNode      *result;
+} DeferredExec;
+
+static void
+cancel_java_host_free(gpointer p)
+{
+  CancelJavaHost *h = p;
+  if (h != NULL) {
+    (*h->host_freed)++;
+    g_clear_object(&h->cancel);
+    g_free(h->label);
+    g_free(h);
+  }
+}
+
+static void
+cancel_java_user_free(gpointer p)
+{
+  CancelJavaUser *u = p;
+  if (u != NULL) {
+    (*u->user_freed)++;
+    g_free(u->tag);
+    g_free(u);
+  }
+}
+
+static gboolean
+deliver_deferred_exec(gpointer data)
+{
+  DeferredExec *d = data;
+  d->cb(d->result, NULL, d->cb_data);
+  g_clear_pointer(&d->result, json_node_unref);
+  g_free(d);
+  return G_SOURCE_REMOVE;
+}
+
+static gboolean
+async_cancel_exec(const char *command, JsonNode *args, IdeJavaExecCb cb, gpointer cb_data, gpointer host)
+{
+  CancelJavaHost *h = host;
+  h->exec_count++;
+  if (args != NULL) {
+    json_node_unref(args);
+  }
+  JsonNode *res = NULL;
+  if (g_strcmp0(command, "vscode.java.resolveMainClass") == 0) {
+    res = J("[{\"mainClass\":\"demo.App\",\"projectName\":\"demo\",\"filePath\":\"/ws/src/App.java\"}]");
+  } else if (g_strcmp0(command, "vscode.java.resolveClasspath") == 0) {
+    res = J("[[],[\"/ws/target/classes\"]]");
+  } else if (g_strcmp0(command, "vscode.java.resolveJavaExecutable") == 0) {
+    res = J("\"/usr/bin/java\"");
+  } else if (g_strcmp0(command, "vscode.java.startDebugSession") == 0) {
+    g_autofree char *num = g_strdup_printf("%u", h->port);
+    res = J(num);
+  }
+  if (h->cancel_on_cmd != NULL && g_strcmp0(command, h->cancel_on_cmd) == 0) {
+    g_cancellable_cancel(h->cancel);
+  }
+  DeferredExec *d = g_new0(DeferredExec, 1);
+  d->cb = cb;
+  d->cb_data = cb_data;
+  d->result = res;
+  g_idle_add(deliver_deferred_exec, d);
+  return TRUE;
+}
+
+static void
+cancel_java_ready(GIOStream *conn, JsonNode *launch, const char *error, gpointer ud)
+{
+  (void)error;
+  CancelJavaUser *u = ud;
+  (*u->ready_called)++;
+  g_clear_object(&conn);
+  g_clear_pointer(&launch, json_node_unref);
+}
+
+static void
+test_java_prepare_cancel_lsp_and_tcp(void)
+{
+  /* 1. Cancel during LSP command step (resolveMainClass). */
+  {
+    g_autoptr(GCancellable) cancel = g_cancellable_new();
+    int host_freed = 0;
+    int user_freed = 0;
+    int ready_called = 0;
+
+    CancelJavaHost *h = g_new0(CancelJavaHost, 1);
+    h->cancel = g_object_ref(cancel);
+    h->cancel_on_cmd = "vscode.java.resolveMainClass";
+    h->host_freed = &host_freed;
+    h->label = g_strdup("cancel-lsp-1");
+
+    CancelJavaUser *u = g_new0(CancelJavaUser, 1);
+    u->ready_called = &ready_called;
+    u->user_freed = &user_freed;
+    u->tag = g_strdup("user-lsp-1");
+
+    ide_java_debug_prepare_cancellable("/ws/src/App.java", "/ws", cancel,
+                                       async_cancel_exec, h, cancel_java_host_free,
+                                       cancel_java_ready, u, cancel_java_user_free);
+    SPIN_UNTIL(host_freed == 1 && user_freed == 1);
+    g_assert_cmpint(ready_called, ==, 0);
+  }
+
+  /* 2. Cancel during later LSP command step (resolveClasspath). */
+  {
+    g_autoptr(GCancellable) cancel = g_cancellable_new();
+    int host_freed = 0;
+    int user_freed = 0;
+    int ready_called = 0;
+
+    CancelJavaHost *h = g_new0(CancelJavaHost, 1);
+    h->cancel = g_object_ref(cancel);
+    h->cancel_on_cmd = "vscode.java.resolveClasspath";
+    h->host_freed = &host_freed;
+    h->label = g_strdup("cancel-lsp-2");
+
+    CancelJavaUser *u = g_new0(CancelJavaUser, 1);
+    u->ready_called = &ready_called;
+    u->user_freed = &user_freed;
+    u->tag = g_strdup("user-lsp-2");
+
+    ide_java_debug_prepare_cancellable("/ws/src/App.java", "/ws", cancel,
+                                       async_cancel_exec, h, cancel_java_host_free,
+                                       cancel_java_ready, u, cancel_java_user_free);
+    SPIN_UNTIL(host_freed == 1 && user_freed == 1);
+    g_assert_cmpint(ready_called, ==, 0);
+  }
+
+  /* 3. Cancel during TCP connect (after startDebugSession starts g_socket_client_connect_to_host_async). */
+  {
+    /* Bind a listening socket without accepting so TCP connect proceeds asynchronously. */
+    g_autoptr(GSocket) listener = g_socket_new(G_SOCKET_FAMILY_IPV4, G_SOCKET_TYPE_STREAM,
+                                               G_SOCKET_PROTOCOL_DEFAULT, NULL);
+    g_autoptr(GInetAddress) lo = g_inet_address_new_loopback(G_SOCKET_FAMILY_IPV4);
+    g_autoptr(GSocketAddress) sa = g_inet_socket_address_new(lo, 0);
+    g_assert_true(g_socket_bind(listener, sa, TRUE, NULL));
+    g_assert_true(g_socket_listen(listener, NULL));
+    g_autoptr(GSocketAddress) bound = g_socket_get_local_address(listener, NULL);
+    guint16 port = g_inet_socket_address_get_port(G_INET_SOCKET_ADDRESS(bound));
+
+    g_autoptr(GCancellable) cancel = g_cancellable_new();
+    int host_freed = 0;
+    int user_freed = 0;
+    int ready_called = 0;
+
+    CancelJavaHost *h = g_new0(CancelJavaHost, 1);
+    h->cancel = g_object_ref(cancel);
+    h->port = port;
+    h->host_freed = &host_freed;
+    h->label = g_strdup("cancel-tcp");
+
+    CancelJavaUser *u = g_new0(CancelJavaUser, 1);
+    u->ready_called = &ready_called;
+    u->user_freed = &user_freed;
+    u->tag = g_strdup("user-tcp");
+
+    ide_java_debug_prepare_cancellable("/ws/src/App.java", "/ws", cancel,
+                                       async_cancel_exec, h, cancel_java_host_free,
+                                       cancel_java_ready, u, cancel_java_user_free);
+    /* Wait until startDebugSession has kicked off TCP connect, then cancel. */
+    SPIN_UNTIL(h->exec_count == 4);
+    g_main_context_iteration(NULL, FALSE);
+    g_cancellable_cancel(cancel);
+
+    SPIN_UNTIL(host_freed == 1 && user_freed == 1);
+    g_assert_cmpint(ready_called, ==, 0);
+  }
+}
+
 /* ─── launch resolution ─── */
 
 static void
@@ -692,12 +987,14 @@ main(int argc, char **argv)
   g_test_add_func("/ide/dap-client/session-flow", test_session_flow);
   g_test_add_func("/ide/dap-client/launch-failure", test_launch_failure_reported);
   g_test_add_func("/ide/dap-client/adapter-dies", test_pending_failed_when_adapter_dies);
+  g_test_add_func("/ide/dap-client/stop-and-free-mid-flight", test_dap_stop_and_free_mid_flight);
   g_test_add_func("/ide/dap-client/missing-adapter", test_missing_adapter);
   g_test_add_func("/ide/dap-client/conditional-breakpoints", test_conditional_breakpoints);
   g_test_add_func("/ide/dap-client/nested-variable-expansion", test_nested_variable_expansion);
   g_test_add_func("/ide/dap-client/watch-evaluation", test_watch_evaluation_and_expansion);
   g_test_add_func("/ide/dap-java/prepare-and-tcp-session", test_java_prepare_and_tcp_session);
   g_test_add_func("/ide/dap-java/errors", test_java_prepare_errors);
+  g_test_add_func("/ide/dap-java/cancel-lsp-and-tcp", test_java_prepare_cancel_lsp_and_tcp);
   g_test_add_func("/ide/dap-launch/config-and-meson", test_launch_from_config_and_meson);
   g_test_add_func("/ide/dap-launch/java-and-detection", test_launch_java_go_messages);
   return g_test_run();
