@@ -31,8 +31,13 @@ struct _IdePicker {
   GtkWidget          *header_title;
   GtkWidget          *count_badge;
   GtkWidget          *search_entry;
+  GtkWidget          *category_scroll;
   GtkWidget          *category_bar;
   GtkWidget          *help_col_header;
+  GtkWidget          *col_chord;
+  GtkWidget          *col_cmd;
+  GtkWidget          *col_cat;
+  GtkWidget          *col_desc;
   GtkWidget          *paned;
   GtkWidget          *list_scroll;
   GtkWidget          *list_box;
@@ -50,6 +55,9 @@ struct _IdePicker {
   GPtrArray          *filtered_items;
   gint                selected_idx;
   gboolean            updating_selection;
+  int                 card_width;
+  int                 help_tier;
+  gboolean            surface_connected;
 };
 
 static const IdeHelpCommandSpec kHelpCommands[] = {
@@ -424,6 +432,202 @@ ide_picker_select_index(IdePicker *picker, gint idx)
 
 static void ide_picker_rebuild_list(IdePicker *picker);
 
+static void
+get_help_col_metrics(int       card_width,
+                     int      *out_tier,
+                     int      *out_chord_w,
+                     int      *out_chord_chars,
+                     int      *out_title_w,
+                     int      *out_title_chars,
+                     int      *out_cat_w,
+                     gboolean *out_show_cat)
+{
+  int tier = 0;
+  int chord_w = 190, chord_chars = 22;
+  int title_w = 165, title_chars = 20;
+  int cat_w = 118;
+  gboolean show_cat = TRUE;
+
+  if (card_width < 520) {
+    tier = 2;
+    chord_w = 108;
+    chord_chars = 12;
+    title_w = 118;
+    title_chars = 14;
+    cat_w = 0;
+    show_cat = FALSE;
+  } else if (card_width < 760) {
+    tier = 1;
+    chord_w = 136;
+    chord_chars = 16;
+    title_w = 136;
+    title_chars = 16;
+    cat_w = 92;
+    show_cat = TRUE;
+  }
+
+  if (out_tier) *out_tier = tier;
+  if (out_chord_w) *out_chord_w = chord_w;
+  if (out_chord_chars) *out_chord_chars = chord_chars;
+  if (out_title_w) *out_title_w = title_w;
+  if (out_title_chars) *out_title_chars = title_chars;
+  if (out_cat_w) *out_cat_w = cat_w;
+  if (out_show_cat) *out_show_cat = show_cat;
+}
+
+static void
+apply_help_column_layout(IdePicker *picker)
+{
+  if (!picker)
+    return;
+
+  int tier = 0, chord_w = 190, chord_chars = 22, title_w = 165, title_chars = 20, cat_w = 118;
+  gboolean show_cat = TRUE;
+  get_help_col_metrics(picker->card_width, &tier, &chord_w, &chord_chars,
+                       &title_w, &title_chars, &cat_w, &show_cat);
+  picker->help_tier = tier;
+
+  if (picker->col_chord) {
+    gtk_widget_set_size_request(picker->col_chord, chord_w, -1);
+    gtk_label_set_max_width_chars(GTK_LABEL(picker->col_chord), chord_chars);
+  }
+  if (picker->col_cmd) {
+    gtk_widget_set_size_request(picker->col_cmd, title_w, -1);
+    gtk_label_set_max_width_chars(GTK_LABEL(picker->col_cmd), title_chars);
+  }
+  if (picker->col_cat) {
+    gtk_widget_set_visible(picker->col_cat, show_cat);
+    if (show_cat)
+      gtk_widget_set_size_request(picker->col_cat, cat_w, -1);
+  }
+
+  if (picker->mode != IDE_PICKER_HELP || !picker->list_box)
+    return;
+
+  for (GtkWidget *row = gtk_widget_get_first_child(picker->list_box);
+       row != NULL;
+       row = gtk_widget_get_next_sibling(row)) {
+    GtkWidget *hbox = GTK_IS_LIST_BOX_ROW(row)
+                          ? gtk_list_box_row_get_child(GTK_LIST_BOX_ROW(row))
+                          : NULL;
+    if (!hbox)
+      continue;
+    GtkWidget *chord_lbl = g_object_get_data(G_OBJECT(hbox), "col-chord");
+    GtkWidget *title_lbl = g_object_get_data(G_OBJECT(hbox), "col-title");
+    GtkWidget *cat_box = g_object_get_data(G_OBJECT(hbox), "col-cat");
+    if (chord_lbl) {
+      gtk_widget_set_size_request(chord_lbl, chord_w, -1);
+      gtk_label_set_max_width_chars(GTK_LABEL(chord_lbl), chord_chars);
+    }
+    if (title_lbl) {
+      gtk_widget_set_size_request(title_lbl, title_w, -1);
+      gtk_label_set_max_width_chars(GTK_LABEL(title_lbl), title_chars);
+    }
+    if (cat_box) {
+      gtk_widget_set_visible(cat_box, show_cat);
+      if (show_cat)
+        gtk_widget_set_size_request(cat_box, cat_w, -1);
+    }
+  }
+}
+
+static void
+ide_picker_update_responsive_size(IdePicker *picker)
+{
+  if (!picker || !picker->backdrop_box || !picker->card_box)
+    return;
+
+  int avail_w = 0;
+  int avail_h = 0;
+
+  GtkWidget *parent = gtk_widget_get_parent(picker->backdrop_box);
+  if (parent) {
+    avail_w = gtk_widget_get_width(parent);
+    avail_h = gtk_widget_get_height(parent);
+  }
+  if (avail_w <= 0 || avail_h <= 0) {
+    GtkRoot *root = gtk_widget_get_root(picker->backdrop_box);
+    GdkSurface *surface = root ? gtk_native_get_surface(GTK_NATIVE(root)) : NULL;
+    if (surface) {
+      if (avail_w <= 0) avail_w = gdk_surface_get_width(surface);
+      if (avail_h <= 0) avail_h = gdk_surface_get_height(surface);
+    }
+  }
+
+  int margin_x = (avail_w > 0 && avail_w < 640) ? 16 : 32;
+  int margin_top = (avail_h > 0 && avail_h < 520) ? 12 : 36;
+  int margin_bottom = 20;
+
+  int target_w = 920;
+  int target_h = 520;
+  if (avail_w > 0) {
+    int max_w = MAX(180, avail_w - margin_x);
+    target_w = MIN(920, max_w);
+  }
+  if (avail_h > 0) {
+    int max_h = MAX(160, avail_h - margin_top - margin_bottom);
+    target_h = MIN(520, max_h);
+  }
+
+  picker->card_width = target_w;
+  gtk_widget_set_margin_top(picker->backdrop_box, margin_top);
+  gtk_widget_set_margin_start(picker->backdrop_box, margin_x / 2);
+  gtk_widget_set_margin_end(picker->backdrop_box, margin_x / 2);
+  gtk_widget_set_size_request(picker->card_box, target_w, target_h);
+
+  gboolean is_help = (picker->mode == IDE_PICKER_HELP);
+  gboolean show_preview = !is_help && (target_w >= 560);
+  if (picker->preview_pane)
+    gtk_widget_set_visible(picker->preview_pane, show_preview);
+  if (picker->paned) {
+    int paned_pos = show_preview ? (int)(target_w * 0.46) : target_w;
+    gtk_paned_set_position(GTK_PANED(picker->paned), paned_pos);
+  }
+
+  if (picker->footer_mid_lbl)
+    gtk_widget_set_visible(picker->footer_mid_lbl, target_w >= 640);
+  if (picker->footer_left_lbl)
+    gtk_widget_set_visible(picker->footer_left_lbl, target_w >= 420);
+
+  int new_tier = 0;
+  get_help_col_metrics(target_w, &new_tier, NULL, NULL, NULL, NULL, NULL, NULL);
+  if (new_tier != picker->help_tier)
+    apply_help_column_layout(picker);
+}
+
+static void
+on_picker_surface_resized(GdkSurface *surface G_GNUC_UNUSED,
+                          GParamSpec *pspec G_GNUC_UNUSED,
+                          gpointer    user_data)
+{
+  GtkWidget *backdrop = GTK_WIDGET(user_data);
+  if (!gtk_widget_get_visible(backdrop))
+    return;
+  IdePicker *picker = g_object_get_data(G_OBJECT(backdrop), "ide-picker");
+  if (picker)
+    ide_picker_update_responsive_size(picker);
+}
+
+static void
+on_picker_backdrop_realize(GtkWidget *widget, gpointer user_data G_GNUC_UNUSED)
+{
+  IdePicker *picker = g_object_get_data(G_OBJECT(widget), "ide-picker");
+  if (!picker)
+    return;
+  if (!picker->surface_connected) {
+    GtkRoot *root = gtk_widget_get_root(widget);
+    GdkSurface *surface = root ? gtk_native_get_surface(GTK_NATIVE(root)) : NULL;
+    if (surface) {
+      g_signal_connect_object(surface, "notify::width",
+                              G_CALLBACK(on_picker_surface_resized), widget, 0);
+      g_signal_connect_object(surface, "notify::height",
+                              G_CALLBACK(on_picker_surface_resized), widget, 0);
+      picker->surface_connected = TRUE;
+    }
+  }
+  ide_picker_update_responsive_size(picker);
+}
+
 typedef struct {
   IdePicker    *picker;
   char         *query;
@@ -611,14 +815,22 @@ ide_picker_rebuild_list(IdePicker *picker)
     gtk_widget_add_css_class(row, "ide-picker-row");
 
     if (picker->mode == IDE_PICKER_HELP) {
-      /* Full-width 4-Column Help & Command Palette Row */
-      GtkWidget *hbox = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
+      int chord_w = 190, chord_chars = 22, title_w = 165, title_chars = 20, cat_w = 118;
+      gboolean show_cat = TRUE;
+      get_help_col_metrics(picker->card_width, NULL, &chord_w, &chord_chars,
+                           &title_w, &title_chars, &cat_w, &show_cat);
+
+      /* Responsive 4-Column Help & Command Palette Row */
+      GtkWidget *hbox = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
       gtk_widget_set_valign(hbox, GTK_ALIGN_CENTER);
 
       /* Column 1: Key Chord Keycap Pill */
       GtkWidget *chord_lbl = gtk_label_new(it->subtitle ? it->subtitle : "");
       gtk_label_set_xalign(GTK_LABEL(chord_lbl), 0.0f);
-      gtk_widget_set_size_request(chord_lbl, 190, -1);
+      gtk_label_set_ellipsize(GTK_LABEL(chord_lbl), PANGO_ELLIPSIZE_END);
+      gtk_label_set_width_chars(GTK_LABEL(chord_lbl), 4);
+      gtk_label_set_max_width_chars(GTK_LABEL(chord_lbl), chord_chars);
+      gtk_widget_set_size_request(chord_lbl, chord_w, -1);
       gtk_widget_set_valign(chord_lbl, GTK_ALIGN_CENTER);
       gtk_widget_add_css_class(chord_lbl, "ide-help-chord");
       gtk_box_append(GTK_BOX(hbox), chord_lbl);
@@ -626,26 +838,38 @@ ide_picker_rebuild_list(IdePicker *picker)
       /* Column 2: Command Title */
       GtkWidget *title_lbl = gtk_label_new(it->title ? it->title : "");
       gtk_label_set_xalign(GTK_LABEL(title_lbl), 0.0f);
-      gtk_widget_set_size_request(title_lbl, 165, -1);
+      gtk_label_set_ellipsize(GTK_LABEL(title_lbl), PANGO_ELLIPSIZE_END);
+      gtk_label_set_width_chars(GTK_LABEL(title_lbl), 4);
+      gtk_label_set_max_width_chars(GTK_LABEL(title_lbl), title_chars);
+      gtk_widget_set_size_request(title_lbl, title_w, -1);
       gtk_widget_set_valign(title_lbl, GTK_ALIGN_CENTER);
       gtk_widget_add_css_class(title_lbl, "ide-help-title");
       gtk_box_append(GTK_BOX(hbox), title_lbl);
 
       /* Column 3: Semantic Category Badge */
       GtkWidget *cat_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
-      gtk_widget_set_size_request(cat_box, 118, -1);
       gtk_widget_set_valign(cat_box, GTK_ALIGN_CENTER);
+      gtk_widget_set_visible(cat_box, show_cat);
+      if (show_cat)
+        gtk_widget_set_size_request(cat_box, cat_w, -1);
       GtkWidget *cat_lbl = gtk_label_new(it->category ? it->category : "GENERAL");
+      gtk_label_set_ellipsize(GTK_LABEL(cat_lbl), PANGO_ELLIPSIZE_END);
+      gtk_label_set_width_chars(GTK_LABEL(cat_lbl), 4);
       gtk_widget_set_valign(cat_lbl, GTK_ALIGN_CENTER);
       gtk_widget_add_css_class(cat_lbl, "ide-git-badge");
       gtk_widget_add_css_class(cat_lbl, get_category_badge_class(it->category));
       gtk_box_append(GTK_BOX(cat_box), cat_lbl);
       gtk_box_append(GTK_BOX(hbox), cat_box);
 
+      g_object_set_data(G_OBJECT(hbox), "col-chord", chord_lbl);
+      g_object_set_data(G_OBJECT(hbox), "col-title", title_lbl);
+      g_object_set_data(G_OBJECT(hbox), "col-cat", cat_box);
+
       /* Column 4: Full Description */
       GtkWidget *desc_lbl = gtk_label_new(it->label ? it->label : "");
       gtk_label_set_xalign(GTK_LABEL(desc_lbl), 0.0f);
       gtk_label_set_ellipsize(GTK_LABEL(desc_lbl), PANGO_ELLIPSIZE_END);
+      gtk_label_set_width_chars(GTK_LABEL(desc_lbl), 4);
       gtk_widget_set_hexpand(desc_lbl, TRUE);
       gtk_widget_set_valign(desc_lbl, GTK_ALIGN_CENTER);
       gtk_widget_add_css_class(desc_lbl, "ide-help-desc");
@@ -817,12 +1041,10 @@ configure_picker_layout_for_mode(IdePicker *picker, IdePickerMode mode)
   picker->mode = mode;
   gboolean is_help = (mode == IDE_PICKER_HELP);
 
-  gtk_widget_set_visible(picker->category_bar, is_help);
+  gtk_widget_set_visible(picker->category_scroll, is_help);
   gtk_widget_set_visible(picker->help_col_header, is_help);
-  gtk_widget_set_visible(picker->preview_pane, !is_help);
 
   if (is_help) {
-    gtk_paned_set_position(GTK_PANED(picker->paned), 920);
     gtk_entry_set_placeholder_text(
         GTK_ENTRY(picker->search_entry),
         "Filter commands by key chord, title, category, or description (↑/↓/Tab to select, Enter to run)...");
@@ -833,7 +1055,6 @@ configure_picker_layout_for_mode(IdePicker *picker, IdePickerMode mode)
     gtk_label_set_text(GTK_LABEL(picker->footer_right_lbl),
                        "[ Esc / ? / F1: Dismiss ]");
   } else {
-    gtk_paned_set_position(GTK_PANED(picker->paned), 420);
     gtk_entry_set_placeholder_text(
         GTK_ENTRY(picker->search_entry),
         "Type to fuzzy-filter files or symbols (↑/↓ or Ctrl+P/N, Enter to open, Esc to cancel)...");
@@ -844,6 +1065,8 @@ configure_picker_layout_for_mode(IdePicker *picker, IdePickerMode mode)
     gtk_label_set_text(GTK_LABEL(picker->footer_right_lbl),
                        "[ Space f g: Live Ripgrep • Esc: Cancel ]");
   }
+
+  ide_picker_update_responsive_size(picker);
 }
 
 IdePicker *
@@ -860,17 +1083,23 @@ ide_picker_new(const char         *workspace_root,
   picker->active_category = g_strdup("ALL");
   picker->all_items = g_ptr_array_new_with_free_func(ide_picker_item_free);
   picker->filtered_items = g_ptr_array_new();
+  picker->card_width = 920;
+  picker->help_tier = -1;
 
   picker->backdrop_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
   gtk_widget_set_halign(picker->backdrop_box, GTK_ALIGN_CENTER);
   gtk_widget_set_valign(picker->backdrop_box, GTK_ALIGN_START);
   gtk_widget_set_margin_top(picker->backdrop_box, 36);
   gtk_widget_set_visible(picker->backdrop_box, FALSE);
+  g_object_add_weak_pointer(G_OBJECT(picker->backdrop_box),
+                            (gpointer *)&picker->backdrop_box);
+  g_object_set_data(G_OBJECT(picker->backdrop_box), "ide-picker", picker);
+  g_signal_connect(picker->backdrop_box, "realize",
+                   G_CALLBACK(on_picker_backdrop_realize), NULL);
 
   picker->card_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
   gtk_widget_add_css_class(picker->card_box, "ide-picker-card");
   gtk_widget_add_css_class(picker->card_box, "ide-picker-modal");
-  gtk_widget_set_size_request(picker->card_box, 920, 520);
 
   /* 1. Header Bar */
   GtkWidget *hdr = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
@@ -879,6 +1108,8 @@ ide_picker_new(const char         *workspace_root,
 
   picker->header_title = gtk_label_new("🔍 FUZZY FIND FILES (Space f f)");
   gtk_label_set_xalign(GTK_LABEL(picker->header_title), 0.0f);
+  gtk_label_set_ellipsize(GTK_LABEL(picker->header_title), PANGO_ELLIPSIZE_END);
+  gtk_label_set_width_chars(GTK_LABEL(picker->header_title), 8);
   gtk_widget_set_hexpand(picker->header_title, TRUE);
   gtk_widget_set_valign(picker->header_title, GTK_ALIGN_CENTER);
   gtk_widget_add_css_class(picker->header_title, "settings-header-title");
@@ -907,7 +1138,14 @@ ide_picker_new(const char         *workspace_root,
   gtk_widget_add_css_class(picker->search_entry, "shell-launcher-input");
   gtk_box_append(GTK_BOX(search_strip), picker->search_entry);
 
-  /* Category Filter Pills (shown in IDE_PICKER_HELP mode) */
+  /* Category Filter Pills (shown in IDE_PICKER_HELP mode; horizontally scrollable) */
+  picker->category_scroll = gtk_scrolled_window_new();
+  gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(picker->category_scroll),
+                                 GTK_POLICY_EXTERNAL, GTK_POLICY_NEVER);
+  gtk_scrolled_window_set_propagate_natural_width(
+      GTK_SCROLLED_WINDOW(picker->category_scroll), FALSE);
+  gtk_widget_set_hexpand(picker->category_scroll, TRUE);
+
   picker->category_bar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
   gtk_widget_set_valign(picker->category_bar, GTK_ALIGN_CENTER);
   for (gsize i = 0; kHelpCategories[i] != NULL; i++) {
@@ -920,38 +1158,45 @@ ide_picker_new(const char         *workspace_root,
     g_signal_connect(pill, "clicked", G_CALLBACK(on_category_pill_clicked), picker);
     gtk_box_append(GTK_BOX(picker->category_bar), pill);
   }
-  gtk_box_append(GTK_BOX(search_strip), picker->category_bar);
+  gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(picker->category_scroll),
+                                picker->category_bar);
+  gtk_box_append(GTK_BOX(search_strip), picker->category_scroll);
   gtk_box_append(GTK_BOX(picker->card_box), search_strip);
 
   /* 3. Sticky 4-Column Header for Help & Command Palette */
-  picker->help_col_header = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
+  picker->help_col_header = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
   gtk_widget_add_css_class(picker->help_col_header, "ide-help-col-header");
   gtk_widget_set_valign(picker->help_col_header, GTK_ALIGN_CENTER);
 
-  GtkWidget *col_chord = gtk_label_new("CHORD / KEYBINDING");
-  gtk_label_set_xalign(GTK_LABEL(col_chord), 0.0f);
-  gtk_widget_set_size_request(col_chord, 190, -1);
-  gtk_widget_set_valign(col_chord, GTK_ALIGN_CENTER);
+  picker->col_chord = gtk_label_new("CHORD / KEYBINDING");
+  gtk_label_set_xalign(GTK_LABEL(picker->col_chord), 0.0f);
+  gtk_label_set_ellipsize(GTK_LABEL(picker->col_chord), PANGO_ELLIPSIZE_END);
+  gtk_label_set_width_chars(GTK_LABEL(picker->col_chord), 4);
+  gtk_widget_set_valign(picker->col_chord, GTK_ALIGN_CENTER);
 
-  GtkWidget *col_cmd = gtk_label_new("COMMAND");
-  gtk_label_set_xalign(GTK_LABEL(col_cmd), 0.0f);
-  gtk_widget_set_size_request(col_cmd, 165, -1);
-  gtk_widget_set_valign(col_cmd, GTK_ALIGN_CENTER);
+  picker->col_cmd = gtk_label_new("COMMAND");
+  gtk_label_set_xalign(GTK_LABEL(picker->col_cmd), 0.0f);
+  gtk_label_set_ellipsize(GTK_LABEL(picker->col_cmd), PANGO_ELLIPSIZE_END);
+  gtk_label_set_width_chars(GTK_LABEL(picker->col_cmd), 4);
+  gtk_widget_set_valign(picker->col_cmd, GTK_ALIGN_CENTER);
 
-  GtkWidget *col_cat = gtk_label_new("CATEGORY");
-  gtk_label_set_xalign(GTK_LABEL(col_cat), 0.0f);
-  gtk_widget_set_size_request(col_cat, 118, -1);
-  gtk_widget_set_valign(col_cat, GTK_ALIGN_CENTER);
+  picker->col_cat = gtk_label_new("CATEGORY");
+  gtk_label_set_xalign(GTK_LABEL(picker->col_cat), 0.0f);
+  gtk_label_set_ellipsize(GTK_LABEL(picker->col_cat), PANGO_ELLIPSIZE_END);
+  gtk_label_set_width_chars(GTK_LABEL(picker->col_cat), 4);
+  gtk_widget_set_valign(picker->col_cat, GTK_ALIGN_CENTER);
 
-  GtkWidget *col_desc = gtk_label_new("ACTION DESCRIPTION (ENTER TO EXECUTE)");
-  gtk_label_set_xalign(GTK_LABEL(col_desc), 0.0f);
-  gtk_widget_set_hexpand(col_desc, TRUE);
-  gtk_widget_set_valign(col_desc, GTK_ALIGN_CENTER);
+  picker->col_desc = gtk_label_new("ACTION DESCRIPTION (ENTER TO EXECUTE)");
+  gtk_label_set_xalign(GTK_LABEL(picker->col_desc), 0.0f);
+  gtk_label_set_ellipsize(GTK_LABEL(picker->col_desc), PANGO_ELLIPSIZE_END);
+  gtk_label_set_width_chars(GTK_LABEL(picker->col_desc), 4);
+  gtk_widget_set_hexpand(picker->col_desc, TRUE);
+  gtk_widget_set_valign(picker->col_desc, GTK_ALIGN_CENTER);
 
-  gtk_box_append(GTK_BOX(picker->help_col_header), col_chord);
-  gtk_box_append(GTK_BOX(picker->help_col_header), col_cmd);
-  gtk_box_append(GTK_BOX(picker->help_col_header), col_cat);
-  gtk_box_append(GTK_BOX(picker->help_col_header), col_desc);
+  gtk_box_append(GTK_BOX(picker->help_col_header), picker->col_chord);
+  gtk_box_append(GTK_BOX(picker->help_col_header), picker->col_cmd);
+  gtk_box_append(GTK_BOX(picker->help_col_header), picker->col_cat);
+  gtk_box_append(GTK_BOX(picker->help_col_header), picker->col_desc);
   gtk_box_append(GTK_BOX(picker->card_box), picker->help_col_header);
 
   /* 4. Split Body: Left Match List + Right Syntax-Highlighted Preview */
@@ -980,7 +1225,7 @@ ide_picker_new(const char         *workspace_root,
       GTK_SCROLLED_WINDOW(picker->list_scroll), picker->list_box);
   gtk_paned_set_start_child(GTK_PANED(picker->paned), picker->list_scroll);
   gtk_paned_set_resize_start_child(GTK_PANED(picker->paned), TRUE);
-  gtk_paned_set_shrink_start_child(GTK_PANED(picker->paned), FALSE);
+  gtk_paned_set_shrink_start_child(GTK_PANED(picker->paned), TRUE);
 
   /* Right Preview Pane (Files / Buffers / Grep) */
   picker->preview_pane = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
@@ -1025,7 +1270,7 @@ ide_picker_new(const char         *workspace_root,
   gtk_box_append(GTK_BOX(picker->preview_pane), picker->preview_scrolled);
   gtk_paned_set_end_child(GTK_PANED(picker->paned), picker->preview_pane);
   gtk_paned_set_resize_end_child(GTK_PANED(picker->paned), TRUE);
-  gtk_paned_set_shrink_end_child(GTK_PANED(picker->paned), FALSE);
+  gtk_paned_set_shrink_end_child(GTK_PANED(picker->paned), TRUE);
 
   gtk_box_append(GTK_BOX(picker->card_box), picker->paned);
 
@@ -1035,18 +1280,21 @@ ide_picker_new(const char         *workspace_root,
   gtk_widget_set_valign(footer, GTK_ALIGN_CENTER);
 
   picker->footer_left_lbl = gtk_label_new("[ ↑/↓ or Ctrl+P/N: Navigate ]");
+  gtk_label_set_ellipsize(GTK_LABEL(picker->footer_left_lbl), PANGO_ELLIPSIZE_END);
   gtk_widget_set_valign(picker->footer_left_lbl, GTK_ALIGN_CENTER);
 
   GtkWidget *f_sp1 = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
   gtk_widget_set_hexpand(f_sp1, TRUE);
 
   picker->footer_mid_lbl = gtk_label_new("[ Enter: Open File ]");
+  gtk_label_set_ellipsize(GTK_LABEL(picker->footer_mid_lbl), PANGO_ELLIPSIZE_END);
   gtk_widget_set_valign(picker->footer_mid_lbl, GTK_ALIGN_CENTER);
 
   GtkWidget *f_sp2 = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
   gtk_widget_set_hexpand(f_sp2, TRUE);
 
   picker->footer_right_lbl = gtk_label_new("[ Esc: Cancel ]");
+  gtk_label_set_ellipsize(GTK_LABEL(picker->footer_right_lbl), PANGO_ELLIPSIZE_END);
   gtk_widget_set_valign(picker->footer_right_lbl, GTK_ALIGN_CENTER);
 
   gtk_box_append(GTK_BOX(footer), picker->footer_left_lbl);
@@ -1057,6 +1305,7 @@ ide_picker_new(const char         *workspace_root,
   gtk_box_append(GTK_BOX(picker->card_box), footer);
 
   gtk_box_append(GTK_BOX(picker->backdrop_box), picker->card_box);
+  apply_help_column_layout(picker);
 
   return picker;
 }
@@ -1066,6 +1315,12 @@ ide_picker_free(IdePicker *picker)
 {
   if (picker == NULL) {
     return;
+  }
+  if (picker->backdrop_box != NULL) {
+    g_object_set_data(G_OBJECT(picker->backdrop_box), "ide-picker", NULL);
+    g_object_remove_weak_pointer(G_OBJECT(picker->backdrop_box),
+                                 (gpointer *)&picker->backdrop_box);
+    picker->backdrop_box = NULL;
   }
   if (picker->grep_cancel != NULL) {
     g_cancellable_cancel(picker->grep_cancel);

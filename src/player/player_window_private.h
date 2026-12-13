@@ -21,6 +21,7 @@ struct _KajoPlayerWindow {
     GtkOverlay *root_overlay;
     GtkWidget *body_hbox;
     GtkWidget *header_handle;
+    GtkWidget *header_bar;
     GtkWidget *title_label;
     GtkWidget *stream_badge;
     GtkWidget *btn_stats;
@@ -51,6 +52,10 @@ struct _KajoPlayerWindow {
     GtkWidget *time_elapsed_lbl;
     GtkWidget *seek_scale;
     GtkWidget *time_total_lbl;
+
+    GtkWidget *transport_controls_box;
+    GtkWidget *transport_primary_row;
+    GtkWidget *transport_secondary_row;
 
     GtkWidget *btn_prev;
     GtkWidget *btn_seek_back;
@@ -116,6 +121,13 @@ struct _KajoPlayerWindow {
     gboolean stats_visible;
     gboolean is_fullscreen;
     gboolean syncing_fullscreen;
+    int current_width;
+    int pending_width;
+    guint resize_idle_id;
+    gboolean is_medium;
+    gboolean is_narrow;
+    gboolean is_compact;
+    gboolean responsive_initialized;
     gboolean last_eof_reached;
     gint64 last_mpris_duration_usec;
 

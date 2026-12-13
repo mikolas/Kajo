@@ -37,6 +37,7 @@ ViewerSidebar *viewer_sidebar_new(ViewerSidebarPdfPageCb   pdf_cb,
 void           viewer_sidebar_free(ViewerSidebar *sb);
 
 GtkWidget     *viewer_sidebar_get_widget(ViewerSidebar *sb);
+void           viewer_sidebar_set_narrow(ViewerSidebar *sb, gboolean narrow);
 void           viewer_sidebar_set_mode(ViewerSidebar *sb, ViewerDocKind kind);
 void           viewer_sidebar_toggle_pdf_tab(ViewerSidebar *sb, gboolean show_pages);
 

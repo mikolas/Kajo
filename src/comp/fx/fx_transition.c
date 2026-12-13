@@ -263,7 +263,7 @@ capture_tree_snapshot(CompFxSystem *sys,
 
     struct wlr_render_pass *pass = wlr_kfx_target_begin_pass(target);
     if (!pass) {
-        wlr_kfx_target_release(target);
+        fx_target_release(sys, target);
         return NULL;
     }
 
@@ -286,7 +286,7 @@ capture_tree_snapshot(CompFxSystem *sys,
     tree->node.enabled = was_enabled;
 
     if (!wlr_render_pass_submit(pass)) {
-        wlr_kfx_target_release(target);
+        fx_target_release(sys, target);
         return NULL;
     }
     if (out_px_w) *out_px_w = px_w;
@@ -366,11 +366,11 @@ transition_destroy(CompFxTransition *tr, bool restore_src_tree)
     }
 
     if (tr->target0) {
-        wlr_kfx_target_release(tr->target0);
+        fx_target_release(tr->sys, tr->target0);
         tr->target0 = NULL;
     }
     if (tr->target1) {
-        wlr_kfx_target_release(tr->target1);
+        fx_target_release(tr->sys, tr->target1);
         tr->target1 = NULL;
     }
 
@@ -677,7 +677,7 @@ comp_fx_transition_start_open(struct CompServer *server,
                                              sys->cfg.transitions.open_duration_ms,
                                              outer_box, outer_box, t0, NULL);
     if (!tr) {
-        wlr_kfx_target_release(t0);
+        fx_target_release(sys, t0);
         return;
     }
     tr->t0_px_w = px_w;
@@ -717,7 +717,7 @@ comp_fx_transition_start_close(struct CompServer *server,
                                              sys->cfg.transitions.close_duration_ms,
                                              outer_box, outer_box, t0, NULL);
     if (!tr) {
-        wlr_kfx_target_release(t0);
+        fx_target_release(sys, t0);
         return;
     }
     tr->t0_px_w = px_w;
@@ -752,8 +752,8 @@ comp_fx_transition_start_resize(struct CompServer *server,
     struct wlr_kfx_target *t1 = capture_tree_snapshot(
         sys, win_tree, curr_box.width, curr_box.height, scale, false, &px_w1, &px_h1);
     if (!t0 || !t1) {
-        if (t0) wlr_kfx_target_release(t0);
-        if (t1) wlr_kfx_target_release(t1);
+        if (t0) fx_target_release(sys, t0);
+        if (t1) fx_target_release(sys, t1);
         return;
     }
 
@@ -763,8 +763,8 @@ comp_fx_transition_start_resize(struct CompServer *server,
                                              sys->cfg.transitions.resize_duration_ms,
                                              prev_box, curr_box, t0, t1);
     if (!tr) {
-        wlr_kfx_target_release(t0);
-        wlr_kfx_target_release(t1);
+        fx_target_release(sys, t0);
+        fx_target_release(sys, t1);
         return;
     }
     tr->t0_px_w = px_w0;
@@ -806,18 +806,18 @@ comp_fx_transition_update_live(struct CompServer *server,
             if (fresh) {
                 if (tr->kind == COMP_FX_TRANS_OPEN) {
                     if (tr->target0)
-                        wlr_kfx_target_release(tr->target0);
+                        fx_target_release(sys, tr->target0);
                     tr->target0 = fresh;
                     tr->t0_px_w = px_w;
                     tr->t0_px_h = px_h;
                 } else if (tr->kind == COMP_FX_TRANS_RESIZE) {
                     if (tr->target1)
-                        wlr_kfx_target_release(tr->target1);
+                        fx_target_release(sys, tr->target1);
                     tr->target1 = fresh;
                     tr->t1_px_w = px_w;
                     tr->t1_px_h = px_h;
                 } else {
-                    wlr_kfx_target_release(fresh);
+                    fx_target_release(sys, fresh);
                 }
             }
         }

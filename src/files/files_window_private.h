@@ -31,6 +31,8 @@ struct _KajoFilesWindow {
 
     /* Blueprint Template Children */
     GtkOverlay *root_overlay;
+    GtkWidget *header_bar;
+    GtkWidget *header_sub_bar;
     GtkWidget *btn_sidebar_toggle;
     GtkWidget *title_label;
     GtkWidget *btn_back;
@@ -89,9 +91,13 @@ struct _KajoFilesWindow {
     GtkWidget *fs_usage_bar;
 
     /* Inline Banner Sub-Widgets */
+    GtkWidget *connect_controls_box;
     GtkWidget *connect_entry;
+    GtkWidget *trash_banner_card;
     GtkWidget *trash_summary_lbl;
+    GtkWidget *archive_banner_card;
     GtkWidget *archive_summary_lbl;
+    GtkWidget *prompt_controls_box;
     GtkWidget *prompt_title_lbl;
     GtkWidget *prompt_entry;
     GtkWidget *prompt_submit_btn;
@@ -166,7 +172,9 @@ struct _KajoFilesWindow {
     gboolean sort_folders_first;
     gboolean show_hidden;
     gboolean inspector_visible;
+    gboolean header_compact;
     gboolean is_narrow;
+    gboolean has_fs_usage;
 };
 
 

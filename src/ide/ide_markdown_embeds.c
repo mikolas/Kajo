@@ -53,6 +53,16 @@ typedef struct {
   int        n_slides;
 } CarouselCardState;
 
+static void append_embed_header(GtkWidget *card, GtkWidget *hdr) {
+  GtkWidget *hdr_scroll = gtk_scrolled_window_new();
+  gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(hdr_scroll),
+                                 GTK_POLICY_EXTERNAL, GTK_POLICY_NEVER);
+  gtk_scrolled_window_set_propagate_natural_width(GTK_SCROLLED_WINDOW(hdr_scroll), FALSE);
+  gtk_widget_set_hexpand(hdr_scroll, TRUE);
+  gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(hdr_scroll), hdr);
+  gtk_box_append(GTK_BOX(card), hdr_scroll);
+}
+
 /* ─── 1. Asset Classification, Embed Extraction & Path Resolution ─── */
 
 IdeMarkdownEmbedKind ide_markdown_classify_asset(const char *path_or_ref) {
@@ -725,7 +735,7 @@ GtkWidget *ide_markdown_build_mermaid_card(IdeMarkdownView *md,
   gtk_box_append(GTK_BOX(hdr), btn_zin);
   gtk_box_append(GTK_BOX(hdr), btn_fit);
   gtk_box_append(GTK_BOX(hdr), btn_svg);
-  gtk_box_append(GTK_BOX(card), hdr);
+  append_embed_header(card, hdr);
 
   st->drawing_area = gtk_drawing_area_new();
   gtk_drawing_area_set_content_width(GTK_DRAWING_AREA(st->drawing_area),
@@ -929,7 +939,7 @@ static GtkWidget *build_image_card_from_texture(IdeMarkdownView *md,
     gtk_box_append(GTK_BOX(hdr), btn_open);
   }
 
-  gtk_box_append(GTK_BOX(card), hdr);
+  append_embed_header(card, hdr);
 
   st->picture = gtk_picture_new_for_paintable(GDK_PAINTABLE(tex));
   gtk_widget_set_hexpand(st->picture, TRUE);
@@ -1122,7 +1132,7 @@ static GtkWidget *build_pdf_embed_card(IdeMarkdownView *md,
   gtk_box_append(GTK_BOX(hdr), st->page_label);
   gtk_box_append(GTK_BOX(hdr), st->next_btn);
   gtk_box_append(GTK_BOX(hdr), open_btn);
-  gtk_box_append(GTK_BOX(card), hdr);
+  append_embed_header(card, hdr);
 
   st->picture = gtk_picture_new();
   gtk_picture_set_can_shrink(GTK_PICTURE(st->picture), TRUE);
@@ -1193,7 +1203,7 @@ static GtkWidget *build_archive_embed_card(const char *alt_text,
 
   gtk_box_append(GTK_BOX(hdr), badge);
   gtk_box_append(GTK_BOX(hdr), title);
-  gtk_box_append(GTK_BOX(card), hdr);
+  append_embed_header(card, hdr);
 
   GtkWidget *body = gtk_label_new(manifest->len > 0 ? manifest->str : "  (empty archive)");
   gtk_widget_add_css_class(body, "ide-source-view");
@@ -1353,7 +1363,7 @@ GtkWidget *ide_markdown_build_carousel_card(IdeMarkdownView *md,
   gtk_box_append(GTK_BOX(hdr), st->prev_btn);
   gtk_box_append(GTK_BOX(hdr), st->slide_label);
   gtk_box_append(GTK_BOX(hdr), st->next_btn);
-  gtk_box_append(GTK_BOX(card), hdr);
+  append_embed_header(card, hdr);
 
   st->stack = gtk_stack_new();
   g_auto(GStrv) slides = g_strsplit(carousel_body ? carousel_body : "", "<!-- slide -->", -1);

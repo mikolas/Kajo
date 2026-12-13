@@ -46,6 +46,7 @@ struct _KajoQuickLook {
 
     /* Quick Look Modal Overlay Widgets */
     GtkWidget *ql_backdrop;
+    GtkWidget *ql_card;
     GtkWidget *ql_title_lbl;
     GtkWidget *ql_badge_lbl;
     GtkWidget *ql_stack;
@@ -67,7 +68,14 @@ struct _KajoQuickLook {
     GtkWidget *ql_folder_list;
     GtkWidget *ql_info_icon;
     GtkWidget *ql_info_details_lbl;
+    GtkWidget *ql_btn_prev;
+    GtkWidget *ql_btn_next;
+    GtkWidget *ql_btn_open;
     GtkWidget *ql_footer_mtime_lbl;
+    GWeakRef ql_surface_ref;
+    gulong ql_surf_w_id;
+    gulong ql_surf_h_id;
+    gboolean ql_compact;
 };
 
 static void
@@ -559,6 +567,97 @@ build_inspector_ui(KajoQuickLook *self)
 /* ─── Quick Look Modal Overlay Construction ─── */
 
 static void
+update_quicklook_layout(KajoQuickLook *self)
+{
+    if (!self || !self->ql_card)
+        return;
+
+    int win_w = 0;
+    int win_h = 0;
+    GtkNative *native = self->overlay ? gtk_widget_get_native(GTK_WIDGET(self->overlay)) : NULL;
+    GdkSurface *surface = native ? gtk_native_get_surface(native) : NULL;
+    if (surface) {
+        win_w = gdk_surface_get_width(surface);
+        win_h = gdk_surface_get_height(surface);
+    }
+    if (win_w <= 0 && self->overlay)
+        win_w = gtk_widget_get_width(GTK_WIDGET(self->overlay));
+    if (win_h <= 0 && self->overlay)
+        win_h = gtk_widget_get_height(GTK_WIDGET(self->overlay));
+
+    if (win_w <= 0) win_w = 800;
+    if (win_h <= 0) win_h = 540;
+
+    int margin_x = (win_w < 640) ? 16 : 32;
+    int margin_y = (win_h < 520) ? 16 : 32;
+    int card_w = CLAMP(win_w - margin_x * 2, 260, 800);
+    int card_h = CLAMP(win_h - margin_y * 2, 240, 540);
+    gtk_widget_set_size_request(self->ql_card, card_w, card_h);
+
+    gboolean compact = (card_w < 580);
+    if (compact != self->ql_compact) {
+        self->ql_compact = compact;
+        if (self->ql_btn_prev)
+            gtk_button_set_label(GTK_BUTTON(self->ql_btn_prev), compact ? "←" : "← PREV ITEM");
+        if (self->ql_btn_next)
+            gtk_button_set_label(GTK_BUTTON(self->ql_btn_next), compact ? "→" : "NEXT ITEM →");
+        if (self->ql_btn_open)
+            gtk_button_set_label(GTK_BUTTON(self->ql_btn_open), compact ? "↗ OPEN" : "↗ OPEN IN DEFAULT APP (⏎)");
+        if (self->ql_footer_mtime_lbl)
+            gtk_widget_set_visible(self->ql_footer_mtime_lbl, !compact);
+        if (self->ql_pdf_prev_btn)
+            gtk_button_set_label(GTK_BUTTON(self->ql_pdf_prev_btn), compact ? "‹ PREV" : "‹ PREV PAGE");
+        if (self->ql_pdf_next_btn)
+            gtk_button_set_label(GTK_BUTTON(self->ql_pdf_next_btn), compact ? "NEXT ›" : "NEXT PAGE ›");
+    }
+}
+
+static void
+on_ql_surface_size_changed(GdkSurface *surface G_GNUC_UNUSED,
+                           GParamSpec *pspec G_GNUC_UNUSED,
+                           gpointer user_data)
+{
+    update_quicklook_layout(user_data);
+}
+
+static void
+ensure_quicklook_surface_watch(KajoQuickLook *self)
+{
+    if (!self || !self->overlay)
+        return;
+
+    GtkNative *native = gtk_widget_get_native(GTK_WIDGET(self->overlay));
+    GdkSurface *surface = native ? gtk_native_get_surface(native) : NULL;
+    if (!surface)
+        return;
+
+    g_autoptr(GdkSurface) prev = g_weak_ref_get(&self->ql_surface_ref);
+    if (prev == surface)
+        return;
+
+    if (prev) {
+        if (self->ql_surf_w_id > 0)
+            g_signal_handler_disconnect(prev, self->ql_surf_w_id);
+        if (self->ql_surf_h_id > 0)
+            g_signal_handler_disconnect(prev, self->ql_surf_h_id);
+        self->ql_surf_w_id = 0;
+        self->ql_surf_h_id = 0;
+    }
+
+    g_weak_ref_set(&self->ql_surface_ref, surface);
+    self->ql_surf_w_id = g_signal_connect(surface, "notify::width", G_CALLBACK(on_ql_surface_size_changed), self);
+    self->ql_surf_h_id = g_signal_connect(surface, "notify::height", G_CALLBACK(on_ql_surface_size_changed), self);
+}
+
+static void
+on_ql_backdrop_realize(GtkWidget *widget G_GNUC_UNUSED, gpointer user_data)
+{
+    KajoQuickLook *self = user_data;
+    ensure_quicklook_surface_watch(self);
+    update_quicklook_layout(self);
+}
+
+static void
 build_quicklook_overlay_ui(KajoQuickLook *self)
 {
     if (!self->overlay) return;
@@ -568,13 +667,14 @@ build_quicklook_overlay_ui(KajoQuickLook *self)
     gtk_widget_set_hexpand(self->ql_backdrop, TRUE);
     gtk_widget_set_vexpand(self->ql_backdrop, TRUE);
     gtk_widget_set_visible(self->ql_backdrop, FALSE);
+    g_signal_connect(self->ql_backdrop, "realize", G_CALLBACK(on_ql_backdrop_realize), self);
 
-    GtkWidget *card = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
-    gtk_widget_add_css_class(card, "shell-popover-card");
-    gtk_widget_add_css_class(card, "files-quicklook-card");
-    gtk_widget_set_halign(card, GTK_ALIGN_CENTER);
-    gtk_widget_set_valign(card, GTK_ALIGN_CENTER);
-    gtk_widget_set_size_request(card, 800, 540);
+    self->ql_card = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_widget_add_css_class(self->ql_card, "shell-popover-card");
+    gtk_widget_add_css_class(self->ql_card, "files-quicklook-card");
+    gtk_widget_set_halign(self->ql_card, GTK_ALIGN_CENTER);
+    gtk_widget_set_valign(self->ql_card, GTK_ALIGN_CENTER);
+    gtk_widget_set_vexpand(self->ql_card, TRUE);
 
     /* Zone 1: Header */
     GtkWidget *hdr = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
@@ -582,13 +682,15 @@ build_quicklook_overlay_ui(KajoQuickLook *self)
 
     self->ql_title_lbl = gtk_label_new("QUICK LOOK");
     gtk_widget_add_css_class(self->ql_title_lbl, "heading");
-    gtk_widget_set_halign(self->ql_title_lbl, GTK_ALIGN_START);
+    gtk_widget_set_halign(self->ql_title_lbl, GTK_ALIGN_FILL);
+    gtk_label_set_xalign(GTK_LABEL(self->ql_title_lbl), 0.0f);
+    gtk_widget_set_hexpand(self->ql_title_lbl, TRUE);
     gtk_label_set_ellipsize(GTK_LABEL(self->ql_title_lbl), PANGO_ELLIPSIZE_MIDDLE);
 
     self->ql_badge_lbl = gtk_label_new("");
     gtk_widget_add_css_class(self->ql_badge_lbl, "shell-popover-badge");
-    gtk_widget_set_hexpand(self->ql_badge_lbl, TRUE);
     gtk_widget_set_halign(self->ql_badge_lbl, GTK_ALIGN_END);
+    gtk_label_set_ellipsize(GTK_LABEL(self->ql_badge_lbl), PANGO_ELLIPSIZE_END);
 
     GtkWidget *btn_close = gtk_button_new_with_label("✕");
     gtk_widget_add_css_class(btn_close, "settings-close-btn");
@@ -597,10 +699,11 @@ build_quicklook_overlay_ui(KajoQuickLook *self)
     gtk_box_append(GTK_BOX(hdr), self->ql_title_lbl);
     gtk_box_append(GTK_BOX(hdr), self->ql_badge_lbl);
     gtk_box_append(GTK_BOX(hdr), btn_close);
-    gtk_box_append(GTK_BOX(card), hdr);
+    gtk_box_append(GTK_BOX(self->ql_card), hdr);
 
     /* Zone 2: Body Stack */
     self->ql_stack = gtk_stack_new();
+    gtk_stack_set_hhomogeneous(GTK_STACK(self->ql_stack), FALSE);
     gtk_stack_set_transition_type(GTK_STACK(self->ql_stack), GTK_STACK_TRANSITION_TYPE_CROSSFADE);
     gtk_widget_set_hexpand(self->ql_stack, TRUE);
     gtk_widget_set_vexpand(self->ql_stack, TRUE);
@@ -635,6 +738,7 @@ build_quicklook_overlay_ui(KajoQuickLook *self)
 
     self->ql_pdf_page_lbl = gtk_label_new("PAGE 1 / 1");
     gtk_widget_add_css_class(self->ql_pdf_page_lbl, "shell-popover-badge");
+    gtk_label_set_ellipsize(GTK_LABEL(self->ql_pdf_page_lbl), PANGO_ELLIPSIZE_END);
 
     self->ql_pdf_next_btn = gtk_button_new_with_label("NEXT PAGE ›");
     gtk_widget_add_css_class(self->ql_pdf_next_btn, "flat");
@@ -708,7 +812,9 @@ build_quicklook_overlay_ui(KajoQuickLook *self)
     gtk_widget_add_css_class(folder_page, "shell-popover-body");
     self->ql_folder_summary_lbl = gtk_label_new("Loading contents...");
     gtk_widget_add_css_class(self->ql_folder_summary_lbl, "heading");
-    gtk_widget_set_halign(self->ql_folder_summary_lbl, GTK_ALIGN_START);
+    gtk_widget_set_halign(self->ql_folder_summary_lbl, GTK_ALIGN_FILL);
+    gtk_label_set_xalign(GTK_LABEL(self->ql_folder_summary_lbl), 0.0f);
+    gtk_label_set_ellipsize(GTK_LABEL(self->ql_folder_summary_lbl), PANGO_ELLIPSIZE_END);
     GtkWidget *folder_scroll = gtk_scrolled_window_new();
     gtk_widget_set_vexpand(folder_scroll, TRUE);
     self->ql_folder_list = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
@@ -727,40 +833,47 @@ build_quicklook_overlay_ui(KajoQuickLook *self)
     self->ql_info_details_lbl = gtk_label_new("");
     gtk_widget_add_css_class(self->ql_info_details_lbl, "files-quicklook-meta");
     gtk_label_set_selectable(GTK_LABEL(self->ql_info_details_lbl), TRUE);
+    gtk_label_set_wrap(GTK_LABEL(self->ql_info_details_lbl), TRUE);
+    gtk_label_set_wrap_mode(GTK_LABEL(self->ql_info_details_lbl), PANGO_WRAP_WORD_CHAR);
     gtk_box_append(GTK_BOX(info_page), self->ql_info_icon);
     gtk_box_append(GTK_BOX(info_page), self->ql_info_details_lbl);
     gtk_stack_add_named(GTK_STACK(self->ql_stack), info_page, "info");
 
-    gtk_box_append(GTK_BOX(card), self->ql_stack);
+    gtk_box_append(GTK_BOX(self->ql_card), self->ql_stack);
 
     /* Zone 3: Footer */
-    GtkWidget *ftr = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
+    GtkWidget *ftr = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
     gtk_widget_add_css_class(ftr, "shell-popover-footer");
 
-    GtkWidget *btn_prev = gtk_button_new_with_label("← PREV ITEM");
-    gtk_widget_add_css_class(btn_prev, "flat");
-    g_signal_connect(btn_prev, "clicked", G_CALLBACK(on_ql_prev_clicked), self);
+    self->ql_btn_prev = gtk_button_new_with_label("← PREV ITEM");
+    gtk_widget_add_css_class(self->ql_btn_prev, "flat");
+    gtk_widget_set_tooltip_text(self->ql_btn_prev, "Previous Item");
+    g_signal_connect(self->ql_btn_prev, "clicked", G_CALLBACK(on_ql_prev_clicked), self);
 
-    GtkWidget *btn_next = gtk_button_new_with_label("NEXT ITEM →");
-    gtk_widget_add_css_class(btn_next, "flat");
-    g_signal_connect(btn_next, "clicked", G_CALLBACK(on_ql_next_clicked), self);
+    self->ql_btn_next = gtk_button_new_with_label("NEXT ITEM →");
+    gtk_widget_add_css_class(self->ql_btn_next, "flat");
+    gtk_widget_set_tooltip_text(self->ql_btn_next, "Next Item");
+    g_signal_connect(self->ql_btn_next, "clicked", G_CALLBACK(on_ql_next_clicked), self);
 
     self->ql_footer_mtime_lbl = gtk_label_new("");
     gtk_widget_add_css_class(self->ql_footer_mtime_lbl, "shell-popover-subtitle");
     gtk_widget_set_hexpand(self->ql_footer_mtime_lbl, TRUE);
     gtk_widget_set_halign(self->ql_footer_mtime_lbl, GTK_ALIGN_CENTER);
+    gtk_label_set_ellipsize(GTK_LABEL(self->ql_footer_mtime_lbl), PANGO_ELLIPSIZE_END);
 
-    GtkWidget *btn_open = gtk_button_new_with_label("↗ OPEN IN DEFAULT APP (⏎)");
-    gtk_widget_add_css_class(btn_open, "files-accent-btn");
-    g_signal_connect(btn_open, "clicked", G_CALLBACK(on_btn_open_clicked), self);
+    self->ql_btn_open = gtk_button_new_with_label("↗ OPEN IN DEFAULT APP (⏎)");
+    gtk_widget_add_css_class(self->ql_btn_open, "files-accent-btn");
+    gtk_widget_set_halign(self->ql_btn_open, GTK_ALIGN_END);
+    gtk_widget_set_tooltip_text(self->ql_btn_open, "Open in Default Application (Enter)");
+    g_signal_connect(self->ql_btn_open, "clicked", G_CALLBACK(on_btn_open_clicked), self);
 
-    gtk_box_append(GTK_BOX(ftr), btn_prev);
-    gtk_box_append(GTK_BOX(ftr), btn_next);
+    gtk_box_append(GTK_BOX(ftr), self->ql_btn_prev);
+    gtk_box_append(GTK_BOX(ftr), self->ql_btn_next);
     gtk_box_append(GTK_BOX(ftr), self->ql_footer_mtime_lbl);
-    gtk_box_append(GTK_BOX(ftr), btn_open);
+    gtk_box_append(GTK_BOX(ftr), self->ql_btn_open);
 
-    gtk_box_append(GTK_BOX(card), ftr);
-    gtk_box_append(GTK_BOX(self->ql_backdrop), card);
+    gtk_box_append(GTK_BOX(self->ql_card), ftr);
+    gtk_box_append(GTK_BOX(self->ql_backdrop), self->ql_card);
 
     gtk_overlay_add_overlay(self->overlay, self->ql_backdrop);
 }
@@ -1278,6 +1391,8 @@ kajo_quicklook_show(KajoQuickLook *self)
     if (!self || !self->current_item || !self->ql_backdrop)
         return;
 
+    ensure_quicklook_surface_watch(self);
+    update_quicklook_layout(self);
     gtk_widget_set_visible(self->ql_backdrop, TRUE);
     populate_quicklook_modal(self);
 }
@@ -1320,6 +1435,7 @@ kajo_quicklook_new(GtkOverlay *parent_overlay,
                    gpointer user_data)
 {
     KajoQuickLook *self = g_new0(KajoQuickLook, 1);
+    g_weak_ref_init(&self->ql_surface_ref, NULL);
     self->overlay = parent_overlay;
     self->inspector_box = inspector_container;
     self->action_cb = action_cb;
@@ -1335,6 +1451,14 @@ void
 kajo_quicklook_free(KajoQuickLook *self)
 {
     if (!self) return;
+    g_autoptr(GdkSurface) surface = g_weak_ref_get(&self->ql_surface_ref);
+    if (surface) {
+        if (self->ql_surf_w_id > 0)
+            g_signal_handler_disconnect(surface, self->ql_surf_w_id);
+        if (self->ql_surf_h_id > 0)
+            g_signal_handler_disconnect(surface, self->ql_surf_h_id);
+    }
+    g_weak_ref_clear(&self->ql_surface_ref);
     if (self->preview_cancel) {
         g_cancellable_cancel(self->preview_cancel);
         g_clear_object(&self->preview_cancel);

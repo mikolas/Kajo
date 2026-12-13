@@ -234,15 +234,11 @@ shell_app_destroy(ShellApp *self)
         self->session_lock = NULL;
     }
 
-    /* Disable and destroy all active widgets */
+    /* Disable and destroy all active widgets while panel still owns their GTK trees */
     if (self->active_widgets) {
-        for (guint i = 0; i < self->active_widgets->len; i++) {
-            ShellWidget *widget = g_ptr_array_index(self->active_widgets, i);
-            widget->klass->disable(widget);
-            widget->klass->destroy(widget);
-        }
-        g_ptr_array_free(self->active_widgets, TRUE);
-        self->active_widgets = NULL;
+        GPtrArray *widgets = g_steal_pointer(&self->active_widgets);
+        shell_widgets_teardown(widgets, NULL);
+        g_ptr_array_free(widgets, TRUE);
     }
 
     if (self->portal_settings) {
@@ -540,26 +536,12 @@ shell_app_apply_shell_config(ShellApp *self)
     reconcile_section_widgets(self, self->config->layout_center, PANEL_WIDGET_CENTER, old_widgets, new_active);
     reconcile_section_widgets(self, self->config->layout_right, PANEL_WIDGET_RIGHT, old_widgets, new_active);
 
-    /* Disable removed widgets before GTK disposes their widget trees */
-    for (guint i = 0; i < old_widgets->len; i++) {
-        ShellWidget *w = g_ptr_array_index(old_widgets, i);
-        if (w && w->klass && w->klass->disable) {
-            w->klass->disable(w);
-        }
-    }
+    self->active_widgets = new_active;
 
-    g_ptr_array_unref(held_gtk_widgets);
-
-    /* Destroy any widgets no longer present in the new layout */
-    for (guint i = 0; i < old_widgets->len; i++) {
-        ShellWidget *w = g_ptr_array_index(old_widgets, i);
-        if (w && w->klass && w->klass->destroy) {
-            w->klass->destroy(w);
-        }
-    }
+    /* Disable and destroy removed widgets before releasing temporary GTK refs */
+    shell_widgets_teardown(old_widgets, held_gtk_widgets);
     g_ptr_array_free(old_widgets, TRUE);
 
-    self->active_widgets = new_active;
     g_message("Reloaded shell configuration and reconciled %u active panel widgets", new_active->len);
 }
 

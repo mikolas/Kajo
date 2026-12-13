@@ -34,6 +34,8 @@ struct _KajoFilesChooser {
 
     /* Layout widgets */
     GtkWidget *root_overlay;
+    GtkWidget *btn_sidebar_toggle;
+    GtkWidget *toolbar_outer;
     GtkWidget *btn_back;
     GtkWidget *btn_forward;
     GtkWidget *btn_up;
@@ -47,25 +49,31 @@ struct _KajoFilesChooser {
     GtkWidget *btn_hidden;
     GtkWidget *btn_mkdir;
 
+    GtkWidget *sb_scroll;
     GtkWidget *sidebar_list;
     GtkWidget *auth_revealer;
     GtkWidget *connect_revealer;
+    GtkWidget *connect_box;
     GtkWidget *connect_entry;
     GtkWidget *mkdir_revealer;
+    GtkWidget *mkdir_box;
     GtkWidget *mkdir_entry;
     GtkWidget *overwrite_revealer;
+    GtkWidget *overwrite_box;
     GtkWidget *overwrite_lbl;
 
     GtkWidget *view_stack;
     GtkWidget *grid_view;
     GtkWidget *list_view;
     GtkWidget *empty_lbl;
+    GtkWidget *footer_act_box;
     GtkWidget *status_lbl;
 
     GtkWidget *filename_entry;
     GtkWidget *filter_dropdown;
     GtkWidget *btn_accept;
     GtkWidget *btn_cancel;
+    gboolean   is_narrow;
 
     KajoFilesSidebar *sidebar;
     KajoQuickLook    *quicklook;
@@ -850,7 +858,78 @@ static void on_chooser_connect_submit(GtkWidget *w G_GNUC_UNUSED, gpointer ud)
     }
 }
 
-static void on_chooser_sidebar_nav(const char *uri, gpointer ud) { chooser_navigate_uri(ud, uri); }
+static void
+on_chooser_sidebar_nav(const char *uri, gpointer ud)
+{
+    KajoFilesChooser *self = ud;
+    if (self->is_narrow && self->sb_scroll)
+        gtk_widget_set_visible(self->sb_scroll, FALSE);
+    chooser_navigate_uri(self, uri);
+}
+
+static void
+on_chooser_sidebar_toggle(GtkButton *b G_GNUC_UNUSED, gpointer ud)
+{
+    KajoFilesChooser *self = ud;
+    if (!self || !self->sb_scroll)
+        return;
+    gtk_widget_set_visible(self->sb_scroll, !gtk_widget_get_visible(self->sb_scroll));
+}
+
+static void
+chooser_update_responsive_width(KajoFilesChooser *self, int width)
+{
+    if (!self || width <= 0)
+        return;
+    gboolean narrow = (width < 720);
+    if (narrow == self->is_narrow)
+        return;
+
+    self->is_narrow = narrow;
+    if (self->btn_sidebar_toggle)
+        gtk_widget_set_visible(self->btn_sidebar_toggle, narrow);
+    if (self->sb_scroll)
+        gtk_widget_set_visible(self->sb_scroll, !narrow);
+
+    GtkOrientation orient = narrow ? GTK_ORIENTATION_VERTICAL : GTK_ORIENTATION_HORIZONTAL;
+    if (self->toolbar_outer) {
+        gtk_orientable_set_orientation(GTK_ORIENTABLE(self->toolbar_outer), orient);
+        gtk_box_set_spacing(GTK_BOX(self->toolbar_outer), 6);
+    }
+    if (self->search_entry) {
+        gtk_widget_set_hexpand(self->search_entry, narrow);
+        gtk_editable_set_width_chars(GTK_EDITABLE(self->search_entry), narrow ? 6 : 12);
+    }
+    if (self->connect_box)
+        gtk_orientable_set_orientation(GTK_ORIENTABLE(self->connect_box), orient);
+    if (self->mkdir_box)
+        gtk_orientable_set_orientation(GTK_ORIENTABLE(self->mkdir_box), orient);
+    if (self->overwrite_box)
+        gtk_orientable_set_orientation(GTK_ORIENTABLE(self->overwrite_box), orient);
+    if (self->footer_act_box)
+        gtk_orientable_set_orientation(GTK_ORIENTABLE(self->footer_act_box), orient);
+    if (self->sidebar)
+        kajo_files_sidebar_set_narrow(self->sidebar, narrow);
+}
+
+static void
+on_chooser_surface_width_changed(GdkSurface *surface, GParamSpec *pspec G_GNUC_UNUSED, gpointer ud)
+{
+    chooser_update_responsive_width(KAJO_FILES_CHOOSER(ud), gdk_surface_get_width(surface));
+}
+
+static void
+on_chooser_realize(GtkWidget *widget, gpointer ud G_GNUC_UNUSED)
+{
+    KajoFilesChooser *self = KAJO_FILES_CHOOSER(widget);
+    GdkSurface *surface = gtk_native_get_surface(GTK_NATIVE(widget));
+    if (surface) {
+        g_signal_connect_object(surface, "notify::width",
+                                G_CALLBACK(on_chooser_surface_width_changed), self, 0);
+        chooser_update_responsive_width(self, gdk_surface_get_width(surface));
+    }
+}
+
 static void on_chooser_sidebar_status(const char *msg, gboolean err, gpointer ud) { chooser_set_status(ud, msg, err); }
 static void on_chooser_sidebar_connect(gpointer ud)
 {
@@ -983,6 +1062,14 @@ build_chooser_header(KajoFilesChooser *self, GtkWidget *root_vbox)
     gtk_widget_add_css_class(hdr, "settings-header-bar");
     gtk_widget_set_valign(hdr, GTK_ALIGN_CENTER);
 
+    self->btn_sidebar_toggle = gtk_button_new_with_label("☰");
+    gtk_widget_add_css_class(self->btn_sidebar_toggle, "flat");
+    gtk_widget_add_css_class(self->btn_sidebar_toggle, "files-nav-btn");
+    gtk_widget_set_tooltip_text(self->btn_sidebar_toggle, "Toggle Places Sidebar");
+    gtk_widget_set_valign(self->btn_sidebar_toggle, GTK_ALIGN_CENTER);
+    gtk_widget_set_visible(self->btn_sidebar_toggle, FALSE);
+    g_signal_connect(self->btn_sidebar_toggle, "clicked", G_CALLBACK(on_chooser_sidebar_toggle), self);
+
     GtkWidget *badge = gtk_label_new(mode_badge_text(self->spec));
     gtk_widget_add_css_class(badge, "shell-popover-badge");
     gtk_widget_set_valign(badge, GTK_ALIGN_CENTER);
@@ -1000,6 +1087,7 @@ build_chooser_header(KajoFilesChooser *self, GtkWidget *root_vbox)
     gtk_widget_set_valign(btn_close, GTK_ALIGN_CENTER);
     g_signal_connect(btn_close, "clicked", G_CALLBACK(on_chooser_cancel), self);
 
+    gtk_box_append(GTK_BOX(hdr), self->btn_sidebar_toggle);
     gtk_box_append(GTK_BOX(hdr), badge);
     gtk_box_append(GTK_BOX(hdr), title);
     gtk_box_append(GTK_BOX(hdr), btn_close);
@@ -1010,9 +1098,12 @@ build_chooser_header(KajoFilesChooser *self, GtkWidget *root_vbox)
 static void
 build_chooser_toolbar(KajoFilesChooser *self, GtkWidget *root_vbox)
 {
-    GtkWidget *bar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
-    gtk_widget_add_css_class(bar, "files-chooser-toolbar");
-    gtk_widget_set_valign(bar, GTK_ALIGN_CENTER);
+    self->toolbar_outer = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    gtk_widget_add_css_class(self->toolbar_outer, "files-chooser-toolbar");
+
+    GtkWidget *nav_loc_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
+    gtk_widget_set_hexpand(nav_loc_row, TRUE);
+    gtk_widget_set_valign(nav_loc_row, GTK_ALIGN_CENTER);
 
     self->btn_back    = gtk_button_new_with_label("←");
     self->btn_forward = gtk_button_new_with_label("→");
@@ -1028,14 +1119,17 @@ build_chooser_toolbar(KajoFilesChooser *self, GtkWidget *root_vbox)
     g_signal_connect(self->btn_reload, "clicked", G_CALLBACK(on_chooser_reload), self);
 
     self->location_stack = gtk_stack_new();
+    gtk_stack_set_hhomogeneous(GTK_STACK(self->location_stack), FALSE);
     gtk_widget_set_hexpand(self->location_stack, TRUE);
     GtkWidget *bc_scroll = gtk_scrolled_window_new();
-    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(bc_scroll), GTK_POLICY_AUTOMATIC, GTK_POLICY_NEVER);
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(bc_scroll), GTK_POLICY_EXTERNAL, GTK_POLICY_NEVER);
+    gtk_scrolled_window_set_propagate_natural_width(GTK_SCROLLED_WINDOW(bc_scroll), FALSE);
     self->breadcrumb_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 2);
     gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(bc_scroll), self->breadcrumb_box);
     gtk_stack_add_named(GTK_STACK(self->location_stack), bc_scroll, "breadcrumbs");
 
     self->uri_entry = gtk_entry_new();
+    gtk_editable_set_width_chars(GTK_EDITABLE(self->uri_entry), 6);
     g_signal_connect(self->uri_entry, "activate", G_CALLBACK(on_chooser_uri_activate), self);
     gtk_stack_add_named(GTK_STACK(self->location_stack), self->uri_entry, "entry");
 
@@ -1043,8 +1137,19 @@ build_chooser_toolbar(KajoFilesChooser *self, GtkWidget *root_vbox)
     gtk_widget_add_css_class(btn_edit, "files-nav-btn");
     g_signal_connect(btn_edit, "clicked", G_CALLBACK(on_chooser_uri_edit), self);
 
+    gtk_box_append(GTK_BOX(nav_loc_row), self->btn_back);
+    gtk_box_append(GTK_BOX(nav_loc_row), self->btn_forward);
+    gtk_box_append(GTK_BOX(nav_loc_row), self->btn_up);
+    gtk_box_append(GTK_BOX(nav_loc_row), self->btn_reload);
+    gtk_box_append(GTK_BOX(nav_loc_row), self->location_stack);
+    gtk_box_append(GTK_BOX(nav_loc_row), btn_edit);
+
+    GtkWidget *tools_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
+    gtk_widget_set_valign(tools_row, GTK_ALIGN_CENTER);
+
     self->search_entry = gtk_search_entry_new();
-    gtk_widget_set_size_request(self->search_entry, 160, -1);
+    gtk_search_entry_set_placeholder_text(GTK_SEARCH_ENTRY(self->search_entry), "Filter...");
+    gtk_editable_set_width_chars(GTK_EDITABLE(self->search_entry), 12);
     g_signal_connect(self->search_entry, "search-changed", G_CALLBACK(on_chooser_search), self);
 
     self->btn_view_grid = gtk_button_new_with_label("⊞");
@@ -1066,18 +1171,15 @@ build_chooser_toolbar(KajoFilesChooser *self, GtkWidget *root_vbox)
     gboolean show_mkdir = self->spec && (self->spec->mode != KAJO_PORTAL_MODE_OPEN_FILE || self->spec->directory);
     gtk_widget_set_visible(self->btn_mkdir, show_mkdir);
 
-    gtk_box_append(GTK_BOX(bar), self->btn_back);
-    gtk_box_append(GTK_BOX(bar), self->btn_forward);
-    gtk_box_append(GTK_BOX(bar), self->btn_up);
-    gtk_box_append(GTK_BOX(bar), self->btn_reload);
-    gtk_box_append(GTK_BOX(bar), self->location_stack);
-    gtk_box_append(GTK_BOX(bar), btn_edit);
-    gtk_box_append(GTK_BOX(bar), self->search_entry);
-    gtk_box_append(GTK_BOX(bar), self->btn_mkdir);
-    gtk_box_append(GTK_BOX(bar), self->btn_hidden);
-    gtk_box_append(GTK_BOX(bar), self->btn_view_grid);
-    gtk_box_append(GTK_BOX(bar), self->btn_view_list);
-    gtk_box_append(GTK_BOX(root_vbox), bar);
+    gtk_box_append(GTK_BOX(tools_row), self->search_entry);
+    gtk_box_append(GTK_BOX(tools_row), self->btn_mkdir);
+    gtk_box_append(GTK_BOX(tools_row), self->btn_hidden);
+    gtk_box_append(GTK_BOX(tools_row), self->btn_view_grid);
+    gtk_box_append(GTK_BOX(tools_row), self->btn_view_list);
+
+    gtk_box_append(GTK_BOX(self->toolbar_outer), nav_loc_row);
+    gtk_box_append(GTK_BOX(self->toolbar_outer), tools_row);
+    gtk_box_append(GTK_BOX(root_vbox), self->toolbar_outer);
 }
 
 static void
@@ -1088,54 +1190,73 @@ build_chooser_banners(KajoFilesChooser *self, GtkWidget *pane)
 
     /* Connect to Server banner */
     self->connect_revealer = gtk_revealer_new();
-    GtkWidget *c_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
-    gtk_widget_add_css_class(c_box, "files-context-banner");
+    self->connect_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_widget_add_css_class(self->connect_box, "files-context-banner");
+    GtkWidget *c_lbl = gtk_label_new("SERVER:");
+    gtk_widget_set_halign(c_lbl, GTK_ALIGN_START);
     self->connect_entry = gtk_entry_new();
     gtk_entry_set_placeholder_text(GTK_ENTRY(self->connect_entry), "smb://server/share or sftp://host/path");
+    gtk_editable_set_width_chars(GTK_EDITABLE(self->connect_entry), 8);
     gtk_widget_set_hexpand(self->connect_entry, TRUE);
     g_signal_connect(self->connect_entry, "activate", G_CALLBACK(on_chooser_connect_submit), self);
     GtkWidget *c_ok = gtk_button_new_with_label("CONNECT");
     gtk_widget_add_css_class(c_ok, "action-btn-primary");
+    gtk_widget_set_halign(c_ok, GTK_ALIGN_END);
     g_signal_connect(c_ok, "clicked", G_CALLBACK(on_chooser_connect_submit), self);
-    gtk_box_append(GTK_BOX(c_box), gtk_label_new("SERVER:"));
-    gtk_box_append(GTK_BOX(c_box), self->connect_entry);
-    gtk_box_append(GTK_BOX(c_box), c_ok);
-    gtk_revealer_set_child(GTK_REVEALER(self->connect_revealer), c_box);
+    gtk_box_append(GTK_BOX(self->connect_box), c_lbl);
+    gtk_box_append(GTK_BOX(self->connect_box), self->connect_entry);
+    gtk_box_append(GTK_BOX(self->connect_box), c_ok);
+    gtk_revealer_set_child(GTK_REVEALER(self->connect_revealer), self->connect_box);
     gtk_box_append(GTK_BOX(pane), self->connect_revealer);
 
     /* New Folder inline banner */
     self->mkdir_revealer = gtk_revealer_new();
-    GtkWidget *m_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
-    gtk_widget_add_css_class(m_box, "files-context-banner");
+    self->mkdir_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_widget_add_css_class(self->mkdir_box, "files-context-banner");
+    GtkWidget *m_lbl = gtk_label_new("NEW FOLDER:");
+    gtk_widget_set_halign(m_lbl, GTK_ALIGN_START);
     self->mkdir_entry = gtk_entry_new();
+    gtk_editable_set_width_chars(GTK_EDITABLE(self->mkdir_entry), 8);
     gtk_widget_set_hexpand(self->mkdir_entry, TRUE);
     g_signal_connect(self->mkdir_entry, "activate", G_CALLBACK(on_chooser_mkdir_submit), self);
     GtkWidget *m_ok = gtk_button_new_with_label("CREATE");
     gtk_widget_add_css_class(m_ok, "action-btn-primary");
+    gtk_widget_set_halign(m_ok, GTK_ALIGN_END);
     g_signal_connect(m_ok, "clicked", G_CALLBACK(on_chooser_mkdir_submit), self);
-    gtk_box_append(GTK_BOX(m_box), gtk_label_new("NEW FOLDER:"));
-    gtk_box_append(GTK_BOX(m_box), self->mkdir_entry);
-    gtk_box_append(GTK_BOX(m_box), m_ok);
-    gtk_revealer_set_child(GTK_REVEALER(self->mkdir_revealer), m_box);
+    gtk_box_append(GTK_BOX(self->mkdir_box), m_lbl);
+    gtk_box_append(GTK_BOX(self->mkdir_box), self->mkdir_entry);
+    gtk_box_append(GTK_BOX(self->mkdir_box), m_ok);
+    gtk_revealer_set_child(GTK_REVEALER(self->mkdir_revealer), self->mkdir_box);
     gtk_box_append(GTK_BOX(pane), self->mkdir_revealer);
 
     /* Overwrite confirmation banner */
     self->overwrite_revealer = gtk_revealer_new();
-    GtkWidget *o_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
-    gtk_widget_add_css_class(o_box, "files-context-banner");
+    self->overwrite_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_widget_add_css_class(self->overwrite_box, "files-context-banner");
     self->overwrite_lbl = gtk_label_new("FILE EXISTS — OVERWRITE?");
     gtk_widget_set_hexpand(self->overwrite_lbl, TRUE);
     gtk_widget_set_halign(self->overwrite_lbl, GTK_ALIGN_START);
+    gtk_label_set_xalign(GTK_LABEL(self->overwrite_lbl), 0.0f);
+    gtk_label_set_wrap(GTK_LABEL(self->overwrite_lbl), TRUE);
+    gtk_label_set_wrap_mode(GTK_LABEL(self->overwrite_lbl), PANGO_WRAP_WORD_CHAR);
+
+    GtkWidget *o_btns = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_widget_set_halign(o_btns, GTK_ALIGN_END);
+    gtk_widget_set_valign(o_btns, GTK_ALIGN_CENTER);
+
     GtkWidget *o_yes = gtk_button_new_with_label("OVERWRITE");
     gtk_widget_add_css_class(o_yes, "action-btn-danger");
     g_signal_connect(o_yes, "clicked", G_CALLBACK(on_chooser_overwrite_ok), self);
     GtkWidget *o_no = gtk_button_new_with_label("CANCEL");
     gtk_widget_add_css_class(o_no, "flat");
     g_signal_connect(o_no, "clicked", G_CALLBACK(on_chooser_overwrite_no), self);
-    gtk_box_append(GTK_BOX(o_box), self->overwrite_lbl);
-    gtk_box_append(GTK_BOX(o_box), o_yes);
-    gtk_box_append(GTK_BOX(o_box), o_no);
-    gtk_revealer_set_child(GTK_REVEALER(self->overwrite_revealer), o_box);
+
+    gtk_box_append(GTK_BOX(o_btns), o_yes);
+    gtk_box_append(GTK_BOX(o_btns), o_no);
+
+    gtk_box_append(GTK_BOX(self->overwrite_box), self->overwrite_lbl);
+    gtk_box_append(GTK_BOX(self->overwrite_box), o_btns);
+    gtk_revealer_set_child(GTK_REVEALER(self->overwrite_revealer), self->overwrite_box);
     gtk_box_append(GTK_BOX(pane), self->overwrite_revealer);
 }
 
@@ -1190,6 +1311,7 @@ build_chooser_footer(KajoFilesChooser *self, GtkWidget *root_vbox)
         GtkWidget *fn_lbl = gtk_label_new("FILENAME:");
         gtk_widget_add_css_class(fn_lbl, "files-meta-key");
         self->filename_entry = gtk_entry_new();
+        gtk_editable_set_width_chars(GTK_EDITABLE(self->filename_entry), 8);
         gtk_widget_set_hexpand(self->filename_entry, TRUE);
         if (self->spec->current_name)
             gtk_editable_set_text(GTK_EDITABLE(self->filename_entry), self->spec->current_name);
@@ -1200,15 +1322,19 @@ build_chooser_footer(KajoFilesChooser *self, GtkWidget *root_vbox)
     }
 
     /* Bottom action row: status + filter dropdown + CANCEL + ACCEPT */
-    GtkWidget *act = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
-    gtk_widget_set_valign(act, GTK_ALIGN_CENTER);
+    self->footer_act_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+
+    GtkWidget *act_info = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_widget_set_hexpand(act_info, TRUE);
+    gtk_widget_set_valign(act_info, GTK_ALIGN_CENTER);
 
     self->status_lbl = gtk_label_new("");
     gtk_widget_add_css_class(self->status_lbl, "files-status-text");
     gtk_widget_set_hexpand(self->status_lbl, TRUE);
     gtk_widget_set_halign(self->status_lbl, GTK_ALIGN_START);
+    gtk_label_set_xalign(GTK_LABEL(self->status_lbl), 0.0f);
     gtk_label_set_ellipsize(GTK_LABEL(self->status_lbl), PANGO_ELLIPSIZE_END);
-    gtk_box_append(GTK_BOX(act), self->status_lbl);
+    gtk_box_append(GTK_BOX(act_info), self->status_lbl);
 
     if (self->spec && self->spec->filters && self->spec->filters->len > 0) {
         GtkStringList *flist = gtk_string_list_new(NULL);
@@ -1225,8 +1351,12 @@ build_chooser_footer(KajoFilesChooser *self, GtkWidget *root_vbox)
         gtk_drop_down_set_selected(GTK_DROP_DOWN(self->filter_dropdown), init_sel);
         g_signal_connect(self->filter_dropdown, "notify::selected",
                          G_CALLBACK(on_chooser_filter_changed), self);
-        gtk_box_append(GTK_BOX(act), self->filter_dropdown);
+        gtk_box_append(GTK_BOX(act_info), self->filter_dropdown);
     }
+
+    GtkWidget *act_btns = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_widget_set_halign(act_btns, GTK_ALIGN_END);
+    gtk_widget_set_valign(act_btns, GTK_ALIGN_CENTER);
 
     self->btn_cancel = gtk_button_new_with_label("CANCEL");
     gtk_widget_add_css_class(self->btn_cancel, "files-nav-btn");
@@ -1240,9 +1370,12 @@ build_chooser_footer(KajoFilesChooser *self, GtkWidget *root_vbox)
     gtk_widget_add_css_class(self->btn_accept, "action-btn-primary");
     g_signal_connect(self->btn_accept, "clicked", G_CALLBACK(on_chooser_accept), self);
 
-    gtk_box_append(GTK_BOX(act), self->btn_cancel);
-    gtk_box_append(GTK_BOX(act), self->btn_accept);
-    gtk_box_append(GTK_BOX(foot), act);
+    gtk_box_append(GTK_BOX(act_btns), self->btn_cancel);
+    gtk_box_append(GTK_BOX(act_btns), self->btn_accept);
+
+    gtk_box_append(GTK_BOX(self->footer_act_box), act_info);
+    gtk_box_append(GTK_BOX(self->footer_act_box), act_btns);
+    gtk_box_append(GTK_BOX(foot), self->footer_act_box);
     gtk_box_append(GTK_BOX(root_vbox), foot);
 }
 
@@ -1270,13 +1403,13 @@ chooser_populate_ui(KajoFilesChooser *self)
     GtkWidget *body = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
     gtk_widget_set_vexpand(body, TRUE);
 
-    GtkWidget *sb_scroll = gtk_scrolled_window_new();
-    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(sb_scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
-    gtk_widget_set_size_request(sb_scroll, 210, -1);
-    gtk_widget_add_css_class(sb_scroll, "navigation-sidebar");
+    self->sb_scroll = gtk_scrolled_window_new();
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(self->sb_scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+    gtk_widget_set_size_request(self->sb_scroll, 210, -1);
+    gtk_widget_add_css_class(self->sb_scroll, "navigation-sidebar");
     self->sidebar_list = gtk_list_box_new();
-    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(sb_scroll), self->sidebar_list);
-    gtk_box_append(GTK_BOX(body), sb_scroll);
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(self->sb_scroll), self->sidebar_list);
+    gtk_box_append(GTK_BOX(body), self->sb_scroll);
 
     GtkWidget *right = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
     gtk_widget_set_hexpand(right, TRUE);
@@ -1306,6 +1439,7 @@ chooser_populate_ui(KajoFilesChooser *self)
     self->grid_view = gtk_grid_view_new(g_object_ref(self->selection_model), gf);
     g_signal_connect(self->grid_view, "activate", G_CALLBACK(on_chooser_item_activated), self);
     GtkWidget *g_scroll = gtk_scrolled_window_new();
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(g_scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
     gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(g_scroll), self->grid_view);
     gtk_stack_add_named(GTK_STACK(self->view_stack), g_scroll, "grid");
 
@@ -1316,6 +1450,8 @@ chooser_populate_ui(KajoFilesChooser *self)
     gtk_widget_add_css_class(self->list_view, "files-details-list");
     g_signal_connect(self->list_view, "activate", G_CALLBACK(on_chooser_item_activated), self);
     GtkWidget *l_scroll = gtk_scrolled_window_new();
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(l_scroll), GTK_POLICY_AUTOMATIC, GTK_POLICY_AUTOMATIC);
+    gtk_scrolled_window_set_propagate_natural_width(GTK_SCROLLED_WINDOW(l_scroll), FALSE);
     gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(l_scroll), self->list_view);
     gtk_stack_add_named(GTK_STACK(self->view_stack), l_scroll, "list");
 
@@ -1349,6 +1485,7 @@ chooser_populate_ui(KajoFilesChooser *self)
     g_signal_connect(kc, "key-pressed", G_CALLBACK(on_chooser_key_pressed), self);
     gtk_widget_add_controller(GTK_WIDGET(self), kc);
 
+    g_signal_connect(self, "realize", G_CALLBACK(on_chooser_realize), NULL);
     g_signal_connect(self, "map", G_CALLBACK(on_chooser_map), NULL);
     g_signal_connect(self, "close-request", G_CALLBACK(on_chooser_close_request), NULL);
 

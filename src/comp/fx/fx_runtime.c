@@ -550,6 +550,63 @@ fx_compute_slot_pass_boxes(const CompFxSurface *fx,
     return true;
 }
 
+#define COMP_FX_IDLE_EVICT_INITIAL_MS 5050
+#define COMP_FX_IDLE_EVICT_RETRY_MS   1000
+
+static int
+handle_idle_evict_timer(void *data)
+{
+    CompFxSystem *sys = data;
+    if (!sys)
+        return 0;
+    sys->idle_evict_armed = false;
+    if (!sys->supported || !sys->server || !sys->server->renderer)
+        return 0;
+
+    if (wlr_kfx_renderer_evict_idle_targets(sys->server->renderer)) {
+        if (sys->idle_evict_timer &&
+            wl_event_source_timer_update(sys->idle_evict_timer, COMP_FX_IDLE_EVICT_RETRY_MS) == 0) {
+            sys->idle_evict_armed = true;
+        }
+    } else if (sys->idle_evict_timer) {
+        wl_event_source_timer_update(sys->idle_evict_timer, 0);
+    }
+    return 0;
+}
+
+static void
+disarm_idle_evict_timer(CompFxSystem *sys)
+{
+    if (!sys)
+        return;
+    if (sys->idle_evict_timer)
+        wl_event_source_timer_update(sys->idle_evict_timer, 0);
+    sys->idle_evict_armed = false;
+}
+
+static void
+handle_loop_destroy(struct wl_listener *listener, void *data)
+{
+    (void)data;
+    CompFxSystem *sys = wl_container_of(listener, sys, loop_destroy);
+    wl_list_remove(&sys->loop_destroy.link);
+    wl_list_init(&sys->loop_destroy.link);
+    if (sys->idle_evict_timer) {
+        wl_event_source_remove(sys->idle_evict_timer);
+        sys->idle_evict_timer = NULL;
+    }
+    sys->idle_evict_armed = false;
+}
+
+void
+fx_arm_idle_evict_timer(CompFxSystem *sys)
+{
+    if (!sys || !sys->supported || !sys->idle_evict_timer || sys->idle_evict_armed)
+        return;
+    if (wl_event_source_timer_update(sys->idle_evict_timer, COMP_FX_IDLE_EVICT_INITIAL_MS) == 0)
+        sys->idle_evict_armed = true;
+}
+
 bool
 comp_fx_init(struct CompServer *server)
 {
@@ -584,6 +641,16 @@ comp_fx_init(struct CompServer *server)
         sys->supported = false;
     }
 
+    wl_list_init(&sys->loop_destroy.link);
+    if (server->loop) {
+        sys->idle_evict_timer = wl_event_loop_add_timer(
+            server->loop, handle_idle_evict_timer, sys);
+        if (sys->idle_evict_timer) {
+            sys->loop_destroy.notify = handle_loop_destroy;
+            wl_event_loop_add_destroy_listener(server->loop, &sys->loop_destroy);
+        }
+    }
+
     server->fx = sys;
     return true;
 }
@@ -594,6 +661,14 @@ comp_fx_finish(struct CompServer *server)
     if (!server || !server->fx)
         return;
     CompFxSystem *sys = server->fx;
+
+    wl_list_remove(&sys->loop_destroy.link);
+    wl_list_init(&sys->loop_destroy.link);
+    if (sys->idle_evict_timer) {
+        wl_event_source_remove(sys->idle_evict_timer);
+        sys->idle_evict_timer = NULL;
+    }
+    sys->idle_evict_armed = false;
 
     fx_transition_cancel_all(sys);
 
@@ -724,6 +799,7 @@ comp_fx_renderer_lost(struct CompServer *server)
     wl_list_for_each(fx, &sys->surfaces, link) {
         fx_glass_surface_clear_targets(fx);
     }
+    disarm_idle_evict_timer(sys);
 
     destroy_all_shaders(sys);
     if (sys->color_transform) {
@@ -826,6 +902,9 @@ comp_fx_output_prepare(struct CompOutput *output, double now_s)
 
     if (fx_transition_prepare_output(sys, now_s))
         any_animating = true;
+
+    if (any_animating || !wl_list_empty(&sys->transitions))
+        fx_arm_idle_evict_timer(sys);
 
     return any_animating;
 }
