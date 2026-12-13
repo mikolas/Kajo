@@ -18,9 +18,12 @@ struct _ViewerSidebar {
     GPtrArray *pdf_outline_rows;  /* GtkWidget* */
     GPtrArray *pdf_thumb_cards;   /* GtkWidget* */
     PopplerDocument *pdf_doc;
-    int        active_pdf_page;
-    guint      pdf_thumb_idle_id;
-    int        pdf_thumb_next;
+    int              active_pdf_page;
+    guint            pdf_thumb_idle_id;
+    int              pdf_thumb_next;
+    GCancellable    *pdf_thumb_cancel;
+    gboolean         pdf_thumb_in_flight;
+    guint            pdf_thumb_gen;
 
     /* Markdown outline */
     GtkWidget *md_count_badge;
@@ -148,35 +151,195 @@ populate_outline_iter(ViewerSidebar   *sb,
     } while (poppler_index_iter_next(iter));
 }
 
+#define PDF_THUMB_MAX_W 110.0
+#define PDF_THUMB_MAX_H 142.0
+
+typedef struct {
+    GWeakRef         root_ref;
+    guint            thumb_gen;
+    PopplerDocument *doc;
+    int              page_index;
+    double           scale;
+} PdfThumbJob;
+
+static void
+pdf_thumb_job_free(gpointer p)
+{
+    PdfThumbJob *job = p;
+    if (!job)
+        return;
+    g_weak_ref_clear(&job->root_ref);
+    g_clear_object(&job->doc);
+    g_free(job);
+}
+
+static gboolean
+sidebar_thumbs_should_run(ViewerSidebar *sb)
+{
+    if (!sb || !sb->pdf_doc || !sb->pdf_thumb_cards || !sb->root_box)
+        return FALSE;
+    if (sb->pdf_thumb_next >= (int)sb->pdf_thumb_cards->len)
+        return FALSE;
+    if (!gtk_widget_get_mapped(sb->root_box))
+        return FALSE;
+    if (g_strcmp0(gtk_stack_get_visible_child_name(GTK_STACK(sb->stack)), "pdf") != 0)
+        return FALSE;
+    if (g_strcmp0(gtk_stack_get_visible_child_name(GTK_STACK(sb->pdf_inner_stack)), "pages") != 0)
+        return FALSE;
+    return TRUE;
+}
+
+static void sync_pdf_thumb_queue(ViewerSidebar *sb);
+
+static void
+pause_pdf_thumb_queue(ViewerSidebar *sb)
+{
+    if (!sb)
+        return;
+    g_clear_handle_id(&sb->pdf_thumb_idle_id, g_source_remove);
+    sb->pdf_thumb_gen++;
+    if (sb->pdf_thumb_cancel) {
+        g_cancellable_cancel(sb->pdf_thumb_cancel);
+        g_clear_object(&sb->pdf_thumb_cancel);
+    }
+    sb->pdf_thumb_in_flight = FALSE;
+}
+
+static void
+pdf_thumb_worker(GTask        *task,
+                 gpointer      source_object G_GNUC_UNUSED,
+                 gpointer      task_data,
+                 GCancellable *cancellable)
+{
+    PdfThumbJob *job = task_data;
+    if (g_cancellable_is_cancelled(cancellable)) {
+        g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_CANCELLED, "Cancelled");
+        return;
+    }
+
+    GdkTexture *tex = kajo_pdf_render_page_scaled(
+        job->doc, job->page_index, job->scale, 0, KAJO_PDF_TONE_PAPER, NULL, 0);
+    if (g_cancellable_is_cancelled(cancellable)) {
+        g_clear_object(&tex);
+        g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_CANCELLED, "Cancelled");
+        return;
+    }
+
+    if (tex)
+        g_task_return_pointer(task, tex, g_object_unref);
+    else
+        g_task_return_pointer(task, NULL, NULL);
+}
+
+static void
+on_pdf_thumb_done(GObject      *source G_GNUC_UNUSED,
+                  GAsyncResult *res,
+                  gpointer      user_data)
+{
+    PdfThumbJob *job = user_data;
+    GtkWidget *root = g_weak_ref_get(&job->root_ref);
+    if (!root)
+        return;
+
+    ViewerSidebar *sb = g_object_get_data(G_OBJECT(root), "viewer-sidebar-self");
+    if (!sb) {
+        g_object_unref(root);
+        return;
+    }
+
+    g_autoptr(GError) err = NULL;
+    g_autoptr(GdkTexture) tex = g_task_propagate_pointer(G_TASK(res), &err);
+
+    if (job->thumb_gen != sb->pdf_thumb_gen) {
+        g_object_unref(root);
+        return;
+    }
+
+    sb->pdf_thumb_in_flight = FALSE;
+    if (err) {
+        g_object_unref(root);
+        return;
+    }
+
+    if (tex && sb->pdf_thumb_cards &&
+        job->page_index >= 0 && job->page_index < (int)sb->pdf_thumb_cards->len) {
+        GtkWidget *btn = g_ptr_array_index(sb->pdf_thumb_cards, (guint)job->page_index);
+        GtkWidget *pic = btn ? g_object_get_data(G_OBJECT(btn), "thumb-pic") : NULL;
+        if (pic) {
+            gtk_picture_set_paintable(GTK_PICTURE(pic), GDK_PAINTABLE(tex));
+        }
+    }
+
+    if (job->page_index >= sb->pdf_thumb_next)
+        sb->pdf_thumb_next = job->page_index + 1;
+
+    sync_pdf_thumb_queue(sb);
+    g_object_unref(root);
+}
+
 static gboolean
 on_pdf_thumb_idle(gpointer user_data)
 {
     ViewerSidebar *sb = user_data;
-    if (!sb || !sb->pdf_doc || !sb->pdf_thumb_cards) {
-        if (sb)
-            sb->pdf_thumb_idle_id = 0;
+    sb->pdf_thumb_idle_id = 0;
+
+    if (!sidebar_thumbs_should_run(sb) || sb->pdf_thumb_in_flight)
         return G_SOURCE_REMOVE;
+
+    int page_idx = sb->pdf_thumb_next;
+    double pw = 595.0, ph = 842.0;
+    PopplerPage *page = poppler_document_get_page(sb->pdf_doc, page_idx);
+    if (page) {
+        poppler_page_get_size(page, &pw, &ph);
+        g_object_unref(page);
     }
 
-    int batch = 0;
-    while (sb->pdf_thumb_next < (int)sb->pdf_thumb_cards->len && batch < 2) {
-        GtkWidget *btn = g_ptr_array_index(sb->pdf_thumb_cards, (guint)sb->pdf_thumb_next);
-        GtkWidget *pic = g_object_get_data(G_OBJECT(btn), "thumb-pic");
-        if (pic) {
-            g_autoptr(GdkTexture) tex = kajo_pdf_render_page_texture(sb->pdf_doc, sb->pdf_thumb_next, 140);
-            if (tex) {
-                gtk_picture_set_paintable(GTK_PICTURE(pic), GDK_PAINTABLE(tex));
-            }
-        }
-        sb->pdf_thumb_next++;
-        batch++;
-    }
+    double scale = (pw > 1.0 && ph > 1.0)
+        ? CLAMP(MIN(PDF_THUMB_MAX_W / pw, PDF_THUMB_MAX_H / ph), 0.1, 2.5)
+        : 0.18;
 
-    if (sb->pdf_thumb_next >= (int)sb->pdf_thumb_cards->len) {
-        sb->pdf_thumb_idle_id = 0;
-        return G_SOURCE_REMOVE;
+    if (!sb->pdf_thumb_cancel)
+        sb->pdf_thumb_cancel = g_cancellable_new();
+
+    PdfThumbJob *job = g_new0(PdfThumbJob, 1);
+    g_weak_ref_init(&job->root_ref, sb->root_box);
+    job->thumb_gen = sb->pdf_thumb_gen;
+    job->doc = g_object_ref(sb->pdf_doc);
+    job->page_index = page_idx;
+    job->scale = scale;
+
+    sb->pdf_thumb_in_flight = TRUE;
+    GTask *task = g_task_new(NULL, sb->pdf_thumb_cancel, on_pdf_thumb_done, job);
+    g_task_set_task_data(task, job, pdf_thumb_job_free);
+    g_task_run_in_thread(task, pdf_thumb_worker);
+    g_object_unref(task);
+    return G_SOURCE_REMOVE;
+}
+
+static void
+sync_pdf_thumb_queue(ViewerSidebar *sb)
+{
+    if (!sb)
+        return;
+    if (!sidebar_thumbs_should_run(sb)) {
+        pause_pdf_thumb_queue(sb);
+        return;
     }
-    return G_SOURCE_CONTINUE;
+    if (!sb->pdf_thumb_in_flight && sb->pdf_thumb_idle_id == 0) {
+        sb->pdf_thumb_idle_id = g_idle_add_full(G_PRIORITY_LOW, on_pdf_thumb_idle, sb, NULL);
+    }
+}
+
+static void
+on_sidebar_map(GtkWidget *w G_GNUC_UNUSED, gpointer user_data)
+{
+    sync_pdf_thumb_queue((ViewerSidebar *)user_data);
+}
+
+static void
+on_sidebar_unmap(GtkWidget *w G_GNUC_UNUSED, gpointer user_data)
+{
+    pause_pdf_thumb_queue((ViewerSidebar *)user_data);
 }
 
 static void
@@ -248,6 +411,9 @@ viewer_sidebar_new(ViewerSidebarPdfPageCb   pdf_cb,
     gtk_widget_set_size_request(sb->root_box, 240, -1);
     gtk_widget_set_hexpand(sb->root_box, FALSE);
     gtk_widget_set_vexpand(sb->root_box, TRUE);
+    g_object_set_data(G_OBJECT(sb->root_box), "viewer-sidebar-self", sb);
+    g_signal_connect(sb->root_box, "map", G_CALLBACK(on_sidebar_map), sb);
+    g_signal_connect(sb->root_box, "unmap", G_CALLBACK(on_sidebar_unmap), sb);
 
     sb->stack = gtk_stack_new();
     gtk_stack_set_hhomogeneous(GTK_STACK(sb->stack), FALSE);
@@ -377,7 +543,11 @@ viewer_sidebar_free(ViewerSidebar *sb)
 {
     if (!sb)
         return;
-    g_clear_handle_id(&sb->pdf_thumb_idle_id, g_source_remove);
+    if (sb->root_box) {
+        g_signal_handlers_disconnect_by_data(sb->root_box, sb);
+        g_object_set_data(G_OBJECT(sb->root_box), "viewer-sidebar-self", NULL);
+    }
+    pause_pdf_thumb_queue(sb);
     g_clear_object(&sb->pdf_doc);
     g_ptr_array_free(sb->pdf_outline_rows, TRUE);
     g_ptr_array_free(sb->pdf_thumb_cards, TRUE);
@@ -411,6 +581,7 @@ viewer_sidebar_set_mode(ViewerSidebar *sb, ViewerDocKind kind)
     } else if (viewer_model_is_image_kind(kind)) {
         gtk_stack_set_visible_child_name(GTK_STACK(sb->stack), "image");
     }
+    sync_pdf_thumb_queue(sb);
 }
 
 void
@@ -427,6 +598,7 @@ viewer_sidebar_toggle_pdf_tab(ViewerSidebar *sb, gboolean show_pages)
         gtk_widget_add_css_class(sb->pdf_outline_btn, "active");
         gtk_stack_set_visible_child_name(GTK_STACK(sb->pdf_inner_stack), "outline");
     }
+    sync_pdf_thumb_queue(sb);
 }
 
 void
@@ -434,7 +606,7 @@ viewer_sidebar_set_pdf_doc(ViewerSidebar *sb, PopplerDocument *doc)
 {
     if (!sb)
         return;
-    g_clear_handle_id(&sb->pdf_thumb_idle_id, g_source_remove);
+    pause_pdf_thumb_queue(sb);
     g_clear_object(&sb->pdf_doc);
     clear_box_children(sb->pdf_outline_list);
     clear_box_children(sb->pdf_thumb_list);
@@ -496,9 +668,7 @@ viewer_sidebar_set_pdf_doc(ViewerSidebar *sb, PopplerDocument *doc)
         gtk_box_append(GTK_BOX(sb->pdf_thumb_list), nl);
     }
 
-    if (sb->pdf_thumb_cards->len > 0) {
-        sb->pdf_thumb_idle_id = g_idle_add(on_pdf_thumb_idle, sb);
-    }
+    sync_pdf_thumb_queue(sb);
     viewer_sidebar_set_active_pdf_page(sb, 0);
 }
 

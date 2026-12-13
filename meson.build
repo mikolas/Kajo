@@ -1140,6 +1140,21 @@ test_viewer_model_exe = executable(
 )
 test('viewer-model', test_viewer_model_exe)
 
+test_viewer_pdf_exe = executable(
+  'test-viewer-pdf',
+  files(
+    'tests/test_viewer_pdf.c',
+    'src/viewer/viewer_pdf.c',
+    'src/viewer/viewer_sidebar.c',
+    'src/viewer/viewer_model.c',
+    'src/common/pdf_render.c',
+    'src/common/spawn_detached.c',
+  ),
+  dependencies: [gtk4_dep, gio_dep, poppler_dep, m_dep],
+  build_by_default: false,
+)
+test('viewer-pdf', test_viewer_pdf_exe, timeout: 60)
+
 test_web_model_exe = executable(
   'test-web-model',
   files('tests/test_web_model.c', 'src/web/web_storage.c') + web_core_sources + kajo_config_sources,
