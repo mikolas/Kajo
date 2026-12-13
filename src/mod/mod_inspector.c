@@ -32,7 +32,7 @@ mod_inspector_update_live_rows(KajoModWindow *self, const KajoModTelemetry *tel)
         const char *vals[5] = { r->idx_hex, r->ascii_name, r->length, r->loop, r->vol };
         GtkWidget *cell = gtk_widget_get_first_child(row);
         for (int c = 0; c < 5 && cell != NULL; c++) {
-            if (GTK_IS_LABEL(cell)) gtk_label_set_text(GTK_LABEL(cell), vals[c]);
+            mod_label_set_text_if_changed(cell, vals[c]);
             cell = gtk_widget_get_next_sibling(cell);
         }
         row = gtk_widget_get_next_sibling(row);

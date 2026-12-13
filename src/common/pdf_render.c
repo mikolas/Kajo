@@ -179,3 +179,31 @@ kajo_pdf_render_page_texture(PopplerDocument *doc, int page_index, int target_he
     double scale = CLAMP((double)target_height / ph, 0.5, 2.5);
     return kajo_pdf_render_page_scaled(doc, page_index, scale, 0, KAJO_PDF_TONE_PAPER, NULL, 0);
 }
+
+GdkTexture *
+kajo_pdf_render_page_fit(PopplerDocument *doc,
+                         int              page_index,
+                         double           max_w,
+                         double           max_h)
+{
+    if (!doc || page_index < 0 || max_w <= 0.0 || max_h <= 0.0)
+        return NULL;
+
+    double pw = 0.0, ph = 0.0;
+    G_LOCK(pdf_render_lock);
+    if (page_index >= poppler_document_get_n_pages(doc)) {
+        G_UNLOCK(pdf_render_lock);
+        return NULL;
+    }
+    PopplerPage *page = poppler_document_get_page(doc, page_index);
+    if (page) {
+        poppler_page_get_size(page, &pw, &ph);
+        g_object_unref(page);
+    }
+    G_UNLOCK(pdf_render_lock);
+
+    double scale = (pw > 1.0 && ph > 1.0)
+        ? CLAMP(MIN(max_w / pw, max_h / ph), 0.1, 2.5)
+        : 0.18;
+    return kajo_pdf_render_page_scaled(doc, page_index, scale, 0, KAJO_PDF_TONE_PAPER, NULL, 0);
+}

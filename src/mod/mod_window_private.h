@@ -117,6 +117,16 @@ struct _KajoModWindow {
 };
 
 /* Shared helpers defined in mod_window.c */
+static inline void
+mod_label_set_text_if_changed(GtkWidget *label, const char *text)
+{
+    if (!GTK_IS_LABEL(label)) return;
+    const char *next = text ? text : "";
+    const char *cur  = gtk_label_get_text(GTK_LABEL(label));
+    if (cur && strcmp(cur, next) == 0) return;
+    gtk_label_set_text(GTK_LABEL(label), next);
+}
+
 GWeakRef  *mod_window_weak_ref_new(gpointer obj);
 void       mod_window_weak_ref_free(gpointer data);
 void       mod_window_append_row_label(GtkWidget *row, const char *text, const char *css,

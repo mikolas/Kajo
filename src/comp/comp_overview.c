@@ -512,8 +512,6 @@ static void
 overview_build_cards(CompOverview *ov, double out_h, double scale, const float *accent)
 {
     CompServer *s = ov->server;
-    CompWindowInfo infos[OVERVIEW_MAX_CARDS];
-    size_t n_infos = comp_window_list_info(s, infos, OVERVIEW_MAX_CARDS);
 
     ov->n_card_nodes = 0;
     for (size_t i = 0; i < ov->scene_geom.n_cards && ov->n_card_nodes < OVERVIEW_MAX_CARDS; i++) {
@@ -559,14 +557,12 @@ overview_build_cards(CompOverview *ov, double out_h, double scale, const float *
         }
 
         const char *title = "Window";
-        for (size_t j = 0; j < n_infos; j++) {
-            if (infos[j].id == c->id) {
-                if (infos[j].title && infos[j].title[0] != '\0')
-                    title = infos[j].title;
-                else if (infos[j].app_id && infos[j].app_id[0] != '\0')
-                    title = infos[j].app_id;
-                break;
-            }
+        CompWindowInfo info;
+        if (comp_window_get_info(s, c->id, &info)) {
+            if (info.title && info.title[0] != '\0')
+                title = info.title;
+            else if (info.app_id && info.app_id[0] != '\0')
+                title = info.app_id;
         }
 
         int cap_w = (int)c->caption.w;

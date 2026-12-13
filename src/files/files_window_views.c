@@ -1,4 +1,5 @@
 #include "files_window_private.h"
+#include "../common/alive_token.h"
 
 /* ─── Interactive Breadcrumb Bar ─── */
 
@@ -482,14 +483,23 @@ typedef struct {
     GtkWidget *icon;
     GtkWidget *name_lbl;
     GtkWidget *sub_lbl;
+    KajoAliveToken *alive;
     GCancellable *thumb_cancel;
+    guint64 thumb_gen;
 } GridTileWidgets;
+
+typedef struct {
+    KajoAliveToken *alive;
+    guint64 gen;
+} GridThumbCtx;
 
 static void
 grid_tile_widgets_free(gpointer data)
 {
     GridTileWidgets *w = data;
     if (!w) return;
+    kajo_alive_token_invalidate(w->alive);
+    g_clear_pointer(&w->alive, kajo_alive_token_unref);
     if (w->thumb_cancel) {
         g_cancellable_cancel(w->thumb_cancel);
         g_clear_object(&w->thumb_cancel);
@@ -523,13 +533,19 @@ on_thumb_load_ready(GObject *source G_GNUC_UNUSED,
                     GAsyncResult *res,
                     gpointer user_data)
 {
-    GridTileWidgets *w = user_data;
+    GridThumbCtx *ctx = user_data;
+    g_autoptr(KajoAliveToken) tok = ctx->alive;
+    guint64 gen = ctx->gen;
+    g_free(ctx);
+
     g_autoptr(GError) error = NULL;
     g_autoptr(GdkTexture) tex = g_task_propagate_pointer(G_TASK(res), &error);
-    if (!tex || g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+    GridTileWidgets *w = kajo_alive_token_get(tok);
+    if (!w || w->thumb_gen != gen || !tex ||
+        g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
         return;
 
-    if (w && w->icon && GTK_IS_IMAGE(w->icon)) {
+    if (w->icon && GTK_IS_IMAGE(w->icon)) {
         gtk_image_set_from_paintable(GTK_IMAGE(w->icon), GDK_PAINTABLE(tex));
         gtk_image_set_pixel_size(GTK_IMAGE(w->icon), 48);
     }
@@ -542,6 +558,7 @@ on_grid_item_setup(GtkSignalListItemFactory *factory G_GNUC_UNUSED,
 {
     KajoFilesWindow *self = KAJO_FILES_WINDOW(user_data);
     GridTileWidgets *w = g_new0(GridTileWidgets, 1);
+    w->alive = kajo_alive_token_new(w);
 
     w->card = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
     gtk_widget_add_css_class(w->card, "files-tile-card");
@@ -585,6 +602,7 @@ on_grid_item_bind(GtkSignalListItemFactory *factory G_GNUC_UNUSED,
     KajoFileItem *item = gtk_list_item_get_item(list_item);
     if (!w || !item) return;
 
+    w->thumb_gen++;
     if (w->thumb_cancel) {
         g_cancellable_cancel(w->thumb_cancel);
         g_clear_object(&w->thumb_cancel);
@@ -612,7 +630,10 @@ on_grid_item_bind(GtkSignalListItemFactory *factory G_GNUC_UNUSED,
         file && g_file_is_native(file) &&
         sz > 0 && sz <= (2ULL * 1024ULL * 1024ULL)) {
         w->thumb_cancel = g_cancellable_new();
-        g_autoptr(GTask) task = g_task_new(file, w->thumb_cancel, on_thumb_load_ready, w);
+        GridThumbCtx *ctx = g_new0(GridThumbCtx, 1);
+        ctx->alive = kajo_alive_token_ref(w->alive);
+        ctx->gen = w->thumb_gen;
+        g_autoptr(GTask) task = g_task_new(file, w->thumb_cancel, on_thumb_load_ready, ctx);
         g_task_run_in_thread(task, thumb_load_thread_cb);
     }
 }
@@ -625,6 +646,7 @@ on_grid_item_unbind(GtkSignalListItemFactory *factory G_GNUC_UNUSED,
     GridTileWidgets *w = g_object_get_data(G_OBJECT(list_item), "tile-widgets");
     if (!w) return;
 
+    w->thumb_gen++;
     if (w->thumb_cancel) {
         g_cancellable_cancel(w->thumb_cancel);
         g_clear_object(&w->thumb_cancel);

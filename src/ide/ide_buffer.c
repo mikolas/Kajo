@@ -15,6 +15,17 @@ struct _IdeBuffer {
   gulong                    monitor_handler_id;
   guint                     monitor_debounce_id;
   gulong                    changed_handler_id;
+  gulong                    insert_text_handler_id;
+  gulong                    delete_range_handler_id;
+  guint                     highlight_source_id;
+  gboolean                  highlight_dirty;
+  GArray                   *line_byte_lens;       /* guint32 per line, incl. '\n' */
+  GArray                   *pending_edits;        /* IdeTsEdit queued since last highlight */
+  gboolean                  pending_edits_invalid;
+  gboolean                  suppress_edit_tracking;
+  guint                     diff_timer_id;
+  IdeBufferDiffUpdatedCb    diff_updated_cb;
+  gpointer                  diff_updated_data;
   gboolean                  saving_internally;
   gboolean                  external_reloaded;
   gboolean                  collision;
@@ -375,6 +386,39 @@ ide_find_text_object(const char *text,
   }
 }
 
+typedef struct {
+  const char *ptr;
+  gsize       len;
+} IdeLineSlice;
+
+static GArray *
+split_line_slices(const char *text)
+{
+  GArray *arr = g_array_new(FALSE, FALSE, sizeof(IdeLineSlice));
+  if (text == NULL || text[0] == '\0') {
+    return arr;
+  }
+  const char *p = text;
+  for (;;) {
+    const char *nl = strchr(p, '\n');
+    if (nl == NULL) {
+      IdeLineSlice sl = { p, strlen(p) };
+      g_array_append_val(arr, sl);
+      break;
+    }
+    IdeLineSlice sl = { p, (gsize)(nl - p) };
+    g_array_append_val(arr, sl);
+    p = nl + 1;
+  }
+  return arr;
+}
+
+static inline gboolean
+line_slice_equal(const IdeLineSlice *a, const IdeLineSlice *b)
+{
+  return a->len == b->len && (a->len == 0 || memcmp(a->ptr, b->ptr, a->len) == 0);
+}
+
 IdeDiffState *
 ide_compute_line_diffs(const char *old_text,
                        const char *new_text,
@@ -387,52 +431,55 @@ ide_compute_line_diffs(const char *old_text,
     return NULL;
   }
 
-  g_auto(GStrv) new_lines = g_strsplit(new_text, "\n", -1);
-  gsize n_new = g_strv_length(new_lines);
-  if (n_new == 0) {
-    n_new = 1;
-  }
-  *out_line_count = n_new;
+  g_autoptr(GArray) new_slices = split_line_slices(new_text);
+  gsize n_new = new_slices->len;
+  gsize out_n = (n_new == 0) ? 1 : n_new;
+  *out_line_count = out_n;
 
-  IdeDiffState *states = g_new0(IdeDiffState, n_new);
-  if (old_text == NULL) {
+  IdeDiffState *states = g_new0(IdeDiffState, out_n);
+  if (old_text == NULL || n_new == 0) {
+    if (old_text != NULL && old_text[0] != '\0' && n_new == 0) {
+      states[0] = IDE_DIFF_MODIFIED;
+    }
     return states;
   }
 
-  g_auto(GStrv) old_lines = g_strsplit(old_text, "\n", -1);
-  gsize n_old = g_strv_length(old_lines);
+  g_autoptr(GArray) old_slices = split_line_slices(old_text);
+  gsize n_old = old_slices->len;
+  const IdeLineSlice *old_s = (const IdeLineSlice *)old_slices->data;
+  const IdeLineSlice *new_s = (const IdeLineSlice *)new_slices->data;
 
-  /* Fast two-pointer + lookahead line comparison */
+  /* Fast two-pointer + lookahead line comparison over zero-copy slices */
   gsize i = 0;
   gsize j = 0;
   while (i < n_old && j < n_new) {
-    if (g_strcmp0(old_lines[i], new_lines[j]) == 0) {
+    if (line_slice_equal(&old_s[i], &new_s[j])) {
       states[j] = IDE_DIFF_NONE;
       i++;
       j++;
       continue;
     }
 
-    /* Check if new_lines[j..j+k] was inserted before old_lines[i] */
+    /* Check if new_s[j..j+k] was inserted before old_s[i] */
     gssize found_new = -1;
     for (gsize k = 1; k <= 8 && (j + k) < n_new; k++) {
-      if (g_strcmp0(old_lines[i], new_lines[j + k]) == 0) {
+      if (line_slice_equal(&old_s[i], &new_s[j + k])) {
         found_new = (gssize)k;
         break;
       }
     }
     if (found_new > 0) {
       for (gssize k = 0; k < found_new; k++) {
-        states[j + k] = IDE_DIFF_ADDED;
+        states[j + (gsize)k] = IDE_DIFF_ADDED;
       }
       j += (gsize)found_new;
       continue;
     }
 
-    /* Check if old_lines[i..i+k] was deleted before new_lines[j] */
+    /* Check if old_s[i..i+k] was deleted before new_s[j] */
     gssize found_old = -1;
     for (gsize k = 1; k <= 8 && (i + k) < n_old; k++) {
-      if (g_strcmp0(old_lines[i + k], new_lines[j]) == 0) {
+      if (line_slice_equal(&old_s[i + k], &new_s[j])) {
         found_old = (gssize)k;
         break;
       }
@@ -655,6 +702,295 @@ ide_save_file_atomic(const char  *path,
 }
 
 static void
+rebuild_line_byte_lens_from_text(IdeBuffer *buf, const char *text)
+{
+  g_array_set_size(buf->line_byte_lens, 0);
+  if (text == NULL || text[0] == '\0') {
+    guint32 zero = 0;
+    g_array_append_val(buf->line_byte_lens, zero);
+    return;
+  }
+  const char *p = text;
+  for (;;) {
+    const char *nl = strchr(p, '\n');
+    if (nl == NULL) {
+      guint32 len = (guint32)strlen(p);
+      g_array_append_val(buf->line_byte_lens, len);
+      break;
+    }
+    guint32 len = (guint32)(nl - p + 1);
+    g_array_append_val(buf->line_byte_lens, len);
+    p = nl + 1;
+  }
+}
+
+static gboolean
+text_has_non_lf_linebreak(const char *text, gsize len)
+{
+  for (gsize i = 0; i < len; i++) {
+    unsigned char c = (unsigned char)text[i];
+    if (c == '\r' && (i + 1 >= len || text[i + 1] != '\n')) {
+      return TRUE;
+    }
+    if (c == 0xE2 && i + 2 < len &&
+        (unsigned char)text[i + 1] == 0x80 &&
+        ((unsigned char)text[i + 2] == 0xA8 || (unsigned char)text[i + 2] == 0xA9)) {
+      return TRUE;
+    }
+  }
+  return FALSE;
+}
+
+static guint32
+byte_offset_before_row(const GArray *line_byte_lens, guint32 row)
+{
+  const guint32 *lens = (const guint32 *)line_byte_lens->data;
+  guint32 sum = 0;
+  for (guint32 r = 0; r < row; r++) {
+    sum += lens[r];
+  }
+  return sum;
+}
+
+static void
+invalidate_pending_edits(IdeBuffer *buf)
+{
+  buf->pending_edits_invalid = TRUE;
+  g_array_set_size(buf->pending_edits, 0);
+}
+
+static void
+on_source_buffer_insert_text(GtkTextBuffer *tbuf G_GNUC_UNUSED,
+                             GtkTextIter   *location,
+                             gchar         *text,
+                             gint           len,
+                             gpointer       user_data)
+{
+  IdeBuffer *buf = user_data;
+  if (buf == NULL || text == NULL) {
+    return;
+  }
+  if (buf->suppress_edit_tracking || buf->pending_edits_invalid) {
+    invalidate_pending_edits(buf);
+    return;
+  }
+
+  gsize blen = (len < 0) ? strlen(text) : (gsize)len;
+  if (blen == 0) {
+    return;
+  }
+  if (text_has_non_lf_linebreak(text, blen)) {
+    invalidate_pending_edits(buf);
+    return;
+  }
+
+  gint row_i = gtk_text_iter_get_line(location);
+  gint col_i = gtk_text_iter_get_line_index(location);
+  if (row_i < 0 || col_i < 0 || (guint)row_i >= buf->line_byte_lens->len) {
+    invalidate_pending_edits(buf);
+    return;
+  }
+
+  guint32 row = (guint32)row_i;
+  guint32 col = (guint32)col_i;
+  guint32 old_line_len = g_array_index(buf->line_byte_lens, guint32, row);
+  if (col > old_line_len) {
+    invalidate_pending_edits(buf);
+    return;
+  }
+
+  guint32 start_byte = byte_offset_before_row(buf->line_byte_lens, row) + col;
+
+  /* Count newlines in inserted slice and update line_byte_lens. */
+  guint32 nl_count = 0;
+  gsize first_nl = 0;
+  gsize last_nl = 0;
+  for (gsize i = 0; i < blen; i++) {
+    if (text[i] == '\n') {
+      if (nl_count == 0) {
+        first_nl = i;
+      }
+      last_nl = i;
+      nl_count++;
+    }
+  }
+
+  guint32 new_end_row;
+  guint32 new_end_col;
+  if (nl_count == 0) {
+    new_end_row = row;
+    new_end_col = col + (guint32)blen;
+    g_array_index(buf->line_byte_lens, guint32, row) = old_line_len + (guint32)blen;
+  } else {
+    guint32 tail_len = old_line_len - col;
+    g_array_index(buf->line_byte_lens, guint32, row) = col + (guint32)(first_nl + 1);
+
+    g_autofree guint32 *new_lens = g_new(guint32, nl_count);
+    guint32 idx = 0;
+    gsize seg_start = first_nl + 1;
+    for (gsize i = first_nl + 1; i < blen; i++) {
+      if (text[i] == '\n') {
+        new_lens[idx++] = (guint32)(i - seg_start + 1);
+        seg_start = i + 1;
+      }
+    }
+    new_lens[idx] = (guint32)(blen - seg_start) + tail_len;
+    g_array_insert_vals(buf->line_byte_lens, row + 1, new_lens, nl_count);
+
+    new_end_row = row + nl_count;
+    new_end_col = (guint32)(blen - (last_nl + 1));
+  }
+
+  IdeTsEdit edit = {
+    .start_byte   = start_byte,
+    .old_end_byte = start_byte,
+    .new_end_byte = start_byte + (guint32)blen,
+    .start_row    = row,
+    .start_col    = col,
+    .old_end_row  = row,
+    .old_end_col  = col,
+    .new_end_row  = new_end_row,
+    .new_end_col  = new_end_col,
+  };
+  g_array_append_val(buf->pending_edits, edit);
+}
+
+static void
+on_source_buffer_delete_range(GtkTextBuffer *tbuf G_GNUC_UNUSED,
+                              GtkTextIter   *start,
+                              GtkTextIter   *end,
+                              gpointer       user_data)
+{
+  IdeBuffer *buf = user_data;
+  if (buf == NULL) {
+    return;
+  }
+  if (buf->suppress_edit_tracking || buf->pending_edits_invalid) {
+    invalidate_pending_edits(buf);
+    return;
+  }
+
+  GtkTextIter s = *start;
+  GtkTextIter e = *end;
+  gtk_text_iter_order(&s, &e);
+
+  gint s_row_i = gtk_text_iter_get_line(&s);
+  gint s_col_i = gtk_text_iter_get_line_index(&s);
+  gint e_row_i = gtk_text_iter_get_line(&e);
+  gint e_col_i = gtk_text_iter_get_line_index(&e);
+  if (s_row_i == e_row_i && s_col_i == e_col_i) {
+    return;
+  }
+  if (s_row_i < 0 || s_col_i < 0 || e_row_i < 0 || e_col_i < 0 ||
+      (guint)s_row_i >= buf->line_byte_lens->len ||
+      (guint)e_row_i >= buf->line_byte_lens->len) {
+    invalidate_pending_edits(buf);
+    return;
+  }
+
+  guint32 s_row = (guint32)s_row_i;
+  guint32 s_col = (guint32)s_col_i;
+  guint32 e_row = (guint32)e_row_i;
+  guint32 e_col = (guint32)e_col_i;
+  guint32 s_line_len = g_array_index(buf->line_byte_lens, guint32, s_row);
+  guint32 e_line_len = g_array_index(buf->line_byte_lens, guint32, e_row);
+  if (s_col > s_line_len || e_col > e_line_len) {
+    invalidate_pending_edits(buf);
+    return;
+  }
+
+  /* Full-buffer replacement falls back to prefix/suffix diffing. */
+  if (s_row == 0 && s_col == 0 &&
+      e_row + 1 == buf->line_byte_lens->len && e_col == e_line_len) {
+    invalidate_pending_edits(buf);
+    return;
+  }
+
+  guint32 start_byte = byte_offset_before_row(buf->line_byte_lens, s_row) + s_col;
+  guint32 old_end_byte = start_byte - s_col;
+  const guint32 *lens = (const guint32 *)buf->line_byte_lens->data;
+  for (guint32 r = s_row; r < e_row; r++) {
+    old_end_byte += lens[r];
+  }
+  old_end_byte += e_col;
+
+  if (s_row == e_row) {
+    g_array_index(buf->line_byte_lens, guint32, s_row) = s_line_len - (e_col - s_col);
+  } else {
+    guint32 tail_len = e_line_len - e_col;
+    g_array_index(buf->line_byte_lens, guint32, s_row) = s_col + tail_len;
+    g_array_remove_range(buf->line_byte_lens, s_row + 1, e_row - s_row);
+  }
+
+  IdeTsEdit edit = {
+    .start_byte   = start_byte,
+    .old_end_byte = old_end_byte,
+    .new_end_byte = start_byte,
+    .start_row    = s_row,
+    .start_col    = s_col,
+    .old_end_row  = e_row,
+    .old_end_col  = e_col,
+    .new_end_row  = s_row,
+    .new_end_col  = s_col,
+  };
+  g_array_append_val(buf->pending_edits, edit);
+}
+
+static void
+ide_buffer_run_highlight_now(IdeBuffer *buf)
+{
+  if (buf == NULL || buf->source_buf == NULL) {
+    return;
+  }
+
+  const IdeTsEdit *edits = NULL;
+  gsize n_edits = 0;
+  if (!buf->pending_edits_invalid && buf->pending_edits != NULL && buf->pending_edits->len > 0) {
+    edits = (const IdeTsEdit *)buf->pending_edits->data;
+    n_edits = buf->pending_edits->len;
+  }
+
+  ide_highlight_source_buffer_with_edits(buf->source_buf,
+                                         buf->file_path,
+                                         buf->scheme_id,
+                                         edits,
+                                         n_edits);
+
+  if (buf->pending_edits_invalid) {
+    g_autofree char *cur = ide_buffer_get_text(buf);
+    rebuild_line_byte_lens_from_text(buf, cur);
+    buf->pending_edits_invalid = FALSE;
+  }
+  if (buf->pending_edits != NULL) {
+    g_array_set_size(buf->pending_edits, 0);
+  }
+  buf->highlight_dirty = FALSE;
+}
+
+static gboolean
+on_highlight_coalesced(gpointer user_data)
+{
+  IdeBuffer *buf = user_data;
+  buf->highlight_source_id = 0;
+  ide_buffer_run_highlight_now(buf);
+  return G_SOURCE_REMOVE;
+}
+
+void
+ide_buffer_flush_highlight(IdeBuffer *buf)
+{
+  if (buf == NULL || buf->source_buf == NULL) {
+    return;
+  }
+  g_clear_handle_id(&buf->highlight_source_id, g_source_remove);
+  if (buf->highlight_dirty || ide_highlight_ts_is_evicted(buf->source_buf, buf->file_path)) {
+    ide_buffer_run_highlight_now(buf);
+  } else {
+    ide_highlight_touch_ts(buf->source_buf);
+  }
+}
+
+static void
 on_source_buffer_text_changed(GtkTextBuffer *tbuf, gpointer user_data)
 {
   (void)tbuf;
@@ -662,7 +998,13 @@ on_source_buffer_text_changed(GtkTextBuffer *tbuf, gpointer user_data)
   if (buf == NULL || buf->source_buf == NULL) {
     return;
   }
-  ide_highlight_source_buffer(buf->source_buf, buf->file_path, buf->scheme_id);
+  buf->highlight_dirty = TRUE;
+  if (buf->highlight_source_id == 0) {
+    buf->highlight_source_id = g_idle_add_full(G_PRIORITY_DEFAULT_IDLE,
+                                               on_highlight_coalesced,
+                                               buf,
+                                               NULL);
+  }
 }
 
 void
@@ -685,7 +1027,9 @@ ide_buffer_set_style_scheme(IdeBuffer *buf, const char *scheme_id)
     gtk_source_buffer_set_style_scheme(buf->source_buf, scheme);
   }
 
-  ide_highlight_source_buffer(buf->source_buf, buf->file_path, buf->scheme_id);
+  /* Update the 11 syntax tags in-place without forcing a Tree-sitter re-parse
+   * of unchanged text or thrashing the LRU cache on inactive tabs. */
+  ide_syntax_update_scheme_tags(buf->source_buf, buf->scheme_id);
 }
 
 static void
@@ -792,6 +1136,19 @@ ide_buffer_new(const char *file_path)
   buf->scheme_id = g_strdup("kajo-metro-dark");
   gtk_source_buffer_set_highlight_syntax(buf->source_buf, FALSE);
   gtk_source_buffer_set_highlight_matching_brackets(buf->source_buf, TRUE);
+  buf->line_byte_lens = g_array_new(FALSE, FALSE, sizeof(guint32));
+  guint32 init_line_len = 0;
+  g_array_append_val(buf->line_byte_lens, init_line_len);
+  buf->pending_edits = g_array_new(FALSE, FALSE, sizeof(IdeTsEdit));
+
+  buf->insert_text_handler_id = g_signal_connect(buf->source_buf,
+                                                 "insert-text",
+                                                 G_CALLBACK(on_source_buffer_insert_text),
+                                                 buf);
+  buf->delete_range_handler_id = g_signal_connect(buf->source_buf,
+                                                  "delete-range",
+                                                  G_CALLBACK(on_source_buffer_delete_range),
+                                                  buf);
   buf->changed_handler_id = g_signal_connect(buf->source_buf,
                                              "changed",
                                              G_CALLBACK(on_source_buffer_text_changed),
@@ -842,6 +1199,8 @@ ide_buffer_free(IdeBuffer *buf)
     notify(buf, buf->destroy_notify_data);
   }
   g_clear_handle_id(&buf->monitor_debounce_id, g_source_remove);
+  g_clear_handle_id(&buf->highlight_source_id, g_source_remove);
+  g_clear_handle_id(&buf->diff_timer_id, g_source_remove);
   if (buf->monitor != NULL) {
     if (buf->monitor_handler_id != 0) {
       g_signal_handler_disconnect(buf->monitor, buf->monitor_handler_id);
@@ -849,12 +1208,24 @@ ide_buffer_free(IdeBuffer *buf)
     g_file_monitor_cancel(buf->monitor);
     g_clear_object(&buf->monitor);
   }
-  if (buf->source_buf != NULL && buf->changed_handler_id != 0) {
-    g_signal_handler_disconnect(buf->source_buf, buf->changed_handler_id);
-    buf->changed_handler_id = 0;
+  if (buf->source_buf != NULL) {
+    if (buf->insert_text_handler_id != 0) {
+      g_signal_handler_disconnect(buf->source_buf, buf->insert_text_handler_id);
+      buf->insert_text_handler_id = 0;
+    }
+    if (buf->delete_range_handler_id != 0) {
+      g_signal_handler_disconnect(buf->source_buf, buf->delete_range_handler_id);
+      buf->delete_range_handler_id = 0;
+    }
+    if (buf->changed_handler_id != 0) {
+      g_signal_handler_disconnect(buf->source_buf, buf->changed_handler_id);
+      buf->changed_handler_id = 0;
+    }
   }
   g_clear_object(&buf->file);
   g_clear_object(&buf->source_buf);
+  g_clear_pointer(&buf->line_byte_lens, g_array_unref);
+  g_clear_pointer(&buf->pending_edits, g_array_unref);
   g_free(buf->file_path);
   g_free(buf->title);
   g_free(buf->scheme_id);
@@ -901,14 +1272,21 @@ void
 ide_buffer_set_text(IdeBuffer *buf, const char *text)
 {
   g_return_if_fail(buf != NULL && buf->source_buf != NULL);
+  const char *safe = text ? text : "";
   GtkTextBuffer *tbuf = GTK_TEXT_BUFFER(buf->source_buf);
   GtkTextIter start, end;
+  buf->suppress_edit_tracking = TRUE;
   gtk_text_buffer_begin_user_action(tbuf);
   gtk_text_buffer_get_bounds(tbuf, &start, &end);
   gtk_text_buffer_delete(tbuf, &start, &end);
   gtk_text_buffer_get_start_iter(tbuf, &start);
-  gtk_text_buffer_insert(tbuf, &start, text ? text : "", -1);
+  gtk_text_buffer_insert(tbuf, &start, safe, -1);
   gtk_text_buffer_end_user_action(tbuf);
+  buf->suppress_edit_tracking = FALSE;
+  invalidate_pending_edits(buf);
+  rebuild_line_byte_lens_from_text(buf, safe);
+  buf->pending_edits_invalid = FALSE;
+  ide_buffer_flush_highlight(buf);
   ide_buffer_recompute_diffs(buf);
 }
 
@@ -940,9 +1318,14 @@ ide_buffer_load_from_disk(IdeBuffer *buf, GError **error)
   int saved_line = gtk_text_iter_get_line(&saved_it);
   int saved_col = gtk_text_iter_get_line_offset(&saved_it);
 
+  buf->suppress_edit_tracking = TRUE;
   gtk_text_buffer_begin_irreversible_action(tbuf);
   gtk_text_buffer_set_text(tbuf, text_to_set, -1);
   gtk_text_buffer_end_irreversible_action(tbuf);
+  buf->suppress_edit_tracking = FALSE;
+  invalidate_pending_edits(buf);
+  rebuild_line_byte_lens_from_text(buf, text_to_set);
+  buf->pending_edits_invalid = FALSE;
   gtk_text_buffer_set_modified(tbuf, FALSE);
 
   /* Preserve cursor line & column clamped to the reloaded file bounds. */
@@ -963,6 +1346,7 @@ ide_buffer_load_from_disk(IdeBuffer *buf, GError **error)
   g_free(buf->disk_baseline);
   buf->disk_baseline = g_strdup(text_to_set);
   buf->collision = FALSE;
+  ide_buffer_flush_highlight(buf);
   ide_buffer_recompute_diffs(buf);
   return TRUE;
 }
@@ -1197,10 +1581,38 @@ ide_buffer_get_dap_pc_line(const IdeBuffer *buf)
   return buf->dap_pc_line;
 }
 
+static gboolean
+on_diff_recompute_timer(gpointer user_data)
+{
+  IdeBuffer *buf = user_data;
+  buf->diff_timer_id = 0;
+  ide_buffer_recompute_diffs(buf);
+  return G_SOURCE_REMOVE;
+}
+
+void
+ide_buffer_schedule_diff_recompute(IdeBuffer *buf)
+{
+  g_return_if_fail(buf != NULL);
+  g_clear_handle_id(&buf->diff_timer_id, g_source_remove);
+  buf->diff_timer_id = g_timeout_add(100, on_diff_recompute_timer, buf);
+}
+
+void
+ide_buffer_set_diff_updated_callback(IdeBuffer             *buf,
+                                     IdeBufferDiffUpdatedCb cb,
+                                     gpointer               user_data)
+{
+  g_return_if_fail(buf != NULL);
+  buf->diff_updated_cb = cb;
+  buf->diff_updated_data = user_data;
+}
+
 void
 ide_buffer_recompute_diffs(IdeBuffer *buf)
 {
   g_return_if_fail(buf != NULL);
+  g_clear_handle_id(&buf->diff_timer_id, g_source_remove);
   g_autofree char *cur = ide_buffer_get_text(buf);
   const char *base = (buf->agent_snapshot != NULL) ? buf->agent_snapshot : buf->disk_baseline;
 
@@ -1213,6 +1625,10 @@ ide_buffer_recompute_diffs(IdeBuffer *buf)
         buf->line_diffs[i] = IDE_DIFF_AGENT;
       }
     }
+  }
+
+  if (buf->diff_updated_cb != NULL) {
+    buf->diff_updated_cb(buf, buf->diff_updated_data);
   }
 }
 

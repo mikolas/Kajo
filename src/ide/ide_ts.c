@@ -241,6 +241,9 @@ void ide_ts_doc_free(IdeTsDoc *doc) { (void)doc; }
 IdeTsLang ide_ts_doc_get_lang(const IdeTsDoc *doc) { (void)doc; return IDE_TS_LANG_NONE; }
 gboolean ide_ts_doc_update(IdeTsDoc *doc, const char *text, gsize len, gsize *ds, gsize *de)
 { (void)doc; (void)text; (void)len; (void)ds; (void)de; return FALSE; }
+gboolean ide_ts_doc_update_edits(IdeTsDoc *doc, const char *text, gsize len,
+                                 const IdeTsEdit *edits, gsize n_edits, gsize *ds, gsize *de)
+{ (void)doc; (void)text; (void)len; (void)edits; (void)n_edits; (void)ds; (void)de; return FALSE; }
 void ide_ts_doc_walk(const IdeTsDoc *doc, gsize from, gsize to, IdeTsTokenFunc cb, gpointer ud)
 { (void)doc; (void)from; (void)to; (void)cb; (void)ud; }
 gboolean ide_ts_doc_has_error(const IdeTsDoc *doc) { (void)doc; return FALSE; }
@@ -254,29 +257,50 @@ gboolean ide_ts_query_check(IdeTsLang lang, guint32 *error_offset)
 struct _IdeTsDoc {
   IdeTsLang            lang;
   const IdeTsLangInfo *info;
-  TSParser            *parser;
   TSTree              *tree;
   char                *text;
   gsize                len;
 };
 
+/* Single shared TSParser on the GTK main thread; switched between languages
+ * on demand so open buffers do not each retain a dedicated parser instance. */
+static TSParser  *g_shared_parser = NULL;
+static IdeTsLang  g_shared_parser_lang = IDE_TS_LANG_NONE;
+
+static TSParser *
+acquire_shared_parser(IdeTsLang lang)
+{
+  IdeTsGrammarFn fn = grammar_fn_for(lang);
+  if (fn == NULL) {
+    return NULL;
+  }
+  if (g_shared_parser == NULL) {
+    g_shared_parser = ts_parser_new();
+    if (g_shared_parser == NULL) {
+      return NULL;
+    }
+  }
+  if (g_shared_parser_lang != lang) {
+    ts_parser_reset(g_shared_parser);
+    if (!ts_parser_set_language(g_shared_parser, (const TSLanguage *)fn())) {
+      g_shared_parser_lang = IDE_TS_LANG_NONE;
+      return NULL;
+    }
+    g_shared_parser_lang = lang;
+  }
+  return g_shared_parser;
+}
+
 IdeTsDoc *
 ide_ts_doc_new(IdeTsLang lang)
 {
   const IdeTsLangInfo *info = lang_info(lang);
-  IdeTsGrammarFn fn = grammar_fn_for(lang);
-  if (info == NULL || fn == NULL) {
+  if (info == NULL || acquire_shared_parser(lang) == NULL) {
     return NULL;
   }
   IdeTsDoc *doc = g_new0(IdeTsDoc, 1);
   doc->lang = lang;
   doc->info = info;
-  doc->parser = ts_parser_new();
-  if (!ts_parser_set_language(doc->parser, (const TSLanguage *)fn())) {
-    ts_parser_delete(doc->parser);
-    g_free(doc);
-    return NULL;
-  }
   return doc;
 }
 
@@ -288,9 +312,6 @@ ide_ts_doc_free(IdeTsDoc *doc)
   }
   if (doc->tree != NULL) {
     ts_tree_delete(doc->tree);
-  }
-  if (doc->parser != NULL) {
-    ts_parser_delete(doc->parser);
   }
   g_free(doc->text);
   g_free(doc);
@@ -352,20 +373,100 @@ widen_to_span_nodes(const IdeTsDoc *doc, gsize *ds, gsize *de)
   }
 }
 
+static gboolean
+edits_match_length(gsize old_len, gsize new_len, const IdeTsEdit *edits, gsize n_edits)
+{
+  gsize cur = old_len;
+  for (gsize i = 0; i < n_edits; i++) {
+    const IdeTsEdit *e = &edits[i];
+    if (e->start_byte > e->old_end_byte || e->start_byte > e->new_end_byte) {
+      return FALSE;
+    }
+    if ((gsize)e->old_end_byte > cur) {
+      return FALSE;
+    }
+    cur = cur - (gsize)(e->old_end_byte - e->start_byte) + (gsize)(e->new_end_byte - e->start_byte);
+  }
+  return cur == new_len;
+}
+
 gboolean
-ide_ts_doc_update(IdeTsDoc   *doc,
-                  const char *text,
-                  gsize       len,
-                  gsize      *dirty_start,
-                  gsize      *dirty_end)
+ide_ts_doc_update_edits(IdeTsDoc        *doc,
+                        const char      *text,
+                        gsize            len,
+                        const IdeTsEdit *edits,
+                        gsize            n_edits,
+                        gsize           *dirty_start,
+                        gsize           *dirty_end)
 {
   g_return_val_if_fail(doc != NULL, FALSE);
   g_return_val_if_fail(text != NULL, FALSE);
 
+  TSParser *parser = acquire_shared_parser(doc->lang);
+  if (parser == NULL) {
+    return FALSE;
+  }
+
   gsize ds = 0;
   gsize de = len;
 
-  if (doc->tree != NULL && doc->text != NULL) {
+  if (doc->tree != NULL && edits != NULL && n_edits > 0 &&
+      edits_match_length(doc->len, len, edits, n_edits)) {
+    gsize cur_ds = 0;
+    gsize cur_de = 0;
+    for (gsize i = 0; i < n_edits; i++) {
+      const IdeTsEdit *e = &edits[i];
+      TSInputEdit ts_edit;
+      ts_edit.start_byte = e->start_byte;
+      ts_edit.old_end_byte = e->old_end_byte;
+      ts_edit.new_end_byte = e->new_end_byte;
+      ts_edit.start_point.row = e->start_row;
+      ts_edit.start_point.column = e->start_col;
+      ts_edit.old_end_point.row = e->old_end_row;
+      ts_edit.old_end_point.column = e->old_end_col;
+      ts_edit.new_end_point.row = e->new_end_row;
+      ts_edit.new_end_point.column = e->new_end_col;
+      ts_tree_edit(doc->tree, &ts_edit);
+
+      if (i == 0) {
+        cur_ds = e->start_byte;
+        cur_de = e->new_end_byte;
+      } else {
+        gssize delta = (gssize)e->new_end_byte - (gssize)e->old_end_byte;
+        if (e->old_end_byte <= cur_ds) {
+          cur_ds = (gsize)((gssize)cur_ds + delta);
+        } else if (e->start_byte < cur_ds) {
+          cur_ds = e->start_byte;
+        }
+        if (e->old_end_byte <= cur_de) {
+          cur_de = (gsize)((gssize)cur_de + delta);
+        } else if (e->start_byte < cur_de) {
+          cur_de = e->new_end_byte;
+        }
+        cur_ds = MIN(cur_ds, (gsize)e->start_byte);
+        cur_de = MAX(cur_de, (gsize)e->new_end_byte);
+      }
+    }
+
+    TSTree *old_tree = doc->tree;
+    TSTree *new_tree = ts_parser_parse_string(parser, old_tree, text, (uint32_t)len);
+    if (new_tree == NULL) {
+      return FALSE;
+    }
+
+    ds = cur_ds;
+    de = cur_de;
+    uint32_t n_ranges = 0;
+    TSRange *ranges = ts_tree_get_changed_ranges(old_tree, new_tree, &n_ranges);
+    for (uint32_t i = 0; i < n_ranges; i++) {
+      ds = MIN(ds, (gsize)ranges[i].start_byte);
+      de = MAX(de, (gsize)ranges[i].end_byte);
+    }
+    free(ranges);
+
+    ts_tree_delete(old_tree);
+    doc->tree = new_tree;
+  } else if (doc->tree != NULL && doc->text != NULL) {
     gsize old_len = doc->len;
     gsize max_common = MIN(old_len, len);
     gsize pre = 0;
@@ -393,7 +494,7 @@ ide_ts_doc_update(IdeTsDoc   *doc,
     ts_tree_edit(doc->tree, &edit);
 
     TSTree *old_tree = doc->tree;
-    TSTree *new_tree = ts_parser_parse_string(doc->parser, old_tree, text, (uint32_t)len);
+    TSTree *new_tree = ts_parser_parse_string(parser, old_tree, text, (uint32_t)len);
     if (new_tree == NULL) {
       return FALSE;
     }
@@ -411,7 +512,7 @@ ide_ts_doc_update(IdeTsDoc   *doc,
     ts_tree_delete(old_tree);
     doc->tree = new_tree;
   } else {
-    TSTree *tree = ts_parser_parse_string(doc->parser, NULL, text, (uint32_t)len);
+    TSTree *tree = ts_parser_parse_string(parser, NULL, text, (uint32_t)len);
     if (tree == NULL) {
       return FALSE;
     }
@@ -432,6 +533,16 @@ ide_ts_doc_update(IdeTsDoc   *doc,
   if (dirty_start) *dirty_start = ds;
   if (dirty_end) *dirty_end = MIN(de, len);
   return TRUE;
+}
+
+gboolean
+ide_ts_doc_update(IdeTsDoc   *doc,
+                  const char *text,
+                  gsize       len,
+                  gsize      *dirty_start,
+                  gsize      *dirty_end)
+{
+  return ide_ts_doc_update_edits(doc, text, len, NULL, 0, dirty_start, dirty_end);
 }
 
 gboolean
@@ -1405,6 +1516,11 @@ ide_ts_doc_find_object(const IdeTsDoc *doc,
 
 /* ─── Walk ─── */
 
+/* Grow-only scratch buffer reused across main-thread walks. */
+static guint8  *g_paint_scratch = NULL;
+static gsize    g_paint_scratch_cap = 0;
+static gboolean g_paint_in_use = FALSE;
+
 void
 ide_ts_doc_walk(const IdeTsDoc *doc,
                 gsize           from,
@@ -1420,20 +1536,39 @@ ide_ts_doc_walk(const IdeTsDoc *doc,
     return;
   }
 
-  g_autofree guint8 *paint = g_malloc0(to - from);
+  gsize n = to - from;
+  g_autofree guint8 *fallback_paint = NULL;
+  guint8 *paint = NULL;
+  gboolean used_scratch = FALSE;
+
+  if (!g_paint_in_use) {
+    if (n > g_paint_scratch_cap) {
+      gsize new_cap = MAX(n, g_paint_scratch_cap * 2);
+      g_paint_scratch = g_realloc(g_paint_scratch, new_cap);
+      g_paint_scratch_cap = new_cap;
+    }
+    memset(g_paint_scratch, 0, n);
+    paint = g_paint_scratch;
+    g_paint_in_use = TRUE;
+    used_scratch = TRUE;
+  } else {
+    fallback_paint = g_malloc0(n);
+    paint = fallback_paint;
+  }
+
   WalkCtx ctx = { doc, from, to, paint };
 
   /* Pass 1: structural base (comments, strings, numbers, keywords, types and,
    * for C / Java / Go, the full identifier classification). */
   TSTreeCursor cursor = ts_tree_cursor_new(ts_tree_root_node(doc->tree));
   for (;;) {
-    TSNode n = ts_tree_cursor_current_node(&cursor);
-    gsize s = ts_node_start_byte(n);
-    gsize e = ts_node_end_byte(n);
+    TSNode n_node = ts_tree_cursor_current_node(&cursor);
+    gsize s = ts_node_start_byte(n_node);
+    gsize e = ts_node_end_byte(n_node);
     gboolean handled = TRUE;
 
     if (e > from && s < to) {
-      handled = visit_node(&ctx, n);
+      handled = visit_node(&ctx, n_node);
     }
     if (!handled && ts_tree_cursor_goto_first_child(&cursor)) {
       continue;
@@ -1459,7 +1594,6 @@ ide_ts_doc_walk(const IdeTsDoc *doc,
 
   /* Emit contiguous runs of equal tokens. */
   gsize i = 0;
-  gsize n = to - from;
   while (i < n) {
     guint8 tok = paint[i];
     gsize j = i + 1;
@@ -1470,6 +1604,10 @@ ide_ts_doc_walk(const IdeTsDoc *doc,
       cb(from + i, from + j, (IdeTsToken)tok, user_data);
     }
     i = j;
+  }
+
+  if (used_scratch) {
+    g_paint_in_use = FALSE;
   }
 }
 

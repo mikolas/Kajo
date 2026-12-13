@@ -8,6 +8,7 @@ extern "C" {
 #endif
 
 typedef struct _KajoModAudio KajoModAudio;
+typedef void (*KajoModAudioSongEndedCb)(gpointer user_data);
 
 typedef struct {
     gboolean          playing;
@@ -37,6 +38,10 @@ gboolean      kajo_mod_audio_set_subsong(KajoModAudio *audio, int subsong_1based
 void          kajo_mod_audio_apply_dsp(KajoModAudio *audio, const KajoModDspConfig *dsp);
 void          kajo_mod_audio_set_volume(KajoModAudio *audio, double volume_0_to_1);
 void          kajo_mod_audio_set_vis_mapped(KajoModAudio *audio, gboolean mapped);
+void          kajo_mod_audio_set_song_ended_callback(KajoModAudio           *audio,
+                                                     KajoModAudioSongEndedCb cb,
+                                                     gpointer                user_data,
+                                                     GDestroyNotify          destroy);
 
 /* Thread-safe snapshot readout for the 60 Hz UI tick */
 gboolean      kajo_mod_audio_get_snapshot(KajoModAudio *audio, KajoModAudioSnapshot *out_snap);
