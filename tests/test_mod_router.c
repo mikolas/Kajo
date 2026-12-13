@@ -5,6 +5,7 @@
 #include <string.h>
 #include <stdio.h>
 #include "../src/mod/mod_engine.h"
+#include "../src/mod/mod_audio.h"
 #include "../src/mod/mod_archive.h"
 #include "../src/mod/mod_playlist.h"
 
@@ -346,6 +347,291 @@ test_archive_companion_and_nfo_extraction(void)
     g_free(tmp_dir);
 }
 
+/* Build a minimal valid NES NSF v1 file for libgme synthesis tests */
+static GBytes *
+build_synthetic_nes_nsf(void)
+{
+    static const guint8 k_nes_code[] = {
+        /* Init at $8000: enable pulse 1 and emit tone */
+        0xA9, 0x01, 0x8D, 0x15, 0x40, /* LDA #$01; STA $4015 */
+        0xA9, 0xBF, 0x8D, 0x00, 0x40, /* LDA #$BF; STA $4000 */
+        0xA9, 0x80, 0x8D, 0x02, 0x40, /* LDA #$80; STA $4002 */
+        0xA9, 0x08, 0x8D, 0x03, 0x40, /* LDA #$08; STA $4003 */
+        0x60,                         /* RTS */
+        /* Play at $8015: */
+        0x60                          /* RTS */
+    };
+    gsize total = 128 + sizeof(k_nes_code);
+    guint8 *buf = g_malloc0(total);
+
+    memcpy(buf, "NESM\x1A", 5);
+    buf[5] = 1;    /* version 1 */
+    buf[6] = 1;    /* total songs */
+    buf[7] = 1;    /* starting song */
+    buf[8] = 0x00; buf[9]  = 0x80; /* load addr $8000 */
+    buf[10] = 0x00; buf[11] = 0x80; /* init addr $8000 */
+    buf[12] = 0x15; buf[13] = 0x80; /* play addr $8015 */
+    strcpy((char *)(buf + 0x0E), "NES Test Tune");
+    strcpy((char *)(buf + 0x2E), "Kajo Test");
+    strcpy((char *)(buf + 0x4E), "2026 Kajo");
+    buf[0x6E] = 0x1A; buf[0x6F] = 0x41; /* NTSC speed 16666 us */
+    buf[0x7A] = 0x00; /* NTSC */
+    memcpy(buf + 128, k_nes_code, sizeof(k_nes_code));
+    return g_bytes_new_take(buf, total);
+}
+
+static void
+verify_backend_vtable_render_and_telemetry(const KajoModEngineVTable *vt,
+                                           KajoModEngineKind          expected_kind,
+                                           const gchar               *path)
+{
+    g_assert_nonnull(vt);
+    g_assert_cmpint(vt->kind, ==, expected_kind);
+
+    KajoModEngine *eng = g_new0(KajoModEngine, 1);
+    eng->vt = vt;
+    kajo_mod_metadata_init(&eng->meta);
+    kajo_mod_dsp_config_init(&eng->dsp);
+
+    g_autoptr(GError) err = NULL;
+    gboolean ok = vt->open(eng, path, 1, &eng->dsp, &eng->meta, &err);
+    g_assert_no_error(err);
+    g_assert_true(ok);
+    g_assert_cmpint(eng->meta.engine, ==, expected_kind);
+
+    int16_t pcm[512 * 2];
+    gboolean ended = FALSE;
+    int got = kajo_mod_engine_render(eng, pcm, 512, &ended);
+    g_assert_cmpint(got, >, 0);
+
+    KajoModTelemetry tel;
+    kajo_mod_engine_poll_telemetry(eng, &tel);
+    g_assert_cmpfloat(tel.pos_sec, >=, 0.0);
+    g_assert_cmpfloat(tel.duration_sec, >=, 0.0);
+
+    kajo_mod_engine_free(eng);
+}
+
+static void
+test_all_five_backends_render_and_telemetry(void)
+{
+    gchar *tmp_dir = g_dir_make_tmp("kajo-mod-5be-XXXXXX", NULL);
+    g_assert_nonnull(tmp_dir);
+
+    g_autoptr(GBytes) mod_bytes = build_synthetic_amiga_mod();
+    g_autofree gchar *mod_path = g_build_filename(tmp_dir, "all5.mod", NULL);
+    gsize mod_len = 0;
+    const guint8 *mod_data = g_bytes_get_data(mod_bytes, &mod_len);
+    g_assert_true(g_file_set_contents(mod_path, (const gchar *)mod_data, (gssize)mod_len, NULL));
+
+    g_autoptr(GBytes) sid_bytes = build_synthetic_c64_sid();
+    g_autofree gchar *sid_path = g_build_filename(tmp_dir, "all5.sid", NULL);
+    gsize sid_len = 0;
+    const guint8 *sid_data = g_bytes_get_data(sid_bytes, &sid_len);
+    g_assert_true(g_file_set_contents(sid_path, (const gchar *)sid_data, (gssize)sid_len, NULL));
+
+    g_autoptr(GBytes) nsf_bytes = build_synthetic_nes_nsf();
+    g_autofree gchar *nsf_path = g_build_filename(tmp_dir, "all5.nsf", NULL);
+    gsize nsf_len = 0;
+    const guint8 *nsf_data = g_bytes_get_data(nsf_bytes, &nsf_len);
+    g_assert_true(g_file_set_contents(nsf_path, (const gchar *)nsf_data, (gssize)nsf_len, NULL));
+
+    verify_backend_vtable_render_and_telemetry(kajo_mod_backend_uade_vtable(),
+                                               KAJO_MOD_ENGINE_UADE, mod_path);
+    verify_backend_vtable_render_and_telemetry(kajo_mod_backend_sid_vtable(),
+                                               KAJO_MOD_ENGINE_SIDPLAYFP, sid_path);
+    verify_backend_vtable_render_and_telemetry(kajo_mod_backend_gme_vtable(),
+                                               KAJO_MOD_ENGINE_GME, nsf_path);
+    verify_backend_vtable_render_and_telemetry(kajo_mod_backend_openmpt_vtable(),
+                                               KAJO_MOD_ENGINE_OPENMPT, mod_path);
+    verify_backend_vtable_render_and_telemetry(kajo_mod_backend_xmp_vtable(),
+                                               KAJO_MOD_ENGINE_XMP, mod_path);
+
+    g_unlink(mod_path);
+    g_unlink(sid_path);
+    g_unlink(nsf_path);
+    g_rmdir(tmp_dir);
+    g_free(tmp_dir);
+}
+
+typedef struct {
+    int    chunks_remaining;
+    double duration_sec;
+    int    seek_calls;
+} MockAudioEnginePriv;
+
+static void
+mock_engine_close(KajoModEngine *eng)
+{
+    g_clear_pointer(&eng->priv, g_free);
+}
+
+static int
+mock_engine_render(KajoModEngine *eng,
+                   int16_t       *stereo_frames,
+                   int            max_frames,
+                   gboolean      *out_song_ended)
+{
+    MockAudioEnginePriv *p = (MockAudioEnginePriv *)eng->priv;
+    for (int i = 0; i < max_frames; i++) {
+        int16_t s = (int16_t)(((i & 16) != 0) ? 4000 : -4000);
+        stereo_frames[i * 2]     = s;
+        stereo_frames[i * 2 + 1] = s;
+    }
+    if (p->chunks_remaining > 0) {
+        p->chunks_remaining--;
+    }
+    if (p->chunks_remaining <= 0 && out_song_ended) {
+        *out_song_ended = TRUE;
+    }
+    return max_frames;
+}
+
+static gboolean
+mock_engine_seek(KajoModEngine *eng, double target_sec)
+{
+    MockAudioEnginePriv *p = (MockAudioEnginePriv *)eng->priv;
+    p->seek_calls++;
+    eng->pos_sec = CLAMP(target_sec, 0.0, p->duration_sec);
+    return TRUE;
+}
+
+static void
+mock_engine_poll_telemetry(KajoModEngine *eng, KajoModTelemetry *out_tel)
+{
+    MockAudioEnginePriv *p = (MockAudioEnginePriv *)eng->priv;
+    out_tel->pos_sec      = eng->pos_sec;
+    out_tel->duration_sec = p->duration_sec;
+    g_strlcpy(out_tel->cnt_clock, "MOCK", sizeof(out_tel->cnt_clock));
+    out_tel->ch_vu[0] = 0.5;
+}
+
+static const KajoModEngineVTable k_mock_engine_vt = {
+    .kind           = KAJO_MOD_ENGINE_XMP,
+    .name           = "mock",
+    .open           = NULL,
+    .close          = mock_engine_close,
+    .render         = mock_engine_render,
+    .seek           = mock_engine_seek,
+    .set_subsong    = NULL,
+    .apply_dsp      = NULL,
+    .poll_telemetry = mock_engine_poll_telemetry,
+};
+
+static KajoModEngine *
+create_mock_audio_engine(int chunks_remaining, double duration_sec)
+{
+    KajoModEngine *eng = g_new0(KajoModEngine, 1);
+    eng->vt = &k_mock_engine_vt;
+    kajo_mod_metadata_init(&eng->meta);
+    kajo_mod_dsp_config_init(&eng->dsp);
+    eng->meta.engine       = KAJO_MOD_ENGINE_XMP;
+    eng->meta.duration_sec = duration_sec;
+
+    MockAudioEnginePriv *p = g_new0(MockAudioEnginePriv, 1);
+    p->chunks_remaining = chunks_remaining;
+    p->duration_sec     = duration_sec;
+    eng->priv           = p;
+    return eng;
+}
+
+typedef struct {
+    GMainLoop *loop;
+    int        ended_count;
+} SongEndedTestCtx;
+
+static void
+on_test_audio_song_ended(gpointer user_data)
+{
+    SongEndedTestCtx *ctx = (SongEndedTestCtx *)user_data;
+    ctx->ended_count++;
+    g_main_loop_quit(ctx->loop);
+}
+
+static gboolean
+on_test_loop_timeout(gpointer user_data)
+{
+    g_main_loop_quit((GMainLoop *)user_data);
+    return G_SOURCE_REMOVE;
+}
+
+static void
+test_audio_song_ended_callback_without_polling(void)
+{
+    KajoModAudio *audio = kajo_mod_audio_new();
+    g_assert_nonnull(audio);
+
+    GMainLoop *loop = g_main_loop_new(NULL, FALSE);
+    SongEndedTestCtx ctx = { .loop = loop, .ended_count = 0 };
+    kajo_mod_audio_set_song_ended_callback(audio, on_test_audio_song_ended, &ctx, NULL);
+
+    /* Unmapped state: no UI tick polling, song_ended must still fire via g_idle_add */
+    kajo_mod_audio_set_vis_mapped(audio, FALSE);
+    kajo_mod_audio_set_engine(audio, create_mock_audio_engine(2, 1.0), TRUE);
+
+    guint timeout_id = g_timeout_add(3000, on_test_loop_timeout, loop);
+    g_main_loop_run(loop);
+    g_source_remove(timeout_id);
+
+    g_assert_cmpint(ctx.ended_count, ==, 1);
+
+    kajo_mod_audio_free(audio);
+    g_main_loop_unref(loop);
+}
+
+static void
+test_audio_pause_seek_stop_snapshots(void)
+{
+    KajoModAudio *audio = kajo_mod_audio_new();
+    g_assert_nonnull(audio);
+
+    kajo_mod_audio_set_engine(audio, create_mock_audio_engine(10000, 120.0), TRUE);
+
+    KajoModAudioSnapshot snap;
+    memset(&snap, 0, sizeof(snap));
+    gboolean progressed = FALSE;
+    for (int i = 0; i < 100; i++) {
+        if (kajo_mod_audio_get_snapshot(audio, &snap) && snap.pos_sec > 0.0) {
+            progressed = TRUE;
+            break;
+        }
+        g_usleep(10000);
+    }
+    g_assert_true(progressed);
+    g_assert_true(snap.playing);
+    g_assert_false(snap.paused);
+
+    /* Pause and verify snapshot state */
+    kajo_mod_audio_set_paused(audio, TRUE);
+    g_assert_true(kajo_mod_audio_get_snapshot(audio, &snap));
+    g_assert_false(snap.playing);
+    g_assert_true(snap.paused);
+
+    /* Seek while paused updates snapshot position and telemetry immediately */
+    kajo_mod_audio_seek(audio, 42.5);
+    g_assert_true(kajo_mod_audio_get_snapshot(audio, &snap));
+    g_assert_cmpfloat_with_epsilon(snap.pos_sec, 42.5, 0.01);
+    g_assert_false(snap.playing);
+    g_assert_true(snap.paused);
+    g_assert_false(snap.song_ended);
+    g_assert_cmpstr(snap.telemetry.cnt_clock, ==, "MOCK");
+
+    /* Resume */
+    kajo_mod_audio_set_paused(audio, FALSE);
+    g_assert_true(kajo_mod_audio_get_snapshot(audio, &snap));
+    g_assert_true(snap.playing);
+    g_assert_false(snap.paused);
+
+    /* Stop resets position and playback flags */
+    kajo_mod_audio_stop(audio);
+    g_assert_true(kajo_mod_audio_get_snapshot(audio, &snap));
+    g_assert_false(snap.playing);
+    g_assert_false(snap.paused);
+    g_assert_cmpfloat_with_epsilon(snap.pos_sec, 0.0, 0.01);
+
+    kajo_mod_audio_free(audio);
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -354,5 +640,8 @@ main(int argc, char *argv[])
     g_test_add_func("/mod/router/protracker-sample-parser", test_protracker_sample_parser);
     g_test_add_func("/mod/router/uade-and-sid-live-synthesis", test_uade_and_sid_live_synthesis);
     g_test_add_func("/mod/archive/companion-and-nfo-extraction", test_archive_companion_and_nfo_extraction);
+    g_test_add_func("/mod/router/all-five-backends-render-and-telemetry", test_all_five_backends_render_and_telemetry);
+    g_test_add_func("/mod/audio/song-ended-callback-without-polling", test_audio_song_ended_callback_without_polling);
+    g_test_add_func("/mod/audio/pause-seek-stop-snapshots", test_audio_pause_seek_stop_snapshots);
     return g_test_run();
 }

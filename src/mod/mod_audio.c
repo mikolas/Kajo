@@ -6,20 +6,65 @@
 #define FFT_SIZE 512
 
 struct _KajoModAudio {
-    GMutex               lock;
-    GCond                cond;
-    GThread             *thread;
-    gboolean             quit;
+    GMutex                  lock;
+    GCond                   cond;
+    GThread                *thread;
+    gboolean                quit;
 
-    KajoModEngine       *eng;
-    gboolean             playing;
-    gboolean             paused;
-    gboolean             vis_mapped;
-    double               volume;
+    pa_mainloop            *ml;
+    gboolean                flush_pending;
 
-    KajoModAudioSnapshot snap;
-    float                hann[FFT_SIZE];
+    KajoModEngine          *eng;
+    gboolean                playing;
+    gboolean                paused;
+    gboolean                vis_mapped;
+    double                  volume;
+
+    KajoModAudioSongEndedCb song_ended_cb;
+    gpointer                song_ended_user_data;
+    GDestroyNotify          song_ended_destroy;
+    gboolean                song_ended_pending;
+    guint                   song_ended_idle_id;
+
+    KajoModAudioSnapshot    snap;
+    float                   hann[FFT_SIZE];
 };
+
+static void
+wake_audio_worker_locked(KajoModAudio *audio)
+{
+    g_cond_broadcast(&audio->cond);
+    if (audio->ml) {
+        pa_mainloop_wakeup(audio->ml);
+    }
+}
+
+static gboolean
+on_song_ended_idle(gpointer data)
+{
+    KajoModAudio *audio = (KajoModAudio *)data;
+    g_mutex_lock(&audio->lock);
+    audio->song_ended_idle_id = 0;
+    KajoModAudioSongEndedCb cb = audio->song_ended_cb;
+    gpointer ud = audio->song_ended_user_data;
+    gboolean fire = audio->song_ended_pending;
+    audio->song_ended_pending = FALSE;
+    g_mutex_unlock(&audio->lock);
+
+    if (fire && cb) {
+        cb(ud);
+    }
+    return G_SOURCE_REMOVE;
+}
+
+static void
+on_pa_stream_write(pa_stream *s G_GNUC_UNUSED,
+                   size_t     nbytes G_GNUC_UNUSED,
+                   void      *userdata G_GNUC_UNUSED)
+{
+    /* Presence of a write callback ensures PulseAudio wakes pa_mainloop_iterate()
+     * whenever the playback buffer has room for more PCM frames. */
+}
 
 static void
 fft_radix2_512(float re[FFT_SIZE], float im[FFT_SIZE])
@@ -146,6 +191,41 @@ apply_stereo_sep_and_volume(int16_t *stereo_frames,
     }
 }
 
+static int
+render_and_publish_locked(KajoModAudio *audio, int16_t *pcm_buf, int max_frames)
+{
+    gboolean ended = FALSE;
+    int got = kajo_mod_engine_render(audio->eng, pcm_buf, max_frames, &ended);
+    if (got > 0) {
+        double eff_vol = audio->volume;
+        if (audio->eng->dsp.end_action == KAJO_MOD_END_NEXT_MOD &&
+            audio->eng->meta.duration_sec > 4.0) {
+            double rem = audio->eng->meta.duration_sec - audio->eng->pos_sec;
+            if (rem < 4.0) {
+                eff_vol *= CLAMP(rem / 4.0, 0.0, 1.0);
+            }
+        }
+        apply_stereo_sep_and_volume(pcm_buf, got,
+                                    audio->eng->dsp.stereo_sep_pct,
+                                    eff_vol);
+        update_scope_and_fft(audio, pcm_buf, got);
+    }
+    kajo_mod_engine_poll_telemetry(audio->eng, &audio->snap.telemetry);
+    audio->snap.pos_sec      = audio->eng->pos_sec;
+    audio->snap.duration_sec = audio->eng->meta.duration_sec;
+    if (ended) {
+        audio->snap.song_ended    = TRUE;
+        audio->playing            = FALSE;
+        audio->song_ended_pending = TRUE;
+        if (audio->song_ended_cb && audio->song_ended_idle_id == 0) {
+            audio->song_ended_idle_id = g_idle_add(on_song_ended_idle, audio);
+        }
+    }
+    audio->snap.playing = audio->playing && !audio->paused;
+    audio->snap.paused  = audio->paused;
+    return got;
+}
+
 static gpointer
 audio_worker_thread(gpointer user_data)
 {
@@ -155,6 +235,11 @@ audio_worker_thread(gpointer user_data)
     pa_context  *ctx = NULL;
     pa_stream   *stream = NULL;
     gboolean     pa_ready = FALSE;
+    gboolean     stream_corked = TRUE;
+
+    g_mutex_lock(&audio->lock);
+    audio->ml = ml;
+    g_mutex_unlock(&audio->lock);
 
     if (ml) {
         pa_mainloop_api *api = pa_mainloop_get_api(ml);
@@ -186,18 +271,27 @@ audio_worker_thread(gpointer user_data)
                     .minreq    = (uint32_t)-1,
                     .fragsize  = (uint32_t)-1
                 };
+                pa_stream_set_write_callback(stream, on_pa_stream_write, NULL);
                 pa_stream_connect_playback(stream, NULL, &attr,
-                                           PA_STREAM_ADJUST_LATENCY, NULL, NULL);
+                                           PA_STREAM_ADJUST_LATENCY | PA_STREAM_START_CORKED,
+                                           NULL, NULL);
                 for (int tries = 0; tries < 50; tries++) {
                     pa_mainloop_iterate(ml, 0, NULL);
                     pa_stream_state_t sst = pa_stream_get_state(stream);
                     if (sst == PA_STREAM_READY) break;
                     if (sst == PA_STREAM_FAILED || sst == PA_STREAM_TERMINATED) {
+                        pa_stream_set_write_callback(stream, NULL, NULL);
                         pa_stream_unref(stream);
                         stream = NULL;
                         break;
                     }
                     g_usleep(4000);
+                }
+                if (stream && pa_stream_get_state(stream) != PA_STREAM_READY) {
+                    pa_stream_set_write_callback(stream, NULL, NULL);
+                    pa_stream_disconnect(stream);
+                    pa_stream_unref(stream);
+                    stream = NULL;
                 }
             }
         }
@@ -208,6 +302,24 @@ audio_worker_thread(gpointer user_data)
     while (TRUE) {
         g_mutex_lock(&audio->lock);
         while (!audio->quit && (!audio->eng || !audio->playing || audio->paused)) {
+            gboolean do_flush = audio->flush_pending;
+            audio->flush_pending = FALSE;
+            gboolean do_cork = (stream != NULL && !stream_corked);
+            if (stream && (do_cork || do_flush)) {
+                g_mutex_unlock(&audio->lock);
+                if (do_flush) {
+                    pa_operation *op = pa_stream_flush(stream, NULL, NULL);
+                    if (op) pa_operation_unref(op);
+                }
+                if (do_cork) {
+                    pa_operation *op = pa_stream_cork(stream, 1, NULL, NULL);
+                    if (op) pa_operation_unref(op);
+                    stream_corked = TRUE;
+                }
+                pa_mainloop_iterate(ml, 0, NULL);
+                g_mutex_lock(&audio->lock);
+                continue;
+            }
             g_cond_wait(&audio->cond, &audio->lock);
         }
         if (audio->quit) {
@@ -215,56 +327,96 @@ audio_worker_thread(gpointer user_data)
             break;
         }
 
-        gboolean should_render = TRUE;
-        if (stream) {
-            pa_mainloop_iterate(ml, 0, NULL);
-            size_t writable = pa_stream_writable_size(stream);
-            if (writable < sizeof(pcm_buf)) {
-                should_render = FALSE;
-            }
-        }
+        gboolean do_flush = audio->flush_pending;
+        audio->flush_pending = FALSE;
 
-        if (should_render) {
-            gboolean ended = FALSE;
-            int got = kajo_mod_engine_render(audio->eng, pcm_buf, 512, &ended);
-            if (got > 0) {
-                double eff_vol = audio->volume;
-                if (audio->eng->dsp.end_action == KAJO_MOD_END_NEXT_MOD &&
-                    audio->eng->meta.duration_sec > 4.0) {
-                    double rem = audio->eng->meta.duration_sec - audio->eng->pos_sec;
-                    if (rem < 4.0) {
-                        eff_vol *= CLAMP(rem / 4.0, 0.0, 1.0);
-                    }
-                }
-                apply_stereo_sep_and_volume(pcm_buf, got,
-                                            audio->eng->dsp.stereo_sep_pct,
-                                            eff_vol);
-                update_scope_and_fft(audio, pcm_buf, got);
-            }
-            kajo_mod_engine_poll_telemetry(audio->eng, &audio->snap.telemetry);
-            audio->snap.pos_sec      = audio->eng->pos_sec;
-            audio->snap.duration_sec = audio->eng->meta.duration_sec;
-            audio->snap.playing      = audio->playing && !audio->paused;
-            audio->snap.paused       = audio->paused;
-            if (ended) {
-                audio->snap.song_ended = TRUE;
-                audio->playing         = FALSE;
-            }
+        if (stream) {
+            gboolean do_uncork = stream_corked;
             g_mutex_unlock(&audio->lock);
 
-            if (got > 0 && stream) {
-                pa_stream_write(stream, pcm_buf, (size_t)got * 4, NULL, 0, PA_SEEK_RELATIVE);
-                pa_mainloop_iterate(ml, 0, NULL);
-            } else if (!stream) {
-                g_usleep(10666); /* 512 frames @ 48 kHz */
+            if (do_flush) {
+                pa_operation *op = pa_stream_flush(stream, NULL, NULL);
+                if (op) pa_operation_unref(op);
+            }
+            if (do_uncork) {
+                pa_operation *op = pa_stream_cork(stream, 0, NULL, NULL);
+                if (op) pa_operation_unref(op);
+                stream_corked = FALSE;
+            }
+
+            pa_mainloop_iterate(ml, 0, NULL);
+            if (pa_context_get_state(ctx) != PA_CONTEXT_READY ||
+                pa_stream_get_state(stream) != PA_STREAM_READY) {
+                pa_stream_set_write_callback(stream, NULL, NULL);
+                pa_stream_disconnect(stream);
+                pa_stream_unref(stream);
+                stream = NULL;
+                stream_corked = TRUE;
+                continue;
+            }
+
+            size_t writable = pa_stream_writable_size(stream);
+            if (writable == (size_t)-1) {
+                pa_stream_set_write_callback(stream, NULL, NULL);
+                pa_stream_disconnect(stream);
+                pa_stream_unref(stream);
+                stream = NULL;
+                stream_corked = TRUE;
+                continue;
+            }
+
+            if (writable < sizeof(pcm_buf)) {
+                g_mutex_lock(&audio->lock);
+                gboolean state_changed = audio->quit || !audio->eng || !audio->playing ||
+                                         audio->paused || audio->flush_pending;
+                g_mutex_unlock(&audio->lock);
+                if (state_changed) {
+                    continue;
+                }
+                if (pa_mainloop_iterate(ml, 1, NULL) < 0) {
+                    pa_stream_set_write_callback(stream, NULL, NULL);
+                    pa_stream_disconnect(stream);
+                    pa_stream_unref(stream);
+                    stream = NULL;
+                    stream_corked = TRUE;
+                }
+                continue;
+            }
+
+            g_mutex_lock(&audio->lock);
+            if (audio->quit || !audio->eng || !audio->playing ||
+                audio->paused || audio->flush_pending) {
+                g_mutex_unlock(&audio->lock);
+                continue;
+            }
+            int got = render_and_publish_locked(audio, pcm_buf, 512);
+            g_mutex_unlock(&audio->lock);
+
+            if (got > 0) {
+                if (pa_stream_write(stream, pcm_buf, (size_t)got * 4,
+                                    NULL, 0, PA_SEEK_RELATIVE) < 0) {
+                    pa_stream_set_write_callback(stream, NULL, NULL);
+                    pa_stream_disconnect(stream);
+                    pa_stream_unref(stream);
+                    stream = NULL;
+                    stream_corked = TRUE;
+                } else {
+                    pa_mainloop_iterate(ml, 0, NULL);
+                }
             }
         } else {
+            render_and_publish_locked(audio, pcm_buf, 512);
             g_mutex_unlock(&audio->lock);
-            g_usleep(4000);
+            g_usleep(10666); /* 512 frames @ 48 kHz */
         }
     }
 
+    g_mutex_lock(&audio->lock);
+    audio->ml = NULL;
+    g_mutex_unlock(&audio->lock);
+
     if (stream) {
+        pa_stream_set_write_callback(stream, NULL, NULL);
         pa_stream_disconnect(stream);
         pa_stream_unref(stream);
     }
@@ -301,13 +453,24 @@ kajo_mod_audio_free(KajoModAudio *audio)
     if (!audio) return;
     g_mutex_lock(&audio->lock);
     audio->quit = TRUE;
-    g_cond_broadcast(&audio->cond);
+    wake_audio_worker_locked(audio);
     g_mutex_unlock(&audio->lock);
 
     if (audio->thread) {
         g_thread_join(audio->thread);
         audio->thread = NULL;
     }
+
+    if (audio->song_ended_idle_id != 0) {
+        g_source_remove(audio->song_ended_idle_id);
+        audio->song_ended_idle_id = 0;
+    }
+    if (audio->song_ended_destroy && audio->song_ended_user_data) {
+        audio->song_ended_destroy(audio->song_ended_user_data);
+    }
+    audio->song_ended_cb        = NULL;
+    audio->song_ended_user_data = NULL;
+    audio->song_ended_destroy   = NULL;
 
     if (audio->eng) {
         kajo_mod_engine_free(audio->eng);
@@ -326,16 +489,18 @@ kajo_mod_audio_set_engine(KajoModAudio *audio, KajoModEngine *eng, gboolean star
     if (audio->eng) {
         kajo_mod_engine_free(audio->eng);
     }
-    audio->eng     = eng;
-    audio->playing = (eng != NULL) && start_playing;
-    audio->paused  = FALSE;
+    audio->eng                = eng;
+    audio->playing            = (eng != NULL) && start_playing;
+    audio->paused             = FALSE;
+    audio->song_ended_pending = FALSE;
+    audio->flush_pending      = TRUE;
     memset(&audio->snap, 0, sizeof(audio->snap));
     if (eng) {
         audio->snap.playing      = audio->playing;
         audio->snap.duration_sec = eng->meta.duration_sec;
         kajo_mod_engine_poll_telemetry(eng, &audio->snap.telemetry);
     }
-    g_cond_broadcast(&audio->cond);
+    wake_audio_worker_locked(audio);
     g_mutex_unlock(&audio->lock);
 }
 
@@ -344,14 +509,19 @@ kajo_mod_audio_stop(KajoModAudio *audio)
 {
     if (!audio) return;
     g_mutex_lock(&audio->lock);
-    audio->playing = FALSE;
-    audio->paused  = FALSE;
+    audio->playing            = FALSE;
+    audio->paused             = FALSE;
+    audio->song_ended_pending = FALSE;
+    audio->flush_pending      = TRUE;
     if (audio->eng) {
         kajo_mod_engine_seek(audio->eng, 0.0);
         audio->snap.pos_sec = 0.0;
+        kajo_mod_engine_poll_telemetry(audio->eng, &audio->snap.telemetry);
     }
-    audio->snap.playing = FALSE;
-    audio->snap.paused  = FALSE;
+    audio->snap.playing    = FALSE;
+    audio->snap.paused     = FALSE;
+    audio->snap.song_ended = FALSE;
+    wake_audio_worker_locked(audio);
     g_mutex_unlock(&audio->lock);
 }
 
@@ -366,7 +536,7 @@ kajo_mod_audio_set_paused(KajoModAudio *audio, gboolean paused)
     }
     audio->snap.paused  = audio->paused;
     audio->snap.playing = audio->playing && !audio->paused;
-    g_cond_broadcast(&audio->cond);
+    wake_audio_worker_locked(audio);
     g_mutex_unlock(&audio->lock);
 }
 
@@ -397,8 +567,12 @@ kajo_mod_audio_seek(KajoModAudio *audio, double target_sec)
     g_mutex_lock(&audio->lock);
     if (audio->eng) {
         kajo_mod_engine_seek(audio->eng, target_sec);
-        audio->snap.pos_sec    = audio->eng->pos_sec;
-        audio->snap.song_ended = FALSE;
+        audio->snap.pos_sec       = audio->eng->pos_sec;
+        audio->snap.song_ended    = FALSE;
+        audio->song_ended_pending = FALSE;
+        audio->flush_pending      = TRUE;
+        kajo_mod_engine_poll_telemetry(audio->eng, &audio->snap.telemetry);
+        wake_audio_worker_locked(audio);
     }
     g_mutex_unlock(&audio->lock);
 }
@@ -412,15 +586,20 @@ kajo_mod_audio_set_subsong(KajoModAudio *audio, int subsong_1based, KajoModMetad
     if (audio->eng) {
         ok = kajo_mod_engine_set_subsong(audio->eng, subsong_1based);
         if (ok) {
-            audio->snap.pos_sec      = 0.0;
-            audio->snap.duration_sec = audio->eng->meta.duration_sec;
-            audio->snap.song_ended   = FALSE;
-            audio->playing           = TRUE;
-            audio->paused            = FALSE;
+            audio->snap.pos_sec       = 0.0;
+            audio->snap.duration_sec  = audio->eng->meta.duration_sec;
+            audio->snap.song_ended    = FALSE;
+            audio->song_ended_pending = FALSE;
+            audio->flush_pending      = TRUE;
+            audio->playing            = TRUE;
+            audio->paused             = FALSE;
+            audio->snap.playing       = TRUE;
+            audio->snap.paused        = FALSE;
+            kajo_mod_engine_poll_telemetry(audio->eng, &audio->snap.telemetry);
             if (out_meta) {
                 kajo_mod_metadata_copy(out_meta, &audio->eng->meta);
             }
-            g_cond_broadcast(&audio->cond);
+            wake_audio_worker_locked(audio);
         }
     }
     g_mutex_unlock(&audio->lock);
@@ -455,6 +634,26 @@ kajo_mod_audio_set_vis_mapped(KajoModAudio *audio, gboolean mapped)
     g_mutex_lock(&audio->lock);
     audio->vis_mapped = mapped;
     g_mutex_unlock(&audio->lock);
+}
+
+void
+kajo_mod_audio_set_song_ended_callback(KajoModAudio           *audio,
+                                       KajoModAudioSongEndedCb cb,
+                                       gpointer                user_data,
+                                       GDestroyNotify          destroy)
+{
+    if (!audio) return;
+    g_mutex_lock(&audio->lock);
+    GDestroyNotify old_destroy = audio->song_ended_destroy;
+    gpointer       old_ud      = audio->song_ended_user_data;
+    audio->song_ended_cb        = cb;
+    audio->song_ended_user_data = user_data;
+    audio->song_ended_destroy   = destroy;
+    g_mutex_unlock(&audio->lock);
+
+    if (old_destroy && old_ud) {
+        old_destroy(old_ud);
+    }
 }
 
 gboolean
