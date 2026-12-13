@@ -5,6 +5,7 @@
 #include "ide_dap_client.h"
 #include "ide_dap_launch.h"
 #include "ide_dap_java.h"
+#include "../common/alive_token.h"
 
 G_BEGIN_DECLS
 
@@ -51,11 +52,6 @@ typedef struct {
   GPtrArray *children;          /* DapVarNode* */
 } DapWatchItem;
 
-typedef struct {
-  gatomicrefcount ref_count;
-  IdeDapView     *dap; /* cleared to NULL in ide_dap_view_free */
-} DapAliveToken;
-
 struct _IdeDapView {
   IdeDapActionCb action_cb;
   gpointer       cb_data;
@@ -92,7 +88,7 @@ struct _IdeDapView {
   gboolean      seen_initialized; /* adapter banner output precedes this */
   IdeDapJavaExecFn java_exec;
   gpointer      java_exec_data;
-  DapAliveToken *alive;
+  KajoAliveToken *alive;
   GCancellable *java_cancel;
 };
 

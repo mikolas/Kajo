@@ -394,35 +394,15 @@ begin_handshake(IdeDapView *dap, const char *adapter_id, JsonNode *launch_argume
   ide_dap_client_request(dap->client, "initialize", json_builder_get_root(b), on_initialize_response, s);
 }
 
-static DapAliveToken *
-dap_alive_ref(DapAliveToken *tok)
-{
-  if (tok != NULL) {
-    g_atomic_ref_count_inc(&tok->ref_count);
-  }
-  return tok;
-}
-
-static void
-dap_alive_unref(DapAliveToken *tok)
-{
-  if (tok == NULL) {
-    return;
-  }
-  if (g_atomic_ref_count_dec(&tok->ref_count)) {
-    g_free(tok);
-  }
-}
-
 typedef struct {
-  DapAliveToken *alive;
-  guint          generation;
-  char          *file;
+  KajoAliveToken *alive;
+  guint           generation;
+  char           *file;
 } JavaStart;
 
 typedef struct {
-  DapAliveToken *alive;
-  char          *file;
+  KajoAliveToken *alive;
+  char           *file;
 } JavaHost;
 
 static void
@@ -430,7 +410,7 @@ java_start_free(gpointer p)
 {
   JavaStart *js = p;
   if (js != NULL) {
-    dap_alive_unref(js->alive);
+    kajo_alive_token_unref(js->alive);
     g_free(js->file);
     g_free(js);
   }
@@ -441,7 +421,7 @@ java_host_free(gpointer p)
 {
   JavaHost *h = p;
   if (h != NULL) {
-    dap_alive_unref(h->alive);
+    kajo_alive_token_unref(h->alive);
     g_free(h->file);
     g_free(h);
   }
@@ -451,7 +431,7 @@ static gboolean
 java_host_exec(const char *command, JsonNode *arguments, IdeJavaExecCb cb, gpointer cb_data, gpointer host)
 {
   JavaHost *h = host;
-  IdeDapView *dap = h->alive != NULL ? h->alive->dap : NULL;
+  IdeDapView *dap = kajo_alive_token_get(h->alive);
   if (dap == NULL || dap->java_exec == NULL) {
     if (arguments != NULL) {
       json_node_unref(arguments);
@@ -465,7 +445,7 @@ static void
 on_java_ready(GIOStream *conn, JsonNode *launch_args, const char *error, gpointer user_data)
 {
   JavaStart *js = user_data;
-  IdeDapView *dap = js->alive != NULL ? js->alive->dap : NULL;
+  IdeDapView *dap = kajo_alive_token_get(js->alive);
   gboolean current = dap != NULL && js->generation == dap->generation && dap->state == DAP_STARTING;
 
   if (error != NULL || !current) {
@@ -510,12 +490,12 @@ start_java_session(IdeDapView *dap, const char *active_file)
   dap_set_status(dap, "STARTING (jdtls)");
 
   JavaStart *js = g_new0(JavaStart, 1);
-  js->alive = dap_alive_ref(dap->alive);
+  js->alive = kajo_alive_token_ref(dap->alive);
   js->generation = dap->generation;
   js->file = g_strdup(active_file);
 
   JavaHost *host = g_new0(JavaHost, 1);
-  host->alive = dap_alive_ref(dap->alive);
+  host->alive = kajo_alive_token_ref(dap->alive);
   host->file = g_strdup(active_file);
 
   if (dap->java_cancel != NULL) {
@@ -840,9 +820,7 @@ IdeDapView *
 ide_dap_view_new(IdeDapActionCb action_cb, gpointer user_data)
 {
   IdeDapView *dap = g_new0(IdeDapView, 1);
-  dap->alive = g_new0(DapAliveToken, 1);
-  g_atomic_ref_count_init(&dap->alive->ref_count);
-  dap->alive->dap = dap;
+  dap->alive = kajo_alive_token_new(dap);
   dap->frames = g_ptr_array_new_with_free_func(ide_dap_frame_free);
   dap->var_roots = g_ptr_array_new_with_free_func(ide_dap_var_node_free);
   dap->watches = g_ptr_array_new_with_free_func(ide_dap_watch_item_free);
@@ -874,9 +852,7 @@ ide_dap_view_detach(IdeDapView *dap)
   if (dap == NULL) {
     return;
   }
-  if (dap->alive != NULL) {
-    dap->alive->dap = NULL;
-  }
+  kajo_alive_token_invalidate(dap->alive);
   teardown_client(dap);
   if (dap->root_box != NULL) {
     kajo_widget_disconnect_tree_by_data(dap->root_box, dap);
@@ -899,7 +875,7 @@ ide_dap_view_free(IdeDapView *dap)
     return;
   }
   ide_dap_view_detach(dap);
-  g_clear_pointer(&dap->alive, dap_alive_unref);
+  g_clear_pointer(&dap->alive, kajo_alive_token_unref);
   g_clear_pointer(&dap->frames, g_ptr_array_unref);
   g_clear_pointer(&dap->var_roots, g_ptr_array_unref);
   g_clear_pointer(&dap->watches, g_ptr_array_unref);
