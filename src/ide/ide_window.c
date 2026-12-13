@@ -419,12 +419,23 @@ static void on_buffer_mark_set(GtkTextBuffer     *tbuf,
   }
 }
 
+static void on_buffer_diffs_updated(IdeBuffer *buf, gpointer user_data) {
+  KajoIdeWindow *self = KAJO_IDE_WINDOW(user_data);
+  if (!self || buf != ide_window_get_active_buffer(self)) return;
+  if (self->gutter_renderer)
+    gtk_widget_queue_draw(GTK_WIDGET(self->gutter_renderer));
+  GtkWidget *av = ide_window_get_active_source_view(self);
+  if (av) gtk_widget_queue_draw(av);
+}
+
 void ide_window_bind_active_buffer_to_view(KajoIdeWindow *self) {
   IdeBuffer *buf = ide_window_get_active_buffer(self);
   if (!buf) return;
 
   if (self->active_scheme_id && *self->active_scheme_id)
     ide_buffer_set_style_scheme(buf, self->active_scheme_id);
+  ide_buffer_flush_highlight(buf);
+  ide_buffer_set_diff_updated_callback(buf, on_buffer_diffs_updated, self);
 
   GtkSourceBuffer *sbuf = ide_buffer_get_source_buffer(buf);
   g_signal_handlers_disconnect_by_func(

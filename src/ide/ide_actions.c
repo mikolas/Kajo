@@ -151,7 +151,9 @@ static BufferActionOutcome execute_buffer_motion(KajoIdeWindow   *self,
           gtk_text_buffer_get_text(tbuf, &start_it, ins, TRUE);
       cur_byte = strlen(prefix);
       gboolean inside = (act->arg1[0] == 'i');
-      /* Syntax-tree objects first (f/c/b/a); text heuristics as fallback. */
+      /* Syntax-tree objects first (f/c/b/a); text heuristics as fallback.
+       * Flush any pending coalesced highlight so IdeTsDoc is always current. */
+      ide_buffer_flush_highlight(buf);
       const IdeTsDoc *ts_doc = ide_highlight_get_ts_doc(ide_buffer_get_source_buffer(buf));
       gboolean found = ts_doc != NULL &&
                        strchr("fcba", act->arg2[0]) != NULL &&
@@ -413,7 +415,7 @@ static void execute_buffer_motion_or_edit(KajoIdeWindow   *self,
       gtk_text_view_scroll_mark_onscreen(GTK_TEXT_VIEW(av),
                                          gtk_text_buffer_get_insert(tbuf));
   } else if (res == BUF_ACT_POST_EDIT) {
-    ide_buffer_recompute_diffs(buf);
+    ide_buffer_schedule_diff_recompute(buf);
     ide_lsp_manager_notify_change(self->lsp, buf);
     if (self->strip_view) ide_strip_view_notify_buffer_changed(self->strip_view, buf);
     ide_window_schedule_markdown_sync(self);

@@ -593,6 +593,102 @@ test_queries_compile(void)
   }
 }
 
+static void
+test_forwarded_edits_match_fresh(void)
+{
+  if (!ide_ts_lang_available(IDE_TS_LANG_C)) {
+    return;
+  }
+  const char *v0 = "int f(void) {\n  return 1;\n}\n";
+  /* Edit 1: insert " + g(2)" right after "1" at row 1, col 10 (byte 24).
+   * Edit 2: insert "// ok\n" at row 0, col 0 (byte 0). */
+  const char *v1 = "// ok\nint f(void) {\n  return 1 + g(2);\n}\n";
+  IdeTsEdit edits[2] = {
+    {
+      .start_byte = 24, .old_end_byte = 24, .new_end_byte = 31,
+      .start_row = 1, .start_col = 10,
+      .old_end_row = 1, .old_end_col = 10,
+      .new_end_row = 1, .new_end_col = 17,
+    },
+    {
+      .start_byte = 0, .old_end_byte = 0, .new_end_byte = 6,
+      .start_row = 0, .start_col = 0,
+      .old_end_row = 0, .old_end_col = 0,
+      .new_end_row = 1, .new_end_col = 0,
+    },
+  };
+
+  IdeTsDoc *doc = ide_ts_doc_new(IDE_TS_LANG_C);
+  g_assert_nonnull(doc);
+  gsize ds = 0, de = 0;
+  g_assert_true(ide_ts_doc_update(doc, v0, strlen(v0), &ds, &de));
+
+  g_assert_true(ide_ts_doc_update_edits(doc, v1, strlen(v1), edits, 2, &ds, &de));
+  g_assert_cmpuint(de, >, ds);
+  g_assert_cmpuint(de, <=, strlen(v1));
+
+  Collect inc = { g_string_new(NULL), v1 };
+  ide_ts_doc_walk(doc, 0, strlen(v1), collect_cb, &inc);
+  g_autofree char *fresh = tokens_of(IDE_TS_LANG_C, v1);
+  g_assert_cmpstr(inc.log->str, ==, fresh);
+  g_string_free(inc.log, TRUE);
+
+  /* Fallback when forwarded edit lengths do not match new length. */
+  const char *v2 = "static int z = 42;\n";
+  IdeTsEdit bogus = { .start_byte = 0, .old_end_byte = 1, .new_end_byte = 2 };
+  g_assert_true(ide_ts_doc_update_edits(doc, v2, strlen(v2), &bogus, 1, &ds, &de));
+  Collect fb = { g_string_new(NULL), v2 };
+  ide_ts_doc_walk(doc, 0, strlen(v2), collect_cb, &fb);
+  g_autofree char *fresh2 = tokens_of(IDE_TS_LANG_C, v2);
+  g_assert_cmpstr(fb.log->str, ==, fresh2);
+  g_string_free(fb.log, TRUE);
+
+  ide_ts_doc_free(doc);
+}
+
+static void
+test_shared_parser_interleaved_languages(void)
+{
+  if (!ide_ts_lang_available(IDE_TS_LANG_C)) {
+    return;
+  }
+  IdeTsLang lang_b = ide_ts_lang_available(IDE_TS_LANG_LUA) ? IDE_TS_LANG_LUA : IDE_TS_LANG_C;
+  const char *src_a1 = "int alpha(int x) { return x; }\n";
+  const char *src_a2 = "int alpha(int x) { return x + 1; }\n";
+  const char *src_b1 = (lang_b == IDE_TS_LANG_LUA)
+      ? "local function f(x)\n  return x\nend\n"
+      : "static void beta(void) { }\n";
+  const char *src_b2 = (lang_b == IDE_TS_LANG_LUA)
+      ? "local function f(x)\n  return x + 2\nend\n"
+      : "static void beta(int y) { return; }\n";
+
+  IdeTsDoc *da = ide_ts_doc_new(IDE_TS_LANG_C);
+  IdeTsDoc *db = ide_ts_doc_new(lang_b);
+  g_assert_nonnull(da);
+  g_assert_nonnull(db);
+
+  gsize ds, de;
+  g_assert_true(ide_ts_doc_update(da, src_a1, strlen(src_a1), &ds, &de));
+  g_assert_true(ide_ts_doc_update(db, src_b1, strlen(src_b1), &ds, &de));
+  g_assert_true(ide_ts_doc_update(da, src_a2, strlen(src_a2), &ds, &de));
+  g_assert_true(ide_ts_doc_update(db, src_b2, strlen(src_b2), &ds, &de));
+
+  Collect ca = { g_string_new(NULL), src_a2 };
+  ide_ts_doc_walk(da, 0, strlen(src_a2), collect_cb, &ca);
+  g_autofree char *fa = tokens_of(IDE_TS_LANG_C, src_a2);
+  g_assert_cmpstr(ca.log->str, ==, fa);
+  g_string_free(ca.log, TRUE);
+
+  Collect cb = { g_string_new(NULL), src_b2 };
+  ide_ts_doc_walk(db, 0, strlen(src_b2), collect_cb, &cb);
+  g_autofree char *fb = tokens_of(lang_b, src_b2);
+  g_assert_cmpstr(cb.log->str, ==, fb);
+  g_string_free(cb.log, TRUE);
+
+  ide_ts_doc_free(da);
+  ide_ts_doc_free(db);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -622,6 +718,8 @@ main(int argc, char **argv)
   }
   if (ide_ts_lang_available(IDE_TS_LANG_C)) {
     g_test_add_func("/ide-ts/c", test_c_tokens);
+    g_test_add_func("/ide-ts/forwarded-edits", test_forwarded_edits_match_fresh);
+    g_test_add_func("/ide-ts/shared-parser-interleaved", test_shared_parser_interleaved_languages);
   }
   if (ide_ts_lang_available(IDE_TS_LANG_JAVA) && ide_ts_lang_available(IDE_TS_LANG_GO) &&
       ide_ts_lang_available(IDE_TS_LANG_C)) {

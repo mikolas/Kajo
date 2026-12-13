@@ -40,6 +40,8 @@ typedef void (*IdeBufferExternalChangeCb)(IdeBuffer *buf,
                                           gboolean   reloaded_cleanly,
                                           gpointer   user_data);
 
+typedef void (*IdeBufferDiffUpdatedCb)(IdeBuffer *buf, gpointer user_data);
+
 /* Pure testable text, UTF-16 LSP coordinate, structural text object & diff helpers */
 guint         ide_utf8_byte_to_utf16_col(const char *line_utf8, gsize byte_offset);
 gsize         ide_utf16_col_to_utf8_byte(const char *line_utf8, guint utf16_col);
@@ -83,10 +85,21 @@ void             ide_register_style_scheme_paths(void);
 static inline void ide_buffer_register_scheme_paths(void) { ide_register_style_scheme_paths(); }
 GtkSourceStyleScheme *ide_resolve_style_scheme(const char *scheme_id);
 void             ide_buffer_set_style_scheme(IdeBuffer *buf, const char *scheme_id);
-const IdeTsDoc *ide_highlight_get_ts_doc(GtkSourceBuffer *sbuf);
+void             ide_buffer_flush_highlight(IdeBuffer *buf);
+void             ide_syntax_update_scheme_tags(GtkSourceBuffer *sbuf, const char *scheme_id);
+const IdeTsDoc  *ide_highlight_get_ts_doc(GtkSourceBuffer *sbuf);
+gboolean         ide_highlight_ts_is_evicted(GtkSourceBuffer *sbuf, const char *file_path);
+void             ide_highlight_touch_ts(GtkSourceBuffer *sbuf);
+guint            ide_highlight_get_ts_lru_count(void);
+guint            ide_highlight_get_ts_lru_capacity(void);
 void             ide_highlight_source_buffer(GtkSourceBuffer *sbuf,
                                              const char      *file_path,
                                              const char      *scheme_id);
+void             ide_highlight_source_buffer_with_edits(GtkSourceBuffer *sbuf,
+                                                        const char      *file_path,
+                                                        const char      *scheme_id,
+                                                        const IdeTsEdit *edits,
+                                                        gsize            n_edits);
 
 gboolean      ide_buffer_load_from_disk(IdeBuffer *buf, GError **error);
 gboolean      ide_buffer_save(IdeBuffer *buf, GError **error);
@@ -125,6 +138,10 @@ void          ide_buffer_set_dap_pc_line(IdeBuffer *buf, guint line_1based);
 guint         ide_buffer_get_dap_pc_line(const IdeBuffer *buf);
 
 void          ide_buffer_recompute_diffs(IdeBuffer *buf);
+void          ide_buffer_schedule_diff_recompute(IdeBuffer *buf);
+void          ide_buffer_set_diff_updated_callback(IdeBuffer             *buf,
+                                                   IdeBufferDiffUpdatedCb cb,
+                                                   gpointer               user_data);
 IdeDiffState  ide_buffer_get_line_diff(const IdeBuffer *buf, guint line_1based);
 
 /* Agent Batch Transaction Snapshot Support */
