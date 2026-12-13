@@ -581,6 +581,70 @@ test_c_java_go_are_query_driven(void)
 }
 
 static void
+test_apply_edit_and_reparse(void)
+{
+  IdeTsDoc *doc = ide_ts_doc_new(IDE_TS_LANG_C);
+  g_assert_nonnull(doc);
+
+  const char *init =
+      "int f(void) {\n"
+      "  const char *s = \"h\xC3\xA9llo\\n\";\n"
+      "  return 1;\n"
+      "}\n";
+  gsize ds = 0, de = 0;
+  g_assert_true(ide_ts_doc_update(doc, init, strlen(init), &ds, &de));
+  g_assert_false(ide_ts_doc_has_pending_edits(doc));
+
+  /* Queue multiple coalesced edits:
+   * 1) Insert a multi-line comment opener on line 1 col 2
+   * 2) Insert a closing comment on line 2 col 11
+   * 3) Insert a new line before return on line 2 col 0
+   */
+  g_assert_true(ide_ts_doc_apply_edit(doc, 1, 2, 1, 2, "/* ", 3));
+  g_assert_true(ide_ts_doc_has_pending_edits(doc));
+  g_assert_true(ide_ts_doc_apply_edit(doc, 2, 11, 2, 11, " */", 3));
+  g_assert_true(ide_ts_doc_apply_edit(doc, 2, 0, 2, 0, "  int y = 2;\n", 13));
+
+  /* Reparse once for the whole batch */
+  g_assert_true(ide_ts_doc_reparse(doc, &ds, &de));
+  g_assert_false(ide_ts_doc_has_pending_edits(doc));
+  g_assert_cmpuint(de, >, ds);
+
+  gsize len = 0;
+  const char *cur = ide_ts_doc_get_text(doc, &len);
+  g_assert_nonnull(cur);
+  g_assert_cmpuint(len, ==, strlen(cur));
+
+  /* Verify byte_to_point round-trip at every line start and EOF */
+  guint32 r = 0, c = 0;
+  g_assert_true(ide_ts_doc_byte_to_point(doc, 0, &r, &c));
+  g_assert_cmpuint(r, ==, 0);
+  g_assert_cmpuint(c, ==, 0);
+  g_assert_true(ide_ts_doc_byte_to_point(doc, len, &r, &c));
+  g_assert_cmpuint(r, ==, 5);
+  g_assert_cmpuint(c, ==, 0);
+
+  /* Tokens must match a fresh from-scratch parse */
+  Collect inc = { g_string_new(NULL), cur };
+  ide_ts_doc_walk(doc, 0, len, collect_cb, &inc);
+  g_autofree char *fresh = tokens_of(IDE_TS_LANG_C, cur);
+  g_assert_cmpstr(inc.log->str, ==, fresh);
+  g_string_free(inc.log, TRUE);
+
+  /* Cross-line deletion */
+  g_assert_true(ide_ts_doc_apply_edit(doc, 1, 2, 3, 14, "return 42;", 10));
+  g_assert_true(ide_ts_doc_reparse(doc, &ds, &de));
+  cur = ide_ts_doc_get_text(doc, &len);
+  Collect inc2 = { g_string_new(NULL), cur };
+  ide_ts_doc_walk(doc, 0, len, collect_cb, &inc2);
+  g_autofree char *fresh2 = tokens_of(IDE_TS_LANG_C, cur);
+  g_assert_cmpstr(inc2.log->str, ==, fresh2);
+  g_string_free(inc2.log, TRUE);
+
+  ide_ts_doc_free(doc);
+}
+
+static void
 test_queries_compile(void)
 {
   for (int l = IDE_TS_LANG_C; l < IDE_TS_LANG_COUNT; l++) {
@@ -622,6 +686,7 @@ main(int argc, char **argv)
   }
   if (ide_ts_lang_available(IDE_TS_LANG_C)) {
     g_test_add_func("/ide-ts/c", test_c_tokens);
+    g_test_add_func("/ide-ts/apply-edit-reparse", test_apply_edit_and_reparse);
   }
   if (ide_ts_lang_available(IDE_TS_LANG_JAVA) && ide_ts_lang_available(IDE_TS_LANG_GO) &&
       ide_ts_lang_available(IDE_TS_LANG_C)) {

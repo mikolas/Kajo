@@ -152,6 +152,7 @@ static BufferActionOutcome execute_buffer_motion(KajoIdeWindow   *self,
       cur_byte = strlen(prefix);
       gboolean inside = (act->arg1[0] == 'i');
       /* Syntax-tree objects first (f/c/b/a); text heuristics as fallback. */
+      ide_buffer_flush_highlight(buf);
       const IdeTsDoc *ts_doc = ide_highlight_get_ts_doc(ide_buffer_get_source_buffer(buf));
       gboolean found = ts_doc != NULL &&
                        strchr("fcba", act->arg2[0]) != NULL &&

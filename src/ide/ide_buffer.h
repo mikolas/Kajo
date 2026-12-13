@@ -83,10 +83,25 @@ void             ide_register_style_scheme_paths(void);
 static inline void ide_buffer_register_scheme_paths(void) { ide_register_style_scheme_paths(); }
 GtkSourceStyleScheme *ide_resolve_style_scheme(const char *scheme_id);
 void             ide_buffer_set_style_scheme(IdeBuffer *buf, const char *scheme_id);
+void             ide_buffer_flush_highlight(IdeBuffer *buf);
 const IdeTsDoc *ide_highlight_get_ts_doc(GtkSourceBuffer *sbuf);
 void             ide_highlight_source_buffer(GtkSourceBuffer *sbuf,
                                              const char      *file_path,
                                              const char      *scheme_id);
+gboolean         ide_highlight_apply_edit(GtkSourceBuffer *sbuf,
+                                          const char      *file_path,
+                                          guint32          start_row,
+                                          guint32          start_col,
+                                          guint32          old_end_row,
+                                          guint32          old_end_col,
+                                          const char      *new_text,
+                                          gsize            new_len);
+void             ide_highlight_flush_treesitter(GtkSourceBuffer *sbuf,
+                                                const char      *file_path,
+                                                const char      *scheme_id);
+void             ide_highlight_set_flush_callback(GtkSourceBuffer *sbuf,
+                                                  void           (*cb)(gpointer),
+                                                  gpointer         user_data);
 
 gboolean      ide_buffer_load_from_disk(IdeBuffer *buf, GError **error);
 gboolean      ide_buffer_save(IdeBuffer *buf, GError **error);

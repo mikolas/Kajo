@@ -14,7 +14,12 @@ struct _IdeBuffer {
   GFileMonitor             *monitor;
   gulong                    monitor_handler_id;
   guint                     monitor_debounce_id;
-  gulong                    changed_handler_id;
+  gulong                    insert_text_handler_id;
+  gulong                    delete_range_handler_id;
+  guint                     highlight_timer_id;
+  gboolean                  highlight_pending;
+  gboolean                  highlight_needs_full;
+  gboolean                  suppress_highlight_signals;
   gboolean                  saving_internally;
   gboolean                  external_reloaded;
   gboolean                  collision;
@@ -654,15 +659,97 @@ ide_save_file_atomic(const char  *path,
                                  error);
 }
 
+static gboolean
+on_highlight_debounced(gpointer user_data)
+{
+  IdeBuffer *buf = user_data;
+  buf->highlight_timer_id = 0;
+  ide_buffer_flush_highlight(buf);
+  return G_SOURCE_REMOVE;
+}
+
 static void
-on_source_buffer_text_changed(GtkTextBuffer *tbuf, gpointer user_data)
+schedule_highlight(IdeBuffer *buf)
+{
+  buf->highlight_pending = TRUE;
+  g_clear_handle_id(&buf->highlight_timer_id, g_source_remove);
+  buf->highlight_timer_id = g_timeout_add(16, on_highlight_debounced, buf);
+}
+
+static void
+on_source_buffer_insert_text(GtkTextBuffer *tbuf,
+                             GtkTextIter   *location,
+                             gchar         *text,
+                             gint           len,
+                             gpointer       user_data)
 {
   (void)tbuf;
   IdeBuffer *buf = user_data;
+  if (buf == NULL || buf->source_buf == NULL || buf->suppress_highlight_signals) {
+    return;
+  }
+  gsize byte_len = (text == NULL) ? 0 : ((len < 0) ? strlen(text) : (gsize)len);
+  guint32 row = (guint32)gtk_text_iter_get_line(location);
+  guint32 col = (guint32)gtk_text_iter_get_line_index(location);
+  if (!buf->highlight_needs_full) {
+    if (!ide_highlight_apply_edit(buf->source_buf, buf->file_path,
+                                  row, col, row, col, text, byte_len)) {
+      buf->highlight_needs_full = TRUE;
+    }
+  }
+  schedule_highlight(buf);
+}
+
+static void
+on_source_buffer_delete_range(GtkTextBuffer *tbuf,
+                              GtkTextIter   *start,
+                              GtkTextIter   *end,
+                              gpointer       user_data)
+{
+  (void)tbuf;
+  IdeBuffer *buf = user_data;
+  if (buf == NULL || buf->source_buf == NULL || buf->suppress_highlight_signals) {
+    return;
+  }
+  GtkTextIter s = *start;
+  GtkTextIter e = *end;
+  gtk_text_iter_order(&s, &e);
+  guint32 s_row = (guint32)gtk_text_iter_get_line(&s);
+  guint32 s_col = (guint32)gtk_text_iter_get_line_index(&s);
+  guint32 e_row = (guint32)gtk_text_iter_get_line(&e);
+  guint32 e_col = (guint32)gtk_text_iter_get_line_index(&e);
+  if (!buf->highlight_needs_full) {
+    if (!ide_highlight_apply_edit(buf->source_buf, buf->file_path,
+                                  s_row, s_col, e_row, e_col, "", 0)) {
+      buf->highlight_needs_full = TRUE;
+    }
+  }
+  schedule_highlight(buf);
+}
+
+static void
+on_ts_doc_flush_hook(gpointer user_data)
+{
+  ide_buffer_flush_highlight((IdeBuffer *)user_data);
+}
+
+void
+ide_buffer_flush_highlight(IdeBuffer *buf)
+{
   if (buf == NULL || buf->source_buf == NULL) {
     return;
   }
-  ide_highlight_source_buffer(buf->source_buf, buf->file_path, buf->scheme_id);
+  g_clear_handle_id(&buf->highlight_timer_id, g_source_remove);
+  if (!buf->highlight_pending) {
+    return;
+  }
+  buf->highlight_pending = FALSE;
+  if (buf->highlight_needs_full) {
+    buf->highlight_needs_full = FALSE;
+    ide_highlight_source_buffer(buf->source_buf, buf->file_path, buf->scheme_id);
+  } else {
+    ide_highlight_flush_treesitter(buf->source_buf, buf->file_path, buf->scheme_id);
+  }
 }
 
 void
@@ -685,7 +772,11 @@ ide_buffer_set_style_scheme(IdeBuffer *buf, const char *scheme_id)
     gtk_source_buffer_set_style_scheme(buf->source_buf, scheme);
   }
 
-  ide_highlight_source_buffer(buf->source_buf, buf->file_path, buf->scheme_id);
+  if (buf->highlight_pending) {
+    ide_buffer_flush_highlight(buf);
+  } else {
+    ide_highlight_source_buffer(buf->source_buf, buf->file_path, buf->scheme_id);
+  }
 }
 
 static void
@@ -792,10 +883,15 @@ ide_buffer_new(const char *file_path)
   buf->scheme_id = g_strdup("kajo-metro-dark");
   gtk_source_buffer_set_highlight_syntax(buf->source_buf, FALSE);
   gtk_source_buffer_set_highlight_matching_brackets(buf->source_buf, TRUE);
-  buf->changed_handler_id = g_signal_connect(buf->source_buf,
-                                             "changed",
-                                             G_CALLBACK(on_source_buffer_text_changed),
-                                             buf);
+  buf->insert_text_handler_id = g_signal_connect(buf->source_buf,
+                                                 "insert-text",
+                                                 G_CALLBACK(on_source_buffer_insert_text),
+                                                 buf);
+  buf->delete_range_handler_id = g_signal_connect(buf->source_buf,
+                                                  "delete-range",
+                                                  G_CALLBACK(on_source_buffer_delete_range),
+                                                  buf);
+  ide_highlight_set_flush_callback(buf->source_buf, on_ts_doc_flush_hook, buf);
 
   buf->breakpoints = g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, g_free);
   buf->diagnostics = g_ptr_array_new_with_free_func(ide_diagnostic_free);
@@ -842,6 +938,7 @@ ide_buffer_free(IdeBuffer *buf)
     notify(buf, buf->destroy_notify_data);
   }
   g_clear_handle_id(&buf->monitor_debounce_id, g_source_remove);
+  g_clear_handle_id(&buf->highlight_timer_id, g_source_remove);
   if (buf->monitor != NULL) {
     if (buf->monitor_handler_id != 0) {
       g_signal_handler_disconnect(buf->monitor, buf->monitor_handler_id);
@@ -849,9 +946,16 @@ ide_buffer_free(IdeBuffer *buf)
     g_file_monitor_cancel(buf->monitor);
     g_clear_object(&buf->monitor);
   }
-  if (buf->source_buf != NULL && buf->changed_handler_id != 0) {
-    g_signal_handler_disconnect(buf->source_buf, buf->changed_handler_id);
-    buf->changed_handler_id = 0;
+  if (buf->source_buf != NULL) {
+    ide_highlight_set_flush_callback(buf->source_buf, NULL, NULL);
+    if (buf->insert_text_handler_id != 0) {
+      g_signal_handler_disconnect(buf->source_buf, buf->insert_text_handler_id);
+      buf->insert_text_handler_id = 0;
+    }
+    if (buf->delete_range_handler_id != 0) {
+      g_signal_handler_disconnect(buf->source_buf, buf->delete_range_handler_id);
+      buf->delete_range_handler_id = 0;
+    }
   }
   g_clear_object(&buf->file);
   g_clear_object(&buf->source_buf);
@@ -903,12 +1007,18 @@ ide_buffer_set_text(IdeBuffer *buf, const char *text)
   g_return_if_fail(buf != NULL && buf->source_buf != NULL);
   GtkTextBuffer *tbuf = GTK_TEXT_BUFFER(buf->source_buf);
   GtkTextIter start, end;
+  g_clear_handle_id(&buf->highlight_timer_id, g_source_remove);
+  buf->suppress_highlight_signals = TRUE;
   gtk_text_buffer_begin_user_action(tbuf);
   gtk_text_buffer_get_bounds(tbuf, &start, &end);
   gtk_text_buffer_delete(tbuf, &start, &end);
   gtk_text_buffer_get_start_iter(tbuf, &start);
   gtk_text_buffer_insert(tbuf, &start, text ? text : "", -1);
   gtk_text_buffer_end_user_action(tbuf);
+  buf->suppress_highlight_signals = FALSE;
+  buf->highlight_pending = TRUE;
+  buf->highlight_needs_full = TRUE;
+  ide_buffer_flush_highlight(buf);
   ide_buffer_recompute_diffs(buf);
 }
 
@@ -940,9 +1050,15 @@ ide_buffer_load_from_disk(IdeBuffer *buf, GError **error)
   int saved_line = gtk_text_iter_get_line(&saved_it);
   int saved_col = gtk_text_iter_get_line_offset(&saved_it);
 
+  g_clear_handle_id(&buf->highlight_timer_id, g_source_remove);
+  buf->suppress_highlight_signals = TRUE;
   gtk_text_buffer_begin_irreversible_action(tbuf);
   gtk_text_buffer_set_text(tbuf, text_to_set, -1);
   gtk_text_buffer_end_irreversible_action(tbuf);
+  buf->suppress_highlight_signals = FALSE;
+  buf->highlight_pending = TRUE;
+  buf->highlight_needs_full = TRUE;
+  ide_buffer_flush_highlight(buf);
   gtk_text_buffer_set_modified(tbuf, FALSE);
 
   /* Preserve cursor line & column clamped to the reloaded file bounds. */

@@ -85,6 +85,37 @@ gboolean    ide_ts_doc_update(IdeTsDoc   *doc,
                               gsize      *dirty_start,
                               gsize      *dirty_end);
 
+/* Applies an exact incremental edit to `doc->text` and the syntax tree without
+ * re-parsing yet. Coordinates are 0-based line and UTF-8 byte column (matching
+ * GtkTextIter get_line / get_line_index and TSPoint). Returns FALSE if the
+ * document has not been parsed yet or coordinates are out of range. */
+gboolean    ide_ts_doc_apply_edit(IdeTsDoc   *doc,
+                                  guint32     start_row,
+                                  guint32     start_col,
+                                  guint32     old_end_row,
+                                  guint32     old_end_col,
+                                  const char *new_text,
+                                  gsize       new_len);
+
+/* Re-parses after one or more ide_ts_doc_apply_edit() calls and returns the
+ * dirty byte range [dirty_start, dirty_end) whose tokens may have changed.
+ * When no edits are pending, sets *dirty_start = *dirty_end = 0 and returns TRUE. */
+gboolean    ide_ts_doc_reparse(IdeTsDoc *doc,
+                               gsize    *dirty_start,
+                               gsize    *dirty_end);
+
+/* Returns TRUE when ide_ts_doc_apply_edit() has queued edits not yet re-parsed. */
+gboolean    ide_ts_doc_has_pending_edits(const IdeTsDoc *doc);
+
+/* Returns the document's internal UTF-8 text buffer and byte length. */
+const char *ide_ts_doc_get_text(const IdeTsDoc *doc, gsize *out_len);
+
+/* Converts a byte offset in doc->text to 0-based (row, UTF-8 byte-col) in O(log L). */
+gboolean    ide_ts_doc_byte_to_point(const IdeTsDoc *doc,
+                                     gsize           byte,
+                                     guint32        *out_row,
+                                     guint32        *out_col);
+
 /* Emits the tokens overlapping [from, to) in source order. */
 void        ide_ts_doc_walk(const IdeTsDoc *doc,
                             gsize           from,

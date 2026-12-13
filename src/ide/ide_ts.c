@@ -241,6 +241,15 @@ void ide_ts_doc_free(IdeTsDoc *doc) { (void)doc; }
 IdeTsLang ide_ts_doc_get_lang(const IdeTsDoc *doc) { (void)doc; return IDE_TS_LANG_NONE; }
 gboolean ide_ts_doc_update(IdeTsDoc *doc, const char *text, gsize len, gsize *ds, gsize *de)
 { (void)doc; (void)text; (void)len; (void)ds; (void)de; return FALSE; }
+gboolean ide_ts_doc_apply_edit(IdeTsDoc *doc, guint32 sr, guint32 sc, guint32 oer, guint32 oec, const char *nt, gsize nl)
+{ (void)doc; (void)sr; (void)sc; (void)oer; (void)oec; (void)nt; (void)nl; return FALSE; }
+gboolean ide_ts_doc_reparse(IdeTsDoc *doc, gsize *ds, gsize *de)
+{ (void)doc; (void)ds; (void)de; return FALSE; }
+gboolean ide_ts_doc_has_pending_edits(const IdeTsDoc *doc) { (void)doc; return FALSE; }
+const char *ide_ts_doc_get_text(const IdeTsDoc *doc, gsize *out_len)
+{ (void)doc; if (out_len) *out_len = 0; return NULL; }
+gboolean ide_ts_doc_byte_to_point(const IdeTsDoc *doc, gsize byte, guint32 *r, guint32 *c)
+{ (void)doc; (void)byte; (void)r; (void)c; return FALSE; }
 void ide_ts_doc_walk(const IdeTsDoc *doc, gsize from, gsize to, IdeTsTokenFunc cb, gpointer ud)
 { (void)doc; (void)from; (void)to; (void)cb; (void)ud; }
 gboolean ide_ts_doc_has_error(const IdeTsDoc *doc) { (void)doc; return FALSE; }
@@ -258,6 +267,13 @@ struct _IdeTsDoc {
   TSTree              *tree;
   char                *text;
   gsize                len;
+  gsize                cap;
+  gsize               *line_starts; /* byte offset of each 0-based line */
+  gsize                n_lines;     /* always >= 1 once text is populated */
+  gsize                line_cap;
+  gboolean             has_pending_edit;
+  gsize                pending_ds;
+  gsize                pending_de;
 };
 
 IdeTsDoc *
@@ -293,6 +309,7 @@ ide_ts_doc_free(IdeTsDoc *doc)
     ts_parser_delete(doc->parser);
   }
   g_free(doc->text);
+  g_free(doc->line_starts);
   g_free(doc);
 }
 
@@ -352,6 +369,266 @@ widen_to_span_nodes(const IdeTsDoc *doc, gsize *ds, gsize *de)
   }
 }
 
+static void
+rebuild_line_starts(IdeTsDoc *doc)
+{
+  gsize lines = 1;
+  for (gsize i = 0; i < doc->len; i++) {
+    if (doc->text[i] == '\n') {
+      lines++;
+    }
+  }
+  if (lines > doc->line_cap) {
+    gsize new_cap = MAX(lines, doc->line_cap ? doc->line_cap * 2 : 64);
+    doc->line_starts = g_realloc(doc->line_starts, new_cap * sizeof(gsize));
+    doc->line_cap = new_cap;
+  }
+  doc->line_starts[0] = 0;
+  gsize idx = 1;
+  for (gsize i = 0; i < doc->len; i++) {
+    if (doc->text[i] == '\n') {
+      doc->line_starts[idx++] = i + 1;
+    }
+  }
+  doc->n_lines = lines;
+}
+
+gboolean
+ide_ts_doc_has_pending_edits(const IdeTsDoc *doc)
+{
+  return doc != NULL && doc->has_pending_edit;
+}
+
+const char *
+ide_ts_doc_get_text(const IdeTsDoc *doc, gsize *out_len)
+{
+  if (doc == NULL) {
+    if (out_len != NULL) {
+      *out_len = 0;
+    }
+    return NULL;
+  }
+  if (out_len != NULL) {
+    *out_len = doc->len;
+  }
+  return doc->text;
+}
+
+gboolean
+ide_ts_doc_byte_to_point(const IdeTsDoc *doc,
+                         gsize           byte,
+                         guint32        *out_row,
+                         guint32        *out_col)
+{
+  if (doc == NULL || doc->line_starts == NULL || doc->n_lines == 0) {
+    return FALSE;
+  }
+  if (byte > doc->len) {
+    byte = doc->len;
+  }
+  gsize lo = 0;
+  gsize hi = doc->n_lines;
+  while (lo + 1 < hi) {
+    gsize mid = lo + (hi - lo) / 2;
+    if (doc->line_starts[mid] <= byte) {
+      lo = mid;
+    } else {
+      hi = mid;
+    }
+  }
+  if (out_row != NULL) {
+    *out_row = (guint32)lo;
+  }
+  if (out_col != NULL) {
+    *out_col = (guint32)(byte - doc->line_starts[lo]);
+  }
+  return TRUE;
+}
+
+gboolean
+ide_ts_doc_apply_edit(IdeTsDoc   *doc,
+                      guint32     start_row,
+                      guint32     start_col,
+                      guint32     old_end_row,
+                      guint32     old_end_col,
+                      const char *new_text,
+                      gsize       new_len)
+{
+  if (doc == NULL || doc->tree == NULL || doc->text == NULL ||
+      doc->line_starts == NULL || doc->n_lines == 0) {
+    return FALSE;
+  }
+  if (new_len > 0 && new_text == NULL) {
+    return FALSE;
+  }
+  if ((gsize)start_row >= doc->n_lines || (gsize)old_end_row >= doc->n_lines) {
+    return FALSE;
+  }
+
+  gsize start_line_end = ((gsize)start_row + 1 < doc->n_lines)
+                             ? doc->line_starts[start_row + 1]
+                             : doc->len;
+  gsize start_byte = doc->line_starts[start_row] + (gsize)start_col;
+  if (start_byte > start_line_end) {
+    return FALSE;
+  }
+
+  gsize old_line_end = ((gsize)old_end_row + 1 < doc->n_lines)
+                           ? doc->line_starts[old_end_row + 1]
+                           : doc->len;
+  gsize old_end_byte = doc->line_starts[old_end_row] + (gsize)old_end_col;
+  if (old_end_byte > old_line_end || old_end_byte < start_byte) {
+    return FALSE;
+  }
+
+  gsize removed = old_end_byte - start_byte;
+  if (removed == 0 && new_len == 0) {
+    return TRUE;
+  }
+
+  guint32 new_end_row = start_row;
+  guint32 new_end_col = start_col;
+  gsize added_newlines = 0;
+  for (gsize i = 0; i < new_len; i++) {
+    if (new_text[i] == '\n') {
+      new_end_row++;
+      new_end_col = 0;
+      added_newlines++;
+    } else {
+      new_end_col++;
+    }
+  }
+
+  gsize new_end_byte = start_byte + new_len;
+  gsize new_total = doc->len - removed + new_len;
+  if (new_total + 1 > doc->cap) {
+    gsize new_cap = MAX(new_total + 1, doc->cap ? doc->cap * 2 : 256);
+    doc->text = g_realloc(doc->text, new_cap);
+    doc->cap = new_cap;
+  }
+  if (old_end_byte < doc->len) {
+    memmove(doc->text + new_end_byte,
+            doc->text + old_end_byte,
+            doc->len - old_end_byte);
+  }
+  if (new_len > 0) {
+    memcpy(doc->text + start_byte, new_text, new_len);
+  }
+  doc->text[new_total] = '\0';
+  doc->len = new_total;
+
+  gsize removed_newlines = (gsize)(old_end_row - start_row);
+  gsize new_n_lines = doc->n_lines - removed_newlines + added_newlines;
+  if (new_n_lines > doc->line_cap) {
+    gsize new_lcap = MAX(new_n_lines, doc->line_cap ? doc->line_cap * 2 : 64);
+    doc->line_starts = g_realloc(doc->line_starts, new_lcap * sizeof(gsize));
+    doc->line_cap = new_lcap;
+  }
+  gsize tail_start_old = (gsize)old_end_row + 1;
+  gsize tail_start_new = (gsize)start_row + 1 + added_newlines;
+  gsize tail_count = doc->n_lines - tail_start_old;
+  if (tail_count > 0 && tail_start_new != tail_start_old) {
+    memmove(doc->line_starts + tail_start_new,
+            doc->line_starts + tail_start_old,
+            tail_count * sizeof(gsize));
+  }
+  gssize byte_delta = (gssize)new_len - (gssize)removed;
+  if (byte_delta != 0) {
+    for (gsize i = 0; i < tail_count; i++) {
+      doc->line_starts[tail_start_new + i] =
+          (gsize)((gssize)doc->line_starts[tail_start_new + i] + byte_delta);
+    }
+  }
+  if (added_newlines > 0) {
+    gsize idx = (gsize)start_row + 1;
+    for (gsize i = 0; i < new_len; i++) {
+      if (new_text[i] == '\n') {
+        doc->line_starts[idx++] = start_byte + i + 1;
+      }
+    }
+  }
+  doc->n_lines = new_n_lines;
+
+  TSInputEdit edit;
+  edit.start_byte = (uint32_t)start_byte;
+  edit.old_end_byte = (uint32_t)old_end_byte;
+  edit.new_end_byte = (uint32_t)new_end_byte;
+  edit.start_point.row = start_row;
+  edit.start_point.column = start_col;
+  edit.old_end_point.row = old_end_row;
+  edit.old_end_point.column = old_end_col;
+  edit.new_end_point.row = new_end_row;
+  edit.new_end_point.column = new_end_col;
+  ts_tree_edit(doc->tree, &edit);
+
+  if (!doc->has_pending_edit) {
+    doc->pending_ds = start_byte;
+    doc->pending_de = new_end_byte;
+    doc->has_pending_edit = TRUE;
+  } else {
+    if (doc->pending_ds > old_end_byte) {
+      doc->pending_ds = (gsize)((gssize)doc->pending_ds + byte_delta);
+    } else if (doc->pending_ds > start_byte) {
+      doc->pending_ds = start_byte;
+    }
+    if (doc->pending_de >= old_end_byte) {
+      doc->pending_de = (gsize)((gssize)doc->pending_de + byte_delta);
+    } else if (doc->pending_de > start_byte) {
+      doc->pending_de = new_end_byte;
+    }
+    doc->pending_ds = MIN(doc->pending_ds, start_byte);
+    doc->pending_de = MAX(doc->pending_de, new_end_byte);
+  }
+
+  return TRUE;
+}
+
+gboolean
+ide_ts_doc_reparse(IdeTsDoc *doc,
+                   gsize    *dirty_start,
+                   gsize    *dirty_end)
+{
+  g_return_val_if_fail(doc != NULL, FALSE);
+  if (doc->tree == NULL || doc->text == NULL) {
+    return FALSE;
+  }
+  if (!doc->has_pending_edit) {
+    if (dirty_start) *dirty_start = 0;
+    if (dirty_end) *dirty_end = 0;
+    return TRUE;
+  }
+
+  TSTree *old_tree = doc->tree;
+  TSTree *new_tree = ts_parser_parse_string(doc->parser, old_tree, doc->text, (uint32_t)doc->len);
+  if (new_tree == NULL) {
+    return FALSE;
+  }
+
+  gsize ds = doc->pending_ds;
+  gsize de = doc->pending_de;
+  uint32_t n_ranges = 0;
+  TSRange *ranges = ts_tree_get_changed_ranges(old_tree, new_tree, &n_ranges);
+  for (uint32_t i = 0; i < n_ranges; i++) {
+    ds = MIN(ds, (gsize)ranges[i].start_byte);
+    de = MAX(de, (gsize)ranges[i].end_byte);
+  }
+  free(ranges);
+
+  ts_tree_delete(old_tree);
+  doc->tree = new_tree;
+  doc->has_pending_edit = FALSE;
+  doc->pending_ds = 0;
+  doc->pending_de = 0;
+
+  de = MIN(de, doc->len);
+  ds = MIN(ds, de);
+  widen_to_span_nodes(doc, &ds, &de);
+
+  if (dirty_start) *dirty_start = ds;
+  if (dirty_end) *dirty_end = MIN(de, doc->len);
+  return TRUE;
+}
+
 gboolean
 ide_ts_doc_update(IdeTsDoc   *doc,
                   const char *text,
@@ -361,6 +638,17 @@ ide_ts_doc_update(IdeTsDoc   *doc,
 {
   g_return_val_if_fail(doc != NULL, FALSE);
   g_return_val_if_fail(text != NULL, FALSE);
+
+  if (doc->has_pending_edit && doc->tree != NULL && doc->text != NULL) {
+    if (len == doc->len && memcmp(doc->text, text, len) == 0) {
+      return ide_ts_doc_reparse(doc, dirty_start, dirty_end);
+    }
+    ts_tree_delete(doc->tree);
+    doc->tree = NULL;
+    doc->has_pending_edit = FALSE;
+    doc->pending_ds = 0;
+    doc->pending_de = 0;
+  }
 
   gsize ds = 0;
   gsize de = len;
@@ -421,9 +709,17 @@ ide_ts_doc_update(IdeTsDoc   *doc,
     doc->tree = tree;
   }
 
-  g_free(doc->text);
-  doc->text = g_strndup(text, len);
+  if (len + 1 > doc->cap) {
+    gsize new_cap = MAX(len + 1, doc->cap ? doc->cap * 2 : 256);
+    doc->text = g_realloc(doc->text, new_cap);
+    doc->cap = new_cap;
+  }
+  if (len > 0) {
+    memcpy(doc->text, text, len);
+  }
+  doc->text[len] = '\0';
   doc->len = len;
+  rebuild_line_starts(doc);
 
   de = MIN(de, len);
   ds = MIN(ds, de);

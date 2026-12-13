@@ -206,12 +206,26 @@ ensure_syn_tag(GtkTextBuffer *tbuf,
   return tag;
 }
 
+typedef struct {
+  char       *scheme_id;
+  IdeSynTags  tags;
+} IdeSynTagCache;
+
 static void
-init_syn_tags(GtkTextBuffer  *tbuf,
-              const char     *scheme_id,
-              IdeSynTags     *out)
+ide_syn_tag_cache_free(gpointer data)
 {
-  const IdeSchemePalette *pal = lookup_scheme_palette(scheme_id);
+  IdeSynTagCache *cache = data;
+  if (cache != NULL) {
+    g_free(cache->scheme_id);
+    g_free(cache);
+  }
+}
+
+static void
+init_syn_tags(GtkTextBuffer          *tbuf,
+              const IdeSchemePalette *pal,
+              IdeSynTags             *out)
+{
   GtkTextTagTable *table = gtk_text_buffer_get_tag_table(tbuf);
 
   out->kw   = ensure_syn_tag(tbuf, table, "ide-syn-kw",   pal->keyword,     TRUE,  FALSE);
@@ -225,6 +239,24 @@ init_syn_tags(GtkTextBuffer  *tbuf,
   out->num  = ensure_syn_tag(tbuf, table, "ide-syn-num",  pal->number,      FALSE, FALSE);
   out->cmt  = ensure_syn_tag(tbuf, table, "ide-syn-cmt",  pal->comment,     FALSE, TRUE);
   out->op   = ensure_syn_tag(tbuf, table, "ide-syn-op",   pal->operator_fg, FALSE, FALSE);
+}
+
+static const IdeSynTags *
+get_or_init_syn_tags(GtkSourceBuffer *sbuf, const char *scheme_id)
+{
+  const IdeSchemePalette *pal = lookup_scheme_palette(scheme_id);
+  IdeSynTagCache *cache = g_object_get_data(G_OBJECT(sbuf), "ide-syn-tag-cache");
+  if (cache != NULL && g_strcmp0(cache->scheme_id, pal->id) == 0) {
+    return &cache->tags;
+  }
+  if (cache == NULL) {
+    cache = g_new0(IdeSynTagCache, 1);
+    g_object_set_data_full(G_OBJECT(sbuf), "ide-syn-tag-cache", cache, ide_syn_tag_cache_free);
+  }
+  init_syn_tags(GTK_TEXT_BUFFER(sbuf), pal, &cache->tags);
+  g_free(cache->scheme_id);
+  cache->scheme_id = g_strdup(pal->id);
+  return &cache->tags;
 }
 
 static void
@@ -355,6 +387,8 @@ is_pascal_case_type(const char *w, gsize len)
 typedef struct {
   GtkTextBuffer *tbuf;
   const char    *base;
+  gsize          anchor_byte;
+  GtkTextIter    anchor_iter;
   gsize          cur_byte;
   GtkTextIter    cur_iter;
 } IdeTagCursor;
@@ -369,8 +403,22 @@ apply_tag_at_bytes(IdeTagCursor *tc,
     return;
   }
   if (start_byte < tc->cur_byte) {
-    gtk_text_buffer_get_start_iter(tc->tbuf, &tc->cur_iter);
-    tc->cur_byte = 0;
+    if (start_byte >= tc->anchor_byte) {
+      if (tc->cur_byte - start_byte <= start_byte - tc->anchor_byte) {
+        glong back = g_utf8_pointer_to_offset(tc->base + start_byte,
+                                              tc->base + tc->cur_byte);
+        if (back > 0) {
+          gtk_text_iter_backward_chars(&tc->cur_iter, (gint)back);
+        }
+        tc->cur_byte = start_byte;
+      } else {
+        tc->cur_iter = tc->anchor_iter;
+        tc->cur_byte = tc->anchor_byte;
+      }
+    } else {
+      gtk_text_buffer_get_start_iter(tc->tbuf, &tc->cur_iter);
+      tc->cur_byte = 0;
+    }
   }
   if (start_byte > tc->cur_byte) {
     glong delta = g_utf8_pointer_to_offset(tc->base + tc->cur_byte,
@@ -747,7 +795,13 @@ highlight_markdown_document(IdeTagCursor     *tc,
 
 typedef struct {
   IdeTsDoc *doc;
+  gboolean  needs_full_sync;
 } IdeTsState;
+
+typedef struct {
+  void    (*cb)(gpointer);
+  gpointer  user_data;
+} IdeHighlightFlushHook;
 
 static void
 ide_ts_state_free(gpointer data)
@@ -757,6 +811,24 @@ ide_ts_state_free(gpointer data)
     ide_ts_doc_free(st->doc);
     g_free(st);
   }
+}
+
+void
+ide_highlight_set_flush_callback(GtkSourceBuffer *sbuf,
+                                 void           (*cb)(gpointer),
+                                 gpointer         user_data)
+{
+  if (sbuf == NULL) {
+    return;
+  }
+  if (cb == NULL) {
+    g_object_set_data(G_OBJECT(sbuf), "ide-highlight-flush-hook", NULL);
+    return;
+  }
+  IdeHighlightFlushHook *hook = g_new0(IdeHighlightFlushHook, 1);
+  hook->cb = cb;
+  hook->user_data = user_data;
+  g_object_set_data_full(G_OBJECT(sbuf), "ide-highlight-flush-hook", hook, g_free);
 }
 
 typedef struct {
@@ -789,8 +861,141 @@ apply_ts_token(gsize start, gsize end, IdeTsToken token, gpointer user_data)
 const IdeTsDoc *
 ide_highlight_get_ts_doc(GtkSourceBuffer *sbuf)
 {
-  IdeTsState *st = sbuf != NULL ? g_object_get_data(G_OBJECT(sbuf), "ide-ts-state") : NULL;
+  if (sbuf == NULL) {
+    return NULL;
+  }
+  IdeHighlightFlushHook *hook = g_object_get_data(G_OBJECT(sbuf), "ide-highlight-flush-hook");
+  if (hook != NULL && hook->cb != NULL) {
+    hook->cb(hook->user_data);
+  }
+  IdeTsState *st = g_object_get_data(G_OBJECT(sbuf), "ide-ts-state");
+  if (st != NULL && st->doc != NULL && ide_ts_doc_has_pending_edits(st->doc)) {
+    ide_ts_doc_reparse(st->doc, NULL, NULL);
+  }
   return st != NULL ? st->doc : NULL;
+}
+
+static void
+highlight_ts_dirty_range(GtkTextBuffer    *tbuf,
+                         const IdeTsDoc   *doc,
+                         const IdeSynTags *tags,
+                         const char       *text,
+                         gsize             len,
+                         gsize             ds,
+                         gsize             de)
+{
+  if (len == 0) {
+    GtkTextIter start, end;
+    gtk_text_buffer_get_bounds(tbuf, &start, &end);
+    clear_syn_tags(tbuf, tags, &start, &end);
+    return;
+  }
+
+  /* Widen to whole lines so partially covered tokens are re-tagged cleanly. */
+  while (ds > 0 && text[ds - 1] != '\n') {
+    ds--;
+  }
+  while (de < len && text[de] != '\n') {
+    de++;
+  }
+  if (de <= ds) {
+    return;
+  }
+
+  GtkTextIter it_start, it_end;
+  guint32 s_row = 0, s_col = 0, e_row = 0, e_col = 0;
+  if (ide_ts_doc_byte_to_point(doc, ds, &s_row, &s_col) &&
+      ide_ts_doc_byte_to_point(doc, de, &e_row, &e_col)) {
+    gtk_text_buffer_get_iter_at_line_index(tbuf, &it_start, (gint)s_row, (gint)s_col);
+    gtk_text_buffer_get_iter_at_line_index(tbuf, &it_end, (gint)e_row, (gint)e_col);
+  } else {
+    gtk_text_buffer_get_iter_at_offset(tbuf, &it_start,
+                                       (gint)g_utf8_pointer_to_offset(text, text + ds));
+    gtk_text_buffer_get_iter_at_offset(tbuf, &it_end,
+                                       (gint)g_utf8_pointer_to_offset(text, text + de));
+  }
+  clear_syn_tags(tbuf, tags, &it_start, &it_end);
+
+  IdeTagCursor tc;
+  tc.tbuf = tbuf;
+  tc.base = text;
+  tc.anchor_byte = ds;
+  tc.anchor_iter = it_start;
+  tc.cur_byte = ds;
+  tc.cur_iter = it_start;
+
+  IdeTsApply ap = { &tc, tags, text };
+  ide_ts_doc_walk(doc, ds, de, apply_ts_token, &ap);
+}
+
+gboolean
+ide_highlight_apply_edit(GtkSourceBuffer *sbuf,
+                         const char      *file_path,
+                         guint32          start_row,
+                         guint32          start_col,
+                         guint32          old_end_row,
+                         guint32          old_end_col,
+                         const char      *new_text,
+                         gsize            new_len)
+{
+  if (sbuf == NULL) {
+    return FALSE;
+  }
+  IdeTsState *st = g_object_get_data(G_OBJECT(sbuf), "ide-ts-state");
+  if (st == NULL || st->doc == NULL || st->needs_full_sync) {
+    return FALSE;
+  }
+  IdeTsLang wanted = ide_ts_lang_for_path(file_path);
+  if (wanted == IDE_TS_LANG_NONE || ide_ts_doc_get_lang(st->doc) != wanted) {
+    st->needs_full_sync = TRUE;
+    return FALSE;
+  }
+  if (!ide_ts_doc_apply_edit(st->doc, start_row, start_col, old_end_row, old_end_col,
+                             new_text, new_len)) {
+    st->needs_full_sync = TRUE;
+    return FALSE;
+  }
+  return TRUE;
+}
+
+void
+ide_highlight_flush_treesitter(GtkSourceBuffer *sbuf,
+                               const char      *file_path,
+                               const char      *scheme_id)
+{
+  if (sbuf == NULL) {
+    return;
+  }
+  IdeTsState *st = g_object_get_data(G_OBJECT(sbuf), "ide-ts-state");
+  IdeTsLang wanted = ide_ts_lang_for_path(file_path);
+  if (st == NULL || st->doc == NULL || st->needs_full_sync ||
+      wanted == IDE_TS_LANG_NONE || ide_ts_doc_get_lang(st->doc) != wanted) {
+    ide_highlight_source_buffer(sbuf, file_path, scheme_id);
+    return;
+  }
+
+  gtk_source_buffer_set_highlight_syntax(sbuf, FALSE);
+  const IdeSynTags *tags = get_or_init_syn_tags(sbuf, scheme_id);
+
+  if (!ide_ts_doc_has_pending_edits(st->doc)) {
+    return;
+  }
+
+  gsize ds = 0, de = 0;
+  if (!ide_ts_doc_reparse(st->doc, &ds, &de)) {
+    g_object_set_data(G_OBJECT(sbuf), "ide-ts-state", NULL);
+    ide_highlight_source_buffer(sbuf, file_path, scheme_id);
+    return;
+  }
+
+  gsize len = 0;
+  const char *text = ide_ts_doc_get_text(st->doc, &len);
+  if (text == NULL) {
+    ide_highlight_source_buffer(sbuf, file_path, scheme_id);
+    return;
+  }
+
+  highlight_ts_dirty_range(GTK_TEXT_BUFFER(sbuf), st->doc, tags, text, len, ds, de);
 }
 
 /* Parses (incrementally) and re-tags only the dirty region. Returns FALSE when
@@ -819,6 +1024,7 @@ highlight_with_treesitter(GtkSourceBuffer  *sbuf,
     st->doc = doc;
     g_object_set_data_full(G_OBJECT(sbuf), "ide-ts-state", st, ide_ts_state_free);
   }
+  st->needs_full_sync = FALSE;
 
   gsize ds = 0, de = 0;
   if (!ide_ts_doc_update(st->doc, text, len, &ds, &de)) {
@@ -833,29 +1039,7 @@ highlight_with_treesitter(GtkSourceBuffer  *sbuf,
     return TRUE; /* unchanged */
   }
 
-  /* Widen to whole lines so partially covered tokens are re-tagged cleanly. */
-  while (ds > 0 && text[ds - 1] != '\n') {
-    ds--;
-  }
-  while (de < len && text[de] != '\n') {
-    de++;
-  }
-
-  GtkTextIter it_start, it_end;
-  gtk_text_buffer_get_iter_at_offset(tbuf, &it_start,
-                                     (gint)g_utf8_pointer_to_offset(text, text + ds));
-  gtk_text_buffer_get_iter_at_offset(tbuf, &it_end,
-                                     (gint)g_utf8_pointer_to_offset(text, text + de));
-  clear_syn_tags(tbuf, tags, &it_start, &it_end);
-
-  IdeTagCursor tc;
-  tc.tbuf = tbuf;
-  tc.base = text;
-  tc.cur_byte = 0;
-  gtk_text_buffer_get_start_iter(tbuf, &tc.cur_iter);
-
-  IdeTsApply ap = { &tc, tags, text };
-  ide_ts_doc_walk(st->doc, ds, de, apply_ts_token, &ap);
+  highlight_ts_dirty_range(tbuf, st->doc, tags, text, len, ds, de);
   return TRUE;
 }
 
@@ -929,14 +1113,13 @@ ide_highlight_source_buffer(GtkSourceBuffer *sbuf,
   gtk_source_buffer_set_highlight_syntax(sbuf, FALSE);
 
   GtkTextBuffer *tbuf = GTK_TEXT_BUFFER(sbuf);
-  IdeSynTags tags;
-  init_syn_tags(tbuf, scheme_id, &tags);
+  const IdeSynTags *tags = get_or_init_syn_tags(sbuf, scheme_id);
 
   GtkTextIter start, end;
   gtk_text_buffer_get_bounds(tbuf, &start, &end);
   g_autofree char *text = gtk_text_buffer_get_text(tbuf, &start, &end, FALSE);
   if (text == NULL || text[0] == '\0') {
-    clear_syn_tags(tbuf, &tags, &start, &end);
+    clear_syn_tags(tbuf, tags, &start, &end);
     g_object_set_data(G_OBJECT(sbuf), "ide-ts-state", NULL);
     return;
   }
@@ -944,23 +1127,25 @@ ide_highlight_source_buffer(GtkSourceBuffer *sbuf,
 
   IdeTsLang ts_lang = ide_ts_lang_for_path(file_path);
   if (ts_lang != IDE_TS_LANG_NONE &&
-      highlight_with_treesitter(sbuf, ts_lang, &tags, text, len)) {
+      highlight_with_treesitter(sbuf, ts_lang, tags, text, len)) {
     return;
   }
   g_object_set_data(G_OBJECT(sbuf), "ide-ts-state", NULL);
-  clear_syn_tags(tbuf, &tags, &start, &end);
+  clear_syn_tags(tbuf, tags, &start, &end);
 
   IdeTagCursor tc;
   tc.tbuf = tbuf;
   tc.base = text;
+  tc.anchor_byte = 0;
+  gtk_text_buffer_get_start_iter(tbuf, &tc.anchor_iter);
   tc.cur_byte = 0;
-  gtk_text_buffer_get_start_iter(tbuf, &tc.cur_iter);
+  tc.cur_iter = tc.anchor_iter;
 
   gboolean is_md = (file_path != NULL &&
                     (g_str_has_suffix(file_path, ".md") ||
                      g_str_has_suffix(file_path, ".markdown")));
   if (is_md) {
-    highlight_markdown_document(&tc, &tags, text, len);
+    highlight_markdown_document(&tc, tags, text, len);
     return;
   }
 
@@ -980,5 +1165,5 @@ ide_highlight_source_buffer(GtkSourceBuffer *sbuf,
                              g_ascii_strcasecmp(file_path, "toml") == 0 ||
                              g_ascii_strcasecmp(file_path, "yaml") == 0));
 
-  highlight_code_region(&tc, &tags, text, 0, len, hash_comments);
+  highlight_code_region(&tc, tags, text, 0, len, hash_comments);
 }

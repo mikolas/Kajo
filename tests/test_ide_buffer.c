@@ -541,6 +541,12 @@ test_vasm_diagnostics_are_clickable(void)
   g_assert_null(ide_parse_compiler_error_line("/w", "error in the middle of nowhere"));
 }
 
+static gint
+cmp_str_ptr(gconstpointer a, gconstpointer b)
+{
+  return g_strcmp0(*(const char *const *)a, *(const char *const *)b);
+}
+
 static char *
 tag_signature(GtkTextBuffer *tbuf)
 {
@@ -560,7 +566,7 @@ tag_signature(GtkTextBuffer *tbuf)
         g_free(nm);
       }
     }
-    g_ptr_array_sort(names, (GCompareFunc)g_strcmp0);
+    g_ptr_array_sort(names, cmp_str_ptr);
     for (guint k = 0; k < names->len; k++) {
       g_string_append(sig, g_ptr_array_index(names, k));
       g_string_append_c(sig, ',');
@@ -571,6 +577,22 @@ tag_signature(GtkTextBuffer *tbuf)
     g_slist_free(tags);
   }
   return g_string_free(sig, FALSE);
+}
+
+static gboolean
+pump_quit_cb(gpointer user_data)
+{
+  g_main_loop_quit((GMainLoop *)user_data);
+  return G_SOURCE_REMOVE;
+}
+
+static void
+pump_main_loop_ms(guint ms)
+{
+  GMainLoop *loop = g_main_loop_new(NULL, FALSE);
+  g_timeout_add(ms, pump_quit_cb, loop);
+  g_main_loop_run(loop);
+  g_main_loop_unref(loop);
 }
 
 /* Incremental tree-sitter re-highlighting after a sequence of edits must leave
@@ -600,6 +622,9 @@ test_treesitter_incremental_tags_match_fresh(void)
     gtk_text_buffer_get_iter_at_offset(tbuf, &b, 5);
     gtk_text_buffer_delete(tbuf, &a, &b);
 
+    /* Wait for the coalesced debounce timer to run the incremental highlight */
+    pump_main_loop_ms(40);
+
     g_autofree char *incremental = tag_signature(tbuf);
 
     g_autofree char *final_text = ide_buffer_get_text(buf);
@@ -628,22 +653,6 @@ on_test_external_change(IdeBuffer *buf G_GNUC_UNUSED,
     p->reload_count++;
   else
     p->collision_count++;
-}
-
-static gboolean
-pump_quit_cb(gpointer user_data)
-{
-  g_main_loop_quit((GMainLoop *)user_data);
-  return G_SOURCE_REMOVE;
-}
-
-static void
-pump_main_loop_ms(guint ms)
-{
-  GMainLoop *loop = g_main_loop_new(NULL, FALSE);
-  g_timeout_add(ms, pump_quit_cb, loop);
-  g_main_loop_run(loop);
-  g_main_loop_unref(loop);
 }
 
 static void
@@ -767,6 +776,221 @@ test_gutter_relative_numbers_and_conditional_breakpoints(void)
   ide_buffer_free(buf);
 }
 
+static void
+on_tag_notify_counter(GObject *obj G_GNUC_UNUSED,
+                      GParamSpec *pspec G_GNUC_UNUSED,
+                      gpointer user_data)
+{
+  int *count = user_data;
+  (*count)++;
+}
+
+static void
+on_apply_tag_counter(GtkTextBuffer *tbuf G_GNUC_UNUSED,
+                     GtkTextTag *tag G_GNUC_UNUSED,
+                     GtkTextIter *start G_GNUC_UNUSED,
+                     GtkTextIter *end G_GNUC_UNUSED,
+                     gpointer user_data)
+{
+  int *count = user_data;
+  (*count)++;
+}
+
+static void
+test_cached_tags_coalescing_and_incremental_scope(void)
+{
+  GString *src = g_string_new(NULL);
+  for (int i = 0; i < 200; i++) {
+    g_string_append_printf(src, "static int fn_%d(int x) { return x + %d; }\n", i, i);
+  }
+
+  IdeBuffer *buf = ide_buffer_new("cached_tags.c");
+  ide_buffer_set_text(buf, src->str);
+  GtkTextBuffer *tbuf = GTK_TEXT_BUFFER(ide_buffer_get_source_buffer(buf));
+  GtkTextTagTable *table = gtk_text_buffer_get_tag_table(tbuf);
+
+  static const char *const kSynTags[] = {
+    "ide-syn-kw", "ide-syn-ctrl", "ide-syn-fn", "ide-syn-type", "ide-syn-mac",
+    "ide-syn-var", "ide-syn-str", "ide-syn-esc", "ide-syn-num", "ide-syn-cmt",
+    "ide-syn-op"
+  };
+  int tag_notify_count = 0;
+  for (gsize i = 0; i < G_N_ELEMENTS(kSynTags); i++) {
+    GtkTextTag *tag = gtk_text_tag_table_lookup(table, kSynTags[i]);
+    g_assert_nonnull(tag);
+    g_signal_connect(tag, "notify", G_CALLBACK(on_tag_notify_counter), &tag_notify_count);
+  }
+
+  int apply_tag_count = 0;
+  g_signal_connect(tbuf, "apply-tag", G_CALLBACK(on_apply_tag_counter), &apply_tag_count);
+
+  /* Burst of 10 edits on line 150 must coalesce (0 sync tag applications) */
+  for (int i = 0; i < 10; i++) {
+    GtkTextIter it;
+    gtk_text_buffer_get_iter_at_line_offset(tbuf, &it, 150, 35);
+    gtk_text_buffer_insert(tbuf, &it, "1", 1);
+  }
+  g_assert_cmpint(apply_tag_count, ==, 0);
+  g_assert_cmpint(tag_notify_count, ==, 0);
+
+  /* Flushing highlights ONLY the dirty line and never mutates existing tags */
+  ide_buffer_flush_highlight(buf);
+  g_assert_cmpint(tag_notify_count, ==, 0);
+  g_assert_cmpint(apply_tag_count, >, 0);
+  if (ide_ts_lang_available(IDE_TS_LANG_C)) {
+    /* A 200-line full re-highlight applies > 1000 tags; single-line dirty pass applies < 30 */
+    g_assert_cmpint(apply_tag_count, <, 30);
+  }
+
+  /* Switching scheme updates all 11 tags once, then subsequent edits mutate 0 tags */
+  ide_buffer_set_style_scheme(buf, "kajo-nord-frost");
+  g_assert_cmpint(tag_notify_count, >, 0);
+  tag_notify_count = 0;
+
+  GtkTextIter it;
+  gtk_text_buffer_get_iter_at_line_offset(tbuf, &it, 150, 35);
+  gtk_text_buffer_insert(tbuf, &it, "2", 1);
+  ide_buffer_flush_highlight(buf);
+  g_assert_cmpint(tag_notify_count, ==, 0);
+
+  ide_buffer_free(buf);
+  g_string_free(src, TRUE);
+}
+
+static void
+test_utf8_undo_redo_and_text_object_flush(void)
+{
+  const char *init =
+      "static int greet(void) {\n"
+      "  const char *msg = \"h\xC3\xA9llo \xF0\x9F\x9A\x80\\n\";\n"
+      "  return 1;\n"
+      "}\n";
+  IdeBuffer *buf = ide_buffer_new("utf8_undo.c");
+  ide_buffer_set_text(buf, init);
+  GtkTextBuffer *tbuf = GTK_TEXT_BUFFER(ide_buffer_get_source_buffer(buf));
+
+  /* Interactive user edit: modify return value inside greet() */
+  gtk_text_buffer_begin_user_action(tbuf);
+  GtkTextIter it;
+  gtk_text_buffer_get_iter_at_line_offset(tbuf, &it, 2, 9);
+  gtk_text_buffer_insert(tbuf, &it, "42 + ", 5);
+  gtk_text_buffer_end_user_action(tbuf);
+
+  /* Immediately query ide_highlight_get_ts_doc without pumping main loop:
+   * must flush pending edits so text-object selection reflects latest text. */
+  if (ide_ts_lang_available(IDE_TS_LANG_C)) {
+    const IdeTsDoc *doc = ide_highlight_get_ts_doc(ide_buffer_get_source_buffer(buf));
+    g_assert_nonnull(doc);
+    g_autofree char *cur = ide_buffer_get_text(buf);
+    const char *pos = strstr(cur, "42 + 1");
+    g_assert_nonnull(pos);
+    gsize s = 0, e = 0;
+    g_assert_true(ide_ts_doc_find_object(doc, (gsize)(pos - cur), TRUE, 'f', &s, &e));
+    g_autofree char *body = g_strndup(cur + s, e - s);
+    g_assert_nonnull(strstr(body, "return 42 + 1;"));
+  }
+
+  /* Undo and redo must keep doc->text and tags synchronized with fresh parse */
+  g_assert_true(gtk_text_buffer_get_can_undo(tbuf));
+  gtk_text_buffer_undo(tbuf);
+  ide_buffer_flush_highlight(buf);
+  {
+    g_autofree char *inc = tag_signature(tbuf);
+    g_autofree char *cur = ide_buffer_get_text(buf);
+    IdeBuffer *fresh = ide_buffer_new("utf8_undo.c");
+    ide_buffer_set_text(fresh, cur);
+    g_autofree char *exp = tag_signature(GTK_TEXT_BUFFER(ide_buffer_get_source_buffer(fresh)));
+    g_assert_cmpstr(inc, ==, exp);
+    ide_buffer_free(fresh);
+  }
+
+  g_assert_true(gtk_text_buffer_get_can_redo(tbuf));
+  gtk_text_buffer_redo(tbuf);
+  ide_buffer_flush_highlight(buf);
+  {
+    g_autofree char *inc = tag_signature(tbuf);
+    g_autofree char *cur = ide_buffer_get_text(buf);
+    IdeBuffer *fresh = ide_buffer_new("utf8_undo.c");
+    ide_buffer_set_text(fresh, cur);
+    g_autofree char *exp = tag_signature(GTK_TEXT_BUFFER(ide_buffer_get_source_buffer(fresh)));
+    g_assert_cmpstr(inc, ==, exp);
+    ide_buffer_free(fresh);
+  }
+
+  ide_buffer_free(buf);
+}
+
+static void
+test_large_file_highlight_benchmark(void)
+{
+  GString *c_src = g_string_sized_new(5000 * 48);
+  g_string_append(c_src, "#include <stdio.h>\n\n");
+  for (int i = 0; i < 4996; i++) {
+    int m = i % 5;
+    if (m == 0)
+      g_string_append_printf(c_src, "static int func_%d(int a, int b) {\n", i);
+    else if (m == 1)
+      g_string_append_printf(c_src, "  int val_%d = (a + b) * %d; /* cmt */\n", i, i + 1);
+    else if (m == 2)
+      g_string_append_printf(c_src, "  if (val_%d > 100) { printf(\"%%d\\n\", val_%d); }\n", i - 1, i - 1);
+    else if (m == 3)
+      g_string_append_printf(c_src, "  return val_%d + 42;\n", i - 2);
+    else
+      g_string_append(c_src, "}\n");
+  }
+
+  IdeBuffer *c_buf = ide_buffer_new("bench_5000.c");
+  ide_buffer_set_text(c_buf, c_src->str);
+  GtkTextBuffer *c_tbuf = GTK_TEXT_BUFFER(ide_buffer_get_source_buffer(c_buf));
+
+  const int n_edits = 20;
+  gint64 t0 = g_get_monotonic_time();
+  for (int i = 0; i < n_edits; i++) {
+    GtkTextIter it;
+    gtk_text_buffer_get_iter_at_line_offset(c_tbuf, &it, 4000, 2);
+    gtk_text_buffer_insert(c_tbuf, &it, "x", 1);
+  }
+  gint64 t1 = g_get_monotonic_time();
+  ide_buffer_flush_highlight(c_buf);
+  gint64 t2 = g_get_monotonic_time();
+
+  double per_key_ms = (double)(t1 - t0) / 1000.0 / n_edits;
+  double flush_ms = (double)(t2 - t1) / 1000.0;
+  g_test_message("5000L C: %.3f ms/keystroke sync, %.3f ms coalesced flush", per_key_ms, flush_ms);
+  /* Coalesced keystroke cost must stay well below 2ms/key */
+  g_assert_cmpfloat(per_key_ms, <, 2.0);
+  ide_buffer_free(c_buf);
+  g_string_free(c_src, TRUE);
+
+  /* Fallback 5,000-line Python file: coalesced burst must not re-lex per keystroke */
+  GString *py_src = g_string_sized_new(5000 * 44);
+  for (int i = 0; i < 5000; i++) {
+    g_string_append_printf(py_src, "def fn_%d(x): return x + %d  # cmt\n", i, i);
+  }
+  IdeBuffer *py_buf = ide_buffer_new("bench_5000.py");
+  ide_buffer_set_text(py_buf, py_src->str);
+  GtkTextBuffer *py_tbuf = GTK_TEXT_BUFFER(ide_buffer_get_source_buffer(py_buf));
+
+  int py_apply_count = 0;
+  g_signal_connect(py_tbuf, "apply-tag", G_CALLBACK(on_apply_tag_counter), &py_apply_count);
+
+  gint64 p0 = g_get_monotonic_time();
+  for (int i = 0; i < n_edits; i++) {
+    GtkTextIter it;
+    gtk_text_buffer_get_iter_at_line_offset(py_tbuf, &it, 4000, 2);
+    gtk_text_buffer_insert(py_tbuf, &it, "x", 1);
+  }
+  gint64 p1 = g_get_monotonic_time();
+  double py_per_key_ms = (double)(p1 - p0) / 1000.0 / n_edits;
+  g_test_message("5000L Py (fallback): %.3f ms/keystroke sync (apply-tag=%d before flush)",
+                 py_per_key_ms, py_apply_count);
+  g_assert_cmpint(py_apply_count, ==, 0);
+  g_assert_cmpfloat(py_per_key_ms, <, 2.0);
+
+  ide_buffer_free(py_buf);
+  g_string_free(py_src, TRUE);
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -789,6 +1013,12 @@ main(int argc, char *argv[])
                   test_file_monitor_self_save_reload_and_collision);
   g_test_add_func("/ide/buffer/gutter-relative-and-conditional-bp",
                   test_gutter_relative_numbers_and_conditional_breakpoints);
+  g_test_add_func("/ide/buffer/cached-tags-coalescing-and-scope",
+                  test_cached_tags_coalescing_and_incremental_scope);
+  g_test_add_func("/ide/buffer/utf8-undo-redo-and-text-object-flush",
+                  test_utf8_undo_redo_and_text_object_flush);
+  g_test_add_func("/ide/buffer/large-file-highlight-benchmark",
+                  test_large_file_highlight_benchmark);
 
   return g_test_run();
 }
