@@ -541,6 +541,12 @@ test_vasm_diagnostics_are_clickable(void)
   g_assert_null(ide_parse_compiler_error_line("/w", "error in the middle of nowhere"));
 }
 
+static gint
+cmp_str_ptr(gconstpointer a, gconstpointer b)
+{
+  return g_strcmp0(*(const char *const *)a, *(const char *const *)b);
+}
+
 static char *
 tag_signature(GtkTextBuffer *tbuf)
 {
@@ -560,7 +566,7 @@ tag_signature(GtkTextBuffer *tbuf)
         g_free(nm);
       }
     }
-    g_ptr_array_sort(names, (GCompareFunc)g_strcmp0);
+    g_ptr_array_sort(names, cmp_str_ptr);
     for (guint k = 0; k < names->len; k++) {
       g_string_append(sig, g_ptr_array_index(names, k));
       g_string_append_c(sig, ',');

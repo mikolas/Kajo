@@ -963,8 +963,8 @@ highlight_with_treesitter(GtkSourceBuffer  *sbuf,
   IdeTagCursor tc;
   tc.tbuf = tbuf;
   tc.base = text;
-  tc.cur_byte = 0;
-  gtk_text_buffer_get_start_iter(tbuf, &tc.cur_iter);
+  tc.cur_byte = ds;
+  tc.cur_iter = it_start;
 
   IdeTsApply ap = { &tc, tags, text };
   ide_ts_doc_walk(st->doc, ds, de, apply_ts_token, &ap);
