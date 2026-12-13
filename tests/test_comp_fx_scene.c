@@ -2091,6 +2091,235 @@ test_glass_optical_styles(void)
     comp_config_free(cfg);
 }
 
+static void
+test_kfx_pool_timer_shrink_and_ds_cache(void)
+{
+#if defined(WLR_HAS_KFX) && WLR_HAS_KFX
+    setenv("WLR_BACKENDS", "headless", 1);
+    setenv("WLR_RENDERER", "vulkan", 1);
+
+    struct wl_display *dpy = wl_display_create();
+    g_assert_nonnull(dpy);
+    struct wl_event_loop *loop = wl_display_get_event_loop(dpy);
+    struct wlr_backend *backend = wlr_headless_backend_create(loop);
+    g_assert_nonnull(backend);
+    struct wlr_renderer *renderer = wlr_renderer_autocreate(backend);
+    if (!renderer || !wlr_renderer_is_vk(renderer)) {
+        g_error("Headless Vulkan renderer required for comp-fx-scene (KAJO_REQUIRE_VULKAN)");
+    }
+    struct wlr_allocator *alloc = wlr_allocator_autocreate(backend, renderer);
+    g_assert_nonnull(alloc);
+    struct wlr_output *wo = wlr_headless_add_output(backend, 1280, 800);
+    g_assert_nonnull(wo);
+    g_assert_true(wlr_output_init_render(wo, alloc, renderer));
+    struct wlr_output_state init_ost;
+    wlr_output_state_init(&init_ost);
+    wlr_output_state_set_enabled(&init_ost, true);
+    wlr_output_state_set_custom_mode(&init_ost, 1280, 800, 0);
+    g_assert_true(wlr_output_commit_state(wo, &init_ost));
+    wlr_output_state_finish(&init_ost);
+    g_assert_true(wlr_backend_start(backend));
+
+    struct wlr_scene *scene = wlr_scene_create();
+    g_assert_nonnull(scene);
+    struct wlr_output_layout *layout = wlr_output_layout_create(dpy);
+    struct wlr_scene_output_layout *scene_layout = wlr_scene_attach_output_layout(scene, layout);
+    struct wlr_output_layout_output *lo = wlr_output_layout_add_auto(layout, wo);
+    struct wlr_scene_output *so = wlr_scene_output_create(scene, wo);
+    wlr_scene_output_layout_add_output(scene_layout, lo, so);
+
+    CompConfig *cfg = comp_config_new_defaults(COMP_MOD_SUPER);
+    g_assert_nonnull(cfg);
+    cfg->fx.enabled = true;
+    cfg->fx.glass.enabled = true;
+    cfg->fx.glass.style = COMP_FX_GLASS_LIQUID;
+    cfg->fx.transitions.enabled = true;
+    cfg->fx.transitions.resize_duration_ms = 200;
+
+    CompServer srv = {
+        .display   = dpy,
+        .loop      = loop,
+        .backend   = backend,
+        .renderer  = renderer,
+        .allocator = alloc,
+        .scene     = scene,
+        .config    = cfg,
+    };
+    wl_list_init(&srv.outputs);
+
+    CompOutput out = {
+        .server       = &srv,
+        .wlr_output   = wo,
+        .scene_output = so,
+    };
+    wl_list_insert(&srv.outputs, &out.link);
+
+    g_assert_true(comp_fx_init(&srv));
+    g_assert_true(comp_fx_is_active(&srv));
+    comp_fx_config_apply(&srv, cfg);
+    g_assert_nonnull(srv.fx->idle_evict_timer);
+    g_assert_false(srv.fx->idle_evict_armed);
+
+    /* 1. Bounded best-fit bucket reuse. */
+    struct wlr_kfx_target *t512 = wlr_kfx_target_acquire(renderer, 512, 512);
+    g_assert_nonnull(t512);
+    wlr_kfx_target_release(t512);
+
+    /* 448x448: within +64px (<=256px) and area ratio 512^2/448^2 = 1.306 <= 1.5 -> reuses t512. */
+    struct wlr_kfx_target *t448 = wlr_kfx_target_acquire(renderer, 448, 448);
+    g_assert_true(t448 == t512);
+    wlr_kfx_target_release(t448);
+
+    /* 128x128: outside both slack (>256px) and area ratio (16x > 1.5x) -> allocates new target. */
+    struct wlr_kfx_target *t128 = wlr_kfx_target_acquire(renderer, 128, 128);
+    g_assert_nonnull(t128);
+    g_assert_true(t128 != t512);
+
+    /* 256x512: width slack 256 (<=256) but area ratio 2.0 > 1.5 -> must NOT reuse t512. */
+    struct wlr_kfx_target *t256x512 = wlr_kfx_target_acquire(renderer, 256, 512);
+    g_assert_nonnull(t256x512);
+    g_assert_true(t256x512 != t512);
+
+    wlr_kfx_target_release(t128);
+    wlr_kfx_target_release(t256x512);
+
+    /* 2. LRU idle pool cap across 12 distinct large resize buckets (>120 MiB > 64 MiB cap). */
+    struct wlr_kfx_target *burst[12] = {0};
+    for (int i = 0; i < 12; i++) {
+        burst[i] = wlr_kfx_target_acquire(renderer, 1024 + i * 64, 1024);
+        g_assert_nonnull(burst[i]);
+    }
+    for (int i = 0; i < 12; i++) {
+        wlr_kfx_target_release(burst[i]);
+    }
+    /* Idle pool still has bounded recent targets (<5s old), so eviction reports remaining. */
+    g_assert_true(wlr_kfx_renderer_evict_idle_targets(renderer));
+
+    /* 3. Single-axis glass shrink + multi-input glass_dual_shader descriptor cache reuse. */
+    const float bg_col[4] = { 0.3f, 0.5f, 0.7f, 1.0f };
+    struct wlr_scene_rect *bg_rect = wlr_scene_rect_create(&scene->tree, 1280, 800, bg_col);
+    g_assert_nonnull(bg_rect);
+
+    struct wlr_scene_tree *pop_tree = wlr_scene_tree_create(&scene->tree);
+    g_assert_nonnull(pop_tree);
+    wlr_scene_node_set_position(&pop_tree->node, 40, 40);
+    const float pop_col[4] = { 0.1f, 0.1f, 0.1f, 0.6f };
+    struct wlr_scene_rect *pop_rect = wlr_scene_rect_create(pop_tree, 1000, 320, pop_col);
+    g_assert_nonnull(pop_rect);
+
+    CompFxSurface *fx_pop = comp_fx_surface_create(&srv, pop_tree, COMP_FX_SURFACE_POPUP);
+    g_assert_nonnull(fx_pop);
+    CompFxSurfaceState pop_st = {
+        .outer_box    = { .x = 0, .y = 0, .width = 1000, .height = 320 },
+        .surface_box  = { .x = 0, .y = 0, .width = 1000, .height = 320 },
+        .shadow_below = &pop_rect->node,
+        .dim_above    = &pop_rect->node,
+        .is_floating  = true,
+        .is_focused   = true,
+        .mapped       = true,
+    };
+    comp_fx_surface_sync(fx_pop, &pop_st);
+    comp_fx_output_prepare(&out, comp_now_sec());
+    g_assert_true(wlr_scene_output_commit(so, NULL));
+
+    CompFxGlassOutput *go = NULL;
+    wl_list_for_each(go, &fx_pop->glass_outputs, link) {
+        break;
+    }
+    g_assert_nonnull(go);
+    g_assert_nonnull(go->target);
+    g_assert_nonnull(go->aux_target);
+    int wide_w = 0, wide_h = 0;
+    wlr_kfx_target_get_size(go->target, &wide_w, &wide_h);
+    g_assert_cmpint(wide_w, >=, 1000);
+
+    /* Steady-state repeated dual-input glass draws (hits multi-input DS cache). */
+    for (int f = 0; f < 10; f++) {
+        comp_fx_output_prepare(&out, comp_now_sec());
+        g_assert_true(wlr_scene_output_commit(so, NULL));
+    }
+
+    /* Shrink ONLY width by 800px (>256px) while keeping height unchanged. */
+    wlr_scene_rect_set_size(pop_rect, 200, 320);
+    pop_st.outer_box.width = 200;
+    pop_st.surface_box.width = 200;
+    comp_fx_surface_sync(fx_pop, &pop_st);
+    comp_fx_output_prepare(&out, comp_now_sec());
+    g_assert_true(wlr_scene_output_commit(so, NULL));
+
+    int shrunk_w = 0, shrunk_h = 0;
+    wlr_kfx_target_get_size(go->target, &shrunk_w, &shrunk_h);
+    g_assert_cmpint(shrunk_w, <, wide_w);
+    int aux_shrunk_w = 0, aux_shrunk_h = 0;
+    wlr_kfx_target_get_size(go->aux_target, &aux_shrunk_w, &aux_shrunk_h);
+    g_assert_cmpint(aux_shrunk_w, <, wide_w);
+
+    /* Expand height to 700, commit, then shrink ONLY height to 160 (>256px). */
+    wlr_scene_rect_set_size(pop_rect, 200, 700);
+    pop_st.outer_box.height = 700;
+    pop_st.surface_box.height = 700;
+    comp_fx_surface_sync(fx_pop, &pop_st);
+    comp_fx_output_prepare(&out, comp_now_sec());
+    g_assert_true(wlr_scene_output_commit(so, NULL));
+    int tall_w = 0, tall_h = 0;
+    wlr_kfx_target_get_size(go->target, &tall_w, &tall_h);
+    g_assert_cmpint(tall_h, >=, 700);
+
+    wlr_scene_rect_set_size(pop_rect, 200, 160);
+    pop_st.outer_box.height = 160;
+    pop_st.surface_box.height = 160;
+    comp_fx_surface_sync(fx_pop, &pop_st);
+    comp_fx_output_prepare(&out, comp_now_sec());
+    g_assert_true(wlr_scene_output_commit(so, NULL));
+    int short_w = 0, short_h = 0;
+    wlr_kfx_target_get_size(go->target, &short_w, &short_h);
+    g_assert_cmpint(short_h, <, tall_h);
+
+    /* Destroy glass surface so its targets are released back to the idle pool. */
+    comp_fx_surface_destroy(fx_pop);
+
+    /* 4. Multi-input transition_resize_shader draws + completion releasing targets. */
+    struct wlr_scene_tree *win_tree = wlr_scene_tree_create(&scene->tree);
+    g_assert_nonnull(win_tree);
+    wlr_scene_node_set_position(&win_tree->node, 100, 100);
+    const float win_col[4] = { 0.8f, 0.3f, 0.2f, 1.0f };
+    struct wlr_scene_rect *win_rect = wlr_scene_rect_create(win_tree, 400, 300, win_col);
+    g_assert_nonnull(win_rect);
+
+    struct wlr_box prev_box = { .x = 100, .y = 100, .width = 400, .height = 300 };
+    struct wlr_box curr_box = { .x = 100, .y = 100, .width = 600, .height = 420 };
+    comp_fx_transition_start_resize(&srv, win_tree, &scene->tree, prev_box, curr_box);
+    double t0 = comp_now_sec();
+    for (int f = 0; f < 5; f++) {
+        comp_fx_output_prepare(&out, t0 + 0.02 * f);
+        g_assert_true(wlr_scene_output_commit(so, NULL));
+    }
+    /* Finish transition -> releases snapshot targets and arms idle sweep timer. */
+    comp_fx_output_prepare(&out, t0 + 1.0);
+    g_assert_true(wlr_scene_output_commit(so, NULL));
+    g_assert_true(wl_list_empty(&srv.fx->transitions));
+    g_assert_true(srv.fx->idle_evict_armed);
+
+    /* 5. Wait up to 6.5s dispatching the event loop: idle sweep timer must evict all
+     * idle targets and disarm itself cleanly. */
+    double deadline = comp_now_sec() + 6.5;
+    while (srv.fx->idle_evict_armed && comp_now_sec() < deadline) {
+        wl_event_loop_dispatch(loop, 200);
+    }
+    g_assert_false(srv.fx->idle_evict_armed);
+    g_assert_false(wlr_kfx_renderer_evict_idle_targets(renderer));
+
+    comp_fx_finish(&srv);
+    wl_list_remove(&out.link);
+    wlr_scene_node_destroy(&scene->tree.node);
+    wlr_allocator_destroy(alloc);
+    wlr_renderer_destroy(renderer);
+    wlr_backend_destroy(backend);
+    wl_display_destroy(dpy);
+    comp_config_free(cfg);
+#endif
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -2107,5 +2336,7 @@ main(int argc, char *argv[])
                     test_glass_optical_styles);
     g_test_add_func("/comp/fx/pixman-fallback",
                     test_pixman_fallback);
+    g_test_add_func("/comp/fx/pool-timer-shrink-and-ds-cache",
+                    test_kfx_pool_timer_shrink_and_ds_cache);
     return g_test_run();
 }
