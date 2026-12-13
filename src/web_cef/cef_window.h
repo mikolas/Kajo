@@ -31,6 +31,7 @@
 #include "web_cef/cef_chrome_ui.h"
 #include "web_cef/cef_ipc.h"
 #include "web_cef/cef_media_dl.h"
+#include "web_cef/cef_overlay_reaper.h"
 #include "web_cef/cef_prefs_helper.h"
 #include "web_cef/cef_tab.h"
 #include "web_cef/cef_webapps.h"
@@ -237,6 +238,12 @@ private:
   void ApplyRailSizing();
   void ApplyTopbarSizing();
   void UpdateOverlayBounds();
+  bool EnsureInfobarView();
+  bool EnsureAcView();
+  bool EnsureOverlayView();
+  bool EnsureCtxMenuView();
+  void ScheduleOverlayReap(int role);
+  void ReapOverlay(int role);
   uint64_t OpenNewTab(const std::string& url, bool foreground, const std::string& group = "");
   uint64_t OpenNewTabAfter(uint64_t parent_tab_id,
                            const std::string& url,
@@ -292,7 +299,7 @@ private:
   void FinishFilterListReloadOnUi(size_t ok_count, size_t fail_count);
   void RefreshStorageCache();
   void PushStateToChrome();
-  void PushStateImmediate();
+  void PushStateImmediate(bool force_overlays = false);
   void ScheduleBlockedBadgePush();
   void PersistSession();
   CefBrowserSettings MakeContentBrowserSettings() const;
@@ -333,6 +340,10 @@ private:
   CefRefPtr<CefPanel> body_panel_;
   CefRefPtr<CefPanel> rail_spacer_;
   CefRefPtr<CefPanel> content_panel_;
+  CefRefPtr<CefPanel> infobar_host_;
+  CefRefPtr<CefPanel> overlay_host_;
+  CefRefPtr<CefPanel> ctxmenu_host_;
+  CefRefPtr<CefPanel> ac_host_;
   CefRefPtr<CefBrowserView> topbar_view_;
   CefRefPtr<CefBrowserView> rail_view_;
   CefRefPtr<CefBrowserView> infobar_view_;
@@ -350,14 +361,24 @@ private:
   CefRefPtr<CefBrowser> overlay_browser_;
   CefRefPtr<CefBrowser> ctxmenu_browser_;
   CefRefPtr<CefBrowser> ac_browser_;
+  CefRefPtr<CefClient> infobar_client_;
+  CefRefPtr<CefClient> overlay_client_;
+  CefRefPtr<CefClient> ctxmenu_client_;
+  CefRefPtr<CefClient> ac_client_;
   CefRefPtr<CefRunContextMenuCallback> ctxmenu_cb_;
+  bool infobar_ready_ = false;
+  bool overlay_ready_ = false;
+  bool ac_ready_ = false;
   bool ctxmenu_ready_ = false;
   bool ctxmenu_open_ = false;
   uint64_t ctxmenu_seq_ = 0;
+  std::string pending_ctxmenu_payload_;
+  uint64_t pending_ctxmenu_seq_ = 0;
   int ctxmenu_anchor_x_ = 0;
   int ctxmenu_anchor_y_ = 0;
   int ctxmenu_w_ = 224;
   int ctxmenu_h_ = 120;
+  IdleOverlayReaper overlay_reaper_;
   std::string last_topbar_json_;
   std::string last_rail_json_;
   uint64_t ctxmenu_tab_id_ = 0;

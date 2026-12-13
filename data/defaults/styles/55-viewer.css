@@ -278,8 +278,21 @@ window.shell-viewer-window textview.viewer-md-raw text {
 }
 
 window.shell-viewer-window .viewer-pdf-sheet {
+    background-color: #ffffff;
     border: 1px solid @metro-border-strong;
     box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
+}
+
+window.shell-viewer-window .viewer-pdf-sheet.tone-paper {
+    background-color: #ffffff;
+}
+
+window.shell-viewer-window .viewer-pdf-sheet.tone-sepia {
+    background-color: #f4ecd8;
+}
+
+window.shell-viewer-window .viewer-pdf-sheet.tone-dark {
+    background-color: #17191d;
 }
 
 window.shell-viewer-window .viewer-filmstrip {

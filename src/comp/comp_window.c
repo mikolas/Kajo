@@ -537,10 +537,30 @@ comp_server_surface_scene_coords(const CompServer *s, const struct wlr_surface *
     return enabled;
 }
 
+static void
+fill_window_info(const CompServer *s, const CompWindow *w, CompWinId focused,
+                 CompWindowInfo *out)
+{
+    size_t ws_idx = 0;
+    if (s->layout && !comp_layout_window_workspace(s->layout, w->id, &ws_idx))
+        ws_idx = 0;
+    *out = (CompWindowInfo){
+        .id              = w->id,
+        .title           = w->title ? w->title : "",
+        .app_id          = w->app_id ? w->app_id : "",
+        .workspace_idx   = ws_idx + 1,
+        .is_focused      = (w->id == focused),
+        .is_floating     = w->is_floating,
+        .is_fullscreen   = w->is_fullscreen,
+        .is_urgent       = w->is_urgent,
+        .focus_timestamp = w->focus_timestamp,
+    };
+}
+
 size_t
 comp_window_list_info(const CompServer *s, CompWindowInfo *out, size_t max_out)
 {
-    if (!s)
+    if (!s || (out && max_out == 0))
         return 0;
     CompWinId focused = s->layout ? comp_layout_focused_window(s->layout) : 0;
     size_t count = 0;
@@ -548,25 +568,27 @@ comp_window_list_info(const CompServer *s, CompWindowInfo *out, size_t max_out)
     wl_list_for_each(w, &s->windows, link) {
         if (!w->mapped)
             continue;
-        if (out && count < max_out) {
-            size_t ws_idx = 0;
-            if (s->layout && !comp_layout_window_workspace(s->layout, w->id, &ws_idx))
-                ws_idx = 0;
-            out[count] = (CompWindowInfo){
-                .id              = w->id,
-                .title           = w->title ? w->title : "",
-                .app_id          = w->app_id ? w->app_id : "",
-                .workspace_idx   = ws_idx + 1,
-                .is_focused      = (w->id == focused),
-                .is_floating     = w->is_floating,
-                .is_fullscreen   = w->is_fullscreen,
-                .is_urgent       = w->is_urgent,
-                .focus_timestamp = w->focus_timestamp,
-            };
+        if (out) {
+            if (count >= max_out)
+                break;
+            fill_window_info(s, w, focused, &out[count]);
         }
         count++;
     }
     return count;
+}
+
+bool
+comp_window_get_info(const CompServer *s, CompWinId id, CompWindowInfo *out)
+{
+    if (!s || !out || id == 0)
+        return false;
+    const CompWindow *w = comp_win_from_id(s, id);
+    if (!w || !w->mapped)
+        return false;
+    CompWinId focused = s->layout ? comp_layout_focused_window(s->layout) : 0;
+    fill_window_info(s, w, focused, out);
+    return true;
 }
 
 struct wlr_surface *
