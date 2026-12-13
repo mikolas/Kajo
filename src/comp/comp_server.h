@@ -386,7 +386,13 @@ bool               comp_server_surface_scene_coords(const CompServer *server,
                                                     int *out_lx, int *out_ly);
 void               comp_window_reapply_rules(CompServer *server);
 void               comp_window_on_dialog_state_changed(struct wlr_xdg_toplevel *toplevel);
+/* Populate up to max_out mapped windows into out and return the number of
+ * entries written (0 when max_out == 0). When out is NULL, return the total
+ * number of mapped windows (max_out is ignored) for two-pass sizing. */
 size_t             comp_window_list_info(const CompServer *server, CompWindowInfo *out, size_t max_out);
+/* Look up a single mapped window by CompWinId and populate *out.
+ * Returns false if server/out is NULL, id is invalid/stale, or the window is unmapped. */
+bool               comp_window_get_info(const CompServer *server, CompWinId id, CompWindowInfo *out);
 struct wlr_surface *comp_window_get_surface(const struct CompWindow *w);
 bool               comp_window_get_capture_box(const struct CompWindow *w, bool include_border,
                                                struct wlr_scene_node **out_node, struct wlr_box *out_logical_box);
