@@ -53,6 +53,19 @@ reflow_grid_items(GtkWidget *grid, GtkWidget **items, int count, int cols)
     }
 }
 
+static void
+reparent_box_child(GtkWidget *child, GtkWidget *target_box)
+{
+    if (!child || !target_box) return;
+    GtkWidget *parent = gtk_widget_get_parent(child);
+    if (parent == target_box) return;
+    g_object_ref(child);
+    if (parent && GTK_IS_BOX(parent))
+        gtk_box_remove(GTK_BOX(parent), child);
+    gtk_box_append(GTK_BOX(target_box), child);
+    g_object_unref(child);
+}
+
 void
 mod_inspector_apply_responsive_reflow(KajoModWindow *self, int width)
 {
@@ -61,6 +74,37 @@ mod_inspector_apply_responsive_reflow(KajoModWindow *self, int width)
     int effective_w = (self->sim_col_width >= 480) ? self->sim_col_width : width;
     gboolean narrow = (effective_w > 0 && effective_w < 760);
     self->is_narrow_column = narrow;
+
+    if (narrow)
+        gtk_widget_add_css_class(GTK_WIDGET(self), "narrow-col");
+    else
+        gtk_widget_remove_css_class(GTK_WIDGET(self), "narrow-col");
+
+    if (self->btn_float)
+        gtk_button_set_label(GTK_BUTTON(self->btn_float), narrow ? "🗗" : "🗗 FLOAT / TILE");
+
+    if (self->lbl_status_hint)
+        gtk_widget_set_visible(self->lbl_status_hint, !narrow);
+
+    if (self->tr_row1 && self->tr_row2 && self->tr_row3) {
+        reparent_box_child(self->sub_box, narrow ? self->tr_row3 : self->tr_row1);
+        reparent_box_child(self->vol_box, narrow ? self->tr_row3 : self->tr_row2);
+        gtk_widget_set_visible(self->tr_row3, narrow);
+        if (self->vol_box)
+            gtk_widget_set_hexpand(self->vol_box, narrow);
+        if (self->vol_scale) {
+            gtk_widget_set_hexpand(self->vol_scale, narrow);
+            gtk_widget_set_size_request(self->vol_scale, narrow ? 40 : 64, -1);
+        }
+    }
+
+    if (self->dsp_row1 && self->dsp_row1_sub) {
+        reparent_box_child(self->grp_led, narrow ? self->dsp_row1_sub : self->dsp_row1);
+        reparent_box_child(self->grp_sid, narrow ? self->dsp_row1_sub : self->dsp_row1);
+        gtk_widget_set_visible(self->dsp_row1_sub, narrow);
+    }
+    if (self->dsp_row2 && self->dsp_row2_cells[0])
+        reflow_grid_items(self->dsp_row2, self->dsp_row2_cells, 2, narrow ? 1 : 2);
 
     reflow_grid_items(self->cnt_grid, self->cnt_cells, 6, narrow ? 3 : 6);
     reflow_grid_items(self->ch_grid, self->ch_pills, 4, narrow ? 2 : 4);

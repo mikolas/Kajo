@@ -767,6 +767,7 @@ append_telemetry_and_transport(KajoModWindow *self, GtkWidget *top_vbox)
     gtk_widget_add_css_class(tr_deck, "mod-transport-deck");
 
     GtkWidget *tr_row1 = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    self->tr_row1 = tr_row1;
     self->lbl_t0 = gtk_label_new("00:00");
     gtk_widget_add_css_class(self->lbl_t0, "player-timecode");
     gtk_widget_set_valign(self->lbl_t0, GTK_ALIGN_CENTER);
@@ -780,6 +781,7 @@ append_telemetry_and_transport(KajoModWindow *self, GtkWidget *top_vbox)
     gtk_widget_set_valign(self->lbl_t1, GTK_ALIGN_CENTER);
 
     GtkWidget *sub_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+    self->sub_box = sub_box;
     gtk_widget_add_css_class(sub_box, "mod-subsong-box");
     gtk_widget_set_valign(sub_box, GTK_ALIGN_CENTER);
     GtkWidget *btn_sub_prev = gtk_button_new_with_label("◀ SUB");
@@ -798,6 +800,7 @@ append_telemetry_and_transport(KajoModWindow *self, GtkWidget *top_vbox)
     gtk_box_append(GTK_BOX(tr_row1), sub_box);
 
     GtkWidget *tr_row2 = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    self->tr_row2 = tr_row2;
     GtkWidget *btn_cluster = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 3);
     gtk_widget_set_valign(btn_cluster, GTK_ALIGN_CENTER);
 
@@ -816,9 +819,11 @@ append_telemetry_and_transport(KajoModWindow *self, GtkWidget *top_vbox)
     gtk_widget_set_hexpand(spacer, TRUE);
 
     GtkWidget *vol_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 5);
+    self->vol_box = vol_box;
     gtk_widget_set_valign(vol_box, GTK_ALIGN_CENTER);
-    GtkWidget *vol_scale = create_scale_widget(0.0, 100.0, 85.0, "player-volume-scale", 72,
+    GtkWidget *vol_scale = create_scale_widget(0.0, 100.0, 85.0, "player-volume-scale", 64,
                                                G_CALLBACK(on_vol_changed), self);
+    self->vol_scale = vol_scale;
     self->lbl_vol_readout = gtk_label_new("85%");
     gtk_widget_add_css_class(self->lbl_vol_readout, "player-timecode");
     gtk_box_append(GTK_BOX(vol_box), gtk_label_new("🔊"));
@@ -830,8 +835,13 @@ append_telemetry_and_transport(KajoModWindow *self, GtkWidget *top_vbox)
     gtk_box_append(GTK_BOX(tr_row2), spacer);
     gtk_box_append(GTK_BOX(tr_row2), vol_box);
 
+    self->tr_row3 = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_widget_add_css_class(self->tr_row3, "mod-transport-row-narrow");
+    gtk_widget_set_visible(self->tr_row3, FALSE);
+
     gtk_box_append(GTK_BOX(tr_deck), tr_row1);
     gtk_box_append(GTK_BOX(tr_deck), tr_row2);
+    gtk_box_append(GTK_BOX(tr_deck), self->tr_row3);
     gtk_box_append(GTK_BOX(top_vbox), tr_deck);
 }
 
@@ -850,6 +860,7 @@ build_top_fixed_zones(KajoModWindow *self)
     gtk_widget_add_css_class(dsp_strip, "mod-dsp-strip");
 
     GtkWidget *dsp_row1 = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
+    self->dsp_row1 = dsp_row1;
     static const char *const k_flt_labels[] = { "A500", "A1200", "NEAR", "LIN", "SINC" };
     static const char *const k_led_labels[] = { "AUTO", "ON", "OFF" };
     static const char *const k_sid_labels[] = { "AUTO", "6581", "8580" };
@@ -860,10 +871,16 @@ build_top_fixed_zones(KajoModWindow *self)
     gtk_box_append(GTK_BOX(dsp_row1), self->grp_led);
     gtk_box_append(GTK_BOX(dsp_row1), self->grp_sid);
 
+    self->dsp_row1_sub = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    gtk_widget_add_css_class(self->dsp_row1_sub, "mod-dsp-row-1-sub");
+    gtk_widget_set_visible(self->dsp_row1_sub, FALSE);
+
     GtkWidget *dsp_row2 = gtk_grid_new();
+    self->dsp_row2 = dsp_row2;
     gtk_widget_add_css_class(dsp_row2, "mod-dsp-row-2");
     gtk_grid_set_column_homogeneous(GTK_GRID(dsp_row2), TRUE);
     gtk_grid_set_column_spacing(GTK_GRID(dsp_row2), 6);
+    gtk_grid_set_row_spacing(GTK_GRID(dsp_row2), 3);
 
     GtkWidget *box_sep = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
     gtk_widget_add_css_class(box_sep, "mod-dsp-group");
@@ -898,10 +915,13 @@ build_top_fixed_zones(KajoModWindow *self)
     gtk_box_append(GTK_BOX(self->grp_tempo),
                    mod_window_create_nav_button("1:1", G_CALLBACK(on_tempo_reset_clicked), self));
 
+    self->dsp_row2_cells[0] = box_sep;
+    self->dsp_row2_cells[1] = self->grp_tempo;
     gtk_grid_attach(GTK_GRID(dsp_row2), box_sep, 0, 0, 1, 1);
     gtk_grid_attach(GTK_GRID(dsp_row2), self->grp_tempo, 1, 0, 1, 1);
 
     gtk_box_append(GTK_BOX(dsp_strip), dsp_row1);
+    gtk_box_append(GTK_BOX(dsp_strip), self->dsp_row1_sub);
     gtk_box_append(GTK_BOX(dsp_strip), dsp_row2);
     gtk_box_append(GTK_BOX(top_vbox), dsp_strip);
 
@@ -1044,8 +1064,8 @@ kajo_mod_window_init(KajoModWindow *self)
     GtkWidget *hdr_spacer = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
     gtk_widget_set_hexpand(hdr_spacer, TRUE);
     gtk_box_append(GTK_BOX(hdr_bar), hdr_spacer);
-    gtk_box_append(GTK_BOX(hdr_bar),
-                   mod_window_create_nav_button("🗗 FLOAT / TILE", G_CALLBACK(on_float_tile_clicked), self));
+    self->btn_float = mod_window_create_nav_button("🗗 FLOAT / TILE", G_CALLBACK(on_float_tile_clicked), self);
+    gtk_box_append(GTK_BOX(hdr_bar), self->btn_float);
 
     GtkWidget *btn_close = gtk_button_new_with_label("✕");
     gtk_widget_add_css_class(btn_close, "settings-close-btn");
@@ -1071,7 +1091,10 @@ kajo_mod_window_init(KajoModWindow *self)
 
     self->bdg_mode = mod_window_create_badge_label("IDLE", NULL);
     gtk_box_append(GTK_BOX(status_bar), self->bdg_mode);
-    mod_window_append_row_label(status_bar, "SPACE:PLAY  ALT+◀/▶:SUB", NULL, -1, 1.0f, FALSE);
+    self->lbl_status_hint = gtk_label_new("SPACE:PLAY  ALT+◀/▶:SUB");
+    gtk_label_set_xalign(GTK_LABEL(self->lbl_status_hint), 1.0f);
+    gtk_widget_set_valign(self->lbl_status_hint, GTK_ALIGN_CENTER);
+    gtk_box_append(GTK_BOX(status_bar), self->lbl_status_hint);
     gtk_box_append(GTK_BOX(self->root_vbox), status_bar);
 
     GtkEventController *key_ctrl = gtk_event_controller_key_new();

@@ -30,6 +30,7 @@ struct _KajoModWindow {
     gboolean          solo_ch[4];
 
     /* Header & Telemetry */
+    GtkWidget *btn_float;
     GtkWidget *hdr_engine_badge;
     GtkWidget *lbl_title;
     GtkWidget *lbl_sub;
@@ -47,6 +48,12 @@ struct _KajoModWindow {
     GtkWidget *cnt_time;
 
     /* Transport & Subsong */
+    GtkWidget *tr_row1;
+    GtkWidget *tr_row2;
+    GtkWidget *tr_row3;
+    GtkWidget *sub_box;
+    GtkWidget *vol_box;
+    GtkWidget *vol_scale;
     GtkWidget *lbl_t0;
     GtkWidget *lbl_t1;
     GtkWidget *seek_scale;
@@ -59,6 +66,10 @@ struct _KajoModWindow {
 
     /* DSP Strip */
     GtkWidget    *loop_seg;
+    GtkWidget    *dsp_row1;
+    GtkWidget    *dsp_row1_sub;
+    GtkWidget    *dsp_row2;
+    GtkWidget    *dsp_row2_cells[2];
     GtkWidget    *grp_filter;
     GtkWidget    *grp_led;
     GtkWidget    *grp_sid;
@@ -102,6 +113,7 @@ struct _KajoModWindow {
     /* Zone 7: Status Bar */
     GtkWidget *lbl_status_engine;
     GtkWidget *bdg_mode;
+    GtkWidget *lbl_status_hint;
 };
 
 /* Shared helpers defined in mod_window.c */

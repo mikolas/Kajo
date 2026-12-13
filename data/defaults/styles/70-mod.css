@@ -67,6 +67,15 @@ window.shell-mod-window .mod-transport-deck {
     padding: 5px 8px;
 }
 
+window.shell-mod-window.narrow-col .mod-transport-deck {
+    padding: 4px 6px;
+}
+
+window.shell-mod-window .mod-transport-row-narrow {
+    border-top: 1px solid @metro-surface-hover;
+    padding-top: 3px;
+}
+
 window.shell-mod-window .mod-subsong-box {
     background-color: @metro-surface-0;
     border: 1px solid @metro-border;
@@ -87,6 +96,10 @@ window.shell-mod-window .mod-subsong-box button {
     color: #dcdcdc;
 }
 
+window.shell-mod-window.narrow-col .mod-subsong-box button {
+    padding: 2px 4px;
+}
+
 window.shell-mod-window .mod-subsong-box button:hover {
     background-color: #252525;
     color: @metro-fg-primary;
@@ -100,6 +113,10 @@ window.shell-mod-window .mod-subsong-readout {
     padding: 2px 7px;
     border-left: 1px solid @metro-border;
     border-right: 1px solid @metro-border;
+}
+
+window.shell-mod-window.narrow-col .mod-subsong-readout {
+    padding: 2px 5px;
 }
 
 window.shell-mod-window .mod-dsp-strip {
