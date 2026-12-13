@@ -119,6 +119,7 @@ struct CompFxSystem {
     bool                        has_color_matrix;
 
     struct wl_event_source     *idle_evict_timer;
+    struct wl_listener          loop_destroy;
     bool                        idle_evict_armed;
 };
 

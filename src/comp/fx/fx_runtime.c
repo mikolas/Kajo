@@ -584,6 +584,20 @@ disarm_idle_evict_timer(CompFxSystem *sys)
     sys->idle_evict_armed = false;
 }
 
+static void
+handle_loop_destroy(struct wl_listener *listener, void *data)
+{
+    (void)data;
+    CompFxSystem *sys = wl_container_of(listener, sys, loop_destroy);
+    wl_list_remove(&sys->loop_destroy.link);
+    wl_list_init(&sys->loop_destroy.link);
+    if (sys->idle_evict_timer) {
+        wl_event_source_remove(sys->idle_evict_timer);
+        sys->idle_evict_timer = NULL;
+    }
+    sys->idle_evict_armed = false;
+}
+
 void
 fx_arm_idle_evict_timer(CompFxSystem *sys)
 {
@@ -627,9 +641,14 @@ comp_fx_init(struct CompServer *server)
         sys->supported = false;
     }
 
+    wl_list_init(&sys->loop_destroy.link);
     if (server->loop) {
         sys->idle_evict_timer = wl_event_loop_add_timer(
             server->loop, handle_idle_evict_timer, sys);
+        if (sys->idle_evict_timer) {
+            sys->loop_destroy.notify = handle_loop_destroy;
+            wl_event_loop_add_destroy_listener(server->loop, &sys->loop_destroy);
+        }
     }
 
     server->fx = sys;
@@ -643,6 +662,8 @@ comp_fx_finish(struct CompServer *server)
         return;
     CompFxSystem *sys = server->fx;
 
+    wl_list_remove(&sys->loop_destroy.link);
+    wl_list_init(&sys->loop_destroy.link);
     if (sys->idle_evict_timer) {
         wl_event_source_remove(sys->idle_evict_timer);
         sys->idle_evict_timer = NULL;
