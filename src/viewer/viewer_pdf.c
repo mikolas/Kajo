@@ -118,6 +118,21 @@ texture_byte_size(GdkTexture *tex)
     return (gsize)w * (gsize)h * 4u;
 }
 
+static gsize
+estimate_slot_render_bytes(const PdfPageSlot *slot, double render_scale, int rotation_deg)
+{
+    if (!slot || slot->page_w <= 1.0 || slot->page_h <= 1.0)
+        return 0;
+    double clamped_scale = CLAMP(render_scale, 0.1, 8.0);
+    int rot = ((rotation_deg % 360) + 360) % 360;
+    rot = (rot / 90) * 90;
+    double out_pw = (rot == 90 || rot == 270) ? slot->page_h : slot->page_w;
+    double out_ph = (rot == 90 || rot == 270) ? slot->page_w : slot->page_h;
+    int w = MAX(1, (int)(out_pw * clamped_scale + 0.5));
+    int h = MAX(1, (int)(out_ph * clamped_scale + 0.5));
+    return (gsize)w * (gsize)h * 4u;
+}
+
 static void
 apply_slot_tone_class(GtkWidget *overlay, KajoPdfPaperTone tone)
 {
@@ -600,6 +615,7 @@ on_pdf_render_done(GObject      *source G_GNUC_UNUSED,
     g_autoptr(GError) err = NULL;
     g_autoptr(GdkTexture) tex = g_task_propagate_pointer(G_TASK(res), &err);
 
+    gboolean keep_scheduling = TRUE;
     if (!err &&
         job->doc_gen == view->doc_gen &&
         tex != NULL &&
@@ -622,11 +638,26 @@ on_pdf_render_done(GObject      *source G_GNUC_UNUSED,
                 slot->rendered_rot = job->rotation_deg;
                 slot->rendered_tone = job->tone;
                 slot->rendered_search_gen = job->search_gen;
+            } else if (job->page_index < first_vis || job->page_index > last_vis) {
+                /* Non-visible prefetch page did not fit within the byte/entry budget;
+                 * avoid re-scheduling unless a visible page still needs rendering. */
+                keep_scheduling = FALSE;
+                for (int i = first_vis; i <= last_vis && i < (int)view->slots->len; i++) {
+                    PdfPageSlot *s = g_ptr_array_index(view->slots, (guint)i);
+                    if (s->rendered_key_pct != cur_pct ||
+                        s->rendered_rot != view->rotation_deg ||
+                        s->rendered_tone != (int)view->paper_tone ||
+                        s->rendered_search_gen != view->search_gen) {
+                        keep_scheduling = TRUE;
+                        break;
+                    }
+                }
             }
         }
     }
 
-    schedule_viewport_render(view);
+    if (keep_scheduling)
+        schedule_viewport_render(view);
     g_object_unref(scroll);
 }
 
@@ -719,6 +750,19 @@ on_viewport_render_idle(gpointer user_data)
     int start = MAX(0, first_vis - 2);
     int end = MIN((int)view->slots->len - 1, last_vis + 2);
 
+    /* Measure the visible working set so we never render a non-visible prefetch
+     * page that would immediately be evicted by PDF_LRU_CAPACITY / PDF_LRU_MAX_BYTES. */
+    guint vis_count = 0;
+    gsize vis_bytes = 0;
+    for (int i = first_vis; i <= last_vis && i < (int)view->slots->len; i++) {
+        PdfPageSlot *s = g_ptr_array_index(view->slots, (guint)i);
+        vis_count++;
+        GdkTexture *t = lru_lookup(view, i, scale_pct, view->rotation_deg,
+                                   view->paper_tone, view->search_gen);
+        vis_bytes += t ? texture_byte_size(t)
+                       : estimate_slot_render_bytes(s, render_scale, view->rotation_deg);
+    }
+
     int pick = -1;
     for (int i = start; i <= end; i++) {
         PdfPageSlot *slot = g_ptr_array_index(view->slots, (guint)i);
@@ -736,8 +780,16 @@ on_viewport_render_idle(gpointer user_data)
             slot->rendered_rot = view->rotation_deg;
             slot->rendered_tone = view->paper_tone;
             slot->rendered_search_gen = view->search_gen;
-        } else if (pick < 0 || (i >= first_vis && i <= last_vis && (pick < first_vis || pick > last_vis))) {
-            pick = i;
+        } else {
+            gboolean is_vis = (i >= first_vis && i <= last_vis);
+            if (!is_vis) {
+                gsize est_bytes = estimate_slot_render_bytes(slot, render_scale, view->rotation_deg);
+                if (vis_count + 1 > PDF_LRU_CAPACITY || vis_bytes + est_bytes > PDF_LRU_MAX_BYTES)
+                    continue;
+            }
+            if (pick < 0 || (is_vis && (pick < first_vis || pick > last_vis))) {
+                pick = i;
+            }
         }
     }
 
@@ -1002,6 +1054,14 @@ PopplerDocument *
 viewer_pdf_view_get_document(ViewerPdfView *view)
 {
     return view ? view->doc : NULL;
+}
+
+PopplerDocument *
+viewer_pdf_view_get_render_document(ViewerPdfView *view)
+{
+    if (!view)
+        return NULL;
+    return view->render_doc ? view->render_doc : view->doc;
 }
 
 void

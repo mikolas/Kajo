@@ -18,6 +18,7 @@ struct _ViewerSidebar {
     GPtrArray *pdf_outline_rows;  /* GtkWidget* */
     GPtrArray *pdf_thumb_cards;   /* GtkWidget* */
     PopplerDocument *pdf_doc;
+    PopplerDocument *pdf_render_doc;
     int              active_pdf_page;
     guint            pdf_thumb_idle_id;
     int              pdf_thumb_next;
@@ -159,7 +160,6 @@ typedef struct {
     guint            thumb_gen;
     PopplerDocument *doc;
     int              page_index;
-    double           scale;
 } PdfThumbJob;
 
 static void
@@ -217,8 +217,8 @@ pdf_thumb_worker(GTask        *task,
         return;
     }
 
-    GdkTexture *tex = kajo_pdf_render_page_scaled(
-        job->doc, job->page_index, job->scale, 0, KAJO_PDF_TONE_PAPER, NULL, 0);
+    GdkTexture *tex = kajo_pdf_render_page_fit(
+        job->doc, job->page_index, PDF_THUMB_MAX_W, PDF_THUMB_MAX_H);
     if (g_cancellable_is_cancelled(cancellable)) {
         g_clear_object(&tex);
         g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_CANCELLED, "Cancelled");
@@ -287,16 +287,6 @@ on_pdf_thumb_idle(gpointer user_data)
         return G_SOURCE_REMOVE;
 
     int page_idx = sb->pdf_thumb_next;
-    double pw = 595.0, ph = 842.0;
-    PopplerPage *page = poppler_document_get_page(sb->pdf_doc, page_idx);
-    if (page) {
-        poppler_page_get_size(page, &pw, &ph);
-        g_object_unref(page);
-    }
-
-    double scale = (pw > 1.0 && ph > 1.0)
-        ? CLAMP(MIN(PDF_THUMB_MAX_W / pw, PDF_THUMB_MAX_H / ph), 0.1, 2.5)
-        : 0.18;
 
     if (!sb->pdf_thumb_cancel)
         sb->pdf_thumb_cancel = g_cancellable_new();
@@ -304,9 +294,8 @@ on_pdf_thumb_idle(gpointer user_data)
     PdfThumbJob *job = g_new0(PdfThumbJob, 1);
     g_weak_ref_init(&job->root_ref, sb->root_box);
     job->thumb_gen = sb->pdf_thumb_gen;
-    job->doc = g_object_ref(sb->pdf_doc);
+    job->doc = g_object_ref(sb->pdf_render_doc ? sb->pdf_render_doc : sb->pdf_doc);
     job->page_index = page_idx;
-    job->scale = scale;
 
     sb->pdf_thumb_in_flight = TRUE;
     GTask *task = g_task_new(NULL, sb->pdf_thumb_cancel, on_pdf_thumb_done, job);
@@ -548,6 +537,7 @@ viewer_sidebar_free(ViewerSidebar *sb)
         g_object_set_data(G_OBJECT(sb->root_box), "viewer-sidebar-self", NULL);
     }
     pause_pdf_thumb_queue(sb);
+    g_clear_object(&sb->pdf_render_doc);
     g_clear_object(&sb->pdf_doc);
     g_ptr_array_free(sb->pdf_outline_rows, TRUE);
     g_ptr_array_free(sb->pdf_thumb_cards, TRUE);
@@ -607,6 +597,7 @@ viewer_sidebar_set_pdf_doc(ViewerSidebar *sb, PopplerDocument *doc)
     if (!sb)
         return;
     pause_pdf_thumb_queue(sb);
+    g_clear_object(&sb->pdf_render_doc);
     g_clear_object(&sb->pdf_doc);
     clear_box_children(sb->pdf_outline_list);
     clear_box_children(sb->pdf_thumb_list);
@@ -670,6 +661,16 @@ viewer_sidebar_set_pdf_doc(ViewerSidebar *sb, PopplerDocument *doc)
 
     sync_pdf_thumb_queue(sb);
     viewer_sidebar_set_active_pdf_page(sb, 0);
+}
+
+void
+viewer_sidebar_set_pdf_render_doc(ViewerSidebar *sb, PopplerDocument *render_doc)
+{
+    if (!sb)
+        return;
+    pause_pdf_thumb_queue(sb);
+    g_set_object(&sb->pdf_render_doc, render_doc);
+    sync_pdf_thumb_queue(sb);
 }
 
 void

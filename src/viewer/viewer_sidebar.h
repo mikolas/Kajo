@@ -42,6 +42,7 @@ void           viewer_sidebar_set_mode(ViewerSidebar *sb, ViewerDocKind kind);
 void           viewer_sidebar_toggle_pdf_tab(ViewerSidebar *sb, gboolean show_pages);
 
 void           viewer_sidebar_set_pdf_doc(ViewerSidebar *sb, PopplerDocument *doc);
+void           viewer_sidebar_set_pdf_render_doc(ViewerSidebar *sb, PopplerDocument *render_doc);
 void           viewer_sidebar_set_active_pdf_page(ViewerSidebar *sb, int page_index);
 
 void           viewer_sidebar_set_markdown_headings(ViewerSidebar *sb,

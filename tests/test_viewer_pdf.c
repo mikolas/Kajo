@@ -247,8 +247,8 @@ test_pdf_layout_height_stability(void)
         int height_before = gtk_widget_get_height(pages_box);
         g_assert_cmpint(height_before, >, 0);
 
-        /* Scroll through pages to force evictions of early pages */
-        for (int p = 4; p < 30; p += 4) {
+        /* Scroll through > PDF_LRU_CAPACITY distinct pages to deterministically evict page 0 */
+        for (int p = 2; p < 30; p += 2) {
             viewer_pdf_view_jump_to_page(view, p);
             g_assert_true(wait_for_page_rendered(view, p, 3000));
         }
@@ -317,8 +317,10 @@ test_pdf_tone_classes_and_search(void)
     g_assert_cmpint(viewer_pdf_view_get_search_index(view), ==, 0);
     g_assert_true(wait_for_page_rendered(view, 0, 3000));
 
-    /* Scroll away to evict page 0, then return */
-    for (int p = 4; p < 25; p += 4) {
+    /* Scroll away across > PDF_LRU_CAPACITY distinct pages to evict page 0, then return */
+    for (int p = 2; p < 25; p += 1) {
+        if (p > 15)
+            break;
         viewer_pdf_view_jump_to_page(view, p);
         g_assert_true(wait_for_page_rendered(view, p, 3000));
     }
