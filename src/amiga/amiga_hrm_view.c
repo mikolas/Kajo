@@ -223,15 +223,28 @@ static void
 amiga_hrm_view_dispose(GObject *obj)
 {
   AmigaHrmView *self = AMIGA_HRM_VIEW(obj);
+  /* Phase 1: detach plain-C markdown view while child widgets are alive. */
+  ide_markdown_view_detach(self->md_view);
+  /* Phase 2: let GTK4 tear down child widgets. */
+  G_OBJECT_CLASS(amiga_hrm_view_parent_class)->dispose(obj);
+}
+
+static void
+amiga_hrm_view_finalize(GObject *obj)
+{
+  AmigaHrmView *self = AMIGA_HRM_VIEW(obj);
+  /* Phase 3: free detached markdown view after widget teardown completes. */
   g_clear_pointer(&self->md_view, ide_markdown_view_free);
   g_clear_pointer(&self->hrm_dir, g_free);
-  G_OBJECT_CLASS(amiga_hrm_view_parent_class)->dispose(obj);
+  G_OBJECT_CLASS(amiga_hrm_view_parent_class)->finalize(obj);
 }
 
 static void
 amiga_hrm_view_class_init(AmigaHrmViewClass *klass)
 {
-  G_OBJECT_CLASS(klass)->dispose = amiga_hrm_view_dispose;
+  GObjectClass *oc = G_OBJECT_CLASS(klass);
+  oc->dispose = amiga_hrm_view_dispose;
+  oc->finalize = amiga_hrm_view_finalize;
 }
 
 static void

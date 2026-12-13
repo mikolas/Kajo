@@ -391,15 +391,26 @@ static void
 amiga_bitplane_view_dispose(GObject *obj)
 {
   AmigaBitplaneView *self = AMIGA_BITPLANE_VIEW(obj);
+  memset(&self->cbs, 0, sizeof(self->cbs));
+  self->user_data = NULL;
+  G_OBJECT_CLASS(amiga_bitplane_view_parent_class)->dispose(obj);
+}
+
+static void
+amiga_bitplane_view_finalize(GObject *obj)
+{
+  AmigaBitplaneView *self = AMIGA_BITPLANE_VIEW(obj);
   g_clear_pointer(&self->chip_bytes, g_bytes_unref);
   g_clear_pointer(&self->symbol_hint, g_free);
-  G_OBJECT_CLASS(amiga_bitplane_view_parent_class)->dispose(obj);
+  G_OBJECT_CLASS(amiga_bitplane_view_parent_class)->finalize(obj);
 }
 
 static void
 amiga_bitplane_view_class_init(AmigaBitplaneViewClass *klass)
 {
-  G_OBJECT_CLASS(klass)->dispose = amiga_bitplane_view_dispose;
+  GObjectClass *oc = G_OBJECT_CLASS(klass);
+  oc->dispose = amiga_bitplane_view_dispose;
+  oc->finalize = amiga_bitplane_view_finalize;
 }
 
 static void

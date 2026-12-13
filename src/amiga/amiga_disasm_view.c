@@ -59,15 +59,26 @@ static void
 amiga_disasm_view_dispose(GObject *obj)
 {
   AmigaDisasmView *self = AMIGA_DISASM_VIEW(obj);
+  memset(&self->cbs, 0, sizeof(self->cbs));
+  self->user_data = NULL;
+  G_OBJECT_CLASS(amiga_disasm_view_parent_class)->dispose(obj);
+}
+
+static void
+amiga_disasm_view_finalize(GObject *obj)
+{
+  AmigaDisasmView *self = AMIGA_DISASM_VIEW(obj);
   g_clear_pointer(&self->meta_rows, g_ptr_array_unref);
   g_clear_pointer(&self->nav_history, g_array_unref);
-  G_OBJECT_CLASS(amiga_disasm_view_parent_class)->dispose(obj);
+  G_OBJECT_CLASS(amiga_disasm_view_parent_class)->finalize(obj);
 }
 
 static void
 amiga_disasm_view_class_init(AmigaDisasmViewClass *klass)
 {
-  G_OBJECT_CLASS(klass)->dispose = amiga_disasm_view_dispose;
+  GObjectClass *oc = G_OBJECT_CLASS(klass);
+  oc->dispose = amiga_disasm_view_dispose;
+  oc->finalize = amiga_disasm_view_finalize;
 }
 
 static uint32_t

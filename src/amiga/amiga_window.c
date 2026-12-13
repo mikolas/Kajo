@@ -1,5 +1,6 @@
 #include "amiga_window_private.h"
 
+#include "../common/kajo_widget_detach.h"
 #include "../common/spawn_detached.h"
 
 #include <glib/gstdio.h>
@@ -987,14 +988,13 @@ on_window_key_pressed(GtkEventControllerKey *c G_GNUC_UNUSED, guint keyval,
   return FALSE;
 }
 
-static void on_reflow_idle(gpointer ud) {
-  GWeakRef *weak = ud;
-  g_autoptr(KajoAmigaWindow) self = g_weak_ref_get(weak);
-  g_weak_ref_clear(weak); g_free(weak);
-  if (!self) return;
-  self->reflow_idle_queued = false;
+static gboolean on_reflow_idle(gpointer ud) {
+  KajoAmigaWindow *self = KAJO_AMIGA_WINDOW(ud);
+  self->reflow_idle_id = 0;
+  if (!self->root_stack) return G_SOURCE_REMOVE;
   self->narrow_mode = (self->last_alloc_w > 0 && self->last_alloc_w < 900);
   amiga_window_apply_session_state(self, self->session_state);
+  return G_SOURCE_REMOVE;
 }
 
 static void
@@ -1002,13 +1002,12 @@ kajo_amiga_window_size_allocate(GtkWidget *widget, int width, int height, int ba
 {
   GTK_WIDGET_CLASS(kajo_amiga_window_parent_class)->size_allocate(widget, width, height, baseline);
   KajoAmigaWindow *self = KAJO_AMIGA_WINDOW(widget);
+  if (!self->root_stack) return;
   int old_tier = (self->last_alloc_w < 900) ? 0 : (self->last_alloc_w < 1200) ? 1 : 2;
   int new_tier = (width < 900) ? 0 : (width < 1200) ? 1 : 2;
   self->last_alloc_w = width;
-  if (old_tier != new_tier && !self->reflow_idle_queued) {
-    self->reflow_idle_queued = true;
-    GWeakRef *weak = g_new0(GWeakRef, 1); g_weak_ref_init(weak, self);
-    g_idle_add_once(on_reflow_idle, weak);
+  if (old_tier != new_tier && self->reflow_idle_id == 0) {
+    self->reflow_idle_id = g_idle_add(on_reflow_idle, self);
   }
 }
 
@@ -1235,26 +1234,92 @@ static void
 kajo_amiga_window_dispose(GObject *obj)
 {
   KajoAmigaWindow *self = KAJO_AMIGA_WINDOW(obj);
+
+  /* Phase 1: cancel timers/cancellables, detach subscriptions, callbacks, and
+   * plain-C subviews while GTK4 child widgets are still alive. */
   if (self->cfg_sub_id) { kajo_config_store_unsubscribe(NULL, self->cfg_sub_id); self->cfg_sub_id = 0; }
   amiga_window_stop_manifest_monitor(self);
-  g_clear_pointer(&self->inherited_scheme, g_free);
   g_clear_handle_id(&self->toast_timer_id, g_source_remove);
   g_clear_handle_id(&self->leader_timer_id, g_source_remove);
+  g_clear_handle_id(&self->reflow_idle_id, g_source_remove);
   if (self->build_cancel) { g_cancellable_cancel(self->build_cancel); g_clear_object(&self->build_cancel); }
   if (self->search_cancel) { g_cancellable_cancel(self->search_cancel); g_clear_object(&self->search_cancel); }
   if (self->disasm_cancel) { g_cancellable_cancel(self->disasm_cancel); g_clear_object(&self->disasm_cancel); }
-  g_clear_pointer(&self->offline_disasm_path, g_free);
-  if (self->rsp && amiga_rsp_client_get_state(self->rsp) != AMIGA_RSP_DISCONNECTED) {
+  amiga_window_debug_dispose(self);
+
+  if (self->rsp) {
     amiga_rsp_client_set_stop_callback(self->rsp, NULL, NULL);
+    g_clear_object(&self->rsp);
   }
-  g_clear_object(&self->rsp);
   if (self->runner) {
     amiga_runner_set_callbacks(self->runner, NULL, NULL, NULL);
     if (amiga_runner_owns_process(self->runner)) amiga_runner_stop(self->runner);
     g_clear_object(&self->runner);
   }
-  g_clear_pointer(&self->last_chip_ram, g_bytes_unref);
+
+  ide_tree_detach(self->file_tree);
+  if (self->gutter) {
+    kajo_ide_gutter_renderer_set_breakpoint_callback(self->gutter, NULL, NULL);
+    kajo_ide_gutter_renderer_set_annotation_callback(self->gutter, NULL, 0, NULL);
+    kajo_ide_gutter_renderer_set_buffer(self->gutter, NULL);
+    self->gutter = NULL;
+  }
+  if (self->disasm_view) {
+    amiga_disasm_view_set_callbacks(self->disasm_view, NULL, NULL);
+    self->disasm_view = NULL;
+  }
+  if (self->debug_sidebar) {
+    amiga_debug_sidebar_set_callbacks(self->debug_sidebar, NULL, NULL);
+    self->debug_sidebar = NULL;
+  }
+  if (self->setup_view) {
+    amiga_project_setup_view_detach(self->setup_view);
+    self->setup_view = NULL;
+  }
+  if (self->bpl_view) {
+    amiga_bitplane_view_set_callbacks(self->bpl_view, NULL, NULL);
+    self->bpl_view = NULL;
+  }
+  if (self->cop_view) {
+    amiga_copper_view_set_callbacks(self->cop_view, NULL, NULL);
+    self->cop_view = NULL;
+  }
+  if (self->chips_view) {
+    amiga_chips_view_set_callbacks(self->chips_view, NULL, NULL);
+    self->chips_view = NULL;
+  }
+  if (self->mem_view) {
+    amiga_mem_view_set_callbacks(self->mem_view, NULL, NULL, NULL, NULL);
+    amiga_mem_view_set_dma_watch_callback(self->mem_view, NULL, NULL);
+    self->mem_view = NULL;
+  }
+  self->dma_view = NULL;
+  self->hrm_view = NULL;
   self->active_buf = NULL;
+  self->editor_host.source_view = NULL;
+  self->editor_host.buffer = NULL;
+  self->editor_host.fsm = NULL;
+
+  GtkWidget *child = gtk_window_get_child(GTK_WINDOW(self));
+  if (child) {
+    kajo_widget_disconnect_tree_by_data(child, self);
+  }
+  self->root_stack = NULL;
+  self->source_view = NULL;
+
+  /* Phase 2: let GTK4 tear down child widgets. */
+  G_OBJECT_CLASS(kajo_amiga_window_parent_class)->dispose(obj);
+}
+
+static void
+kajo_amiga_window_finalize(GObject *obj)
+{
+  KajoAmigaWindow *self = KAJO_AMIGA_WINDOW(obj);
+
+  /* Phase 3: free detached plain-C subviews and non-widget state after widget teardown. */
+  g_clear_pointer(&self->inherited_scheme, g_free);
+  g_clear_pointer(&self->offline_disasm_path, g_free);
+  g_clear_pointer(&self->last_chip_ram, g_bytes_unref);
   g_clear_pointer(&self->open_bufs, g_ptr_array_unref);
   g_clear_pointer(&self->file_tree, ide_tree_free);
   g_clear_pointer(&self->fsm, ide_fsm_free);
@@ -1264,15 +1329,18 @@ kajo_amiga_window_dispose(GObject *obj)
   g_clear_pointer(&self->toolchain, amiga_toolchain_status_free);
   g_clear_pointer(&self->diags, g_ptr_array_unref);
   g_clear_pointer(&self->bp_addrs, g_hash_table_unref);
-  g_free(self->attach_host); self->attach_host = NULL;
-  amiga_window_debug_dispose(self);
-  G_OBJECT_CLASS(kajo_amiga_window_parent_class)->dispose(obj);
+  g_clear_pointer(&self->attach_host, g_free);
+  amiga_window_debug_finalize(self);
+
+  G_OBJECT_CLASS(kajo_amiga_window_parent_class)->finalize(obj);
 }
 
 static void
 kajo_amiga_window_class_init(KajoAmigaWindowClass *klass)
 {
-  G_OBJECT_CLASS(klass)->dispose = kajo_amiga_window_dispose;
+  GObjectClass *object_class = G_OBJECT_CLASS(klass);
+  object_class->dispose = kajo_amiga_window_dispose;
+  object_class->finalize = kajo_amiga_window_finalize;
   GTK_WIDGET_CLASS(klass)->size_allocate = kajo_amiga_window_size_allocate;
 }
 

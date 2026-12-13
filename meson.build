@@ -710,8 +710,7 @@ executable(
   install: true,
 )
 
-amiga_ui_sources = files(
-  'src/amiga/main.c',
+amiga_ui_lib_sources = files(
   'src/amiga/amiga_window.c',
   'src/amiga/amiga_window_chrome.c',
   'src/amiga/amiga_window_debug.c',
@@ -732,6 +731,8 @@ amiga_ui_sources = files(
   'src/amiga/amiga_dma_view.c',
   'src/amiga/amiga_hrm_view.c',
 )
+
+amiga_ui_sources = files('src/amiga/main.c') + amiga_ui_lib_sources
 
 executable(
   'kajo-amiga',
@@ -1245,6 +1246,7 @@ test_ide_ipc_exe = executable(
     'src/ide/ide_markdown.c',
     'src/ide/ide_markdown_embeds.c',
     'src/ide/ide_mermaid.c',
+    'src/common/alive_token.c',
     'src/common/pdf_render.c',
     'src/common/spawn_detached.c',
     'src/ide/ide_buffer.c',
@@ -1284,6 +1286,7 @@ test_ide_strip_graph_exe = executable(
     'src/ide/ide_lsp_client.c',
     'src/ide/ide_jsonrpc.c',
     'src/ide/ide_lsp_servers.c',
+    'src/common/alive_token.c',
     'src/ide/ide_buffer.c',
     'src/ide/ide_syntax.c',
     'src/ide/ide_picker.c',
@@ -1411,6 +1414,16 @@ test_window_lifecycle_exe = executable(
   build_by_default: false,
 )
 test('window-lifecycle', test_window_lifecycle_exe, timeout: 60)
+
+test_amiga_lifecycle_exe = executable(
+  'test-amiga-lifecycle',
+  files('tests/test_amiga_lifecycle.c') + amiga_ui_lib_sources,
+  shell_resources,
+  dependencies: [ide_core_dep, amiga_core_dep],
+  link_with: kajo_core,
+  build_by_default: false,
+)
+test('amiga-lifecycle', test_amiga_lifecycle_exe, timeout: 60)
 
 test_web_model_exe = executable(
   'test-web-model',

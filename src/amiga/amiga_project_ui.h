@@ -35,6 +35,7 @@ AmigaProjectSetupView *amiga_project_setup_view_new(AmigaProjectSavedCb on_saved
 void                   amiga_project_setup_view_bind(AmigaProjectSetupView      *self,
                                                      AmigaProject               *proj,
                                                      const AmigaToolchainStatus *tc);
+void                   amiga_project_setup_view_detach(AmigaProjectSetupView *self);
 
 G_END_DECLS
 
