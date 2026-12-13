@@ -615,7 +615,13 @@ amiga_window_save_active_buffer_raw(KajoAmigaWindow *self)
     amiga_window_refresh_source_gutter_and_outline(self);
     amiga_window_rebuild_center_tabs(self);
     amiga_window_lsp_notify_save(self, self->active_buf);
-    show_toast(self, "✓ File saved");
+    const char *saved_path = ide_buffer_get_file_path(self->active_buf);
+    if (amiga_window_is_project_manifest_path(self, saved_path)) {
+      amiga_window_reload_project_manifest(self, true,
+                                           "✓ Saved & reloaded kajo-amiga.toml");
+    } else {
+      show_toast(self, "✓ File saved");
+    }
   } else {
     show_toast(self, err ? err->message : "Save failed");
   }
@@ -676,9 +682,16 @@ void
 amiga_window_trigger_build(KajoAmigaWindow *self)
 {
   if (!self->project || self->building) return;
+  amiga_window_save_active_buffer(self);
+  if (amiga_window_manifest_changed_on_disk(self)) {
+    if (!amiga_window_reload_project_manifest(self, true,
+                                              "↻ Reloaded kajo-amiga.toml before build")) {
+      self->launch_after_build = false;
+      return;
+    }
+  }
   const AmigaTarget *t = amiga_window_get_selected_target(self);
   if (!t) { self->launch_after_build = false; show_toast(self, "No target defined in project"); return; }
-  amiga_window_save_active_buffer(self);
   self->building = true;
   if (self->btn_build) gtk_widget_set_sensitive(self->btn_build, FALSE);
   self->user_drawer_open = true;
@@ -738,23 +751,10 @@ void amiga_window_act_settings(KajoAmigaWindow *self G_GNUC_UNUSED) {
 }
 static void on_act_settings(gpointer ud) { amiga_window_act_settings(KAJO_AMIGA_WINDOW(ud)); }
 
-static void on_proj_saved(AmigaProject *p, gpointer ud) {
+static void on_proj_saved(AmigaProject *p G_GNUC_UNUSED, gpointer ud) {
   KajoAmigaWindow *self = KAJO_AMIGA_WINDOW(ud);
-  if (p && p->manifest_path && g_file_test(p->manifest_path, G_FILE_TEST_IS_REGULAR)) {
-    AmigaProject *reloaded = amiga_project_load_dir(p->root_dir, NULL);
-    if (reloaded) { g_clear_pointer(&self->project, amiga_project_free); self->project = reloaded; p = reloaded; }
-  }
-  amiga_window_populate_project_dropdowns(self);
-  amiga_project_setup_view_bind(self->setup_view, p, self->toolchain);
-  if (p->hrm_dir && p->hrm_dir[0]) {
-    g_autofree char *abs_hrm = g_path_is_absolute(p->hrm_dir) ? g_strdup(p->hrm_dir) : g_build_filename(p->root_dir, p->hrm_dir, NULL);
-    amiga_hrm_view_set_hrm_dir(self->hrm_view, abs_hrm);
-  }
-  amiga_project_write_compile_commands(p, self->toolchain, NULL);
-  amiga_window_debug_reload_symbols(self);
-  amiga_window_lsp_sync_project(self);
-  amiga_window_sync_compat_badge(self);
-  show_toast(self, "✓ Project saved + compile_commands.json updated");
+  amiga_window_reload_project_manifest(self, true,
+                                       "✓ Project saved + compile_commands.json updated");
 }
 
 /* ─── Keys, Allocation & Construction ─── */
@@ -1173,18 +1173,30 @@ build_ui(KajoAmigaWindow *self)
 }
 
 void
-amiga_window_populate_project_dropdowns(KajoAmigaWindow *self)
+amiga_window_populate_project_dropdowns_keep(KajoAmigaWindow *self,
+                                             const char      *keep_target,
+                                             const char      *keep_profile)
 {
   if (!self->project) return;
   g_autoptr(GPtrArray) tnames = g_ptr_array_new_with_free_func(g_free);
+  guint sel_tidx = 0;
+  bool matched_keep_t = false;
   for (guint i = 0; i < self->project->targets->len; i++) {
     AmigaTarget *t = g_ptr_array_index(self->project->targets, i);
     g_ptr_array_add(tnames, g_strdup(t->name));
+    if (keep_target && g_strcmp0(t->name, keep_target) == 0) {
+      sel_tidx = i;
+      matched_keep_t = true;
+    } else if (!matched_keep_t && self->project->default_target &&
+               g_strcmp0(t->name, self->project->default_target) == 0) {
+      sel_tidx = i;
+    }
   }
   if (tnames->len == 0) g_ptr_array_add(tnames, g_strdup("default"));
   g_ptr_array_add(tnames, NULL);
   gtk_drop_down_set_model(GTK_DROP_DOWN(self->dd_target),
                           G_LIST_MODEL(gtk_string_list_new((const char *const *)tnames->pdata)));
+  gtk_drop_down_set_selected(GTK_DROP_DOWN(self->dd_target), sel_tidx);
   bool in_ws = (self->session_state != AMIGA_SESSION_WELCOME);
   bool is_att = (self->session_state == AMIGA_SESSION_ATTACH);
   gtk_widget_set_visible(self->dd_target,
@@ -1192,10 +1204,16 @@ amiga_window_populate_project_dropdowns(KajoAmigaWindow *self)
 
   g_autoptr(GPtrArray) pnames = g_ptr_array_new_with_free_func(g_free);
   guint def_pidx = 0;
+  bool matched_keep_p = false;
   for (guint i = 0; i < self->project->profiles->len; i++) {
     AmigaHwProfile *p = g_ptr_array_index(self->project->profiles, i);
     g_ptr_array_add(pnames, amiga_hw_profile_display_label(p));
-    if (g_strcmp0(p->id, self->project->default_profile) == 0) def_pidx = i;
+    if (keep_profile && g_strcmp0(p->id, keep_profile) == 0) {
+      def_pidx = i;
+      matched_keep_p = true;
+    } else if (!matched_keep_p && g_strcmp0(p->id, self->project->default_profile) == 0) {
+      def_pidx = i;
+    }
   }
   if (pnames->len == 0) g_ptr_array_add(pnames, g_strdup("A500 OCS"));
   g_ptr_array_add(pnames, NULL);
@@ -1205,6 +1223,12 @@ amiga_window_populate_project_dropdowns(KajoAmigaWindow *self)
   amiga_window_sync_compat_badge(self);
 }
 
+void
+amiga_window_populate_project_dropdowns(KajoAmigaWindow *self)
+{
+  amiga_window_populate_project_dropdowns_keep(self, NULL, NULL);
+}
+
 /* ─── GObject Lifecycle & Config ─── */
 
 static void
@@ -1212,6 +1236,7 @@ kajo_amiga_window_dispose(GObject *obj)
 {
   KajoAmigaWindow *self = KAJO_AMIGA_WINDOW(obj);
   if (self->cfg_sub_id) { kajo_config_store_unsubscribe(NULL, self->cfg_sub_id); self->cfg_sub_id = 0; }
+  amiga_window_stop_manifest_monitor(self);
   g_clear_pointer(&self->inherited_scheme, g_free);
   g_clear_handle_id(&self->toast_timer_id, g_source_remove);
   g_clear_handle_id(&self->leader_timer_id, g_source_remove);
@@ -1417,8 +1442,10 @@ kajo_amiga_window_open_project_dir(KajoAmigaWindow *self, const char *dir_path)
   AmigaProject *proj = amiga_project_load_dir(dir_path, &err);
   if (!proj) { show_toast(self, err ? err->message : "Cannot load Amiga project"); return; }
   record_recent_project(dir_path);
+  amiga_window_stop_manifest_monitor(self);
   g_clear_pointer(&self->project, amiga_project_free);
   self->project = proj;
+  amiga_window_start_manifest_monitor(self);
   self->attach_mode = false;
   self->setup_tab_open = false;
   g_clear_pointer(&self->offline_disasm_path, g_free);

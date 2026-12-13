@@ -297,9 +297,13 @@ amiga_build_plan_steps(const AmigaProject         *proj,
     g_autofree char *abs_obj = g_build_filename(root, obj_rel, NULL);
     g_autofree char *abs_dep = g_build_filename(root, dep_rel, NULL);
 
-    /* Incremental check against src + .d depfile prerequisites */
+    /* Incremental check against src + manifest + .d depfile prerequisites */
     g_autoptr(GPtrArray) dep_inputs = g_ptr_array_new_with_free_func(g_free);
     g_ptr_array_add(dep_inputs, g_strdup(abs_src));
+    if (proj->manifest_path && proj->manifest_path[0] &&
+        g_file_test(proj->manifest_path, G_FILE_TEST_IS_REGULAR)) {
+      g_ptr_array_add(dep_inputs, g_strdup(proj->manifest_path));
+    }
     g_autofree char *dep_txt = NULL;
     if (g_file_get_contents(abs_dep, &dep_txt, NULL, NULL)) {
       g_autoptr(GPtrArray) parsed = NULL;

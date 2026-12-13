@@ -83,6 +83,12 @@ struct _KajoAmigaWindow {
   guint                 leader_timer_id;
   guint                 cfg_sub_id;
   guint                 connect_retry_timer_id;
+  GFileMonitor         *manifest_monitor;
+  guint                 manifest_reload_timer_id;
+  guint64               manifest_mtime_sec;
+  guint32               manifest_mtime_usec;
+  goffset               manifest_size;
+  bool                  manifest_stamp_valid;
   int                   connect_retries_left;
   char                 *pending_entry_exe;
   uint32_t              temp_run_to_cursor_addr;
@@ -259,6 +265,9 @@ void amiga_window_show_toast(KajoAmigaWindow *self, const char *msg);
 void amiga_window_apply_session_state(KajoAmigaWindow *self, AmigaSessionState st);
 void amiga_window_sync_mode_pill(KajoAmigaWindow *self);
 void amiga_window_populate_project_dropdowns(KajoAmigaWindow *self);
+void amiga_window_populate_project_dropdowns_keep(KajoAmigaWindow *self,
+                                                  const char      *keep_target,
+                                                  const char      *keep_profile);
 void amiga_window_refresh_source_gutter_and_outline(KajoAmigaWindow *self);
 void amiga_window_rebuild_center_tabs(KajoAmigaWindow *self);
 void amiga_window_open_setup_tab(KajoAmigaWindow *self);
@@ -282,6 +291,16 @@ void amiga_window_sync_cycle_gutter(KajoAmigaWindow *self);
 bool amiga_window_is_asm_path(const char *path);
 const AmigaTarget    *amiga_window_get_selected_target(KajoAmigaWindow *self);
 const AmigaHwProfile *amiga_window_get_selected_profile(KajoAmigaWindow *self);
+
+/* Live manifest monitor & reload (amiga_window_manifest.c) */
+void amiga_window_record_manifest_stamp(KajoAmigaWindow *self);
+bool amiga_window_manifest_changed_on_disk(KajoAmigaWindow *self);
+bool amiga_window_is_project_manifest_path(KajoAmigaWindow *self, const char *path);
+bool amiga_window_reload_project_manifest(KajoAmigaWindow *self,
+                                          bool             force,
+                                          const char      *toast_msg);
+void amiga_window_start_manifest_monitor(KajoAmigaWindow *self);
+void amiga_window_stop_manifest_monitor(KajoAmigaWindow *self);
 
 /* Chrome builders (amiga_window_chrome.c) */
 GtkWidget *amiga_window_chrome_build_header(KajoAmigaWindow *self);

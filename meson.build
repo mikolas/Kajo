@@ -718,6 +718,7 @@ amiga_ui_sources = files(
   'src/amiga/amiga_window_drawer.c',
   'src/amiga/amiga_window_inspector.c',
   'src/amiga/amiga_window_lsp.c',
+  'src/amiga/amiga_window_manifest.c',
   'src/amiga/amiga_window_preview.c',
   'src/amiga/amiga_window_search.c',
   'src/amiga/amiga_debug_sidebar.c',

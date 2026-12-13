@@ -279,6 +279,131 @@ test_async_external_build_success_fail_and_cancel(void)
   rm_rf(tmp);
 }
 
+static void
+test_manifest_mtime_invalidates_objects_and_adds_shared_sources(void)
+{
+  g_autoptr(GError) err = NULL;
+  g_autofree char *tmp = g_dir_make_tmp("kajo-amiga-manifest-XXXXXX", &err);
+  g_assert_no_error(err);
+
+  g_autofree char *src_dir = g_build_filename(tmp, "src", NULL);
+  g_autofree char *sup_dir = g_build_filename(tmp, "support", NULL);
+  g_autofree char *obj_dir = g_build_filename(tmp, "obj", NULL);
+  g_mkdir_with_parents(src_dir, 0755);
+  g_mkdir_with_parents(sup_dir, 0755);
+  g_mkdir_with_parents(obj_dir, 0755);
+
+  g_autofree char *main_s = g_build_filename(src_dir, "main.s", NULL);
+  g_autofree char *disk_s = g_build_filename(sup_dir, "disk.asm", NULL);
+  g_autofree char *manifest = g_build_filename(tmp, "kajo-amiga.toml", NULL);
+  g_assert_true(g_file_set_contents(main_s, "\trts\n", -1, &err));
+  g_assert_true(g_file_set_contents(disk_s, "\trts\n", -1, &err));
+
+  const char *toml_v1 =
+      "[project]\n"
+      "name = \"Demo\"\n"
+      "build_mode = \"native\"\n"
+      "\n"
+      "[[target]]\n"
+      "name = \"demo\"\n"
+      "kind = \"exe_dh0\"\n"
+      "toolchain = \"elf2hunk\"\n"
+      "sources = [\"src/main.s\"]\n";
+  g_assert_true(g_file_set_contents(manifest, toml_v1, -1, &err));
+
+  AmigaProject *p1 = amiga_project_load_dir(tmp, &err);
+  g_assert_no_error(err);
+  g_assert_nonnull(p1);
+  AmigaTarget *t1 = g_ptr_array_index(p1->targets, 0);
+
+  /* Plan once to discover the exact object path, then create a fresh .o newer than src & manifest */
+  g_autoptr(GPtrArray) steps1 = NULL;
+  g_assert_true(amiga_build_plan_steps(p1, t1, NULL, tmp, &steps1, &err));
+  g_assert_no_error(err);
+  AmigaBuildStep *c1 = g_ptr_array_index(steps1, 0);
+  g_assert_false(c1->skipped_up_to_date);
+  g_autofree char *main_obj = g_build_filename(tmp, c1->out_artifact, NULL);
+  g_assert_true(g_file_set_contents(main_obj, "OBJ", -1, &err));
+
+  struct utimbuf ut_old = { .actime = 1700000000, .modtime = 1700000000 };
+  struct utimbuf ut_obj = { .actime = 1700000100, .modtime = 1700000100 };
+  g_assert_cmpint(utime(main_s, &ut_old), ==, 0);
+  g_assert_cmpint(utime(manifest, &ut_old), ==, 0);
+  g_assert_cmpint(utime(main_obj, &ut_obj), ==, 0);
+
+  g_clear_pointer(&steps1, g_ptr_array_unref);
+  g_assert_true(amiga_build_plan_steps(p1, t1, NULL, tmp, &steps1, &err));
+  c1 = g_ptr_array_index(steps1, 0);
+  g_assert_true(c1->skipped_up_to_date);
+  amiga_project_free(p1);
+
+  /* Update kajo-amiga.toml on disk with newer mtime, adding shared_sources + post_build_cmd + 2nd target */
+  const char *toml_v2 =
+      "[project]\n"
+      "name = \"Demo\"\n"
+      "build_mode = \"native\"\n"
+      "shared_sources = [\"support/disk.asm\"]\n"
+      "post_build_cmd = \"echo post-hook\"\n"
+      "\n"
+      "[[target]]\n"
+      "name = \"demo\"\n"
+      "kind = \"exe_dh0\"\n"
+      "toolchain = \"elf2hunk\"\n"
+      "sources = [\"src/main.s\"]\n"
+      "\n"
+      "[[target]]\n"
+      "name = \"loader\"\n"
+      "kind = \"flat_bin\"\n"
+      "toolchain = \"vasm_bin\"\n"
+      "sources = [\"support/disk.asm\"]\n";
+  g_assert_true(g_file_set_contents(manifest, toml_v2, -1, &err));
+  struct utimbuf ut_new = { .actime = 1700000200, .modtime = 1700000200 };
+  g_assert_cmpint(utime(manifest, &ut_new), ==, 0);
+
+  AmigaProject *p2 = amiga_project_load_dir(tmp, &err);
+  g_assert_no_error(err);
+  g_assert_nonnull(p2);
+  g_assert_cmpuint(p2->targets->len, ==, 2);
+  g_assert_cmpuint(p2->shared_sources->len, ==, 1);
+
+  AmigaTarget *t2 = g_ptr_array_index(p2->targets, 0);
+  g_autoptr(GPtrArray) steps2 = NULL;
+  g_assert_true(amiga_build_plan_steps(p2, t2, NULL, tmp, &steps2, &err));
+  g_assert_no_error(err);
+
+  bool saw_disk_compile = false;
+  bool saw_main_dirty = false;
+  bool saw_disk_in_link = false;
+  bool saw_post_hook = false;
+  for (guint i = 0; i < steps2->len; i++) {
+    AmigaBuildStep *st = g_ptr_array_index(steps2, i);
+    if (g_strcmp0(st->label, "support/disk.asm") == 0) {
+      saw_disk_compile = true;
+      g_assert_false(st->skipped_up_to_date);
+    }
+    if (g_strcmp0(st->label, "src/main.s") == 0) {
+      /* Must be marked dirty because kajo-amiga.toml is newer than main.o */
+      saw_main_dirty = !st->skipped_up_to_date;
+    }
+    if (g_strcmp0(st->label, "Link ELF") == 0) {
+      for (guint a = 0; a < st->argv->len; a++) {
+        const char *arg = g_ptr_array_index(st->argv, a);
+        if (strstr(arg, "disk.o") != NULL) saw_disk_in_link = true;
+      }
+    }
+    if (g_strcmp0(st->label, "Post-build hook") == 0) {
+      saw_post_hook = true;
+    }
+  }
+  g_assert_true(saw_disk_compile);
+  g_assert_true(saw_main_dirty);
+  g_assert_true(saw_disk_in_link);
+  g_assert_true(saw_post_hook);
+
+  amiga_project_free(p2);
+  rm_rf(tmp);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -286,5 +411,7 @@ main(int argc, char **argv)
   g_test_add_func("/amiga/build/depfile-and-mtime-rebuild", test_depfile_and_mtime_rebuild);
   g_test_add_func("/amiga/build/diagnostics-and-stage-dh0", test_diagnostics_and_stage_dh0);
   g_test_add_func("/amiga/build/async-external-build", test_async_external_build_success_fail_and_cancel);
+  g_test_add_func("/amiga/build/manifest-mtime-invalidates-objects",
+                  test_manifest_mtime_invalidates_objects_and_adds_shared_sources);
   return g_test_run();
 }
