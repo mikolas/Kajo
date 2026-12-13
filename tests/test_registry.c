@@ -394,6 +394,189 @@ test_theme_token_generation_contract(void)
     }
 }
 
+typedef struct {
+    ShellWidget base;
+    GPtrArray  *events;
+    const char *tag;
+    gboolean   *gtk_alive;
+} MockTeardownWidget;
+
+static void
+mock_widget_disable(ShellWidget *w)
+{
+    MockTeardownWidget *mw = (MockTeardownWidget *)w;
+    g_assert_true(*mw->gtk_alive);
+    g_ptr_array_add(mw->events, g_strdup_printf("disable:%s", mw->tag));
+}
+
+static void
+mock_widget_destroy(ShellWidget *w)
+{
+    MockTeardownWidget *mw = (MockTeardownWidget *)w;
+    g_assert_true(*mw->gtk_alive);
+    g_ptr_array_add(mw->events, g_strdup_printf("destroy:%s", mw->tag));
+    g_free(mw);
+}
+
+typedef struct {
+    GPtrArray  *events;
+    const char *tag;
+    gboolean   *gtk_alive;
+} MockHeldGtkRef;
+
+static void
+mock_held_gtk_unref(gpointer data)
+{
+    MockHeldGtkRef *ref = data;
+    *ref->gtk_alive = FALSE;
+    g_ptr_array_add(ref->events, g_strdup_printf("gtk-unref:%s", ref->tag));
+    g_free(ref);
+}
+
+static void
+test_teardown_order_contract(void)
+{
+    static const ShellWidgetClass mock_cls = {
+        .id      = "mock-teardown",
+        .name    = "Mock Teardown",
+        .disable = mock_widget_disable,
+        .destroy = mock_widget_destroy,
+    };
+
+    GPtrArray *events = g_ptr_array_new_with_free_func(g_free);
+    gboolean gtk_alive_a = TRUE;
+    gboolean gtk_alive_b = TRUE;
+
+    MockTeardownWidget *wa = g_new0(MockTeardownWidget, 1);
+    wa->base.klass = &mock_cls;
+    wa->events     = events;
+    wa->tag        = "a";
+    wa->gtk_alive  = &gtk_alive_a;
+
+    MockTeardownWidget *wb = g_new0(MockTeardownWidget, 1);
+    wb->base.klass = &mock_cls;
+    wb->events     = events;
+    wb->tag        = "b";
+    wb->gtk_alive  = &gtk_alive_b;
+
+    GPtrArray *old_widgets = g_ptr_array_new();
+    g_ptr_array_add(old_widgets, wa);
+    g_ptr_array_add(old_widgets, wb);
+
+    GPtrArray *held_gtk = g_ptr_array_new_with_free_func(mock_held_gtk_unref);
+    MockHeldGtkRef *ra = g_new0(MockHeldGtkRef, 1);
+    ra->events = events; ra->tag = "a"; ra->gtk_alive = &gtk_alive_a;
+    MockHeldGtkRef *rb = g_new0(MockHeldGtkRef, 1);
+    rb->events = events; rb->tag = "b"; rb->gtk_alive = &gtk_alive_b;
+    g_ptr_array_add(held_gtk, ra);
+    g_ptr_array_add(held_gtk, rb);
+
+    shell_widgets_teardown(old_widgets, held_gtk);
+    g_ptr_array_free(old_widgets, TRUE);
+
+    g_assert_false(gtk_alive_a);
+    g_assert_false(gtk_alive_b);
+    g_assert_cmpuint(events->len, ==, 6);
+    g_assert_cmpstr(g_ptr_array_index(events, 0), ==, "disable:a");
+    g_assert_cmpstr(g_ptr_array_index(events, 1), ==, "destroy:a");
+    g_assert_cmpstr(g_ptr_array_index(events, 2), ==, "disable:b");
+    g_assert_cmpstr(g_ptr_array_index(events, 3), ==, "destroy:b");
+    g_assert_cmpstr(g_ptr_array_index(events, 4), ==, "gtk-unref:a");
+    g_assert_cmpstr(g_ptr_array_index(events, 5), ==, "gtk-unref:b");
+
+    g_ptr_array_unref(events);
+}
+
+static void
+test_reload_widget_removal_teardown(void)
+{
+    if (!gtk_init_check() || !gdk_display_get_default()) {
+        g_test_skip("No display available for GTK4 reload widget teardown test");
+        return;
+    }
+
+    /*
+     * Regression test for shell_app_apply_shell_config():
+     * Attach every built-in panel widget to a GtkBox (sinking their floating
+     * refs just like shell_panel_add_widget), hold temporary refs while
+     * detaching, reattach a kept widget ("clock"), and tear down all removed
+     * widgets (including bluetooth, control-center, power, and volume) via
+     * shell_widgets_teardown(). Must complete with zero ASan/UBSan
+     * use-after-free faults.
+     */
+    ShellWidgetRegistry *reg = shell_widget_registry_new();
+    GtkWidget *panel_box = g_object_ref_sink(gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0));
+
+    GPtrArray *active = g_ptr_array_new();
+    ShellWidget *kept = NULL;
+    GtkWidget *kept_gtk = NULL;
+    guint removed_checked = 0;
+
+    for (guint i = 0; i < reg->classes->len; i++) {
+        const ShellWidgetClass *cls = g_ptr_array_index(reg->classes, i);
+        g_assert_nonnull(cls);
+        ShellWidget *w = cls->create(NULL);
+        g_assert_nonnull(w);
+        w->klass = cls;
+        w->mode  = WIDGET_MODE_FULL;
+        cls->enable(w);
+        GtkWidget *gw = cls->get_widget(w);
+        g_assert_nonnull(gw);
+        gtk_box_append(GTK_BOX(panel_box), gw);
+        g_ptr_array_add(active, w);
+
+        if (g_strcmp0(cls->id, "clock") == 0) {
+            kept = w;
+            kept_gtk = gw;
+        } else {
+            removed_checked++;
+        }
+    }
+    g_assert_nonnull(kept);
+    g_assert_nonnull(kept_gtk);
+    g_assert_cmpuint(removed_checked, >=, 20);
+
+    /* Detach all widgets from panel_box while holding temporary refs */
+    GPtrArray *held_gtk_widgets = g_ptr_array_new_with_free_func(g_object_unref);
+    for (guint i = 0; i < active->len; i++) {
+        ShellWidget *w = g_ptr_array_index(active, i);
+        GtkWidget *gw = w->klass->get_widget(w);
+        if (gw) {
+            g_ptr_array_add(held_gtk_widgets, g_object_ref(gw));
+            GtkWidget *parent = gtk_widget_get_parent(gw);
+            if (parent && GTK_IS_BOX(parent)) {
+                gtk_box_remove(GTK_BOX(parent), gw);
+            }
+        }
+    }
+
+    /* Reconcile: keep clock, leave all other built-in widgets in old_widgets */
+    GPtrArray *old_widgets = active;
+    GPtrArray *new_active = g_ptr_array_new();
+    g_assert_true(g_ptr_array_remove(old_widgets, kept));
+    gtk_box_append(GTK_BOX(panel_box), kept_gtk);
+    g_ptr_array_add(new_active, kept);
+
+    /* Canonical reload teardown: disable + destroy before unreffing held GTK trees */
+    shell_widgets_teardown(old_widgets, held_gtk_widgets);
+    g_ptr_array_free(old_widgets, TRUE);
+
+    /* Kept widget must still be alive and parented in panel_box */
+    g_assert_true(GTK_IS_WIDGET(kept_gtk));
+    g_assert_true(gtk_widget_get_parent(kept_gtk) == panel_box);
+
+    /* Shutdown teardown: disable + destroy remaining active widgets before panel_box unref */
+    shell_widgets_teardown(new_active, NULL);
+    g_ptr_array_free(new_active, TRUE);
+    g_object_unref(panel_box);
+
+    /* Drain any pending async cancellations on the default main context */
+    while (g_main_context_iteration(NULL, FALSE)) {
+    }
+
+    shell_widget_registry_destroy(reg);
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -402,6 +585,8 @@ main(int argc, char *argv[])
     g_test_add_func("/registry/widget-classes-integrity", test_widget_registry_integrity);
     g_test_add_func("/registry/style-css-and-widget-ui-contract", test_style_css_and_widget_ui_contract);
     g_test_add_func("/registry/theme-token-generation-contract", test_theme_token_generation_contract);
+    g_test_add_func("/registry/teardown-order-contract", test_teardown_order_contract);
+    g_test_add_func("/registry/reload-widget-removal-teardown", test_reload_widget_removal_teardown);
 
     return g_test_run();
 }
