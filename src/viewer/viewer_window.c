@@ -1092,6 +1092,7 @@ kajo_viewer_window_init(KajoViewerWindow *self)
 
     /* Main Content Stack */
     self->content_stack = gtk_stack_new();
+    gtk_stack_set_hhomogeneous(GTK_STACK(self->content_stack), FALSE);
     gtk_widget_set_hexpand(self->content_stack, TRUE);
     gtk_widget_set_vexpand(self->content_stack, TRUE);
 

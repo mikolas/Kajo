@@ -222,8 +222,6 @@ set_markdown_content(ViewerMarkdownView *view,
 static void
 on_file_contents_loaded(GObject *source, GAsyncResult *res, gpointer user_data)
 {
-    GtkWidget *stack = GTK_WIDGET(source);
-    (void)stack;
     g_autofree char *contents = NULL;
     gsize len = 0;
     g_autoptr(GError) err = NULL;

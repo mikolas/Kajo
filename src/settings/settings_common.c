@@ -625,7 +625,7 @@ create_scale_with_badge(double       min,
     GtkWidget *scale = gtk_scale_new_with_range(GTK_ORIENTATION_HORIZONTAL, min, max, step > 0.0 ? step : 1.0);
     gtk_scale_set_draw_value(GTK_SCALE(scale), FALSE);
     gtk_range_set_value(GTK_RANGE(scale), initial);
-    gtk_widget_set_size_request(scale, 108, -1);
+    gtk_widget_set_size_request(scale, 112, -1);
     gtk_widget_set_hexpand(scale, TRUE);
     gtk_widget_set_valign(scale, GTK_ALIGN_CENTER);
     g_object_set_data(G_OBJECT(wrap), "scale-widget", scale);

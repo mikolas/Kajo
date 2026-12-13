@@ -601,6 +601,8 @@ on_picker_surface_resized(GdkSurface *surface G_GNUC_UNUSED,
                           gpointer    user_data)
 {
   GtkWidget *backdrop = GTK_WIDGET(user_data);
+  if (!gtk_widget_get_visible(backdrop))
+    return;
   IdePicker *picker = g_object_get_data(G_OBJECT(backdrop), "ide-picker");
   if (picker)
     ide_picker_update_responsive_size(picker);

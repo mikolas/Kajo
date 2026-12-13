@@ -1093,8 +1093,9 @@ IdeMarkdownView *ide_markdown_view_new(IdeMarkdownJumpCb       jump_cb,
 
   md->scroll_win = gtk_scrolled_window_new();
   gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(md->scroll_win),
-                                 GTK_POLICY_NEVER,
+                                 GTK_POLICY_AUTOMATIC,
                                  GTK_POLICY_AUTOMATIC);
+  gtk_scrolled_window_set_propagate_natural_width(GTK_SCROLLED_WINDOW(md->scroll_win), FALSE);
   gtk_widget_set_hexpand(md->scroll_win, TRUE);
   gtk_widget_set_vexpand(md->scroll_win, TRUE);
 
