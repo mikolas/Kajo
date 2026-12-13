@@ -12,6 +12,10 @@
 #include "../src/posture/posture_manager.h"
 #include "../src/osk/osk.h"
 #include <glib.h>
+#include <pulse/pulseaudio.h>
+
+extern gboolean privacy_pa_source_is_active_mic(uint32_t monitor_of_sink, pa_source_state_t state);
+extern int privacy_widget_get_inotify_fd(const ShellWidget *widget);
 
 void
 shell_osk_toggle(ShellOSK *self G_GNUC_UNUSED)
@@ -577,6 +581,155 @@ test_reload_widget_removal_teardown(void)
     shell_widget_registry_destroy(reg);
 }
 
+static guint
+count_open_fds(void)
+{
+    GDir *dir = g_dir_open("/proc/self/fd", 0, NULL);
+    if (!dir)
+        return 0;
+    guint count = 0;
+    while (g_dir_read_name(dir) != NULL)
+        count++;
+    g_dir_close(dir);
+    return count;
+}
+
+static void
+test_privacy_source_state_filtering(void)
+{
+    /* Real physical/virtual mic source running -> active */
+    g_assert_true(privacy_pa_source_is_active_mic(PA_INVALID_INDEX, PA_SOURCE_RUNNING));
+
+    /* Non-running mic sources -> inactive */
+    g_assert_false(privacy_pa_source_is_active_mic(PA_INVALID_INDEX, PA_SOURCE_IDLE));
+    g_assert_false(privacy_pa_source_is_active_mic(PA_INVALID_INDEX, PA_SOURCE_SUSPENDED));
+    g_assert_false(privacy_pa_source_is_active_mic(PA_INVALID_INDEX, PA_SOURCE_INIT));
+    g_assert_false(privacy_pa_source_is_active_mic(PA_INVALID_INDEX, PA_SOURCE_INVALID_STATE));
+
+    /* Monitor sources (e.g. @DEFAULT_MONITOR@ for FFT visualizer) must be ignored even when running */
+    g_assert_false(privacy_pa_source_is_active_mic(0, PA_SOURCE_RUNNING));
+    g_assert_false(privacy_pa_source_is_active_mic(42, PA_SOURCE_RUNNING));
+    g_assert_false(privacy_pa_source_is_active_mic(0, PA_SOURCE_IDLE));
+}
+
+static void
+test_privacy_rapid_lifecycle_and_gtask_cancellation(void)
+{
+    if (!gtk_init_check() || !gdk_display_get_default()) {
+        g_test_skip("No display available for GTK4 privacy lifecycle test");
+        return;
+    }
+
+    ShellWidgetRegistry *reg = shell_widget_registry_new();
+    const ShellWidgetClass *cls = shell_widget_registry_find(reg, "privacy");
+    g_assert_nonnull(cls);
+
+    /* 1. Rapid enable/disable cycles on the same widget instance */
+    ShellWidget *w = cls->create(NULL);
+    g_assert_nonnull(w);
+    w->klass = cls;
+    w->mode = WIDGET_MODE_FULL;
+    GtkWidget *btn = cls->get_widget(w);
+    g_assert_nonnull(btn);
+    g_object_ref_sink(btn);
+
+    for (int i = 0; i < 15; i++) {
+        cls->enable(w);
+        /* Idempotent second enable must not duplicate monitors or crash */
+        cls->enable(w);
+        if (i % 3 == 0) {
+            while (g_main_context_iteration(NULL, FALSE)) {
+            }
+        }
+        cls->disable(w);
+        g_assert_cmpint(privacy_widget_get_inotify_fd(w), ==, -1);
+    }
+
+    cls->destroy(w);
+    g_object_unref(btn);
+
+    /* 2. Immediate destroy while initial camera GTask is in flight (with and without prior disable) */
+    for (int i = 0; i < 10; i++) {
+        ShellWidget *w2 = cls->create(NULL);
+        g_assert_nonnull(w2);
+        w2->klass = cls;
+        w2->mode = WIDGET_MODE_FULL;
+        GtkWidget *btn2 = cls->get_widget(w2);
+        g_assert_nonnull(btn2);
+        g_object_ref_sink(btn2);
+
+        cls->enable(w2);
+        if (i % 2 == 0)
+            cls->disable(w2);
+        cls->destroy(w2);
+        g_object_unref(btn2);
+    }
+
+    /* Let worker threads finish and deliver cancelled callbacks after widget free */
+    g_usleep(50000);
+    while (g_main_context_iteration(NULL, FALSE)) {
+    }
+
+    shell_widget_registry_destroy(reg);
+}
+
+static void
+test_privacy_inotify_watch_teardown(void)
+{
+    if (!gtk_init_check() || !gdk_display_get_default()) {
+        g_test_skip("No display available for GTK4 privacy inotify teardown test");
+        return;
+    }
+
+    ShellWidgetRegistry *reg = shell_widget_registry_new();
+    const ShellWidgetClass *cls = shell_widget_registry_find(reg, "privacy");
+    g_assert_nonnull(cls);
+
+    /* Warm up once so any one-time GLib/GIO thread-pool or PA FDs are already open */
+    ShellWidget *warm = cls->create(NULL);
+    warm->klass = cls;
+    GtkWidget *warm_btn = cls->get_widget(warm);
+    g_object_ref_sink(warm_btn);
+    cls->enable(warm);
+    cls->disable(warm);
+    cls->destroy(warm);
+    g_object_unref(warm_btn);
+    g_usleep(20000);
+    while (g_main_context_iteration(NULL, FALSE)) {
+    }
+
+    guint baseline_fds = count_open_fds();
+
+    for (int i = 0; i < 10; i++) {
+        ShellWidget *w = cls->create(NULL);
+        g_assert_nonnull(w);
+        w->klass = cls;
+        GtkWidget *btn = cls->get_widget(w);
+        g_object_ref_sink(btn);
+
+        g_assert_cmpint(privacy_widget_get_inotify_fd(w), ==, -1);
+
+        cls->enable(w);
+        int ifd = privacy_widget_get_inotify_fd(w);
+        g_assert_cmpint(ifd, >=, 0);
+
+        cls->disable(w);
+        g_assert_cmpint(privacy_widget_get_inotify_fd(w), ==, -1);
+
+        cls->destroy(w);
+        g_object_unref(btn);
+    }
+
+    g_usleep(30000);
+    while (g_main_context_iteration(NULL, FALSE)) {
+    }
+
+    guint after_fds = count_open_fds();
+    g_assert_cmpuint(after_fds, <=, baseline_fds + 1);
+
+    shell_widget_registry_destroy(reg);
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -587,6 +740,9 @@ main(int argc, char *argv[])
     g_test_add_func("/registry/theme-token-generation-contract", test_theme_token_generation_contract);
     g_test_add_func("/registry/teardown-order-contract", test_teardown_order_contract);
     g_test_add_func("/registry/reload-widget-removal-teardown", test_reload_widget_removal_teardown);
+    g_test_add_func("/registry/privacy-source-state-filtering", test_privacy_source_state_filtering);
+    g_test_add_func("/registry/privacy-rapid-lifecycle-and-gtask-cancellation", test_privacy_rapid_lifecycle_and_gtask_cancellation);
+    g_test_add_func("/registry/privacy-inotify-watch-teardown", test_privacy_inotify_watch_teardown);
 
     return g_test_run();
 }
