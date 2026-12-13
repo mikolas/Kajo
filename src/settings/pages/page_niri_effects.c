@@ -763,7 +763,6 @@ static void
 build_fx_glass_rows(SettingsPageNiri *self, GtkWidget *card_fx)
 {
     self->combo_glass_style = create_string_dropdown(GLASS_STYLE_LABELS);
-    gtk_widget_set_size_request(self->combo_glass_style, 230, -1);
     self->row_glass_style = create_boxed_row(
         NULL,
         "Glass Material Style",
