@@ -41,6 +41,7 @@ IdeSearchDrawer *ide_search_drawer_new(const char       *workspace_root,
                                        IdeSearchJumpCb   jump_cb,
                                        IdeSearchStatusCb status_cb,
                                        gpointer          user_data);
+void             ide_search_drawer_detach(IdeSearchDrawer *drawer);
 void             ide_search_drawer_free(IdeSearchDrawer *drawer);
 
 GtkWidget       *ide_search_drawer_get_widget(IdeSearchDrawer *drawer);

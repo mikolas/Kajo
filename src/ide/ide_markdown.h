@@ -66,6 +66,7 @@ void             ide_markdown_view_set_read_only(IdeMarkdownView *md,
                                                  gboolean         read_only);
 void             ide_markdown_view_set_show_header_bar(IdeMarkdownView *md,
                                                        gboolean         show);
+void             ide_markdown_view_detach(IdeMarkdownView *md);
 void             ide_markdown_view_free(IdeMarkdownView *md);
 
 GtkWidget       *ide_markdown_view_get_widget(IdeMarkdownView *md);

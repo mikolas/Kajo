@@ -27,6 +27,7 @@ KajoQuickLook *kajo_quicklook_new(GtkOverlay *parent_overlay,
                                   KajoQuickLookActionCallback action_cb,
                                   gpointer user_data);
 
+void kajo_quicklook_detach(KajoQuickLook *self);
 void kajo_quicklook_free(KajoQuickLook *self);
 
 /* Updates the right-hand Inspector card AND (if visible) the Space Quick Look modal */

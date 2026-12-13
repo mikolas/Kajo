@@ -436,9 +436,21 @@ kajo_player_queue_new(GtkListBox *list_box,
 }
 
 void
+kajo_player_queue_detach(KajoPlayerQueue *self)
+{
+    if (!self) return;
+    if (self->list_box) {
+        g_signal_handlers_disconnect_by_data(self->list_box, self);
+        self->list_box = NULL;
+    }
+    self->count_badge_lbl = NULL;
+}
+
+void
 kajo_player_queue_free(KajoPlayerQueue *self)
 {
     if (!self) return;
+    kajo_player_queue_detach(self);
     if (self->tracks)
         g_ptr_array_unref(self->tracks);
     g_free(self);

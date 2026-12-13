@@ -1519,12 +1519,29 @@ kajo_files_chooser_dispose(GObject *object)
         g_clear_object(&self->ops_cancel);
     }
 
-    g_clear_pointer(&self->sidebar, kajo_files_sidebar_free);
-    g_clear_pointer(&self->quicklook, kajo_quicklook_free);
+    /* Phase 1: detach plain-C subviews while GTK4 child widgets are alive. */
+    kajo_files_sidebar_detach(self->sidebar);
+    kajo_quicklook_detach(self->quicklook);
+    if (self->selection_model) {
+        g_signal_handlers_disconnect_by_data(self->selection_model, self);
+        g_clear_object(&self->selection_model);
+    }
     g_clear_object(&self->current_dir);
     g_clear_object(&self->selected_item);
-    g_clear_object(&self->selection_model);
     g_clear_object(&self->visible_store);
+
+    /* Phase 2: let GTK4 tear down child widgets. */
+    G_OBJECT_CLASS(kajo_files_chooser_parent_class)->dispose(object);
+}
+
+static void
+kajo_files_chooser_finalize(GObject *object)
+{
+    KajoFilesChooser *self = KAJO_FILES_CHOOSER(object);
+
+    /* Phase 3: free detached plain-C subviews after widget teardown completes. */
+    g_clear_pointer(&self->sidebar, kajo_files_sidebar_free);
+    g_clear_pointer(&self->quicklook, kajo_quicklook_free);
     g_clear_pointer(&self->all_items, g_ptr_array_unref);
     g_clear_pointer(&self->visible_items, g_ptr_array_unref);
     g_clear_pointer(&self->history, g_ptr_array_unref);
@@ -1533,7 +1550,7 @@ kajo_files_chooser_dispose(GObject *object)
     g_clear_pointer(&self->pending_overwrite_path, g_free);
     g_clear_pointer(&self->owned_preview, kajo_portal_chooser_request_free);
 
-    G_OBJECT_CLASS(kajo_files_chooser_parent_class)->dispose(object);
+    G_OBJECT_CLASS(kajo_files_chooser_parent_class)->finalize(object);
 }
 
 static void
@@ -1550,7 +1567,9 @@ kajo_files_chooser_init(KajoFilesChooser *self)
 static void
 kajo_files_chooser_class_init(KajoFilesChooserClass *klass)
 {
-    G_OBJECT_CLASS(klass)->dispose = kajo_files_chooser_dispose;
+    GObjectClass *object_class = G_OBJECT_CLASS(klass);
+    object_class->dispose = kajo_files_chooser_dispose;
+    object_class->finalize = kajo_files_chooser_finalize;
 }
 
 static void

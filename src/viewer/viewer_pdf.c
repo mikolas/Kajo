@@ -1,5 +1,6 @@
 #include "viewer_pdf.h"
 
+#include "../common/kajo_widget_detach.h"
 #include "../common/spawn_detached.h"
 #include <math.h>
 #include <string.h>
@@ -47,13 +48,20 @@ pdf_page_slot_free(gpointer p)
     PdfPageSlot *slot = p;
     if (!slot)
         return;
+    if (slot->sel_draw) {
+        gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(slot->sel_draw), NULL, NULL, NULL);
+        slot->sel_draw = NULL;
+    }
     if (slot->overlay) {
+        kajo_widget_disconnect_tree_by_data(slot->overlay, slot);
         GtkWidget *parent = gtk_widget_get_parent(slot->overlay);
         if (parent && GTK_IS_BOX(parent))
             gtk_box_remove(GTK_BOX(parent), slot->overlay);
         g_object_unref(slot->overlay);
         slot->overlay = NULL;
     }
+    slot->picture = NULL;
+    slot->row_slot = NULL;
     g_free(slot);
 }
 
@@ -781,9 +789,11 @@ clear_current_doc(ViewerPdfView *view)
     view->render_in_flight = FALSE;
     g_clear_handle_id(&view->viewport_timer_id, g_source_remove);
 
-    GtkWidget *child;
-    while ((child = gtk_widget_get_first_child(view->pages_box)) != NULL)
-        gtk_box_remove(GTK_BOX(view->pages_box), child);
+    if (view->pages_box) {
+        GtkWidget *child;
+        while ((child = gtk_widget_get_first_child(view->pages_box)) != NULL)
+            gtk_box_remove(GTK_BOX(view->pages_box), child);
+    }
 
     g_ptr_array_set_size(view->slots, 0);
     clear_lru_cache(view);
@@ -798,14 +808,25 @@ clear_current_doc(ViewerPdfView *view)
 }
 
 void
+viewer_pdf_view_detach(ViewerPdfView *view)
+{
+    if (!view)
+        return;
+    clear_current_doc(view);
+    if (view->root_scroll) {
+        g_object_set_data(G_OBJECT(view->root_scroll), "viewer-pdf-self", NULL);
+        kajo_widget_disconnect_tree_by_data(view->root_scroll, view);
+    }
+    view->root_scroll = NULL;
+    view->pages_box = NULL;
+}
+
+void
 viewer_pdf_view_free(ViewerPdfView *view)
 {
     if (!view)
         return;
-    if (view->root_scroll) {
-        g_object_set_data(G_OBJECT(view->root_scroll), "viewer-pdf-self", NULL);
-    }
-    clear_current_doc(view);
+    viewer_pdf_view_detach(view);
     g_ptr_array_free(view->slots, TRUE);
     g_array_free(view->lru_cache, TRUE);
     g_array_free(view->matches, TRUE);

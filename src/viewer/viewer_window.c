@@ -786,20 +786,40 @@ static void
 kajo_viewer_window_dispose(GObject *obj)
 {
     KajoViewerWindow *self = KAJO_VIEWER_WINDOW(obj);
+
+    /* Phase 1: detach all plain-C subviews while GTK4 child widgets are alive. */
+    viewer_sidebar_detach(self->sidebar);
+    viewer_pdf_view_detach(self->pdf_view);
+    viewer_markdown_view_detach(self->md_view);
+    viewer_image_view_detach(self->img_view);
+    g_clear_object(&self->current_file);
+
+    /* Phase 2: let GTK4 tear down child widgets. */
+    G_OBJECT_CLASS(kajo_viewer_window_parent_class)->dispose(obj);
+}
+
+static void
+kajo_viewer_window_finalize(GObject *obj)
+{
+    KajoViewerWindow *self = KAJO_VIEWER_WINDOW(obj);
+
+    /* Phase 3: free detached plain-C subviews after widget teardown completes. */
     g_clear_pointer(&self->history, viewer_history_free);
     g_clear_pointer(&self->sidebar, viewer_sidebar_free);
     g_clear_pointer(&self->pdf_view, viewer_pdf_view_free);
     g_clear_pointer(&self->md_view, viewer_markdown_view_free);
     g_clear_pointer(&self->img_view, viewer_image_view_free);
-    g_clear_object(&self->current_file);
     g_clear_pointer(&self->current_path, g_free);
-    G_OBJECT_CLASS(kajo_viewer_window_parent_class)->dispose(obj);
+
+    G_OBJECT_CLASS(kajo_viewer_window_parent_class)->finalize(obj);
 }
 
 static void
 kajo_viewer_window_class_init(KajoViewerWindowClass *klass)
 {
-    G_OBJECT_CLASS(klass)->dispose = kajo_viewer_window_dispose;
+    GObjectClass *object_class = G_OBJECT_CLASS(klass);
+    object_class->dispose = kajo_viewer_window_dispose;
+    object_class->finalize = kajo_viewer_window_finalize;
 }
 
 static GtkWidget *

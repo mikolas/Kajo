@@ -1,5 +1,6 @@
 #include "files_quicklook.h"
 #include "files_ops.h"
+#include "../common/kajo_widget_detach.h"
 #include "../common/pdf_render.h"
 #include "../player/player_mpv.h"
 #include <poppler.h>
@@ -1448,17 +1449,21 @@ kajo_quicklook_new(GtkOverlay *parent_overlay,
 }
 
 void
-kajo_quicklook_free(KajoQuickLook *self)
+kajo_quicklook_detach(KajoQuickLook *self)
 {
     if (!self) return;
     g_autoptr(GdkSurface) surface = g_weak_ref_get(&self->ql_surface_ref);
     if (surface) {
-        if (self->ql_surf_w_id > 0)
+        if (self->ql_surf_w_id > 0) {
             g_signal_handler_disconnect(surface, self->ql_surf_w_id);
-        if (self->ql_surf_h_id > 0)
+            self->ql_surf_w_id = 0;
+        }
+        if (self->ql_surf_h_id > 0) {
             g_signal_handler_disconnect(surface, self->ql_surf_h_id);
+            self->ql_surf_h_id = 0;
+        }
     }
-    g_weak_ref_clear(&self->ql_surface_ref);
+    g_weak_ref_set(&self->ql_surface_ref, NULL);
     if (self->preview_cancel) {
         g_cancellable_cancel(self->preview_cancel);
         g_clear_object(&self->preview_cancel);
@@ -1468,6 +1473,63 @@ kajo_quicklook_free(KajoQuickLook *self)
         g_clear_object(&self->insp_thumb_cancel);
     }
     stop_media_playback(self);
+    kajo_player_mpv_detach(self->ql_mpv);
+    if (self->inspector_box) {
+        kajo_widget_disconnect_tree_by_data(self->inspector_box, self);
+    }
+    if (self->ql_backdrop) {
+        kajo_widget_disconnect_tree_by_data(self->ql_backdrop, self);
+    }
+    self->overlay = NULL;
+    self->inspector_box = NULL;
+    self->insp_preview_stack = NULL;
+    self->insp_picture = NULL;
+    self->insp_icon = NULL;
+    self->insp_title_lbl = NULL;
+    self->insp_type_badge = NULL;
+    self->insp_size_lbl = NULL;
+    self->insp_mtime_lbl = NULL;
+    self->insp_perms_lbl = NULL;
+    self->insp_mime_lbl = NULL;
+    self->insp_extra_lbl = NULL;
+    self->insp_btn_quicklook = NULL;
+    self->insp_btn_open = NULL;
+    self->insp_btn_exec = NULL;
+    self->insp_btn_rename = NULL;
+    self->insp_btn_trash = NULL;
+    self->ql_backdrop = NULL;
+    self->ql_card = NULL;
+    self->ql_title_lbl = NULL;
+    self->ql_badge_lbl = NULL;
+    self->ql_stack = NULL;
+    self->ql_picture = NULL;
+    self->ql_img_info_lbl = NULL;
+    self->ql_pdf_picture = NULL;
+    self->ql_pdf_page_lbl = NULL;
+    self->ql_pdf_prev_btn = NULL;
+    self->ql_pdf_next_btn = NULL;
+    self->ql_gl_area = NULL;
+    self->ql_media_play_btn = NULL;
+    self->ql_media_seek_scale = NULL;
+    self->ql_media_time_lbl = NULL;
+    self->ql_text_view = NULL;
+    self->ql_text_buf = NULL;
+    self->ql_folder_summary_lbl = NULL;
+    self->ql_folder_list = NULL;
+    self->ql_info_icon = NULL;
+    self->ql_info_details_lbl = NULL;
+    self->ql_btn_prev = NULL;
+    self->ql_btn_next = NULL;
+    self->ql_btn_open = NULL;
+    self->ql_footer_mtime_lbl = NULL;
+}
+
+void
+kajo_quicklook_free(KajoQuickLook *self)
+{
+    if (!self) return;
+    kajo_quicklook_detach(self);
+    g_weak_ref_clear(&self->ql_surface_ref);
     g_clear_pointer(&self->ql_mpv, kajo_player_mpv_free);
     g_clear_object(&self->pdf_doc);
     g_clear_object(&self->current_item);

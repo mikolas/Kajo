@@ -1,4 +1,5 @@
 #include "ide_tree.h"
+#include "../common/kajo_widget_detach.h"
 
 #include <gio/gio.h>
 #include <glib/gstdio.h>
@@ -694,7 +695,7 @@ ide_tree_new(const char       *workspace_root,
 }
 
 void
-ide_tree_free(IdeTree *tree)
+ide_tree_detach(IdeTree *tree)
 {
   if (tree == NULL) {
     return;
@@ -707,6 +708,25 @@ ide_tree_free(IdeTree *tree)
   }
   g_clear_object(&tree->git_proc);
   g_clear_object(&tree->git_cancel);
+  if (tree->root_box != NULL) {
+    kajo_widget_disconnect_tree_by_data(tree->root_box, tree);
+  }
+  tree->root_box = NULL;
+  tree->header_title = NULL;
+  tree->prompt_revealer = NULL;
+  tree->prompt_label = NULL;
+  tree->prompt_entry = NULL;
+  tree->list_box = NULL;
+  tree->scrolled = NULL;
+}
+
+void
+ide_tree_free(IdeTree *tree)
+{
+  if (tree == NULL) {
+    return;
+  }
+  ide_tree_detach(tree);
   g_free(tree->git_branch);
   g_free(tree->workspace_root);
   g_clear_pointer(&tree->expanded_dirs, g_hash_table_destroy);

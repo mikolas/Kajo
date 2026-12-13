@@ -1,4 +1,5 @@
 #include "ide_strip_view_private.h"
+#include "../common/kajo_widget_detach.h"
 
 /* ═══════════════════════════ Small Utilities ═══════════════════════════ */
 
@@ -1072,7 +1073,7 @@ ide_strip_view_new(const char           *workspace_root,
 }
 
 void
-ide_strip_view_free(IdeStripView *sv)
+ide_strip_view_detach(IdeStripView *sv)
 {
   if (sv == NULL) {
     return;
@@ -1094,6 +1095,89 @@ ide_strip_view_free(IdeStripView *sv)
     sv->tick_id = 0;
   }
   detach_d0_buffer_signals(sv);
+  if (sv->d0_gutter != NULL) {
+    kajo_ide_gutter_renderer_set_breakpoint_callback(sv->d0_gutter, NULL, NULL);
+    kajo_ide_gutter_renderer_set_conditional_bp_callback(sv->d0_gutter, NULL, NULL);
+    sv->d0_gutter = NULL;
+  }
+  if (sv->d0_veil_overlay != NULL) {
+    gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(sv->d0_veil_overlay), NULL, NULL, NULL);
+  }
+  if (sv->bridge_overlay != NULL) {
+    gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(sv->bridge_overlay), NULL, NULL, NULL);
+  }
+  if (sv->overview_canvas != NULL) {
+    gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(sv->overview_canvas), NULL, NULL, NULL);
+  }
+  if (sv->root_box != NULL) {
+    kajo_widget_disconnect_tree_by_data(sv->root_box, sv);
+  }
+  if (sv->d1_rows != NULL) {
+    g_ptr_array_set_size(sv->d1_rows, 0);
+  }
+  sv->root_box = NULL;
+  sv->toolbar = NULL;
+  sv->trails_box = NULL;
+  sv->branch_btn = NULL;
+  for (int i = 0; i < 4; i++) {
+    sv->lens_btns[i] = NULL;
+  }
+  sv->ws_badge = NULL;
+  sv->engine_badge = NULL;
+  sv->zen_btn = NULL;
+  sv->overview_btn = NULL;
+  sv->exit_btn = NULL;
+  sv->view_stack = NULL;
+  sv->strip_overlay = NULL;
+  sv->strip_hbox = NULL;
+  sv->bridge_overlay = NULL;
+  sv->spine_box = NULL;
+  sv->outer_paned = NULL;
+  sv->right_paned = NULL;
+  sv->zen_rail_btn = NULL;
+  sv->zen_rail_label = NULL;
+  sv->d0_vpaned = NULL;
+  sv->pin_box = NULL;
+  sv->pin_title_label = NULL;
+  sv->pin_close_btn = NULL;
+  sv->pin_scroll = NULL;
+  sv->pin_source_view = NULL;
+  sv->d0_main_box = NULL;
+  sv->d0_header = NULL;
+  sv->d0_kind_badge = NULL;
+  sv->d0_title_label = NULL;
+  sv->d0_loc_label = NULL;
+  sv->d0_fullfile_btn = NULL;
+  sv->d0_editor_overlay = NULL;
+  sv->d0_scroll = NULL;
+  sv->d0_source_view = NULL;
+  sv->d0_veil_overlay = NULL;
+  sv->d1_wrap = NULL;
+  sv->d1_col = NULL;
+  sv->d1_header_label = NULL;
+  sv->d1_resync_btn = NULL;
+  sv->d1_filter_entry = NULL;
+  sv->d1_scroll = NULL;
+  sv->d1_list_box = NULL;
+  sv->d2_wrap = NULL;
+  sv->d2_col = NULL;
+  sv->d2_header_label = NULL;
+  sv->d2_scroll = NULL;
+  sv->d2_list_box = NULL;
+  sv->overview_page = NULL;
+  sv->overview_entry = NULL;
+  sv->overview_match_label = NULL;
+  sv->overview_close_btn = NULL;
+  sv->overview_canvas = NULL;
+}
+
+void
+ide_strip_view_free(IdeStripView *sv)
+{
+  if (sv == NULL) {
+    return;
+  }
+  ide_strip_view_detach(sv);
   g_clear_object(&sv->empty_d0_buf);
   g_clear_object(&sv->empty_pin_buf);
   g_clear_pointer(&sv->d1_rows, g_ptr_array_unref);

@@ -1,5 +1,6 @@
 #include "ide_search.h"
 #include "ide_tasks.h"
+#include "../common/kajo_widget_detach.h"
 
 #include <string.h>
 
@@ -566,7 +567,7 @@ ide_search_drawer_new(const char       *workspace_root,
 }
 
 void
-ide_search_drawer_free(IdeSearchDrawer *drawer)
+ide_search_drawer_detach(IdeSearchDrawer *drawer)
 {
   if (drawer == NULL) {
     return;
@@ -585,9 +586,34 @@ ide_search_drawer_free(IdeSearchDrawer *drawer)
   }
   g_clear_object(&drawer->replace_proc);
   g_clear_object(&drawer->replace_cancel);
-  g_clear_pointer(&drawer->matched_files, g_ptr_array_unref);
   g_clear_object(&drawer->build_proc);
   g_clear_object(&drawer->build_cancel);
+  if (drawer->stack != NULL) {
+    kajo_widget_disconnect_tree_by_data(drawer->stack, drawer);
+  }
+  drawer->stack = NULL;
+  drawer->build_box = NULL;
+  drawer->build_list_box = NULL;
+  drawer->build_badge = NULL;
+  drawer->replace_box = NULL;
+  drawer->replace_title = NULL;
+  drawer->badge_case = NULL;
+  drawer->badge_word = NULL;
+  drawer->badge_regex = NULL;
+  drawer->badge_matches = NULL;
+  drawer->find_entry = NULL;
+  drawer->replace_entry = NULL;
+  drawer->diff_view = NULL;
+}
+
+void
+ide_search_drawer_free(IdeSearchDrawer *drawer)
+{
+  if (drawer == NULL) {
+    return;
+  }
+  ide_search_drawer_detach(drawer);
+  g_clear_pointer(&drawer->matched_files, g_ptr_array_unref);
   g_free(drawer->workspace_root);
   g_free(drawer->task_label);
   g_free(drawer->parse_root);

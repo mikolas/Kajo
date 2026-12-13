@@ -28,6 +28,7 @@ IdeStripView *ide_strip_view_new(const char           *workspace_root,
                                  IdeStripStatusCb      status_cb,
                                  IdeStripModeExitCb    exit_cb,
                                  gpointer              user_data);
+void          ide_strip_view_detach(IdeStripView *sv);
 void          ide_strip_view_free(IdeStripView *sv);
 
 GtkWidget    *ide_strip_view_get_widget(IdeStripView *sv);

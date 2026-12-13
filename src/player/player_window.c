@@ -1095,6 +1095,8 @@ kajo_player_window_dispose(GObject *object)
 {
     KajoPlayerWindow *self = KAJO_PLAYER_WINDOW(object);
 
+    /* Phase 1: cancel timers, stop MPRIS, and detach subviews while template
+     * widgets (including video_gl_area and queue_listbox) are still alive. */
     if (self->resize_idle_id > 0) {
         g_source_remove(self->resize_idle_id);
         self->resize_idle_id = 0;
@@ -1107,15 +1109,33 @@ kajo_player_window_dispose(GObject *object)
         g_source_remove(self->toast_timer_id);
         self->toast_timer_id = 0;
     }
-    g_clear_pointer(&self->toast_message, g_free);
 
+    g_clear_pointer(&self->mpris, kajo_player_mpris_free);
+    kajo_player_mpv_detach(self->mpv);
+    kajo_player_queue_detach(self->queue);
+
+    /* Phase 2: dispose template widgets and chain up to parent dispose. */
+    if (!self->template_disposed) {
+        self->template_disposed = TRUE;
+        gtk_window_set_child(GTK_WINDOW(self), NULL);
+        gtk_widget_dispose_template(GTK_WIDGET(self), KAJO_TYPE_PLAYER_WINDOW);
+    }
+
+    G_OBJECT_CLASS(kajo_player_window_parent_class)->dispose(object);
+}
+
+static void
+kajo_player_window_finalize(GObject *object)
+{
+    KajoPlayerWindow *self = KAJO_PLAYER_WINDOW(object);
+
+    /* Phase 3: free detached plain-C subviews after widget teardown completes. */
+    g_clear_pointer(&self->toast_message, g_free);
     g_clear_pointer(&self->mpv, kajo_player_mpv_free);
     g_clear_pointer(&self->mpris, kajo_player_mpris_free);
     g_clear_pointer(&self->queue, kajo_player_queue_free);
 
-    gtk_widget_dispose_template(GTK_WIDGET(self), KAJO_TYPE_PLAYER_WINDOW);
-
-    G_OBJECT_CLASS(kajo_player_window_parent_class)->dispose(object);
+    G_OBJECT_CLASS(kajo_player_window_parent_class)->finalize(object);
 }
 
 static void
@@ -1125,6 +1145,7 @@ kajo_player_window_class_init(KajoPlayerWindowClass *klass)
     GtkWidgetClass *widget_class = GTK_WIDGET_CLASS(klass);
 
     object_class->dispose = kajo_player_window_dispose;
+    object_class->finalize = kajo_player_window_finalize;
 
     gtk_widget_class_set_template_from_resource(
         widget_class, "/org/kajo/shell/ui/player_window.ui");

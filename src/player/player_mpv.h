@@ -74,6 +74,7 @@ KajoPlayerMpv *kajo_player_mpv_new(GtkGLArea *gl_area,
                                    KajoMpvStateChangedFunc state_cb,
                                    gpointer user_data);
 
+void kajo_player_mpv_detach(KajoPlayerMpv *self);
 void kajo_player_mpv_free(KajoPlayerMpv *self);
 
 /* Core Playback */

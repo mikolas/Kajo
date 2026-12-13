@@ -1085,6 +1085,9 @@ static void on_markdown_checklist_edit(const char *new_full_text,
 
 static void kajo_ide_window_dispose(GObject *object) {
   KajoIdeWindow *self = KAJO_IDE_WINDOW(object);
+
+  /* Phase 1: cancel timers, disconnect subscriptions, and detach all plain-C
+   * subviews while GTK4 child widgets are still alive. */
   g_clear_handle_id(&self->leader_timer_id, g_source_remove);
   g_clear_handle_id(&self->toast_timer_id, g_source_remove);
   g_clear_handle_id(&self->md_sync_timer_id, g_source_remove);
@@ -1100,6 +1103,31 @@ static void kajo_ide_window_dispose(GObject *object) {
     }
     g_clear_object(&self->editor_font_provider);
   }
+  if (self->gutter_renderer) {
+    kajo_ide_gutter_renderer_set_breakpoint_callback(self->gutter_renderer, NULL, NULL);
+    kajo_ide_gutter_renderer_set_conditional_bp_callback(self->gutter_renderer, NULL, NULL);
+    self->gutter_renderer = NULL;
+  }
+  if (self->lsp) {
+    ide_lsp_manager_cancel_popover(self->lsp);
+  }
+  g_clear_pointer(&self->agent_ipc, ide_agent_ipc_free);
+  ide_tree_detach(self->tree);
+  ide_picker_detach(self->picker);
+  ide_search_drawer_detach(self->search_drawer);
+  ide_dap_view_detach(self->dap);
+  ide_markdown_view_detach(self->md_split_view);
+  ide_markdown_view_detach(self->md_drawer_view);
+  ide_strip_view_detach(self->strip_view);
+
+  /* Phase 2: let GTK4 tear down child widgets. */
+  G_OBJECT_CLASS(kajo_ide_window_parent_class)->dispose(object);
+}
+
+static void kajo_ide_window_finalize(GObject *object) {
+  KajoIdeWindow *self = KAJO_IDE_WINDOW(object);
+
+  /* Phase 3: free detached plain-C subviews after widget teardown completes. */
   g_clear_pointer(&self->active_scheme_id, g_free);
   g_clear_pointer(&self->active_font_family, g_free);
   g_clear_pointer(&self->fsm, ide_fsm_free);
@@ -1126,12 +1154,14 @@ static void kajo_ide_window_dispose(GObject *object) {
   }
   g_clear_pointer(&self->yank_register, g_free);
   g_clear_pointer(&self->workspace_root, g_free);
-  G_OBJECT_CLASS(kajo_ide_window_parent_class)->dispose(object);
+
+  G_OBJECT_CLASS(kajo_ide_window_parent_class)->finalize(object);
 }
 
 static void kajo_ide_window_class_init(KajoIdeWindowClass *klass) {
   GObjectClass *object_class = G_OBJECT_CLASS(klass);
   object_class->dispose = kajo_ide_window_dispose;
+  object_class->finalize = kajo_ide_window_finalize;
 }
 
 static void init_subsystems(KajoIdeWindow *self) {

@@ -41,6 +41,7 @@ typedef void (*IdeDapFrameCb)(const char *path, guint line_1based, gpointer user
 typedef void (*IdeDapStateCb)(gboolean active, gpointer user_data);
 
 IdeDapView *ide_dap_view_new(IdeDapActionCb action_cb, gpointer user_data);
+void        ide_dap_view_detach(IdeDapView *dap);
 void        ide_dap_view_free(IdeDapView *dap);
 
 GtkWidget  *ide_dap_view_get_widget(IdeDapView *dap);

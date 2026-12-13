@@ -696,7 +696,7 @@ kajo_player_mpv_new(GtkGLArea *gl_area,
 }
 
 void
-kajo_player_mpv_free(KajoPlayerMpv *self)
+kajo_player_mpv_detach(KajoPlayerMpv *self)
 {
     if (!self)
         return;
@@ -725,6 +725,17 @@ kajo_player_mpv_free(KajoPlayerMpv *self)
     while (g_idle_remove_by_data(self)) {
         /* removed */
     }
+
+    self->gl_area = NULL;
+}
+
+void
+kajo_player_mpv_free(KajoPlayerMpv *self)
+{
+    if (!self)
+        return;
+
+    kajo_player_mpv_detach(self);
 
     g_ptr_array_free(self->tracks, TRUE);
     g_ptr_array_free(self->chapters, TRUE);

@@ -157,6 +157,7 @@ struct _KajoFilesWindow {
     GListStore *visible_store; /* Recycling view model backing GridView & ListView */
     GtkMultiSelection *selection_model;
     gboolean suppress_selection_sync;
+    gboolean template_disposed;
     GHashTable *nested_archive_origin; /* preview-cache archive path -> outer archive:// folder URI */
     char *last_mount_attempt_uri; /* guards against infinite NOT_MOUNTED retry loops */
     gboolean autoselect_pending; /* select first entry on the next rebuild (new folder) */
