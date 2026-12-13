@@ -181,12 +181,13 @@ typedef struct {
 } IdeSynTags;
 
 static GtkTextTag *
-ensure_syn_tag(GtkTextBuffer *tbuf,
+ensure_syn_tag(GtkTextBuffer   *tbuf,
                GtkTextTagTable *table,
-               const char    *name,
-               const char    *fg_hex,
-               gboolean       bold,
-               gboolean       italic)
+               const char      *name,
+               const char      *fg_hex,
+               gboolean         bold,
+               gboolean         italic,
+               gboolean         update_existing)
 {
   GtkTextTag *tag = gtk_text_tag_table_lookup(table, name);
   if (tag == NULL) {
@@ -196,7 +197,7 @@ ensure_syn_tag(GtkTextBuffer *tbuf,
                                      "weight", bold ? PANGO_WEIGHT_BOLD : PANGO_WEIGHT_NORMAL,
                                      "style", italic ? PANGO_STYLE_ITALIC : PANGO_STYLE_NORMAL,
                                      NULL);
-  } else {
+  } else if (update_existing) {
     g_object_set(tag,
                  "foreground", fg_hex,
                  "weight", bold ? PANGO_WEIGHT_BOLD : PANGO_WEIGHT_NORMAL,
@@ -213,18 +214,34 @@ init_syn_tags(GtkTextBuffer  *tbuf,
 {
   const IdeSchemePalette *pal = lookup_scheme_palette(scheme_id);
   GtkTextTagTable *table = gtk_text_buffer_get_tag_table(tbuf);
+  const char *applied = g_object_get_data(G_OBJECT(tbuf), "ide-syn-scheme-id");
+  gboolean needs_update = (g_strcmp0(applied, pal->id) != 0);
 
-  out->kw   = ensure_syn_tag(tbuf, table, "ide-syn-kw",   pal->keyword,     TRUE,  FALSE);
-  out->ctrl = ensure_syn_tag(tbuf, table, "ide-syn-ctrl", pal->control,     TRUE,  FALSE);
-  out->fn   = ensure_syn_tag(tbuf, table, "ide-syn-fn",   pal->function,    FALSE, FALSE);
-  out->type = ensure_syn_tag(tbuf, table, "ide-syn-type", pal->type,        FALSE, FALSE);
-  out->mac  = ensure_syn_tag(tbuf, table, "ide-syn-mac",  pal->macro,       FALSE, FALSE);
-  out->var  = ensure_syn_tag(tbuf, table, "ide-syn-var",  pal->variable,    FALSE, FALSE);
-  out->str  = ensure_syn_tag(tbuf, table, "ide-syn-str",  pal->string,      FALSE, FALSE);
-  out->esc  = ensure_syn_tag(tbuf, table, "ide-syn-esc",  pal->escape,      FALSE, FALSE);
-  out->num  = ensure_syn_tag(tbuf, table, "ide-syn-num",  pal->number,      FALSE, FALSE);
-  out->cmt  = ensure_syn_tag(tbuf, table, "ide-syn-cmt",  pal->comment,     FALSE, TRUE);
-  out->op   = ensure_syn_tag(tbuf, table, "ide-syn-op",   pal->operator_fg, FALSE, FALSE);
+  out->kw   = ensure_syn_tag(tbuf, table, "ide-syn-kw",   pal->keyword,     TRUE,  FALSE, needs_update);
+  out->ctrl = ensure_syn_tag(tbuf, table, "ide-syn-ctrl", pal->control,     TRUE,  FALSE, needs_update);
+  out->fn   = ensure_syn_tag(tbuf, table, "ide-syn-fn",   pal->function,    FALSE, FALSE, needs_update);
+  out->type = ensure_syn_tag(tbuf, table, "ide-syn-type", pal->type,        FALSE, FALSE, needs_update);
+  out->mac  = ensure_syn_tag(tbuf, table, "ide-syn-mac",  pal->macro,       FALSE, FALSE, needs_update);
+  out->var  = ensure_syn_tag(tbuf, table, "ide-syn-var",  pal->variable,    FALSE, FALSE, needs_update);
+  out->str  = ensure_syn_tag(tbuf, table, "ide-syn-str",  pal->string,      FALSE, FALSE, needs_update);
+  out->esc  = ensure_syn_tag(tbuf, table, "ide-syn-esc",  pal->escape,      FALSE, FALSE, needs_update);
+  out->num  = ensure_syn_tag(tbuf, table, "ide-syn-num",  pal->number,      FALSE, FALSE, needs_update);
+  out->cmt  = ensure_syn_tag(tbuf, table, "ide-syn-cmt",  pal->comment,     FALSE, TRUE,  needs_update);
+  out->op   = ensure_syn_tag(tbuf, table, "ide-syn-op",   pal->operator_fg, FALSE, FALSE, needs_update);
+
+  if (needs_update) {
+    g_object_set_data_full(G_OBJECT(tbuf), "ide-syn-scheme-id", g_strdup(pal->id), g_free);
+  }
+}
+
+void
+ide_syntax_update_scheme_tags(GtkSourceBuffer *sbuf, const char *scheme_id)
+{
+  if (sbuf == NULL) {
+    return;
+  }
+  IdeSynTags tags;
+  init_syn_tags(GTK_TEXT_BUFFER(sbuf), scheme_id, &tags);
 }
 
 static void
@@ -743,18 +760,59 @@ highlight_markdown_document(IdeTagCursor     *tc,
   }
 }
 
-/* ─── Tree-sitter path ─── */
+/* ─── Tree-sitter path with bounded LRU cache ─── */
+
+/* Active buffer plus 3 most recently used buffers retain live TSTree + text. */
+#define IDE_TS_LRU_MAX 4u
 
 typedef struct {
-  IdeTsDoc *doc;
+  IdeTsDoc *doc;      /* NULL when evicted by LRU */
+  IdeTsLang lang;
+  GList    *lru_link; /* link in g_ts_lru while doc != NULL */
 } IdeTsState;
+
+static GQueue g_ts_lru = G_QUEUE_INIT;
+
+static void
+ts_lru_unlink(IdeTsState *st)
+{
+  if (st != NULL && st->lru_link != NULL) {
+    g_queue_delete_link(&g_ts_lru, st->lru_link);
+    st->lru_link = NULL;
+  }
+}
+
+static void
+ts_lru_touch_and_evict(IdeTsState *st)
+{
+  if (st == NULL || st->doc == NULL) {
+    return;
+  }
+  if (st->lru_link != NULL) {
+    g_queue_unlink(&g_ts_lru, st->lru_link);
+    g_queue_push_head_link(&g_ts_lru, st->lru_link);
+  } else {
+    g_queue_push_head(&g_ts_lru, st);
+    st->lru_link = g_ts_lru.head;
+  }
+
+  while (g_ts_lru.length > IDE_TS_LRU_MAX) {
+    IdeTsState *victim = g_queue_pop_tail(&g_ts_lru);
+    if (victim == NULL) {
+      break;
+    }
+    victim->lru_link = NULL;
+    g_clear_pointer(&victim->doc, ide_ts_doc_free);
+  }
+}
 
 static void
 ide_ts_state_free(gpointer data)
 {
   IdeTsState *st = data;
   if (st != NULL) {
-    ide_ts_doc_free(st->doc);
+    ts_lru_unlink(st);
+    g_clear_pointer(&st->doc, ide_ts_doc_free);
     g_free(st);
   }
 }
@@ -790,7 +848,52 @@ const IdeTsDoc *
 ide_highlight_get_ts_doc(GtkSourceBuffer *sbuf)
 {
   IdeTsState *st = sbuf != NULL ? g_object_get_data(G_OBJECT(sbuf), "ide-ts-state") : NULL;
-  return st != NULL ? st->doc : NULL;
+  if (st != NULL && st->doc != NULL) {
+    ts_lru_touch_and_evict(st);
+    return st->doc;
+  }
+  return NULL;
+}
+
+gboolean
+ide_highlight_ts_is_evicted(GtkSourceBuffer *sbuf, const char *file_path)
+{
+  if (sbuf == NULL) {
+    return FALSE;
+  }
+  IdeTsState *st = g_object_get_data(G_OBJECT(sbuf), "ide-ts-state");
+  if (st != NULL) {
+    return st->doc == NULL;
+  }
+  /* Also handle a non-empty buffer whose TS language is available but not yet parsed. */
+  if (file_path != NULL && ide_ts_lang_for_path(file_path) != IDE_TS_LANG_NONE) {
+    return gtk_text_buffer_get_char_count(GTK_TEXT_BUFFER(sbuf)) > 0;
+  }
+  return FALSE;
+}
+
+void
+ide_highlight_touch_ts(GtkSourceBuffer *sbuf)
+{
+  if (sbuf == NULL) {
+    return;
+  }
+  IdeTsState *st = g_object_get_data(G_OBJECT(sbuf), "ide-ts-state");
+  if (st != NULL && st->doc != NULL) {
+    ts_lru_touch_and_evict(st);
+  }
+}
+
+guint
+ide_highlight_get_ts_lru_count(void)
+{
+  return g_ts_lru.length;
+}
+
+guint
+ide_highlight_get_ts_lru_capacity(void)
+{
+  return IDE_TS_LRU_MAX;
 }
 
 /* Parses (incrementally) and re-tags only the dirty region. Returns FALSE when
@@ -800,28 +903,37 @@ highlight_with_treesitter(GtkSourceBuffer  *sbuf,
                           IdeTsLang         lang,
                           const IdeSynTags *tags,
                           const char       *text,
-                          gsize             len)
+                          gsize             len,
+                          const IdeTsEdit  *edits,
+                          gsize             n_edits)
 {
   GtkTextBuffer *tbuf = GTK_TEXT_BUFFER(sbuf);
   IdeTsState *st = g_object_get_data(G_OBJECT(sbuf), "ide-ts-state");
 
-  if (st != NULL && ide_ts_doc_get_lang(st->doc) != lang) {
+  if (st != NULL && st->lang != lang) {
     g_object_set_data(G_OBJECT(sbuf), "ide-ts-state", NULL);
     st = NULL;
   }
-  gboolean fresh = (st == NULL);
-  if (fresh) {
-    IdeTsDoc *doc = ide_ts_doc_new(lang);
-    if (doc == NULL) {
-      return FALSE;
-    }
+  if (st == NULL) {
     st = g_new0(IdeTsState, 1);
-    st->doc = doc;
+    st->lang = lang;
     g_object_set_data_full(G_OBJECT(sbuf), "ide-ts-state", st, ide_ts_state_free);
   }
 
+  gboolean fresh = (st->doc == NULL);
+  if (fresh) {
+    IdeTsDoc *doc = ide_ts_doc_new(lang);
+    if (doc == NULL) {
+      g_object_set_data(G_OBJECT(sbuf), "ide-ts-state", NULL);
+      return FALSE;
+    }
+    st->doc = doc;
+  }
+
+  ts_lru_touch_and_evict(st);
+
   gsize ds = 0, de = 0;
-  if (!ide_ts_doc_update(st->doc, text, len, &ds, &de)) {
+  if (!ide_ts_doc_update_edits(st->doc, text, len, fresh ? NULL : edits, fresh ? 0 : n_edits, &ds, &de)) {
     g_object_set_data(G_OBJECT(sbuf), "ide-ts-state", NULL);
     return FALSE;
   }
@@ -851,8 +963,8 @@ highlight_with_treesitter(GtkSourceBuffer  *sbuf,
   IdeTagCursor tc;
   tc.tbuf = tbuf;
   tc.base = text;
-  tc.cur_byte = 0;
-  gtk_text_buffer_get_start_iter(tbuf, &tc.cur_iter);
+  tc.cur_byte = ds;
+  tc.cur_iter = it_start;
 
   IdeTsApply ap = { &tc, tags, text };
   ide_ts_doc_walk(st->doc, ds, de, apply_ts_token, &ap);
@@ -915,9 +1027,11 @@ ide_resolve_style_scheme(const char *scheme_id)
 }
 
 void
-ide_highlight_source_buffer(GtkSourceBuffer *sbuf,
-                            const char      *file_path,
-                            const char      *scheme_id)
+ide_highlight_source_buffer_with_edits(GtkSourceBuffer *sbuf,
+                                       const char      *file_path,
+                                       const char      *scheme_id,
+                                       const IdeTsEdit *edits,
+                                       gsize            n_edits)
 {
   if (sbuf == NULL) {
     return;
@@ -944,7 +1058,7 @@ ide_highlight_source_buffer(GtkSourceBuffer *sbuf,
 
   IdeTsLang ts_lang = ide_ts_lang_for_path(file_path);
   if (ts_lang != IDE_TS_LANG_NONE &&
-      highlight_with_treesitter(sbuf, ts_lang, &tags, text, len)) {
+      highlight_with_treesitter(sbuf, ts_lang, &tags, text, len, edits, n_edits)) {
     return;
   }
   g_object_set_data(G_OBJECT(sbuf), "ide-ts-state", NULL);
@@ -981,4 +1095,12 @@ ide_highlight_source_buffer(GtkSourceBuffer *sbuf,
                              g_ascii_strcasecmp(file_path, "yaml") == 0));
 
   highlight_code_region(&tc, &tags, text, 0, len, hash_comments);
+}
+
+void
+ide_highlight_source_buffer(GtkSourceBuffer *sbuf,
+                            const char      *file_path,
+                            const char      *scheme_id)
+{
+  ide_highlight_source_buffer_with_edits(sbuf, file_path, scheme_id, NULL, 0);
 }

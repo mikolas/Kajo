@@ -541,6 +541,12 @@ test_vasm_diagnostics_are_clickable(void)
   g_assert_null(ide_parse_compiler_error_line("/w", "error in the middle of nowhere"));
 }
 
+static gint
+cmp_str_ptr(gconstpointer a, gconstpointer b)
+{
+  return g_strcmp0(*(const char *const *)a, *(const char *const *)b);
+}
+
 static char *
 tag_signature(GtkTextBuffer *tbuf)
 {
@@ -560,7 +566,7 @@ tag_signature(GtkTextBuffer *tbuf)
         g_free(nm);
       }
     }
-    g_ptr_array_sort(names, (GCompareFunc)g_strcmp0);
+    g_ptr_array_sort(names, cmp_str_ptr);
     for (guint k = 0; k < names->len; k++) {
       g_string_append(sig, g_ptr_array_index(names, k));
       g_string_append_c(sig, ',');
@@ -600,6 +606,7 @@ test_treesitter_incremental_tags_match_fresh(void)
     gtk_text_buffer_get_iter_at_offset(tbuf, &b, 5);
     gtk_text_buffer_delete(tbuf, &a, &b);
 
+    ide_buffer_flush_highlight(buf);
     g_autofree char *incremental = tag_signature(tbuf);
 
     g_autofree char *final_text = ide_buffer_get_text(buf);
@@ -767,6 +774,211 @@ test_gutter_relative_numbers_and_conditional_breakpoints(void)
   ide_buffer_free(buf);
 }
 
+static void
+on_tag_table_changed(GtkTextTagTable *table G_GNUC_UNUSED,
+                     GtkTextTag      *tag G_GNUC_UNUSED,
+                     gboolean         size_changed G_GNUC_UNUSED,
+                     gpointer         user_data)
+{
+  int *count = user_data;
+  (*count)++;
+}
+
+static void
+test_coalesced_highlight_and_tag_scheme_guard(void)
+{
+  IdeBuffer *buf = ide_buffer_new("burst.c");
+  ide_buffer_set_text(buf, "int main(void) {\n  return 0;\n}\n");
+
+  GtkTextBuffer *tbuf = GTK_TEXT_BUFFER(ide_buffer_get_source_buffer(buf));
+  GtkTextTagTable *table = gtk_text_buffer_get_tag_table(tbuf);
+  GtkTextTag *kw_tag = gtk_text_tag_table_lookup(table, "ide-syn-kw");
+  g_assert_nonnull(kw_tag);
+
+  int tag_mutations = 0;
+  gulong sig_id = g_signal_connect(table, "tag-changed",
+                                   G_CALLBACK(on_tag_table_changed), &tag_mutations);
+
+  /* Burst of edits should coalesce onto idle and NOT mutate tags when scheme is unchanged. */
+  GtkTextIter it;
+  gtk_text_buffer_get_iter_at_offset(tbuf, &it, 0);
+  gtk_text_buffer_insert(tbuf, &it, "static ", -1);
+  gtk_text_buffer_get_end_iter(tbuf, &it);
+  gtk_text_buffer_insert(tbuf, &it, "const int k = 1;\n", -1);
+
+  /* Before pumping the main loop, newly inserted "static" is not yet tagged. */
+  g_assert_false(iter_has_tag_named(tbuf, 1, "ide-syn-kw"));
+
+  /* Pump idle loop once: coalesced highlight applies tags with zero tag mutations. */
+  while (g_main_context_iteration(NULL, FALSE)) {
+  }
+  g_assert_true(iter_has_tag_named(tbuf, 1, "ide-syn-kw"));
+  g_assert_cmpint(tag_mutations, ==, 0);
+
+  /* Changing theme updates all 11 syntax tags immediately. */
+  ide_buffer_set_style_scheme(buf, "kajo-nord-frost");
+  g_assert_cmpint(tag_mutations, >, 0);
+  int after_change = tag_mutations;
+
+  GdkRGBA *rgba = NULL;
+  GdkRGBA expected = { 0 };
+  g_assert_true(gdk_rgba_parse(&expected, "#81a1c1"));
+  g_object_get(kw_tag, "foreground-rgba", &rgba, NULL);
+  g_assert_nonnull(rgba);
+  g_assert_true(gdk_rgba_equal(rgba, &expected));
+  gdk_rgba_free(rgba);
+
+  /* Re-applying the same scheme does NOT call g_object_set on tags again. */
+  ide_buffer_set_style_scheme(buf, "kajo-nord-frost");
+  g_assert_cmpint(tag_mutations, ==, after_change);
+
+  g_signal_handler_disconnect(table, sig_id);
+  ide_buffer_free(buf);
+}
+
+static void
+test_ts_lru_eviction_and_lazy_restore(void)
+{
+  if (!ide_ts_lang_available(IDE_TS_LANG_C)) {
+    g_test_skip("tree-sitter-c grammar not available");
+    return;
+  }
+
+  guint cap = ide_highlight_get_ts_lru_capacity();
+  g_assert_cmpuint(cap, >=, 2);
+  guint total = cap + 3;
+  IdeBuffer **bufs = g_new0(IdeBuffer *, total);
+
+  for (guint i = 0; i < total; i++) {
+    g_autofree char *name = g_strdup_printf("tab_%u.c", i);
+    g_autofree char *src = g_strdup_printf("int fn_%u(int x) {\n  return x + %u;\n}\n", i, i);
+    bufs[i] = ide_buffer_new(name);
+    ide_buffer_set_text(bufs[i], src);
+  }
+
+  /* LRU count is bounded at capacity; oldest inactive tabs have evicted TSTree/text. */
+  g_assert_cmpuint(ide_highlight_get_ts_lru_count(), <=, cap);
+  for (guint i = 0; i < total - cap; i++) {
+    GtkSourceBuffer *sb = ide_buffer_get_source_buffer(bufs[i]);
+    g_assert_null(ide_highlight_get_ts_doc(sb));
+    g_assert_true(ide_highlight_ts_is_evicted(sb, ide_buffer_get_file_path(bufs[i])));
+  }
+  for (guint i = total - cap; i < total; i++) {
+    GtkSourceBuffer *sb = ide_buffer_get_source_buffer(bufs[i]);
+    g_assert_nonnull(ide_highlight_get_ts_doc(sb));
+  }
+
+  /* Theme hot-reload across all tabs updates tags without re-parsing evicted tabs. */
+  for (guint i = 0; i < total; i++) {
+    ide_buffer_set_style_scheme(bufs[i], "kajo-tokyo-night");
+  }
+  g_assert_null(ide_highlight_get_ts_doc(ide_buffer_get_source_buffer(bufs[0])));
+
+  /* Switching back / flushing an evicted tab lazily restores IdeTsDoc and text objects. */
+  ide_buffer_flush_highlight(bufs[0]);
+  const IdeTsDoc *restored = ide_highlight_get_ts_doc(ide_buffer_get_source_buffer(bufs[0]));
+  g_assert_nonnull(restored);
+  gsize s = 0, e = 0;
+  g_autofree char *txt0 = ide_buffer_get_text(bufs[0]);
+  const char *ret_pos = strstr(txt0, "return");
+  g_assert_nonnull(ret_pos);
+  g_assert_true(ide_ts_doc_find_object(restored, (gsize)(ret_pos - txt0), TRUE, 'f', &s, &e));
+  g_assert_cmpuint(e, >, s);
+
+  for (guint i = 0; i < total; i++) {
+    ide_buffer_free(bufs[i]);
+  }
+  g_free(bufs);
+  g_assert_cmpuint(ide_highlight_get_ts_lru_count(), ==, 0);
+}
+
+static void
+test_zero_copy_line_diffs_parity(void)
+{
+  gsize n = 99;
+  g_assert_null(ide_compute_line_diffs("a\n", NULL, &n));
+  g_assert_cmpuint(n, ==, 0);
+
+  /* Empty strings */
+  g_autofree IdeDiffState *d_empty = ide_compute_line_diffs("", "", &n);
+  g_assert_nonnull(d_empty);
+  g_assert_cmpuint(n, ==, 1);
+  g_assert_cmpint(d_empty[0], ==, IDE_DIFF_NONE);
+
+  /* Pure insertion within lookahead window */
+  const char *old_ins = "a\nb\nc\n";
+  const char *new_ins = "a\nx1\nx2\nb\nc\n";
+  g_autofree IdeDiffState *d_ins = ide_compute_line_diffs(old_ins, new_ins, &n);
+  g_assert_cmpuint(n, ==, 6);
+  g_assert_cmpint(d_ins[0], ==, IDE_DIFF_NONE);
+  g_assert_cmpint(d_ins[1], ==, IDE_DIFF_ADDED);
+  g_assert_cmpint(d_ins[2], ==, IDE_DIFF_ADDED);
+  g_assert_cmpint(d_ins[3], ==, IDE_DIFF_NONE);
+  g_assert_cmpint(d_ins[4], ==, IDE_DIFF_NONE);
+
+  /* Pure deletion within lookahead window */
+  const char *old_del = "a\nremoved1\nremoved2\nb\n";
+  const char *new_del = "a\nb\n";
+  g_autofree IdeDiffState *d_del = ide_compute_line_diffs(old_del, new_del, &n);
+  g_assert_cmpuint(n, ==, 3);
+  g_assert_cmpint(d_del[0], ==, IDE_DIFF_NONE);
+  g_assert_cmpint(d_del[1], ==, IDE_DIFF_DELETED);
+
+  /* In-place modification + EOF append */
+  const char *old_mod = "one\ntwo\n";
+  const char *new_mod = "one\nTWO\nthree\n";
+  g_autofree IdeDiffState *d_mod = ide_compute_line_diffs(old_mod, new_mod, &n);
+  g_assert_cmpuint(n, ==, 4);
+  g_assert_cmpint(d_mod[0], ==, IDE_DIFF_NONE);
+  g_assert_cmpint(d_mod[1], ==, IDE_DIFF_MODIFIED);
+  g_assert_cmpint(d_mod[2], ==, IDE_DIFF_ADDED);
+}
+
+static void
+on_test_diff_updated(IdeBuffer *buf G_GNUC_UNUSED, gpointer user_data)
+{
+  int *count = user_data;
+  (*count)++;
+}
+
+static void
+test_coalesced_diff_recompute_and_cancel(void)
+{
+  g_autofree char *tmp_dir = g_dir_make_tmp("kajo_diff_coalesce_XXXXXX", NULL);
+  g_autofree char *fpath = g_build_filename(tmp_dir, "d.c", NULL);
+  g_assert_true(g_file_set_contents(fpath, "line1\nline2\n", -1, NULL));
+
+  IdeBuffer *buf = ide_buffer_new(fpath);
+  g_assert_true(ide_buffer_load_from_disk(buf, NULL));
+
+  int diff_calls = 0;
+  ide_buffer_set_diff_updated_callback(buf, on_test_diff_updated, &diff_calls);
+
+  GtkTextBuffer *tbuf = GTK_TEXT_BUFFER(ide_buffer_get_source_buffer(buf));
+  GtkTextIter end_it;
+  gtk_text_buffer_get_end_iter(tbuf, &end_it);
+  gtk_text_buffer_insert(tbuf, &end_it, "line3\n", -1);
+
+  /* Rapidly scheduling 5 diff recomputes coalesces into 1 callback. */
+  for (int i = 0; i < 5; i++) {
+    ide_buffer_schedule_diff_recompute(buf);
+  }
+  g_assert_cmpint(diff_calls, ==, 0);
+
+  pump_main_loop_ms(160);
+  g_assert_cmpint(diff_calls, ==, 1);
+  g_assert_cmpint(ide_buffer_get_line_diff(buf, 3), ==, IDE_DIFF_ADDED);
+
+  /* Scheduling and immediately freeing must cancel the timer cleanly. */
+  ide_buffer_schedule_diff_recompute(buf);
+  ide_buffer_free(buf);
+  pump_main_loop_ms(160);
+  g_assert_cmpint(diff_calls, ==, 1);
+
+  g_unlink(fpath);
+  g_rmdir(tmp_dir);
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -779,6 +991,13 @@ main(int argc, char *argv[])
   g_test_add_func("/ide/buffer/git-porcelain-fuzzy-and-search", test_git_porcelain_fuzzy_and_search_parsers);
   g_test_add_func("/ide/buffer/semantic-token-highlighter", test_semantic_token_highlighter);
   g_test_add_func("/ide/buffer/treesitter-incremental-tags", test_treesitter_incremental_tags_match_fresh);
+  g_test_add_func("/ide/buffer/coalesced-highlight-and-tag-scheme-guard",
+                  test_coalesced_highlight_and_tag_scheme_guard);
+  g_test_add_func("/ide/buffer/ts-lru-eviction-and-lazy-restore",
+                  test_ts_lru_eviction_and_lazy_restore);
+  g_test_add_func("/ide/buffer/zero-copy-line-diffs-parity", test_zero_copy_line_diffs_parity);
+  g_test_add_func("/ide/buffer/coalesced-diff-recompute-and-cancel",
+                  test_coalesced_diff_recompute_and_cancel);
   g_test_add_func("/ide/buffer/help-palette-leader-crosscheck", test_help_palette_leader_chords_crosscheck);
   g_test_add_func("/ide/buffer/tree-prompt-routing", test_tree_prompt_confirm_cancel_routing);
   g_test_add_func("/ide/buffer/which-key-hud-table", test_which_key_hud_matches_chord_table);
