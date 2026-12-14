@@ -28,6 +28,7 @@
 #include "web/web_model.h"
 #include "web/web_storage.h"
 #include "web_cef/cef_adblock.h"
+#include "web_cef/cef_callback_gate.h"
 #include "web_cef/cef_chrome_ui.h"
 #include "web_cef/cef_ipc.h"
 #include "web_cef/cef_media_dl.h"
@@ -395,8 +396,11 @@ private:
   uint64_t next_perm_req_id_ = 1;
   ChromeInstallAppDraft install_draft_;
   std::shared_ptr<const LoadedUserScripts> user_scripts_;
+  using WindowCallbackGate = CallbackGate<KajoBrowserWindow>;
+
   std::vector<CefRefPtr<CefClient>> chrome_clients_;
   std::vector<CefRefPtr<CefURLRequest>> active_filter_reqs_;
+  std::shared_ptr<WindowCallbackGate> callback_gate_;
   std::unique_ptr<MediaDownloadManager> media_dl_;
   bool ffmpeg_available_ = false;
   bool yt_dlp_available_ = false;
