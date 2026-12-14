@@ -190,37 +190,88 @@ typedef struct {
   GtkWidget          *dd_profile;
   GtkWidget          *dd_pkg;
   GtkWidget          *lbl_err;
+  GCancellable       *browse_cancel;
   AmigaDirSelectedCb  on_created;
   gpointer            user_data;
+  GDestroyNotify      user_data_destroy;
+  bool                destroying;
 } WizardCtx;
 
+static void
+wizard_ctx_free(gpointer data)
+{
+  WizardCtx *w = data;
+  if (!w) return;
+  if (w->browse_cancel) {
+    g_cancellable_cancel(w->browse_cancel);
+    g_clear_object(&w->browse_cancel);
+  }
+  if (w->user_data_destroy) {
+    GDestroyNotify destroy = g_steal_pointer(&w->user_data_destroy);
+    gpointer udata = g_steal_pointer(&w->user_data);
+    destroy(udata);
+  }
+  g_free(w);
+}
+
+static void
+on_wiz_destroy(GtkWindow *win G_GNUC_UNUSED, gpointer ud)
+{
+  WizardCtx *w = ud;
+  if (!w) return;
+  w->destroying = true;
+  w->modal = NULL;
+  w->entry_dir = NULL;
+  if (w->browse_cancel) {
+    g_cancellable_cancel(w->browse_cancel);
+    g_clear_object(&w->browse_cancel);
+  }
+}
+
 static void on_wiz_cancel(GtkButton *b G_GNUC_UNUSED, gpointer ud) {
-  gtk_window_destroy(((WizardCtx *)ud)->modal);
+  WizardCtx *w = ud;
+  if (w && !w->destroying && w->modal) gtk_window_destroy(w->modal);
 }
 
 static void
 on_wiz_browse_done(GObject *src, GAsyncResult *res, gpointer ud)
 {
-  WizardCtx *w = ud;
-  g_autoptr(GFile) f = gtk_file_dialog_select_folder_finish(GTK_FILE_DIALOG(src), res, NULL);
-  if (f && GTK_IS_EDITABLE(w->entry_dir)) {
-    g_autofree char *p = g_file_get_path(f);
-    if (p) gtk_editable_set_text(GTK_EDITABLE(w->entry_dir), p);
+  GWeakRef *weak = ud;
+  g_autoptr(GError) err = NULL;
+  g_autoptr(GFile) f = gtk_file_dialog_select_folder_finish(GTK_FILE_DIALOG(src), res, &err);
+  g_autoptr(GtkWindow) win = weak ? g_weak_ref_get(weak) : NULL;
+  if (weak) {
+    g_weak_ref_clear(weak);
+    g_free(weak);
   }
+  if (!win || !f || g_error_matches(err, G_IO_ERROR, G_IO_ERROR_CANCELLED)) return;
+  if (gtk_widget_in_destruction(GTK_WIDGET(win))) return;
+  WizardCtx *w = g_object_get_data(G_OBJECT(win), "wiz-ctx");
+  if (!w || w->destroying || !GTK_IS_EDITABLE(w->entry_dir)) return;
+  g_autofree char *p = g_file_get_path(f);
+  if (p) gtk_editable_set_text(GTK_EDITABLE(w->entry_dir), p);
 }
 
 static void on_wiz_browse(GtkButton *b G_GNUC_UNUSED, gpointer ud) {
   WizardCtx *w = ud;
+  if (!w || w->destroying || !w->modal) return;
+  if (w->browse_cancel) {
+    g_cancellable_cancel(w->browse_cancel);
+    g_clear_object(&w->browse_cancel);
+  }
+  w->browse_cancel = g_cancellable_new();
   g_autoptr(GtkFileDialog) dlg = gtk_file_dialog_new();
   gtk_file_dialog_set_title(dlg, "Select Parent Folder");
-  gtk_file_dialog_select_folder(dlg, w->modal, NULL, on_wiz_browse_done, w);
+  GWeakRef *weak = g_new0(GWeakRef, 1);
+  g_weak_ref_init(weak, w->modal);
+  gtk_file_dialog_select_folder(dlg, w->modal, w->browse_cancel, on_wiz_browse_done, weak);
 }
 
 static void
 on_wiz_tpl_toggled(GtkToggleButton *tb, gpointer ud)
 {
   WizardCtx *w = ud;
-  if (!gtk_toggle_button_get_active(tb)) return;
+  if (!w || w->destroying || !w->dd_pkg || !gtk_toggle_button_get_active(tb)) return;
   if (GTK_WIDGET(tb) == w->tpl_btns[2]) {
     gtk_drop_down_set_selected(GTK_DROP_DOWN(w->dd_pkg), 1);
   } else {
@@ -232,6 +283,7 @@ static void
 on_wiz_create(GtkButton *b G_GNUC_UNUSED, gpointer ud)
 {
   WizardCtx *w = ud;
+  if (!w || w->destroying || !w->modal) return;
   const char *name = gtk_editable_get_text(GTK_EDITABLE(w->entry_name));
   const char *parent = gtk_editable_get_text(GTK_EDITABLE(w->entry_dir));
   if (!name || !name[0] || !parent || !parent[0]) {
@@ -257,28 +309,38 @@ on_wiz_create(GtkButton *b G_GNUC_UNUSED, gpointer ud)
     return;
   }
   AmigaDirSelectedCb cb = w->on_created;
-  gpointer udata = w->user_data;
+  gpointer udata = g_steal_pointer(&w->user_data);
+  GDestroyNotify udata_destroy = g_steal_pointer(&w->user_data_destroy);
   g_autofree char *created = g_strdup(target_dir);
   gtk_window_destroy(w->modal);
   if (cb) cb(created, udata);
+  if (udata_destroy) udata_destroy(udata);
 }
 
 void
 amiga_project_wizard_present(GtkWindow                  *parent,
                              const AmigaToolchainStatus *tc,
                              AmigaDirSelectedCb          on_created,
-                             gpointer                    user_data)
+                             gpointer                    user_data,
+                             GDestroyNotify              user_data_destroy)
 {
   GtkWindow *win = GTK_WINDOW(gtk_window_new());
   gtk_window_set_decorated(win, FALSE);
   gtk_window_set_modal(win, parent != NULL);
-  if (parent) gtk_window_set_transient_for(win, parent);
+  if (parent) {
+    gtk_window_set_transient_for(win, parent);
+    gtk_window_set_destroy_with_parent(win, TRUE);
+  }
   gtk_window_set_default_size(win, 660, 500);
   gtk_widget_add_css_class(GTK_WIDGET(win), "shell-amiga-modal");
 
   WizardCtx *w = g_new0(WizardCtx, 1);
-  w->modal = win; w->on_created = on_created; w->user_data = user_data;
-  g_object_set_data_full(G_OBJECT(win), "wiz-ctx", w, g_free);
+  w->modal = win;
+  w->on_created = on_created;
+  w->user_data = user_data;
+  w->user_data_destroy = user_data_destroy;
+  g_object_set_data_full(G_OBJECT(win), "wiz-ctx", w, wizard_ctx_free);
+  g_signal_connect(win, "destroy", G_CALLBACK(on_wiz_destroy), w);
 
   GtkWidget *outer = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
   GtkWidget *handle = gtk_window_handle_new();
