@@ -16,6 +16,7 @@ void              shell_screensaver_destroy(ShellScreensaver *self);
 void              shell_screensaver_start(ShellScreensaver *self);
 void              shell_screensaver_stop(ShellScreensaver *self);
 gboolean          shell_screensaver_is_active(ShellScreensaver *self);
+void              shell_screensaver_set_dpms_off(ShellScreensaver *self, gboolean dpms_off);
 
 void              shell_screensaver_set_dpms(gboolean power_on);
 

@@ -1,8 +1,18 @@
 #include "autohide.h"
 #include "panel.h"
+#include "shell.h"
 #include "config.h"
 
 #include <gtk4-layer-shell.h>
+
+static void
+autohide_notify_panel_visible(ShellAutohide *self, gboolean visible)
+{
+    if (!self || !self->panel || !self->panel->app)
+        return;
+
+    shell_app_set_panel_visible(self->panel->app, visible);
+}
 
 static void
 autohide_set_margin(ShellAutohide *self, gint margin)
@@ -60,12 +70,14 @@ autohide_tick_callback(GtkWidget     *widget,
                 gtk_widget_remove_css_class(container, "autohide-hidden");
                 gtk_widget_add_css_class(container, "autohide-visible");
             }
+            autohide_notify_panel_visible(self, TRUE);
         } else if (self->state == AUTOHIDE_HIDING) {
             self->state = AUTOHIDE_HIDDEN;
             if (container) {
                 gtk_widget_remove_css_class(container, "autohide-visible");
                 gtk_widget_add_css_class(container, "autohide-hidden");
             }
+            autohide_notify_panel_visible(self, FALSE);
         }
 
         return G_SOURCE_REMOVE;
@@ -101,12 +113,14 @@ autohide_start_animation(ShellAutohide *self, gint target_margin)
                 gtk_widget_remove_css_class(container, "autohide-hidden");
                 gtk_widget_add_css_class(container, "autohide-visible");
             }
+            autohide_notify_panel_visible(self, TRUE);
         } else if (self->state == AUTOHIDE_HIDING) {
             self->state = AUTOHIDE_HIDDEN;
             if (container) {
                 gtk_widget_remove_css_class(container, "autohide-visible");
                 gtk_widget_add_css_class(container, "autohide-hidden");
             }
+            autohide_notify_panel_visible(self, FALSE);
         }
         return;
     }
@@ -131,6 +145,7 @@ on_reveal_timeout(gpointer user_data)
 
     if (self->state == AUTOHIDE_HIDDEN || self->state == AUTOHIDE_HIDING) {
         self->state = AUTOHIDE_REVEALING;
+        autohide_notify_panel_visible(self, TRUE);
         autohide_start_animation(self, 0);
     }
 
@@ -204,6 +219,9 @@ shell_autohide_new(ShellPanel *panel, const KajoShellCfg *config)
             gtk_widget_remove_css_class(container, "autohide-visible");
             gtk_widget_add_css_class(container, "autohide-hidden");
         }
+        autohide_notify_panel_visible(self, FALSE);
+    } else {
+        autohide_notify_panel_visible(self, TRUE);
     }
 
     return self;
@@ -256,6 +274,7 @@ shell_autohide_reload_config(ShellAutohide *self, const KajoShellCfg *config)
             gtk_widget_remove_css_class(container, "autohide-hidden");
             gtk_widget_add_css_class(container, "autohide-visible");
         }
+        autohide_notify_panel_visible(self, TRUE);
     } else {
         if (self->state == AUTOHIDE_HIDDEN) {
             autohide_set_margin(self, autohide_get_hidden_margin(self));
@@ -263,6 +282,7 @@ shell_autohide_reload_config(ShellAutohide *self, const KajoShellCfg *config)
                 gtk_widget_remove_css_class(container, "autohide-visible");
                 gtk_widget_add_css_class(container, "autohide-hidden");
             }
+            autohide_notify_panel_visible(self, FALSE);
         } else if (self->popover_count == 0 && !self->pointer_inside &&
                    (self->state == AUTOHIDE_VISIBLE || self->state == AUTOHIDE_REVEALING)) {
             schedule_hide_timeout(self);
@@ -294,6 +314,7 @@ shell_autohide_lock(ShellAutohide *self)
     /* Force visible if currently hiding or hidden */
     if (self->state == AUTOHIDE_HIDDEN || self->state == AUTOHIDE_HIDING) {
         self->state = AUTOHIDE_REVEALING;
+        autohide_notify_panel_visible(self, TRUE);
         autohide_start_animation(self, 0);
     }
 }
@@ -342,10 +363,12 @@ shell_autohide_enter(ShellAutohide *self)
             self->reveal_timeout_id = 0;
         }
         self->state = AUTOHIDE_REVEALING;
+        autohide_notify_panel_visible(self, TRUE);
         autohide_start_animation(self, 0);
     } else if (self->state == AUTOHIDE_HIDDEN) {
         if (self->reveal_delay <= 0) {
             self->state = AUTOHIDE_REVEALING;
+            autohide_notify_panel_visible(self, TRUE);
             autohide_start_animation(self, 0);
         } else if (self->reveal_timeout_id == 0) {
             self->reveal_timeout_id = g_timeout_add(
@@ -397,6 +420,7 @@ shell_autohide_touch_reveal(ShellAutohide *self, gint dwell_ms)
 
     if (self->state == AUTOHIDE_HIDDEN || self->state == AUTOHIDE_HIDING) {
         self->state = AUTOHIDE_REVEALING;
+        autohide_notify_panel_visible(self, TRUE);
         autohide_start_animation(self, 0);
     }
 

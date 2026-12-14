@@ -11,11 +11,16 @@
 #include "../src/lock/idle_manager.h"
 #include "../src/posture/posture_manager.h"
 #include "../src/osk/osk.h"
+#include "../src/common/clock_util.h"
 #include <glib.h>
 #include <pulse/pulseaudio.h>
 
 extern gboolean privacy_pa_source_is_active_mic(uint32_t monitor_of_sink, pa_source_state_t state);
 extern int privacy_widget_get_inotify_fd(const ShellWidget *widget);
+extern guint clock_widget_get_timer_id(const ShellWidget *widget);
+extern guint cpu_mem_widget_get_timer_id(const ShellWidget *widget);
+extern guint custom_script_widget_get_timer_id(const ShellWidget *widget);
+extern guint battery_widget_get_timer_id(const ShellWidget *widget);
 
 void
 shell_osk_toggle(ShellOSK *self G_GNUC_UNUSED)
@@ -27,6 +32,22 @@ const KajoShellCfg *
 shell_app_get_config(ShellApp *self)
 {
     return self ? self->config : NULL;
+}
+
+gboolean
+shell_app_is_panel_active(const ShellApp *self)
+{
+    if (!self)
+        return TRUE;
+    return self->panel_visible && !self->session_locked && !self->screensaver_active && !self->dpms_off;
+}
+
+gboolean
+shell_app_is_session_active(const ShellApp *self)
+{
+    if (!self)
+        return TRUE;
+    return !self->session_locked && !self->screensaver_active && !self->dpms_off;
 }
 
 ShellCompositor *
@@ -730,6 +751,177 @@ test_privacy_inotify_watch_teardown(void)
     shell_widget_registry_destroy(reg);
 }
 
+static void
+test_widget_idle_timer_gating(void)
+{
+    guint ms = kajo_ms_until_next_minute();
+    g_assert_cmpuint(ms, >=, 50);
+    g_assert_cmpuint(ms, <=, 60050);
+
+    if (!gtk_init_check() || !gdk_display_get_default()) {
+        g_test_skip("No display available for GTK4 widget timer gating test");
+        return;
+    }
+
+    ShellWidgetRegistry *reg = shell_widget_registry_new();
+    const ShellWidgetClass *clock_cls   = shell_widget_registry_find(reg, "clock");
+    const ShellWidgetClass *cpumem_cls  = shell_widget_registry_find(reg, "cpu-mem");
+    const ShellWidgetClass *script_cls  = shell_widget_registry_find(reg, "custom-script");
+    const ShellWidgetClass *battery_cls = shell_widget_registry_find(reg, "battery");
+    g_assert_nonnull(clock_cls->set_active);
+    g_assert_nonnull(cpumem_cls->set_active);
+    g_assert_nonnull(script_cls->set_active);
+    g_assert_nonnull(battery_cls->set_active);
+
+    /* Hidden panel (default autohide.enabled = true) -> 0 timers on enable */
+    ShellApp app = {0};
+    app.panel_visible = FALSE;
+
+    ShellWidget *w_clock   = clock_cls->create(NULL);
+    ShellWidget *w_cpumem  = cpumem_cls->create(NULL);
+    ShellWidget *w_script  = script_cls->create(NULL);
+    ShellWidget *w_battery = battery_cls->create(NULL);
+
+    w_clock->klass   = clock_cls;   w_clock->app   = &app; w_clock->mode   = WIDGET_MODE_LABEL;
+    w_cpumem->klass  = cpumem_cls;  w_cpumem->app  = &app; w_cpumem->mode  = WIDGET_MODE_ICON;
+    w_script->klass  = script_cls;  w_script->app  = &app; w_script->mode  = WIDGET_MODE_ICON;
+    w_battery->klass = battery_cls; w_battery->app = &app; w_battery->mode = WIDGET_MODE_ICON;
+
+    GtkWidget *g_clock   = g_object_ref_sink(clock_cls->get_widget(w_clock));
+    GtkWidget *g_cpumem  = g_object_ref_sink(cpumem_cls->get_widget(w_cpumem));
+    GtkWidget *g_script  = g_object_ref_sink(script_cls->get_widget(w_script));
+    GtkWidget *g_battery = g_object_ref_sink(battery_cls->get_widget(w_battery));
+
+    clock_cls->enable(w_clock);
+    cpumem_cls->enable(w_cpumem);
+    script_cls->enable(w_script);
+    battery_cls->enable(w_battery);
+
+    g_assert_cmpuint(clock_widget_get_timer_id(w_clock), ==, 0);
+    g_assert_cmpuint(cpu_mem_widget_get_timer_id(w_cpumem), ==, 0);
+    g_assert_cmpuint(custom_script_widget_get_timer_id(w_script), ==, 0);
+    g_assert_cmpuint(battery_widget_get_timer_id(w_battery), ==, 0);
+
+    /* Panel reveals in default icon mode: only clock arms its minute timer */
+    app.panel_visible = TRUE;
+    clock_cls->set_active(w_clock, TRUE);
+    cpumem_cls->set_active(w_cpumem, TRUE);
+    script_cls->set_active(w_script, TRUE);
+    battery_cls->set_active(w_battery, TRUE);
+
+    g_assert_cmpuint(clock_widget_get_timer_id(w_clock), !=, 0);
+    g_assert_cmpuint(cpu_mem_widget_get_timer_id(w_cpumem), ==, 0);
+    g_assert_cmpuint(custom_script_widget_get_timer_id(w_script), ==, 0);
+    g_assert_cmpuint(battery_widget_get_timer_id(w_battery), ==, 0);
+
+    /* Hot-reload cpu-mem and custom-script to FULL mode -> timers start */
+    w_cpumem->mode = WIDGET_MODE_FULL;
+    cpumem_cls->set_active(w_cpumem, TRUE);
+    g_assert_cmpuint(cpu_mem_widget_get_timer_id(w_cpumem), !=, 0);
+
+    w_script->mode = WIDGET_MODE_FULL;
+    script_cls->set_active(w_script, TRUE);
+    g_assert_cmpuint(custom_script_widget_get_timer_id(w_script), !=, 0);
+
+    /* Clearing custom-script exec_cmd stops its timer even in FULL mode */
+    ShellWidgetConfig empty_wc = {0};
+    empty_wc.exec_cmd = (gchar *)"";
+    custom_script_widget_configure(w_script, &empty_wc);
+    g_assert_cmpuint(custom_script_widget_get_timer_id(w_script), ==, 0);
+
+    /* Restoring exec_cmd restarts timer */
+    ShellWidgetConfig valid_wc = {0};
+    valid_wc.exec_cmd = (gchar *)"echo ok";
+    custom_script_widget_configure(w_script, &valid_wc);
+    g_assert_cmpuint(custom_script_widget_get_timer_id(w_script), !=, 0);
+
+    /* Panel hides or session locks -> all timers stop */
+    app.panel_visible = FALSE;
+    clock_cls->set_active(w_clock, FALSE);
+    cpumem_cls->set_active(w_cpumem, FALSE);
+    script_cls->set_active(w_script, FALSE);
+    battery_cls->set_active(w_battery, FALSE);
+
+    g_assert_cmpuint(clock_widget_get_timer_id(w_clock), ==, 0);
+    g_assert_cmpuint(cpu_mem_widget_get_timer_id(w_cpumem), ==, 0);
+    g_assert_cmpuint(custom_script_widget_get_timer_id(w_script), ==, 0);
+    g_assert_cmpuint(battery_widget_get_timer_id(w_battery), ==, 0);
+
+    /* Hot-reload cpu-mem back to ICON mode while active -> timer stays 0 */
+    app.panel_visible = TRUE;
+    w_cpumem->mode = WIDGET_MODE_ICON;
+    cpumem_cls->set_active(w_cpumem, TRUE);
+    g_assert_cmpuint(cpu_mem_widget_get_timer_id(w_cpumem), ==, 0);
+
+    /* Opening cpu-mem and battery popovers in ICON mode starts timers immediately,
+     * and closing them stops the timers immediately. */
+    GtkWidget *win = gtk_window_new();
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
+    gtk_window_set_child(GTK_WINDOW(win), box);
+    gtk_box_append(GTK_BOX(box), g_cpumem);
+    gtk_box_append(GTK_BOX(box), g_battery);
+    gtk_window_present(GTK_WINDOW(win));
+    while (g_main_context_iteration(NULL, FALSE)) {
+    }
+
+    GtkPopover *cpumem_pop  = gtk_menu_button_get_popover(GTK_MENU_BUTTON(g_cpumem));
+    GtkPopover *battery_pop = gtk_menu_button_get_popover(GTK_MENU_BUTTON(g_battery));
+    g_assert_nonnull(cpumem_pop);
+    g_assert_nonnull(battery_pop);
+
+    gtk_popover_popup(cpumem_pop);
+    for (int i = 0; i < 20 && cpu_mem_widget_get_timer_id(w_cpumem) == 0; i++) {
+        g_main_context_iteration(NULL, FALSE);
+        g_usleep(5000);
+    }
+    g_assert_cmpuint(cpu_mem_widget_get_timer_id(w_cpumem), !=, 0);
+
+    gtk_popover_popdown(cpumem_pop);
+    for (int i = 0; i < 20 && cpu_mem_widget_get_timer_id(w_cpumem) != 0; i++) {
+        g_main_context_iteration(NULL, FALSE);
+        g_usleep(5000);
+    }
+    g_assert_cmpuint(cpu_mem_widget_get_timer_id(w_cpumem), ==, 0);
+
+    gtk_popover_popup(battery_pop);
+    for (int i = 0; i < 20 && battery_widget_get_timer_id(w_battery) == 0; i++) {
+        g_main_context_iteration(NULL, FALSE);
+        g_usleep(5000);
+    }
+    g_assert_cmpuint(battery_widget_get_timer_id(w_battery), !=, 0);
+
+    /* Session lock suppresses even an open popover's timer */
+    app.session_locked = TRUE;
+    battery_cls->set_active(w_battery, FALSE);
+    g_assert_cmpuint(battery_widget_get_timer_id(w_battery), ==, 0);
+    app.session_locked = FALSE;
+
+    gtk_popover_popdown(battery_pop);
+    while (g_main_context_iteration(NULL, FALSE)) {
+    }
+    g_assert_cmpuint(battery_widget_get_timer_id(w_battery), ==, 0);
+
+    gtk_box_remove(GTK_BOX(box), g_cpumem);
+    gtk_box_remove(GTK_BOX(box), g_battery);
+    gtk_window_destroy(GTK_WINDOW(win));
+    while (g_main_context_iteration(NULL, FALSE)) {
+    }
+
+    /* Clean teardown */
+    shell_widget_teardown(w_clock);
+    shell_widget_teardown(w_cpumem);
+    shell_widget_teardown(w_script);
+    shell_widget_teardown(w_battery);
+    g_object_unref(g_clock);
+    g_object_unref(g_cpumem);
+    g_object_unref(g_script);
+    g_object_unref(g_battery);
+
+    while (g_main_context_iteration(NULL, FALSE)) {
+    }
+    shell_widget_registry_destroy(reg);
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -743,6 +935,7 @@ main(int argc, char *argv[])
     g_test_add_func("/registry/privacy-source-state-filtering", test_privacy_source_state_filtering);
     g_test_add_func("/registry/privacy-rapid-lifecycle-and-gtask-cancellation", test_privacy_rapid_lifecycle_and_gtask_cancellation);
     g_test_add_func("/registry/privacy-inotify-watch-teardown", test_privacy_inotify_watch_teardown);
+    g_test_add_func("/registry/widget-idle-timer-gating", test_widget_idle_timer_gating);
 
     return g_test_run();
 }

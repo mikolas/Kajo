@@ -54,6 +54,9 @@ typedef struct {
     GtkWidget  *power_badge;
     /* State */
     guint       timer_id;
+    gboolean    enabled;
+    gboolean    panel_active;
+    gboolean    popover_mapped;
     CpuSample   prev_overall;
     CpuSample   prev_cores[MAX_CORES];
     gint        num_cores;
@@ -520,7 +523,7 @@ static void cpu_mem_update(CpuMemWidget *cm)
 
     /* POPOUT-GATED RESOURCE MANAGEMENT:
        Only perform sysfs 128-core frequency scans, per-core levelbars, disk IO, and top process sorting when popout is OPEN */
-    gboolean popover_open = cm->popover && gtk_widget_get_mapped(cm->popover);
+    gboolean popover_open = cm->popover_mapped || (cm->popover && gtk_widget_get_mapped(cm->popover));
     if (!popover_open) return;
     double max_ghz = 0, avg_ghz = 0;
     gchar *cpu_text;
@@ -673,10 +676,49 @@ static void cpu_mem_update(CpuMemWidget *cm)
     gtk_widget_set_visible(cm->power_label, TRUE);
 }
 
+static gboolean cpu_mem_should_poll(const CpuMemWidget *cm)
+{
+    if (!cm || !cm->enabled)
+        return FALSE;
+
+    if (cm->base.app && !shell_app_is_session_active(cm->base.app))
+        return FALSE;
+
+    if (cm->popover_mapped)
+        return TRUE;
+
+    return cm->panel_active &&
+           (cm->base.mode == WIDGET_MODE_LABEL || cm->base.mode == WIDGET_MODE_FULL);
+}
+
 static gboolean cpu_mem_tick(gpointer user_data)
 {
-    cpu_mem_update((CpuMemWidget *)user_data);
+    CpuMemWidget *cm = (CpuMemWidget *)user_data;
+    if (!cpu_mem_should_poll(cm)) {
+        if (cm)
+            cm->timer_id = 0;
+        return G_SOURCE_REMOVE;
+    }
+
+    cpu_mem_update(cm);
     return G_SOURCE_CONTINUE;
+}
+
+static void cpu_mem_sync_timer(CpuMemWidget *cm, gboolean refresh_now)
+{
+    if (!cm)
+        return;
+
+    if (cpu_mem_should_poll(cm)) {
+        if (refresh_now || cm->timer_id == 0)
+            cpu_mem_update(cm);
+        if (cm->timer_id == 0) {
+            cm->timer_id = g_timeout_add_seconds(CPU_MEM_INTERVAL_SECONDS, cpu_mem_tick, cm);
+        }
+    } else if (cm->timer_id > 0) {
+        g_source_remove(cm->timer_id);
+        cm->timer_id = 0;
+    }
 }
 
 /* ─── Declarative GtkPopover Template Subclass ─── */
@@ -750,7 +792,17 @@ static void on_cpu_mem_popover_map(GtkWidget *widget G_GNUC_UNUSED, gpointer use
 {
     CpuMemWidget *cm = user_data;
     if (cm) {
-        cpu_mem_update(cm);
+        cm->popover_mapped = TRUE;
+        cpu_mem_sync_timer(cm, TRUE);
+    }
+}
+
+static void on_cpu_mem_popover_unmap(GtkWidget *widget G_GNUC_UNUSED, gpointer user_data)
+{
+    CpuMemWidget *cm = user_data;
+    if (cm) {
+        cm->popover_mapped = FALSE;
+        cpu_mem_sync_timer(cm, FALSE);
     }
 }
 
@@ -790,6 +842,7 @@ static ShellWidget *cpu_mem_create(ShellCompositor *compositor G_GNUC_UNUSED)
     cm->power_badge = popover->power_badge;
 
     g_signal_connect(cm->popover, "map", G_CALLBACK(on_cpu_mem_popover_map), cm);
+    g_signal_connect(cm->popover, "unmap", G_CALLBACK(on_cpu_mem_popover_unmap), cm);
 
     gtk_menu_button_set_popover(GTK_MENU_BUTTON(cm->button), cm->popover);
 
@@ -818,23 +871,41 @@ static void cpu_mem_enable(ShellWidget *widget)
     CpuMemWidget *cm = (CpuMemWidget *)widget;
     if (!cm)
         return;
+    cm->enabled = TRUE;
+    cm->panel_active = widget->app ? shell_app_is_panel_active(widget->app) : TRUE;
+    cm->popover_mapped = (cm->popover && gtk_widget_get_mapped(cm->popover));
     if (cm->icon_img) {
         gtk_image_set_pixel_size(GTK_IMAGE(cm->icon_img), shell_widget_get_icon_size(widget));
     }
     shell_widget_apply_mode_visibility(widget->mode, cm->icon_img, cm->panel_label);
-    if (cm->timer_id == 0) {
-        cpu_mem_update(cm);
-        cm->timer_id = g_timeout_add_seconds(CPU_MEM_INTERVAL_SECONDS, cpu_mem_tick, cm);
-    }
+    cpu_mem_sync_timer(cm, TRUE);
 }
 
 static void cpu_mem_disable(ShellWidget *widget)
 {
     CpuMemWidget *cm = (CpuMemWidget *)widget;
-    if (cm->timer_id > 0) {
-        g_source_remove(cm->timer_id);
-        cm->timer_id = 0;
-    }
+    if (!cm)
+        return;
+    cm->enabled = FALSE;
+    cpu_mem_sync_timer(cm, FALSE);
+}
+
+static void cpu_mem_set_active(ShellWidget *widget, gboolean active)
+{
+    CpuMemWidget *cm = (CpuMemWidget *)widget;
+    if (!cm)
+        return;
+
+    gboolean was_active = cm->panel_active;
+    cm->panel_active = active;
+    shell_widget_apply_mode_visibility(widget->mode, cm->icon_img, cm->panel_label);
+    cpu_mem_sync_timer(cm, active && !was_active);
+}
+
+guint cpu_mem_widget_get_timer_id(const ShellWidget *widget)
+{
+    const CpuMemWidget *cm = (const CpuMemWidget *)widget;
+    return cm ? cm->timer_id : 0;
 }
 
 const ShellWidgetClass cpu_mem_widget_class = {
@@ -845,4 +916,5 @@ const ShellWidgetClass cpu_mem_widget_class = {
     .get_widget = cpu_mem_get_widget,
     .enable     = cpu_mem_enable,
     .disable    = cpu_mem_disable,
+    .set_active = cpu_mem_set_active,
 };

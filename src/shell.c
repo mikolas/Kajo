@@ -42,6 +42,9 @@ shell_app_instantiate_widgets(ShellApp *self, GPtrArray *configs, PanelWidgetPos
             custom_script_widget_configure(widget, wc);
         }
         klass->enable(widget);
+        if (klass->set_active) {
+            klass->set_active(widget, shell_app_is_panel_active(self));
+        }
 
         GtkWidget *gtk_widget = klass->get_widget(widget);
         if (gtk_widget)
@@ -86,6 +89,12 @@ shell_app_new(GtkApplication *app)
     self->osd            = NULL;
     self->notifications  = NULL;
     self->active_widgets = NULL;
+
+    self->panel_visible      = TRUE;
+    self->session_locked     = FALSE;
+    self->screensaver_active = FALSE;
+    self->dpms_off           = FALSE;
+    self->last_panel_active  = TRUE;
 
     /* Load configuration snapshots */
     self->config = kajo_config_store_acquire_shell(NULL);
@@ -324,6 +333,119 @@ shell_app_get_osd(ShellApp *self)
     return self ? self->osd : NULL;
 }
 
+gboolean
+shell_app_is_session_active(const ShellApp *self)
+{
+    if (!self)
+        return TRUE;
+    return !self->session_locked && !self->screensaver_active && !self->dpms_off;
+}
+
+gboolean
+shell_app_is_panel_active(const ShellApp *self)
+{
+    if (!self)
+        return TRUE;
+    return self->panel_visible && shell_app_is_session_active(self);
+}
+
+gboolean
+shell_app_is_dpms_off(const ShellApp *self)
+{
+    return self ? self->dpms_off : FALSE;
+}
+
+static void
+shell_app_sync_lifecycle(ShellApp *self, gboolean force_widget_refresh)
+{
+    if (!self)
+        return;
+
+    gboolean session_active = shell_app_is_session_active(self);
+    gboolean panel_active   = shell_app_is_panel_active(self);
+
+    if (self->session_lock) {
+        shell_session_lock_set_dpms_off(self->session_lock, self->dpms_off);
+    }
+
+    if (self->screensaver) {
+        shell_screensaver_set_dpms_off(self->screensaver, self->dpms_off);
+    }
+
+    if (self->posture_manager) {
+        shell_posture_manager_set_active(self->posture_manager, session_active);
+    }
+
+    if (panel_active != self->last_panel_active || force_widget_refresh) {
+        self->last_panel_active = panel_active;
+        if (self->active_widgets) {
+            for (guint i = 0; i < self->active_widgets->len; i++) {
+                ShellWidget *w = g_ptr_array_index(self->active_widgets, i);
+                if (w && w->klass && w->klass->set_active) {
+                    w->klass->set_active(w, panel_active);
+                }
+            }
+        }
+    }
+}
+
+void
+shell_app_set_panel_visible(ShellApp *self, gboolean visible)
+{
+    if (!self)
+        return;
+    visible = !!visible;
+    if (self->panel_visible == visible)
+        return;
+    self->panel_visible = visible;
+    shell_app_sync_lifecycle(self, FALSE);
+}
+
+void
+shell_app_set_session_locked(ShellApp *self, gboolean locked)
+{
+    if (!self)
+        return;
+    locked = !!locked;
+    if (self->session_locked == locked)
+        return;
+    self->session_locked = locked;
+    shell_app_sync_lifecycle(self, FALSE);
+}
+
+void
+shell_app_set_screensaver_active(ShellApp *self, gboolean active)
+{
+    if (!self)
+        return;
+    active = !!active;
+    if (self->screensaver_active == active)
+        return;
+    self->screensaver_active = active;
+    shell_app_sync_lifecycle(self, FALSE);
+}
+
+void
+shell_app_set_dpms_off(ShellApp *self, gboolean dpms_off)
+{
+    if (!self)
+        return;
+    dpms_off = !!dpms_off;
+    if (self->dpms_off == dpms_off)
+        return;
+    self->dpms_off = dpms_off;
+    shell_app_sync_lifecycle(self, FALSE);
+}
+
+void
+shell_app_notify_system_wake(ShellApp *self)
+{
+    if (!self)
+        return;
+    self->dpms_off = FALSE;
+    shell_app_sync_lifecycle(self, TRUE);
+}
+
 void
 shell_brightness_change(ShellApp *self, gint delta_percent)
 {
@@ -440,6 +562,9 @@ reconcile_section_widgets(ShellApp            *self,
                 custom_script_widget_configure(reused, wc);
             }
             update_reused_widget_mode_visibility(reused);
+            if (reused->klass && reused->klass->set_active) {
+                reused->klass->set_active(reused, shell_app_is_panel_active(self));
+            }
             GtkWidget *gtk_widget = reused->klass->get_widget(reused);
             if (gtk_widget) {
                 shell_panel_add_widget(self->panel, position, gtk_widget);
@@ -459,6 +584,9 @@ reconcile_section_widgets(ShellApp            *self,
                 custom_script_widget_configure(widget, wc);
             }
             klass->enable(widget);
+            if (klass->set_active) {
+                klass->set_active(widget, shell_app_is_panel_active(self));
+            }
 
             GtkWidget *gtk_widget = klass->get_widget(widget);
             if (gtk_widget) {

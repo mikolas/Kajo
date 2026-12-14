@@ -67,6 +67,7 @@ on_screensaver_resumed(void                            *data,
         shell_screensaver_stop(self->app->screensaver);
     } else {
         shell_screensaver_set_dpms(TRUE);
+        shell_app_set_dpms_off(self->app, FALSE);
     }
 }
 
@@ -84,13 +85,20 @@ on_dpms_idled(void                            *data,
         return;
 
     shell_screensaver_set_dpms(FALSE);
+    if (self->app) {
+        shell_app_set_dpms_off(self->app, TRUE);
+    }
 }
 
 static void
-on_dpms_resumed(void                            *data G_GNUC_UNUSED,
+on_dpms_resumed(void                            *data,
                 struct ext_idle_notification_v1 *notification G_GNUC_UNUSED)
 {
+    ShellIdleManager *self = data;
     shell_screensaver_set_dpms(TRUE);
+    if (self && self->app) {
+        shell_app_set_dpms_off(self->app, FALSE);
+    }
 }
 
 static const struct ext_idle_notification_v1_listener dpms_notif_listener = {
@@ -112,10 +120,14 @@ on_lock_idled(void                            *data,
 }
 
 static void
-on_lock_resumed(void                            *data G_GNUC_UNUSED,
+on_lock_resumed(void                            *data,
                 struct ext_idle_notification_v1 *notification G_GNUC_UNUSED)
 {
+    ShellIdleManager *self = data;
     shell_screensaver_set_dpms(TRUE);
+    if (self && self->app) {
+        shell_app_set_dpms_off(self->app, FALSE);
+    }
 }
 
 static const struct ext_idle_notification_v1_listener lock_notif_listener = {

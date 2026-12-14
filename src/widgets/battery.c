@@ -49,6 +49,8 @@ typedef struct {
     /* Backlight */
     gboolean       updating_profile;
     gboolean       updating_brightness;
+    gboolean       enabled;
+    gboolean       popover_mapped;
     KajoAliveToken *alive;
     GCancellable  *cancellable;
 } BatteryWidget;
@@ -264,7 +266,7 @@ static void battery_update(BatteryWidget *batt)
     gtk_widget_set_visible(batt->time_label, TRUE);
 
     /* Energy rate (power draw / charge rate) - only poll RAPL sysfs when popover is mapped */
-    if (batt->popover && gtk_widget_get_mapped(batt->popover)) {
+    if (batt->popover_mapped || (batt->popover && gtk_widget_get_mapped(batt->popover))) {
         if (energy_rate <= 0.01) {
             energy_rate = shell_hw_caps_read_rapl_watts();
         }
@@ -428,11 +430,38 @@ shell_battery_popover_class_init(ShellBatteryPopoverClass *klass)
 
 /* --- Widget interface --- */
 
+static gboolean battery_tick(gpointer user_data);
+
+static gboolean battery_should_poll_rapl(const BatteryWidget *batt)
+{
+    if (!batt || !batt->enabled || !batt->popover_mapped)
+        return FALSE;
+    if (batt->base.app && !shell_app_is_session_active(batt->base.app))
+        return FALSE;
+    return TRUE;
+}
+
+static void battery_sync_rapl_timer(BatteryWidget *batt)
+{
+    if (!batt)
+        return;
+
+    if (battery_should_poll_rapl(batt)) {
+        if (batt->timer_id == 0) {
+            batt->timer_id = g_timeout_add_seconds(3, battery_tick, batt);
+        }
+    } else if (batt->timer_id > 0) {
+        g_source_remove(batt->timer_id);
+        batt->timer_id = 0;
+    }
+}
+
 static void on_battery_popover_map(GtkWidget *widget G_GNUC_UNUSED, gpointer user_data)
 {
     BatteryWidget *batt = user_data;
     if (!batt)
         return;
+    batt->popover_mapped = TRUE;
     gint cur_bright = battery_read_brightness_pct();
     if (batt->brightness_box)
         gtk_widget_set_visible(batt->brightness_box, cur_bright >= 0);
@@ -442,6 +471,16 @@ static void on_battery_popover_map(GtkWidget *widget G_GNUC_UNUSED, gpointer use
         batt->updating_brightness = FALSE;
     }
     battery_update(batt);
+    battery_sync_rapl_timer(batt);
+}
+
+static void on_battery_popover_unmap(GtkWidget *widget G_GNUC_UNUSED, gpointer user_data)
+{
+    BatteryWidget *batt = user_data;
+    if (!batt)
+        return;
+    batt->popover_mapped = FALSE;
+    battery_sync_rapl_timer(batt);
 }
 
 static GtkWidget *battery_build_popover_content(BatteryWidget *batt)
@@ -492,6 +531,8 @@ static GtkWidget *battery_build_popover_content(BatteryWidget *batt)
                      G_CALLBACK(on_battery_settings_clicked), batt);
     g_signal_connect(GTK_WIDGET(popover), "map",
                      G_CALLBACK(on_battery_popover_map), batt);
+    g_signal_connect(GTK_WIDGET(popover), "unmap",
+                     G_CALLBACK(on_battery_popover_unmap), batt);
 
     return GTK_WIDGET(popover);
 }
@@ -525,6 +566,11 @@ static ShellWidget *battery_create(ShellCompositor *compositor G_GNUC_UNUSED)
 static gboolean battery_tick(gpointer user_data)
 {
     BatteryWidget *batt = (BatteryWidget *)user_data;
+    if (!battery_should_poll_rapl(batt)) {
+        if (batt)
+            batt->timer_id = 0;
+        return G_SOURCE_REMOVE;
+    }
     battery_update(batt);
     return G_SOURCE_CONTINUE;
 }
@@ -585,6 +631,8 @@ static void battery_enable(ShellWidget *widget)
     BatteryWidget *batt = (BatteryWidget *)widget;
     if (!batt)
         return;
+    batt->enabled = TRUE;
+    batt->popover_mapped = (batt->popover && gtk_widget_get_mapped(batt->popover));
     if (batt->panel_image) {
         gtk_image_set_pixel_size(GTK_IMAGE(batt->panel_image), shell_widget_get_icon_size(widget));
     }
@@ -618,20 +666,18 @@ static void battery_enable(ShellWidget *widget)
                                  kajo_alive_token_ref(batt->alive));
     }
 
-    if (batt->timer_id == 0) {
-        battery_update(batt);
-        batt->timer_id = g_timeout_add_seconds(3, battery_tick, batt);
-    }
+    battery_update(batt);
+    battery_sync_rapl_timer(batt);
 }
 
 static void battery_disable(ShellWidget *widget)
 {
     BatteryWidget *batt = (BatteryWidget *)widget;
+    if (!batt)
+        return;
 
-    if (batt->timer_id > 0) {
-        g_source_remove(batt->timer_id);
-        batt->timer_id = 0;
-    }
+    batt->enabled = FALSE;
+    battery_sync_rapl_timer(batt);
 
     if (batt->cancellable) {
         g_cancellable_cancel(batt->cancellable);
@@ -654,6 +700,25 @@ static void battery_disable(ShellWidget *widget)
     }
 }
 
+static void battery_set_active(ShellWidget *widget, gboolean active)
+{
+    BatteryWidget *batt = (BatteryWidget *)widget;
+    if (!batt)
+        return;
+
+    shell_widget_apply_mode_visibility(widget->mode, batt->panel_image, batt->panel_label);
+    if (active && batt->enabled && batt->upower_proxy) {
+        battery_update(batt);
+    }
+    battery_sync_rapl_timer(batt);
+}
+
+guint battery_widget_get_timer_id(const ShellWidget *widget)
+{
+    const BatteryWidget *batt = (const BatteryWidget *)widget;
+    return batt ? batt->timer_id : 0;
+}
+
 const ShellWidgetClass battery_widget_class = {
     .id         = "battery",
     .name       = "Battery",
@@ -662,4 +727,5 @@ const ShellWidgetClass battery_widget_class = {
     .get_widget = battery_get_widget,
     .enable     = battery_enable,
     .disable    = battery_disable,
+    .set_active = battery_set_active,
 };

@@ -2,6 +2,17 @@
 #include "../src/autohide.h"
 #include "../src/config.h"
 #include "../src/panel.h"
+#include "../src/shell.h"
+
+static gint     g_panel_visible_calls = 0;
+static gboolean g_last_panel_visible  = TRUE;
+
+void
+shell_app_set_panel_visible(ShellApp *self G_GNUC_UNUSED, gboolean visible)
+{
+    g_panel_visible_calls++;
+    g_last_panel_visible = visible;
+}
 
 GtkWindow *
 shell_panel_get_window(ShellPanel *panel)
@@ -220,6 +231,49 @@ test_autohide_touch_reveal_and_force_hide(void)
     kajo_shell_cfg_free(cfg);
 }
 
+static void
+test_autohide_notifies_shell_app_visibility(void)
+{
+    KajoShellCfg *cfg = kajo_shell_cfg_new_default();
+    cfg->autohide_enabled = TRUE;
+    cfg->autohide_reveal_delay = 0;
+    cfg->autohide_hide_delay = 10;
+
+    ShellApp fake_app = {0};
+    ShellPanel fake_panel = {0};
+    fake_panel.app = &fake_app;
+
+    g_panel_visible_calls = 0;
+    g_last_panel_visible = TRUE;
+
+    ShellAutohide *ah = shell_autohide_new(&fake_panel, cfg);
+    g_assert_cmpint(ah->state, ==, AUTOHIDE_HIDDEN);
+    g_assert_cmpint(g_panel_visible_calls, >=, 1);
+    g_assert_false(g_last_panel_visible);
+
+    /* Reveal notifies ShellApp TRUE */
+    shell_autohide_enter(ah);
+    g_assert_true(g_last_panel_visible);
+
+    /* Leave and wait for hide -> notifies ShellApp FALSE */
+    shell_autohide_leave(ah);
+    gint64 deadline = g_get_monotonic_time() + 500 * 1000;
+    while (ah->state != AUTOHIDE_HIDDEN && g_get_monotonic_time() < deadline) {
+        g_main_context_iteration(NULL, TRUE);
+    }
+    g_assert_cmpint(ah->state, ==, AUTOHIDE_HIDDEN);
+    g_assert_false(g_last_panel_visible);
+
+    /* Disabling autohide via reload_config notifies ShellApp TRUE */
+    cfg->autohide_enabled = FALSE;
+    shell_autohide_reload_config(ah, cfg);
+    g_assert_cmpint(ah->state, ==, AUTOHIDE_VISIBLE);
+    g_assert_true(g_last_panel_visible);
+
+    shell_autohide_destroy(ah);
+    kajo_shell_cfg_free(cfg);
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -231,6 +285,7 @@ main(int argc, char *argv[])
     g_test_add_func("/autohide/reload-config-live", test_autohide_reload_config_live);
     g_test_add_func("/autohide/edge-strip-survives-reload", test_autohide_edge_strip_survives_reload);
     g_test_add_func("/autohide/touch-reveal-and-force-hide", test_autohide_touch_reveal_and_force_hide);
+    g_test_add_func("/autohide/notifies-shell-app-visibility", test_autohide_notifies_shell_app_visibility);
 
     return g_test_run();
 }

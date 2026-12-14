@@ -24,6 +24,7 @@ struct _ShellPostureManager {
     ShellPostureState  state;
     gdouble            last_hinge_deg;
     guint              timer_id;
+    gboolean           active;
     GDBusProxy        *sensor_proxy;
     gulong             sensor_sig_id;
     gboolean           accel_claimed;
@@ -201,6 +202,12 @@ static gboolean
 posture_tick(gpointer user_data)
 {
     ShellPostureManager *self = (ShellPostureManager *)user_data;
+    if (!self || !self->active) {
+        if (self)
+            self->timer_id = 0;
+        return G_SOURCE_REMOVE;
+    }
+
     const ShellHwCaps *caps = shell_hw_caps_get(FALSE);
     if (!caps || !caps->has_hinge_sensor)
         return G_SOURCE_CONTINUE;
@@ -234,6 +241,8 @@ on_sensor_proxy_properties_changed(GDBusProxy *proxy G_GNUC_UNUSED,
                                    gpointer    user_data)
 {
     ShellPostureManager *self = (ShellPostureManager *)user_data;
+    if (!self || !self->active)
+        return;
     update_folded_orientation(self);
 }
 
@@ -294,6 +303,7 @@ shell_posture_manager_new(ShellApp *app)
     self->app = app;
     self->state = SHELL_POSTURE_UNKNOWN;
     self->last_hinge_deg = -1.0;
+    self->active = app ? shell_app_is_session_active(app) : TRUE;
 
     /* Apply saved keyboard backlight brightness & timeout on startup */
     apply_saved_kbd_backlight_config(app);
@@ -316,12 +326,41 @@ shell_posture_manager_new(ShellApp *app)
                              on_sensor_proxy_ready,
                              kajo_alive_token_ref(self->alive));
 
-    if (caps->has_hinge_sensor) {
+    if (caps->has_hinge_sensor && self->active) {
         posture_tick(self);
         self->timer_id = g_timeout_add_seconds(1, posture_tick, self);
     }
 
     return self;
+}
+
+void
+shell_posture_manager_set_active(ShellPostureManager *self, gboolean active)
+{
+    if (!self)
+        return;
+
+    active = !!active;
+    if (self->active == active)
+        return;
+
+    self->active = active;
+
+    if (!active) {
+        if (self->timer_id > 0) {
+            g_source_remove(self->timer_id);
+            self->timer_id = 0;
+        }
+        return;
+    }
+
+    const ShellHwCaps *caps = shell_hw_caps_get(FALSE);
+    if (caps && caps->has_hinge_sensor) {
+        posture_tick(self);
+        if (self->timer_id == 0) {
+            self->timer_id = g_timeout_add_seconds(1, posture_tick, self);
+        }
+    }
 }
 
 void
@@ -333,7 +372,7 @@ shell_posture_manager_reload_config(ShellPostureManager *self)
     apply_saved_kbd_backlight_config(self->app);
 
     const ShellHwCaps *caps = shell_hw_caps_get(FALSE);
-    if (!caps || !caps->has_hinge_sensor)
+    if (!caps || !caps->has_hinge_sensor || !self->active)
         return;
 
     if (self->state != SHELL_POSTURE_UNKNOWN) {
