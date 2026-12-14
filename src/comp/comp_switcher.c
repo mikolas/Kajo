@@ -65,7 +65,7 @@ typedef struct CompSwitcher {
     char                  *filter_app_id;
     CompWinId              initial_focused_id;
 
-    CompWindowInfo        *items;
+    CompWinId             *item_ids;
     size_t                 n_items;
     size_t                 selected_idx;
     size_t                 scroll_offset;
@@ -160,7 +160,7 @@ switcher_rebuild_scene(CompSwitcher *sw)
         sw->tree = NULL;
     }
 
-    if (!sw->active || sw->n_items == 0) {
+    if (!sw->active || !sw->item_ids || sw->n_items == 0) {
         comp_server_schedule_frames(s);
         return;
     }
@@ -217,7 +217,7 @@ switcher_rebuild_scene(CompSwitcher *sw)
 
     for (size_t i = 0; i < vis; i++) {
         size_t idx = sw->scroll_offset + i;
-        const CompWindowInfo *info = &sw->items[idx];
+        CompWinId win_id = sw->item_ids[idx];
         bool selected = (idx == sw->selected_idx);
 
         int cx = SWITCHER_PAD_OUTER + (int)i * (SWITCHER_CARD_W + SWITCHER_CARD_GAP);
@@ -236,14 +236,14 @@ switcher_rebuild_scene(CompSwitcher *sw)
             wlr_scene_node_set_position(&tbg->node, cx + SWITCHER_THUMB_X, cy + SWITCHER_THUMB_Y);
 
         /* Live surface mirror wlr_scene_buffer */
-        struct CompWindow *win = comp_win_from_id(s, info->id);
+        struct CompWindow *win = comp_win_from_id(s, win_id);
         struct wlr_surface *surf = win ? comp_window_get_surface(win) : NULL;
         if (surf && sw->mirrors_ctx) {
             struct wlr_scene_buffer *tbuf = wlr_scene_buffer_create(sw->tree, NULL);
             SwitcherCardMirror *m = talloc_zero(sw->mirrors_ctx, SwitcherCardMirror);
             if (tbuf && m) {
                 m->server    = s;
-                m->win_id    = info->id;
+                m->win_id    = win_id;
                 m->surface   = surf;
                 m->thumb_buf = tbuf;
                 m->slot_x    = cx + SWITCHER_THUMB_X;
@@ -253,10 +253,19 @@ switcher_rebuild_scene(CompSwitcher *sw)
             }
         }
 
+        /* Query live metadata synchronously (borrowed pointers must not be cached). */
+        CompWindowInfo info = {0};
+        const char *label = "(untitled)";
+        bool is_urgent = false;
+        if (comp_window_get_info(s, win_id, &info)) {
+            if (info.title && *info.title)
+                label = info.title;
+            else if (info.app_id && *info.app_id)
+                label = info.app_id;
+            is_urgent = info.is_urgent;
+        }
+
         /* Title strip (204x24, Fira Code 10pt, #ffffff selected, #aaaaaa unselected) */
-        const char *label = (info->title && *info->title)
-                                ? info->title
-                                : ((info->app_id && *info->app_id) ? info->app_id : "(untitled)");
         struct wlr_buffer *lbuf = comp_text_render_label(
             label, SWITCHER_TITLE_W, SWITCHER_TITLE_H, scale,
             selected ? k_title_sel : k_title_unsel, NULL, NULL, 0, 2);
@@ -272,9 +281,9 @@ switcher_rebuild_scene(CompSwitcher *sw)
 
         /* Card border: 2px active/urgent on selected card, 1px #2b2b2b/urgent on unselected */
         const float *bcol = selected
-                                ? (info->is_urgent ? col_urgent : col_active)
-                                : (info->is_urgent ? col_urgent : k_container_border);
-        int bpx = (selected || info->is_urgent) ? 2 : 1;
+                                ? (is_urgent ? col_urgent : col_active)
+                                : (is_urgent ? col_urgent : k_container_border);
+        int bpx = (selected || is_urgent) ? 2 : 1;
         add_border_rects(sw->tree, cx, cy, SWITCHER_CARD_W, SWITCHER_CARD_H, bpx, bcol);
     }
 
@@ -283,9 +292,9 @@ switcher_rebuild_scene(CompSwitcher *sw)
 
 static size_t
 collect_candidates(CompServer *s, CompSwitchScope scope, const char *filter_app_id,
-                   CompWindowInfo **out_items)
+                   CompWinId **out_ids)
 {
-    *out_items = NULL;
+    *out_ids = NULL;
     if (!s || !s->layout)
         return 0;
 
@@ -310,6 +319,11 @@ collect_candidates(CompServer *s, CompSwitchScope scope, const char *filter_app_
         all[n++] = all[i];
     }
 
+    if (n == 0) {
+        talloc_free(all);
+        return 0;
+    }
+
     /* Sort descending by focus_timestamp (most recently focused first) */
     for (size_t i = 0; i < n; i++) {
         for (size_t j = i + 1; j < n; j++) {
@@ -321,7 +335,16 @@ collect_candidates(CompServer *s, CompSwitchScope scope, const char *filter_app_
         }
     }
 
-    *out_items = all;
+    CompWinId *ids = talloc_array(s->switcher, CompWinId, (unsigned)n);
+    if (!ids) {
+        talloc_free(all);
+        return 0;
+    }
+    for (size_t i = 0; i < n; i++)
+        ids[i] = all[i].id;
+
+    talloc_free(all);
+    *out_ids = ids;
     return n;
 }
 
@@ -351,9 +374,10 @@ switcher_close(CompSwitcher *sw)
         return;
     sw->active = false;
     sw->hold_mods = 0;
-    talloc_free(sw->items);
-    sw->items = NULL;
+    talloc_free(sw->item_ids);
+    sw->item_ids = NULL;
     sw->n_items = 0;
+    sw->vis_count = 0;
     talloc_free(sw->filter_app_id);
     sw->filter_app_id = NULL;
     talloc_free(sw->mirrors_ctx);
@@ -385,8 +409,8 @@ comp_switcher_confirm(CompServer *s)
         return;
     CompSwitcher *sw = s->switcher;
     CompWinId target = 0;
-    if (sw->n_items > 0 && sw->selected_idx < sw->n_items)
-        target = sw->items[sw->selected_idx].id;
+    if (sw->item_ids && sw->n_items > 0 && sw->selected_idx < sw->n_items)
+        target = sw->item_ids[sw->selected_idx];
     switcher_close(sw);
     if (target != 0 && comp_win_from_id(s, target))
         comp_window_focus_id(s, target);
@@ -418,8 +442,9 @@ comp_switcher_step(CompServer *s, bool forward, CompSwitchScope scope,
                 sw->filter_app_id = talloc_strdup(sw, info.app_id);
         }
 
-        talloc_free(sw->items);
-        sw->n_items = collect_candidates(s, scope, sw->filter_app_id, &sw->items);
+        talloc_free(sw->item_ids);
+        sw->item_ids = NULL;
+        sw->n_items = collect_candidates(s, scope, sw->filter_app_id, &sw->item_ids);
         if (sw->n_items == 0) {
             switcher_close(sw);
             return;
@@ -430,7 +455,7 @@ comp_switcher_step(CompServer *s, bool forward, CompSwitchScope scope,
         if (held_mods == 0) {
             CompWinId target = 0;
             if (sw->n_items >= 2)
-                target = sw->items[forward ? 1 : (sw->n_items - 1)].id;
+                target = sw->item_ids[forward ? 1 : (sw->n_items - 1)];
             switcher_close(sw);
             if (target != 0 && comp_win_from_id(s, target))
                 comp_window_focus_id(s, target);
@@ -465,8 +490,9 @@ comp_switcher_on_window_unmap(CompServer *s, CompWinId id)
     if (sw->initial_focused_id == id)
         sw->initial_focused_id = 0;
 
-    talloc_free(sw->items);
-    sw->n_items = collect_candidates(s, sw->scope, sw->filter_app_id, &sw->items);
+    talloc_free(sw->item_ids);
+    sw->item_ids = NULL;
+    sw->n_items = collect_candidates(s, sw->scope, sw->filter_app_id, &sw->item_ids);
     if (sw->n_items == 0) {
         switcher_close(sw);
         return;
@@ -474,6 +500,25 @@ comp_switcher_on_window_unmap(CompServer *s, CompWinId id)
     if (sw->selected_idx >= sw->n_items)
         sw->selected_idx = sw->n_items - 1;
     switcher_rebuild_scene(sw);
+}
+
+void
+comp_switcher_on_window_metadata(CompServer *s, CompWinId id)
+{
+    if (!s || !s->switcher || !s->switcher->active || id == 0)
+        return;
+    CompSwitcher *sw = s->switcher;
+    if (!sw->item_ids || sw->n_items == 0 || sw->vis_count == 0)
+        return;
+    size_t vis_end = sw->scroll_offset + sw->vis_count;
+    if (vis_end > sw->n_items)
+        vis_end = sw->n_items;
+    for (size_t idx = sw->scroll_offset; idx < vis_end; idx++) {
+        if (sw->item_ids[idx] == id) {
+            switcher_rebuild_scene(sw);
+            return;
+        }
+    }
 }
 
 void
