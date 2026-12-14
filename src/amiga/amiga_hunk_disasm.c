@@ -104,6 +104,15 @@ get_or_make_section(AmigaHunkInfo *info, uint32_t hunk_idx)
 }
 
 static gint
+cmp_hunk_reloc(gconstpointer a, gconstpointer b)
+{
+  const AmigaHunkReloc *x = a;
+  const AmigaHunkReloc *y = b;
+  if (x->offset != y->offset) return (x->offset < y->offset) ? -1 : 1;
+  return (x->target_hunk < y->target_hunk) ? -1 : (x->target_hunk > y->target_hunk ? 1 : 0);
+}
+
+static gint
 cmp_hunk_sym(gconstpointer a, gconstpointer b)
 {
   const AmigaHunkSym *x = *(const AmigaHunkSym *const *)a;
@@ -338,6 +347,9 @@ amiga_hunk_inspect(const char     *exe_path,
 
   for (guint i = 0; i < info->sections->len; i++) {
     AmigaHunkSection *sec = g_ptr_array_index(info->sections, i);
+    if (sec->relocs && sec->relocs->len > 1) {
+      g_array_sort(sec->relocs, cmp_hunk_reloc);
+    }
     if (sec->symbols && sec->symbols->len > 1) {
       g_ptr_array_sort(sec->symbols, cmp_hunk_sym);
     }
@@ -691,18 +703,26 @@ parse_source_loc_line(const char *ln, char **out_file, uint32_t *out_line)
 }
 
 bool
-amiga_disasm_parse_objdump_elf(const char             *objdump_text,
-                                const AmigaHunkInfo    *hunk_info,
-                                const AmigaSymbolTable *syms,
-                                GPtrArray             **out_rows)
+amiga_disasm_parse_objdump_elf_cancellable(const char             *objdump_text,
+                                           const AmigaHunkInfo    *hunk_info,
+                                           const AmigaSymbolTable *syms,
+                                           GCancellable           *cancellable,
+                                           GPtrArray             **out_rows)
 {
   if (!objdump_text || !out_rows) return false;
+  *out_rows = NULL;
+  if (cancellable && g_cancellable_is_cancelled(cancellable)) return false;
+
   GPtrArray *rows = g_ptr_array_new_with_free_func((GDestroyNotify)amiga_disasm_row_free);
   append_hunk_summary_rows(hunk_info, rows);
 
   g_auto(GStrv) lines = g_strsplit(objdump_text, "\n", -1);
   AmigaDisasmRow *last_insn = NULL;
   for (int i = 0; lines[i] != NULL; i++) {
+    if (cancellable && (i & 63) == 0 && g_cancellable_is_cancelled(cancellable)) {
+      g_ptr_array_unref(rows);
+      return false;
+    }
     const char *raw = lines[i];
     g_autofree char *trimmed = g_strdup(raw);
     g_strstrip(trimmed);
@@ -777,6 +797,15 @@ amiga_disasm_parse_objdump_elf(const char             *objdump_text,
   return true;
 }
 
+bool
+amiga_disasm_parse_objdump_elf(const char             *objdump_text,
+                               const AmigaHunkInfo    *hunk_info,
+                               const AmigaSymbolTable *syms,
+                               GPtrArray             **out_rows)
+{
+  return amiga_disasm_parse_objdump_elf_cancellable(objdump_text, hunk_info, syms, NULL, out_rows);
+}
+
 static void
 append_section_data_rows(const AmigaHunkSection *sec, GPtrArray *rows)
 {
@@ -819,18 +848,49 @@ append_section_data_rows(const AmigaHunkSection *sec, GPtrArray *rows)
   }
 }
 
+static const AmigaHunkSym *
+find_hunk_sym_by_offset(const GPtrArray *symbols, uint32_t offset)
+{
+  if (!symbols || symbols->len == 0) return NULL;
+  guint lo = 0;
+  guint hi = symbols->len;
+  while (lo < hi) {
+    guint mid = lo + (hi - lo) / 2u;
+    const AmigaHunkSym *hs = g_ptr_array_index(symbols, mid);
+    if (hs->offset < offset) {
+      lo = mid + 1u;
+    } else {
+      hi = mid;
+    }
+  }
+  for (guint i = lo; i < symbols->len; i++) {
+    const AmigaHunkSym *hs = g_ptr_array_index(symbols, i);
+    if (hs->offset != offset) break;
+    if (hs->name && hs->name[0]) return hs;
+  }
+  return NULL;
+}
+
 bool
-amiga_disasm_parse_objdump_hunk(const AmigaHunkInfo    *hunk_info,
-                                 const char *const      *section_objdump_texts,
-                                 guint                   n_sections,
-                                 const AmigaSymbolTable *syms,
-                                 GPtrArray             **out_rows)
+amiga_disasm_parse_objdump_hunk_cancellable(const AmigaHunkInfo    *hunk_info,
+                                            const char *const      *section_objdump_texts,
+                                            guint                   n_sections,
+                                            const AmigaSymbolTable *syms,
+                                            GCancellable           *cancellable,
+                                            GPtrArray             **out_rows)
 {
   if (!hunk_info || !out_rows) return false;
+  *out_rows = NULL;
+  if (cancellable && g_cancellable_is_cancelled(cancellable)) return false;
+
   GPtrArray *rows = g_ptr_array_new_with_free_func((GDestroyNotify)amiga_disasm_row_free);
   append_hunk_summary_rows(hunk_info, rows);
 
   for (guint i = 0; i < hunk_info->sections->len; i++) {
+    if (cancellable && g_cancellable_is_cancelled(cancellable)) {
+      g_ptr_array_unref(rows);
+      return false;
+    }
     const AmigaHunkSection *sec = g_ptr_array_index(hunk_info->sections, i);
     AmigaDisasmRow *shdr = g_new0(AmigaDisasmRow, 1);
     shdr->is_header = true;
@@ -873,7 +933,12 @@ amiga_disasm_parse_objdump_hunk(const AmigaHunkInfo    *hunk_info,
     AmigaDisasmRow *last_insn = NULL;
     guint sym_cursor = 0;
     guint line_cursor = 0;
+    guint reloc_cursor = 0;
     for (int li = 0; lines[li] != NULL; li++) {
+      if (cancellable && (li & 63) == 0 && g_cancellable_is_cancelled(cancellable)) {
+        g_ptr_array_unref(rows);
+        return false;
+      }
       uint32_t addr = 0;
       g_autofree char *ophex = NULL;
       g_autofree char *mit_m = NULL;
@@ -934,9 +999,13 @@ amiga_disasm_parse_objdump_hunk(const AmigaHunkInfo    *hunk_info,
       }
       uint32_t insn_bytes = MAX(2u, hex_nibbles / 2u);
 
-      for (guint r = 0; sec->relocs && r < sec->relocs->len; r++) {
-        AmigaHunkReloc rel = g_array_index(sec->relocs, AmigaHunkReloc, r);
-        if (rel.offset >= addr && rel.offset < addr + insn_bytes) {
+      while (sec->relocs && reloc_cursor < sec->relocs->len) {
+        AmigaHunkReloc rel = g_array_index(sec->relocs, AmigaHunkReloc, reloc_cursor);
+        if (rel.offset < addr) {
+          reloc_cursor++;
+          continue;
+        }
+        if (rel.offset < addr + insn_bytes) {
           g_autofree char *rnote = g_strdup_printf("reloc -> HUNK#%u", rel.target_hunk);
           if (row->comment && row->comment[0]) {
             g_autofree char *joined = g_strdup_printf("%s · %s", row->comment, rnote);
@@ -946,21 +1015,18 @@ amiga_disasm_parse_objdump_hunk(const AmigaHunkInfo    *hunk_info,
             g_free(row->comment);
             row->comment = g_steal_pointer(&rnote);
           }
-          break;
         }
+        break;
       }
 
       amiga_disasm_enrich_row(row, syms);
       if (row->has_target_addr && sec->symbols && !strstr(row->comment ? row->comment : "", "-> ")) {
-        for (guint si = 0; si < sec->symbols->len; si++) {
-          const AmigaHunkSym *hs = g_ptr_array_index(sec->symbols, si);
-          if (hs->offset == row->target_addr && hs->name && hs->name[0]) {
-            g_autofree char *prev = g_steal_pointer(&row->comment);
-            row->comment = (prev && prev[0])
-                               ? g_strdup_printf("-> %s · %s", hs->name, prev)
-                               : g_strdup_printf("-> %s", hs->name);
-            break;
-          }
+        const AmigaHunkSym *hs = find_hunk_sym_by_offset(sec->symbols, row->target_addr);
+        if (hs) {
+          g_autofree char *prev = g_steal_pointer(&row->comment);
+          row->comment = (prev && prev[0])
+                             ? g_strdup_printf("-> %s · %s", hs->name, prev)
+                             : g_strdup_printf("-> %s", hs->name);
         }
       }
       g_ptr_array_add(rows, row);
@@ -970,4 +1036,15 @@ amiga_disasm_parse_objdump_hunk(const AmigaHunkInfo    *hunk_info,
 
   *out_rows = rows;
   return true;
+}
+
+bool
+amiga_disasm_parse_objdump_hunk(const AmigaHunkInfo    *hunk_info,
+                                const char *const      *section_objdump_texts,
+                                guint                   n_sections,
+                                const AmigaSymbolTable *syms,
+                                GPtrArray             **out_rows)
+{
+  return amiga_disasm_parse_objdump_hunk_cancellable(
+      hunk_info, section_objdump_texts, n_sections, syms, NULL, out_rows);
 }

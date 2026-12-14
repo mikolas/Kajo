@@ -6,16 +6,18 @@
 #include <string.h>
 
 typedef struct {
-  GWeakRef       weak;
-  char          *elf_path;
-  char          *exe_path;
-  char          *objdump_bin;
-  char          *display_path;
-  bool           is_elf;
-  AmigaHunkInfo *hunk_info;
-  char          *elf_text;
-  GPtrArray     *sec_texts; /* char* per hunk section (may contain NULL) */
-  char          *err_msg;
+  GWeakRef          weak;
+  char             *elf_path;
+  char             *exe_path;
+  char             *objdump_bin;
+  char             *display_path;
+  bool              is_elf;
+  AmigaSymbolTable *symbols_snapshot;
+  AmigaHunkInfo    *hunk_info;
+  char             *elf_text;
+  GPtrArray        *sec_texts; /* char* per hunk section (may contain NULL) */
+  GPtrArray        *rows;      /* AmigaDisasmRow* parsed on worker thread */
+  char             *err_msg;
 } OfflineDisasmJob;
 
 static void
@@ -27,9 +29,11 @@ offline_disasm_job_free(OfflineDisasmJob *job)
   g_free(job->exe_path);
   g_free(job->objdump_bin);
   g_free(job->display_path);
+  g_clear_pointer(&job->symbols_snapshot, amiga_symbols_free);
   g_clear_pointer(&job->hunk_info, amiga_hunk_info_free);
   g_free(job->elf_text);
   g_clear_pointer(&job->sec_texts, g_ptr_array_unref);
+  g_clear_pointer(&job->rows, g_ptr_array_unref);
   g_free(job->err_msg);
   g_free(job);
 }
@@ -144,6 +148,29 @@ offline_disasm_worker(GTask        *task,
     }
   }
 
+  if (g_cancellable_set_error_if_cancelled(cancellable, &err)) {
+    g_task_return_error(task, err);
+    return;
+  }
+
+  if (job->is_elf && job->elf_text && job->elf_text[0]) {
+    amiga_disasm_parse_objdump_elf_cancellable(
+        job->elf_text, job->hunk_info, job->symbols_snapshot, cancellable, &job->rows);
+    g_clear_pointer(&job->elf_text, g_free);
+  } else if (job->hunk_info) {
+    const char *const *arr = job->sec_texts ? (const char *const *)job->sec_texts->pdata : NULL;
+    guint narr = job->sec_texts ? job->sec_texts->len : 0u;
+    amiga_disasm_parse_objdump_hunk_cancellable(
+        job->hunk_info, arr, narr, job->symbols_snapshot, cancellable, &job->rows);
+    g_clear_pointer(&job->sec_texts, g_ptr_array_unref);
+  }
+
+  if (g_cancellable_set_error_if_cancelled(cancellable, &err)) {
+    g_clear_pointer(&job->rows, g_ptr_array_unref);
+    g_task_return_error(task, err);
+    return;
+  }
+
   g_task_return_boolean(task, TRUE);
 }
 
@@ -176,15 +203,7 @@ on_offline_disasm_done(GObject      *src G_GNUC_UNUSED,
     return;
   }
 
-  g_autoptr(GPtrArray) rows = NULL;
-  if (job->is_elf && job->elf_text && job->elf_text[0]) {
-    amiga_disasm_parse_objdump_elf(job->elf_text, job->hunk_info, self->symbols, &rows);
-  } else if (job->hunk_info) {
-    const char *const *arr = job->sec_texts ? (const char *const *)job->sec_texts->pdata : NULL;
-    guint narr = job->sec_texts ? job->sec_texts->len : 0u;
-    amiga_disasm_parse_objdump_hunk(job->hunk_info, arr, narr, self->symbols, &rows);
-  }
-
+  g_autoptr(GPtrArray) rows = g_steal_pointer(&job->rows);
   if (!rows) {
     rows = g_ptr_array_new_with_free_func((GDestroyNotify)amiga_disasm_row_free);
   }
@@ -264,6 +283,7 @@ amiga_window_load_offline_disasm(KajoAmigaWindow *self, const char *explicit_pat
   job->exe_path = g_steal_pointer(&exe_abs);
   job->is_elf = prefer_elf;
   job->display_path = g_strdup(prefer_elf ? job->elf_path : job->exe_path);
+  job->symbols_snapshot = self->symbols ? amiga_symbols_clone(self->symbols) : NULL;
   if (self->toolchain && self->toolchain->m68k_elf_objdump && self->toolchain->m68k_elf_objdump[0]) {
     job->objdump_bin = g_strdup(self->toolchain->m68k_elf_objdump);
   } else {

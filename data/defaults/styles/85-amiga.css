@@ -417,6 +417,12 @@ window.shell-amiga-window list.amiga-disasm-list > row { padding: 1px 6px; borde
 window.shell-amiga-window list.amiga-disasm-list > row:selected { background: none; background-image: none; background-color: alpha(@metro-accent, 0.25); }
 window.shell-amiga-window list.amiga-disasm-list > row.pc-row { background-color: alpha(@metro-telemetry, 0.14); border-left: 3px solid @metro-telemetry; }
 
+window.shell-amiga-window listview.amiga-disasm-list { background-color: @metro-surface-0; }
+window.shell-amiga-window listview.amiga-disasm-list > row { padding: 0px; border-bottom: 1px solid @metro-surface-2; border-radius: 0px; }
+window.shell-amiga-window listview.amiga-disasm-list > row:selected { background: none; background-image: none; background-color: alpha(@metro-accent, 0.25); }
+window.shell-amiga-window listview.amiga-disasm-list > row > .amiga-disasm-row { padding: 1px 6px; }
+window.shell-amiga-window listview.amiga-disasm-list > row > .amiga-disasm-row.pc-row { background-color: alpha(@metro-telemetry, 0.14); border-left: 3px solid @metro-telemetry; }
+
 window.shell-amiga-window .amiga-disasm-header { color: @metro-accent; font-weight: 700; font-size: 10.5px; padding: 3px 2px; }
 window.shell-amiga-window .amiga-disasm-source-hdr { color: @metro-success; font-weight: 700; font-size: 10px; padding: 2px 6px; border-left: 2px solid @metro-success; background-color: alpha(@metro-success, 0.08); }
 window.shell-amiga-window button.amiga-disasm-bp-dot { background: none; background-image: none; border: none; padding: 0px 4px; min-width: 16px; min-height: 16px; font-size: 11px; color: @metro-fg-dim; }

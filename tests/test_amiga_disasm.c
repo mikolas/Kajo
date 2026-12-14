@@ -236,6 +236,104 @@ test_hunk_inspect_and_disasm_parser(void)
   g_unlink(tmp_exe);
 }
 
+static void
+test_hunk_unsorted_relocs_and_cancellable(void)
+{
+  /* Build a synthetic 2-hunk binary with unsorted relocs (0x10, 0x00) and unsorted symbols */
+  GByteArray *bin = g_byte_array_new();
+  append_be32(bin, 0x000003F3u); /* HUNK_HEADER */
+  append_be32(bin, 0u);
+  append_be32(bin, 2u);
+  append_be32(bin, 0u);
+  append_be32(bin, 1u);
+  append_be32(bin, 6u); /* Hunk 0: 24 bytes */
+  append_be32(bin, 1u); /* Hunk 1: 4 bytes */
+
+  /* Hunk 0: CODE */
+  append_be32(bin, 0x000003E9u);
+  append_be32(bin, 6u);
+  for (int i = 0; i < 6; i++) append_be32(bin, 0x4E714E71u);
+  /* HUNK_RELOC32 with unsorted offsets: 0x10 then 0x00 */
+  append_be32(bin, 0x000003ECu);
+  append_be32(bin, 2u);
+  append_be32(bin, 1u);
+  append_be32(bin, 0x10u);
+  append_be32(bin, 0x00u);
+  append_be32(bin, 0u);
+  /* HUNK_SYMBOL with unsorted offsets: target_fn @ 0x10, start_fn @ 0x00 */
+  append_be32(bin, 0x000003F0u);
+  append_be32(bin, 3u);
+  g_byte_array_append(bin, (const guint8 *)"target_fn\0\0\0", 12);
+  append_be32(bin, 0x10u);
+  append_be32(bin, 2u);
+  g_byte_array_append(bin, (const guint8 *)"start_fn", 8);
+  append_be32(bin, 0x00u);
+  append_be32(bin, 0u);
+  append_be32(bin, 0x000003F2u); /* HUNK_END */
+
+  /* Hunk 1: DATA */
+  append_be32(bin, 0x000003EAu);
+  append_be32(bin, 1u);
+  append_be32(bin, 0x12345678u);
+  append_be32(bin, 0x000003F2u);
+
+  g_autofree char *tmp_exe = NULL;
+  int fd = g_file_open_tmp("kajo-test-reloc-XXXXXX.exe", &tmp_exe, NULL);
+  g_assert_cmpint(fd, >=, 0);
+  g_close(fd, NULL);
+  g_assert_true(g_file_set_contents(tmp_exe, (const char *)bin->data, (gssize)bin->len, NULL));
+  g_byte_array_unref(bin);
+
+  AmigaHunkInfo *info = NULL;
+  g_autoptr(GError) err = NULL;
+  g_assert_true(amiga_hunk_inspect(tmp_exe, &info, &err));
+  g_assert_no_error(err);
+
+  /* Verify relocs were sorted by offset */
+  AmigaHunkSection *s0 = g_ptr_array_index(info->sections, 0);
+  g_assert_cmpuint(s0->relocs->len, ==, 2);
+  g_assert_cmpuint(g_array_index(s0->relocs, AmigaHunkReloc, 0).offset, ==, 0x00u);
+  g_assert_cmpuint(g_array_index(s0->relocs, AmigaHunkReloc, 1).offset, ==, 0x10u);
+
+  const char *sec_texts[2] = {
+    "   0:\t4e71           \tnop\n"
+    "   6:\t4eb9 0000 0010 \tjsr 10\n"
+    "  10:\t4e75           \trts\n",
+    NULL
+  };
+  g_autoptr(GPtrArray) rows = NULL;
+  g_assert_true(amiga_disasm_parse_objdump_hunk(info, sec_texts, 2, NULL, &rows));
+
+  bool saw_reloc_0 = false, saw_reloc_10 = false, saw_target_sym = false;
+  for (guint i = 0; i < rows->len; i++) {
+    AmigaDisasmRow *r = g_ptr_array_index(rows, i);
+    if (!r->is_header && r->addr == 0x00u && r->comment && strstr(r->comment, "reloc -> HUNK#1")) {
+      saw_reloc_0 = true;
+    }
+    if (!r->is_header && r->addr == 0x06u && r->comment && strstr(r->comment, "-> target_fn")) {
+      saw_target_sym = true;
+    }
+    if (!r->is_header && r->addr == 0x10u && r->comment && strstr(r->comment, "reloc -> HUNK#1")) {
+      saw_reloc_10 = true;
+    }
+  }
+  g_assert_true(saw_reloc_0);
+  g_assert_true(saw_reloc_10);
+  g_assert_true(saw_target_sym);
+
+  /* Verify GCancellable cleanly aborts ELF and Hunk parsing */
+  g_autoptr(GCancellable) cancel = g_cancellable_new();
+  g_cancellable_cancel(cancel);
+  GPtrArray *cancelled_rows = NULL;
+  g_assert_false(amiga_disasm_parse_objdump_hunk_cancellable(info, sec_texts, 2, NULL, cancel, &cancelled_rows));
+  g_assert_null(cancelled_rows);
+  g_assert_false(amiga_disasm_parse_objdump_elf_cancellable("   0:\t4e71\tnop\n", NULL, NULL, cancel, &cancelled_rows));
+  g_assert_null(cancelled_rows);
+
+  amiga_hunk_info_free(info);
+  g_unlink(tmp_exe);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -243,5 +341,6 @@ main(int argc, char **argv)
   g_test_add_func("/amiga/disasm/parse-and-enrichment", test_disasm_parse_and_enrichment);
   g_test_add_func("/amiga/disasm/mit-to-motorola-and-elf", test_mit_to_motorola_and_elf_objdump);
   g_test_add_func("/amiga/disasm/hunk-inspect-and-parse", test_hunk_inspect_and_disasm_parser);
+  g_test_add_func("/amiga/disasm/hunk-unsorted-relocs-and-cancellable", test_hunk_unsorted_relocs_and_cancellable);
   return g_test_run();
 }
