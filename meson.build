@@ -947,6 +947,14 @@ test_idle_exe = executable(
 )
 test('idle-manager', test_idle_exe)
 
+test_screensaver_lifecycle_exe = executable(
+  'test-screensaver-lifecycle',
+  files('tests/test_screensaver_lifecycle.c'),
+  dependencies: [gtk4_dep, layer_shell_dep, gio_dep, m_dep],
+  build_by_default: false,
+)
+test('screensaver-lifecycle', test_screensaver_lifecycle_exe)
+
 test_ipc_exe = executable(
   'test-ipc',
   files('tests/test_ipc.c', 'src/ipc/socket.c', 'src/ipc/ipc_client.c'),
