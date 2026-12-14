@@ -1028,6 +1028,31 @@ test_registry_exe = executable(
 )
 test('widget-registry', test_registry_exe)
 
+test_icon_cache_and_widgets_exe = executable(
+  'test-icon-cache-and-widgets',
+  files(
+    'tests/test_icon_cache_and_widgets.c',
+    'src/icons.c',
+    'src/widgets/window.c',
+    'src/widgets/notifications.c',
+    'src/widgets/workspaces.c',
+    'src/launcher/launcher_surface.c',
+    'src/vendor/tinyexpr/tinyexpr.c',
+    'src/common/spawn_detached.c',
+  ),
+  shell_resources,
+  dependencies: [
+    layer_shell_dep,
+    gtk4_dep,
+    json_glib_dep,
+    gio_dep,
+    gio_unix_dep,
+    m_dep,
+  ],
+  build_by_default: false,
+)
+test('icon-cache-and-widgets', test_icon_cache_and_widgets_exe)
+
 test_osk_xkb_exe = executable(
   'test-osk-xkb',
   files('tests/test_osk_xkb.c', 'src/osk/osk_xkb.c'),

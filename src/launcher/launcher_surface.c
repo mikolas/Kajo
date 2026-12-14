@@ -205,12 +205,13 @@ index_desktop_files_dir(GPtrArray *apps, const gchar *dir_path)
                     app->name = name;
                     app->exec = clean_exec;
                     app->icon = icon;
-                    app->keywords = g_strdup_printf("%s %s %s %s %s",
-                                                   name ? name : "",
-                                                   gen_name ? gen_name : "",
-                                                   kw_str ? kw_str : "",
-                                                   comment ? comment : "",
-                                                   clean_exec ? clean_exec : "");
+                    g_autofree gchar *raw_keywords = g_strdup_printf("%s %s %s %s %s",
+                                                                     name ? name : "",
+                                                                     gen_name ? gen_name : "",
+                                                                     kw_str ? kw_str : "",
+                                                                     comment ? comment : "",
+                                                                     clean_exec ? clean_exec : "");
+                    app->keywords = g_utf8_casefold(raw_keywords, -1);
 
                     g_ptr_array_add(apps, app);
                     g_free(exec);
@@ -391,8 +392,10 @@ append_launcher_item(ShellLauncherSurface *ls, LauncherItem *item)
     if (item->type == LAUNCHER_ITEM_EMOJI) {
         img = gtk_label_new(item->icon ? item->icon : "😀");
         gtk_widget_add_css_class(img, "shell-launcher-emoji-icon");
-    } else {
+    } else if (item->type == LAUNCHER_ITEM_WINDOW) {
         img = shell_icons_create_app_icon_widget(item->icon, 24);
+    } else {
+        img = shell_icons_create_icon_widget(item->icon, 24);
     }
 
     GtkWidget *vbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
@@ -525,13 +528,9 @@ update_launcher_results(ShellLauncherSurface *ls, const gchar *query)
             AppEntry *app = g_ptr_array_index(ls->all_apps, i);
 
             if (*query_fold != '\0') {
-                gchar *kw_fold = app->keywords ? g_utf8_casefold(app->keywords, -1) : g_strdup("");
-
-                if (strstr(kw_fold, query_fold) == NULL) {
-                    g_free(kw_fold);
+                if (!app->keywords || strstr(app->keywords, query_fold) == NULL) {
                     continue;
                 }
-                g_free(kw_fold);
             }
 
             LauncherItem *item = g_new0(LauncherItem, 1);
@@ -574,6 +573,7 @@ typedef struct _ShellLauncherWindow {
     GtkWidget *search_entry;
     GtkWidget *scrolled_win;
     GtkWidget *list_box;
+    gboolean   template_disposed;
 } ShellLauncherWindow;
 
 typedef struct _ShellLauncherWindowClass {
@@ -585,7 +585,12 @@ G_DEFINE_TYPE(ShellLauncherWindow, shell_launcher_window, GTK_TYPE_WINDOW)
 static void
 shell_launcher_window_dispose(GObject *object)
 {
-    gtk_widget_dispose_template(GTK_WIDGET(object), shell_launcher_window_get_type());
+    ShellLauncherWindow *self = (ShellLauncherWindow *)object;
+    if (!self->template_disposed) {
+        self->template_disposed = TRUE;
+        gtk_window_set_child(GTK_WINDOW(self), NULL);
+        gtk_widget_dispose_template(GTK_WIDGET(self), shell_launcher_window_get_type());
+    }
     G_OBJECT_CLASS(shell_launcher_window_parent_class)->dispose(object);
 }
 

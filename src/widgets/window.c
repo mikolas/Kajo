@@ -14,6 +14,8 @@ typedef struct {
     GtkWidget       *popover_ws;     /* Workspace badge in header */
     GtkWidget       *close_btn;      /* Close Window button in footer */
     guint64          focused_win_id;
+    gchar           *last_app_id;
+    gint             last_icon_size;
     ShellCompositor *compositor;
 } WindowWidget;
 
@@ -32,6 +34,8 @@ static void window_update(WindowWidget *win)
     if (win->compositor == NULL) {
         gtk_label_set_text(GTK_LABEL(win->label), "");
         win->focused_win_id = 0;
+        g_clear_pointer(&win->last_app_id, g_free);
+        win->last_icon_size = 0;
         gtk_widget_set_visible(win->button, FALSE);
         return;
     }
@@ -48,14 +52,26 @@ static void window_update(WindowWidget *win)
         gtk_label_set_text(GTK_LABEL(win->popover_ws), "[ WS -- ]");
         gtk_widget_set_sensitive(win->close_btn, FALSE);
         win->focused_win_id = 0;
+        g_clear_pointer(&win->last_app_id, g_free);
+        win->last_icon_size = 0;
         gtk_widget_set_visible(win->button, FALSE);
     } else {
         win->focused_win_id = focused->id;
+        gint icon_size = shell_widget_get_icon_size((ShellWidget *)win);
         if (focused->app_id && *focused->app_id) {
-            shell_icons_set_image_for_app_id(GTK_IMAGE(win->icon_img),
-                                             focused->app_id,
-                                             shell_widget_get_icon_size((ShellWidget *)win));
+            if (g_strcmp0(win->last_app_id, focused->app_id) != 0 ||
+                win->last_icon_size != icon_size) {
+                shell_icons_set_image_for_app_id(GTK_IMAGE(win->icon_img),
+                                                 focused->app_id,
+                                                 icon_size);
+                gchar *new_app_id = g_strdup(focused->app_id);
+                g_free(win->last_app_id);
+                win->last_app_id = new_app_id;
+                win->last_icon_size = icon_size;
+            }
         } else {
+            g_clear_pointer(&win->last_app_id, g_free);
+            win->last_icon_size = 0;
             gtk_image_set_from_icon_name(GTK_IMAGE(win->icon_img), "tb-app-window-symbolic");
         }
         gtk_label_set_text(GTK_LABEL(win->label),
@@ -150,6 +166,7 @@ static void window_destroy(ShellWidget *widget)
         if (win->compositor) {
             shell_compositor_remove_callbacks(win->compositor, win);
         }
+        g_clear_pointer(&win->last_app_id, g_free);
         g_free(win);
     }
 }
@@ -178,6 +195,10 @@ static void window_disable(ShellWidget *widget)
     WindowWidget *win = (WindowWidget *)widget;
     if (win && win->compositor) {
         shell_compositor_remove_callbacks(win->compositor, win);
+    }
+    if (win) {
+        g_clear_pointer(&win->last_app_id, g_free);
+        win->last_icon_size = 0;
     }
 }
 
