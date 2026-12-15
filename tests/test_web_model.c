@@ -189,6 +189,91 @@ test_tab_model_and_suspension(void)
     g_assert_cmpstr(x1_re->favicon_url, ==, "https://x1.example/icon.png");
 }
 
+/* 2b. Stateless kajo:// suspension, form_dirty guard & pressure-only pinned policy */
+static void
+test_suspension_kajo_uris_and_pressure_policy(void)
+{
+    g_autoptr(KajoWebModel) m = web_model_new();
+    const gint64 t0 = 1000 * G_USEC_PER_SEC;
+    const gint64 later = t0 + 45LL * 60LL * G_USEC_PER_SEC;
+
+    const gchar *stateless_uris[] = {
+        "kajo://newtab",
+        "kajo://newtab/",
+        "kajo://bookmarks",
+        "kajo://bookmarks?q=rust",
+        "kajo://history",
+        "kajo://history?q=wayland",
+        "kajo://adblock",
+        "kajo://permissions",
+        "kajo://apps",
+        "kajo://gpu",
+    };
+
+    GArray *stateless_ids = g_array_new(FALSE, FALSE, sizeof(guint64));
+    for (gsize i = 0; i < G_N_ELEMENTS(stateless_uris); i++) {
+        KajoWebTabMeta *t = web_model_add_tab_ex(
+            m, stateless_uris[i], "Stateless", NULL, FALSE, FALSE, t0);
+        g_assert_nonnull(t);
+        g_array_append_val(stateless_ids, t->id);
+    }
+
+    KajoWebTabMeta *crashed = web_model_add_tab_ex(
+        m, "kajo://crashed?reason=oom&url=https://a.example", "Crashed", NULL, FALSE, FALSE, t0);
+    KajoWebTabMeta *downloads = web_model_add_tab_ex(
+        m, "kajo://downloads", "Downloads", NULL, FALSE, FALSE, t0);
+    KajoWebTabMeta *downloads_q = web_model_add_tab_ex(
+        m, "kajo://downloads?q=iso", "Downloads Filter", NULL, FALSE, FALSE, t0);
+    KajoWebTabMeta *pinned_bg = web_model_add_tab_ex(
+        m, "https://pinned.example", "Pinned", NULL, TRUE, FALSE, t0);
+    KajoWebTabMeta *form_tab = web_model_add_tab_ex(
+        m, "https://form.example", "Form", NULL, FALSE, FALSE, t0);
+    KajoWebTabMeta *active_tab = web_model_add_tab(
+        m, "https://active.example", "Active", NULL, FALSE, t0);
+
+    guint64 id_crashed = crashed->id;
+    guint64 id_downloads = downloads->id;
+    guint64 id_downloads_q = downloads_q->id;
+    guint64 id_pinned = pinned_bg->id;
+    guint64 id_form = form_tab->id;
+    guint64 id_active = active_tab->id;
+
+    /* All stateless kajo:// tabs are eligible for routine idle and pressure suspension */
+    for (guint i = 0; i < stateless_ids->len; i++) {
+        guint64 sid = g_array_index(stateless_ids, guint64, i);
+        KajoWebTabMeta *t = web_model_find_tab(m, sid);
+        g_assert_nonnull(t);
+        g_assert_true(web_model_can_suspend(m, t, 30, later));
+        g_assert_true(web_model_can_suspend_under_pressure(m, t, FALSE));
+    }
+    g_array_unref(stateless_ids);
+
+    /* kajo://crashed and kajo://downloads remain exempt from both idle and pressure suspension */
+    g_assert_false(web_model_can_suspend(m, web_model_find_tab(m, id_crashed), 30, later));
+    g_assert_false(web_model_can_suspend_under_pressure(m, web_model_find_tab(m, id_crashed), TRUE));
+    g_assert_false(web_model_can_suspend(m, web_model_find_tab(m, id_downloads), 30, later));
+    g_assert_false(web_model_can_suspend_under_pressure(m, web_model_find_tab(m, id_downloads), TRUE));
+    g_assert_false(web_model_can_suspend(m, web_model_find_tab(m, id_downloads_q), 30, later));
+    g_assert_false(web_model_can_suspend_under_pressure(m, web_model_find_tab(m, id_downloads_q), TRUE));
+
+    /* Pinned tab is exempt from routine idle suspension and unpinned pressure tier,
+     * but eligible under the pressure-only pinned tier (allow_pinned = TRUE). */
+    KajoWebTabMeta *pt = web_model_find_tab(m, id_pinned);
+    g_assert_false(web_model_can_suspend(m, pt, 30, later));
+    g_assert_false(web_model_can_suspend_under_pressure(m, pt, FALSE));
+    g_assert_true(web_model_can_suspend_under_pressure(m, pt, TRUE));
+
+    /* Active tab and form_dirty tabs remain protected even under pressure */
+    g_assert_false(web_model_can_suspend_under_pressure(m, web_model_find_tab(m, id_active), TRUE));
+    KajoWebTabMeta *ft = web_model_find_tab(m, id_form);
+    ft->form_dirty = TRUE;
+    g_assert_false(web_model_can_suspend(m, ft, 30, later));
+    g_assert_false(web_model_can_suspend_under_pressure(m, ft, TRUE));
+    ft->form_dirty = FALSE;
+    g_assert_true(web_model_can_suspend(m, ft, 30, later));
+    g_assert_true(web_model_can_suspend_under_pressure(m, ft, FALSE));
+}
+
 /* 3. Omnibar URL vs Bang vs Search Resolution */
 static void
 test_omnibar_classifier(void)
@@ -707,6 +792,7 @@ main(int argc, char **argv)
     g_test_init(&argc, &argv, NULL);
     g_test_add_func("/web/rail-fsm", test_rail_fsm_transitions);
     g_test_add_func("/web/tab-model-and-suspension", test_tab_model_and_suspension);
+    g_test_add_func("/web/suspension-kajo-uris-and-pressure", test_suspension_kajo_uris_and_pressure_policy);
     g_test_add_func("/web/omnibar-classifier", test_omnibar_classifier);
     g_test_add_func("/web/profile-registry-roundtrip", test_profile_registry_roundtrip);
     g_test_add_func("/web/sync-crdt-and-e2ee", test_sync_crdt_and_e2ee);

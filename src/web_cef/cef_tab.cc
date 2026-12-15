@@ -1170,6 +1170,10 @@ bool CefTabClient::OnProcessMessageReceived(CefRefPtr<CefBrowser> browser,
                                args->GetString(4).ToString());
     return true;
   }
+  if (name == "kajo-form-dirty" && args && args->GetSize() >= 1) {
+    cb->OnTabFormDirtyChanged(tab_id_, args->GetBool(0));
+    return true;
+  }
   return false;
 }
 

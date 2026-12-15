@@ -15,10 +15,28 @@
 #include <libelf.h>
 #endif
 
+typedef struct {
+  uint32_t           abs_addr;
+  guint              orig_idx;
+  const AmigaSymbol *sym;
+} AmigaSymIndexEntry;
+
+typedef struct {
+  uint32_t              start;
+  uint32_t              end;
+  uint32_t              max_end;
+  guint                 orig_idx;
+  const AmigaLineEntry *line;
+} AmigaLineIndexEntry;
+
 struct _AmigaSymbolTable {
-  GPtrArray *symbols; /* AmigaSymbol* */
-  GPtrArray *lines;   /* AmigaLineEntry* */
-  GArray    *seg_bases; /* uint32_t indexed by hunk_index */
+  GPtrArray *symbols;         /* AmigaSymbol* */
+  GPtrArray *lines;           /* AmigaLineEntry* */
+  GArray    *seg_bases;       /* uint32_t indexed by hunk_index */
+  GArray    *sym_index;       /* AmigaSymIndexEntry sorted by (abs_addr, orig_idx), deduped */
+  GArray    *line_index;      /* AmigaLineIndexEntry sorted by (start, orig_idx) */
+  bool       sym_index_dirty;
+  bool       line_index_dirty;
 };
 
 static void
@@ -45,6 +63,96 @@ amiga_outline_item_free(AmigaOutlineItem *it)
   g_free(it);
 }
 
+static uint32_t segment_base_for_hunk(const AmigaSymbolTable *tbl, uint32_t hunk_index);
+
+static gint
+cmp_sym_index_entry(gconstpointer a, gconstpointer b)
+{
+  const AmigaSymIndexEntry *ea = a;
+  const AmigaSymIndexEntry *eb = b;
+  if (ea->abs_addr != eb->abs_addr) {
+    return (ea->abs_addr < eb->abs_addr) ? -1 : 1;
+  }
+  return (ea->orig_idx < eb->orig_idx) ? -1 : (ea->orig_idx > eb->orig_idx ? 1 : 0);
+}
+
+static gint
+cmp_line_index_entry(gconstpointer a, gconstpointer b)
+{
+  const AmigaLineIndexEntry *ea = a;
+  const AmigaLineIndexEntry *eb = b;
+  if (ea->start != eb->start) {
+    return (ea->start < eb->start) ? -1 : 1;
+  }
+  return (ea->orig_idx < eb->orig_idx) ? -1 : (ea->orig_idx > eb->orig_idx ? 1 : 0);
+}
+
+static void
+rebuild_sym_index(AmigaSymbolTable *tbl)
+{
+  if (!tbl || !tbl->sym_index) return;
+  g_array_set_size(tbl->sym_index, 0);
+  if (tbl->symbols && tbl->symbols->len > 0) {
+    g_array_set_size(tbl->sym_index, tbl->symbols->len);
+    for (guint i = 0; i < tbl->symbols->len; i++) {
+      const AmigaSymbol *s = g_ptr_array_index(tbl->symbols, i);
+      AmigaSymIndexEntry *e = &g_array_index(tbl->sym_index, AmigaSymIndexEntry, i);
+      e->abs_addr = segment_base_for_hunk(tbl, s->hunk_index) + s->offset;
+      e->orig_idx = i;
+      e->sym = s;
+    }
+    if (tbl->sym_index->len > 1) {
+      g_array_sort(tbl->sym_index, cmp_sym_index_entry);
+      /* Keep only the earliest-inserted symbol for each unique abs_addr */
+      guint write_idx = 1;
+      for (guint i = 1; i < tbl->sym_index->len; i++) {
+        const AmigaSymIndexEntry *prev = &g_array_index(tbl->sym_index, AmigaSymIndexEntry, write_idx - 1u);
+        const AmigaSymIndexEntry *cur = &g_array_index(tbl->sym_index, AmigaSymIndexEntry, i);
+        if (cur->abs_addr != prev->abs_addr) {
+          if (write_idx != i) {
+            g_array_index(tbl->sym_index, AmigaSymIndexEntry, write_idx) = *cur;
+          }
+          write_idx++;
+        }
+      }
+      g_array_set_size(tbl->sym_index, write_idx);
+    }
+  }
+  tbl->sym_index_dirty = false;
+}
+
+static void
+rebuild_line_index(AmigaSymbolTable *tbl)
+{
+  if (!tbl || !tbl->line_index) return;
+  g_array_set_size(tbl->line_index, 0);
+  if (tbl->lines && tbl->lines->len > 0) {
+    g_array_set_size(tbl->line_index, tbl->lines->len);
+    for (guint i = 0; i < tbl->lines->len; i++) {
+      const AmigaLineEntry *l = g_ptr_array_index(tbl->lines, i);
+      uint32_t base = segment_base_for_hunk(tbl, l->hunk_index);
+      AmigaLineIndexEntry *e = &g_array_index(tbl->line_index, AmigaLineIndexEntry, i);
+      e->start = base + l->offset;
+      e->end = base + l->end_offset;
+      e->max_end = e->end;
+      e->orig_idx = i;
+      e->line = l;
+    }
+    if (tbl->line_index->len > 1) {
+      g_array_sort(tbl->line_index, cmp_line_index_entry);
+      uint32_t running_max = 0;
+      for (guint i = 0; i < tbl->line_index->len; i++) {
+        AmigaLineIndexEntry *e = &g_array_index(tbl->line_index, AmigaLineIndexEntry, i);
+        if (i == 0 || e->end > running_max) {
+          running_max = e->end;
+        }
+        e->max_end = running_max;
+      }
+    }
+  }
+  tbl->line_index_dirty = false;
+}
+
 AmigaSymbolTable *
 amiga_symbols_new(void)
 {
@@ -52,7 +160,48 @@ amiga_symbols_new(void)
   tbl->symbols = g_ptr_array_new_with_free_func((GDestroyNotify)amiga_symbol_free);
   tbl->lines = g_ptr_array_new_with_free_func((GDestroyNotify)amiga_line_entry_free);
   tbl->seg_bases = g_array_new(FALSE, TRUE, sizeof(uint32_t));
+  tbl->sym_index = g_array_new(FALSE, FALSE, sizeof(AmigaSymIndexEntry));
+  tbl->line_index = g_array_new(FALSE, FALSE, sizeof(AmigaLineIndexEntry));
+  tbl->sym_index_dirty = false;
+  tbl->line_index_dirty = false;
   return tbl;
+}
+
+AmigaSymbolTable *
+amiga_symbols_clone(const AmigaSymbolTable *tbl)
+{
+  if (!tbl) return NULL;
+  AmigaSymbolTable *copy = amiga_symbols_new();
+  if (tbl->seg_bases && tbl->seg_bases->len > 0) {
+    g_array_append_vals(copy->seg_bases, tbl->seg_bases->data, tbl->seg_bases->len);
+  }
+  if (tbl->symbols) {
+    g_ptr_array_set_size(copy->symbols, 0);
+    for (guint i = 0; i < tbl->symbols->len; i++) {
+      const AmigaSymbol *s = g_ptr_array_index(tbl->symbols, i);
+      AmigaSymbol *dup = g_new0(AmigaSymbol, 1);
+      dup->name = g_strdup(s->name);
+      dup->hunk_index = s->hunk_index;
+      dup->offset = s->offset;
+      dup->size = s->size;
+      g_ptr_array_add(copy->symbols, dup);
+    }
+  }
+  if (tbl->lines) {
+    for (guint i = 0; i < tbl->lines->len; i++) {
+      const AmigaLineEntry *l = g_ptr_array_index(tbl->lines, i);
+      AmigaLineEntry *dup = g_new0(AmigaLineEntry, 1);
+      dup->file = g_strdup(l->file);
+      dup->line = l->line;
+      dup->hunk_index = l->hunk_index;
+      dup->offset = l->offset;
+      dup->end_offset = l->end_offset;
+      g_ptr_array_add(copy->lines, dup);
+    }
+  }
+  rebuild_sym_index(copy);
+  rebuild_line_index(copy);
+  return copy;
 }
 
 void
@@ -62,6 +211,8 @@ amiga_symbols_free(AmigaSymbolTable *tbl)
   if (tbl->symbols) g_ptr_array_unref(tbl->symbols);
   if (tbl->lines) g_ptr_array_unref(tbl->lines);
   if (tbl->seg_bases) g_array_unref(tbl->seg_bases);
+  if (tbl->sym_index) g_array_unref(tbl->sym_index);
+  if (tbl->line_index) g_array_unref(tbl->line_index);
   g_free(tbl);
 }
 
@@ -79,6 +230,7 @@ amiga_symbols_add_symbol(AmigaSymbolTable *tbl,
   s->offset = offset;
   s->size = size;
   g_ptr_array_add(tbl->symbols, s);
+  tbl->sym_index_dirty = true;
 }
 
 void
@@ -96,6 +248,7 @@ amiga_symbols_add_line(AmigaSymbolTable *tbl,
   l->offset = offset;
   l->end_offset = offset + 2u;
   g_ptr_array_add(tbl->lines, l);
+  tbl->line_index_dirty = true;
 }
 
 static int
@@ -130,6 +283,7 @@ amiga_symbols_finalize_line_ranges(AmigaSymbolTable *tbl)
       cur->end_offset = cur->offset + 4u;
     }
   }
+  tbl->line_index_dirty = true;
 }
 
 static uint32_t
@@ -235,6 +389,8 @@ amiga_symbols_load_elf(AmigaSymbolTable *tbl,
   }
 
   amiga_symbols_finalize_line_ranges(tbl);
+  rebuild_sym_index(tbl);
+  rebuild_line_index(tbl);
   elf_end(elf);
   close(fd);
   return true;
@@ -390,6 +546,8 @@ amiga_symbols_load_hunk(AmigaSymbolTable *tbl,
   }
 
   amiga_symbols_finalize_line_ranges(tbl);
+  rebuild_sym_index(tbl);
+  rebuild_line_index(tbl);
   return true;
 
 truncated:
@@ -430,6 +588,7 @@ amiga_symbols_load_map(AmigaSymbolTable *tbl,
       amiga_symbols_add_symbol(tbl, name, 0, (uint32_t)addr, 0);
     }
   }
+  rebuild_sym_index(tbl);
   return true;
 }
 
@@ -439,14 +598,17 @@ amiga_symbols_apply_segments(AmigaSymbolTable       *tbl,
 {
   if (!tbl || !tbl->seg_bases) return;
   g_array_set_size(tbl->seg_bases, 0);
-  if (!segs || !segs->segments) return;
-  for (guint i = 0; i < segs->segments->len; i++) {
-    const AmigaSegmentInfo *si = g_ptr_array_index(segs->segments, i);
-    if (si->index >= tbl->seg_bases->len) {
-      g_array_set_size(tbl->seg_bases, si->index + 1u);
+  if (segs && segs->segments) {
+    for (guint i = 0; i < segs->segments->len; i++) {
+      const AmigaSegmentInfo *si = g_ptr_array_index(segs->segments, i);
+      if (si->index >= tbl->seg_bases->len) {
+        g_array_set_size(tbl->seg_bases, si->index + 1u);
+      }
+      g_array_index(tbl->seg_bases, uint32_t, si->index) = si->address;
     }
-    g_array_index(tbl->seg_bases, uint32_t, si->index) = si->address;
   }
+  rebuild_sym_index(tbl);
+  rebuild_line_index(tbl);
 }
 
 bool
@@ -455,24 +617,31 @@ amiga_symbols_resolve_addr(const AmigaSymbolTable  *tbl,
                            const char             **out_name,
                            uint32_t                *out_delta)
 {
-  if (!tbl || !tbl->symbols) return false;
-  const AmigaSymbol *best = NULL;
-  uint32_t best_delta = UINT32_MAX;
+  if (!tbl || !tbl->symbols || tbl->symbols->len == 0) return false;
+  if (tbl->sym_index_dirty) {
+    rebuild_sym_index((AmigaSymbolTable *)tbl);
+  }
+  if (!tbl->sym_index || tbl->sym_index->len == 0) return false;
 
-  for (guint i = 0; i < tbl->symbols->len; i++) {
-    const AmigaSymbol *s = g_ptr_array_index(tbl->symbols, i);
-    uint32_t abs_addr = segment_base_for_hunk(tbl, s->hunk_index) + s->offset;
-    if (phys_addr < abs_addr) continue;
-    uint32_t delta = phys_addr - abs_addr;
-    if (delta < best_delta) {
-      best = s;
-      best_delta = delta;
-      if (delta == 0) break;
+  /* Upper-bound binary search for largest abs_addr <= phys_addr */
+  guint lo = 0;
+  guint hi = tbl->sym_index->len;
+  while (lo < hi) {
+    guint mid = lo + (hi - lo) / 2u;
+    const AmigaSymIndexEntry *e = &g_array_index(tbl->sym_index, AmigaSymIndexEntry, mid);
+    if (e->abs_addr <= phys_addr) {
+      lo = mid + 1u;
+    } else {
+      hi = mid;
     }
   }
-  if (!best) return false;
-  if (out_name) *out_name = best->name;
-  if (out_delta) *out_delta = best_delta;
+  if (lo == 0) return false;
+
+  const AmigaSymIndexEntry *best = &g_array_index(tbl->sym_index, AmigaSymIndexEntry, lo - 1u);
+  uint32_t delta = phys_addr - best->abs_addr;
+  if (delta == UINT32_MAX) return false;
+  if (out_name) *out_name = best->sym->name;
+  if (out_delta) *out_delta = delta;
   return true;
 }
 
@@ -482,16 +651,44 @@ amiga_symbols_addr_to_line(const AmigaSymbolTable  *tbl,
                            const char             **out_file,
                            uint32_t                *out_line)
 {
-  if (!tbl || !tbl->lines) return false;
+  if (!tbl || !tbl->lines || tbl->lines->len == 0) return false;
+  if (tbl->line_index_dirty) {
+    rebuild_line_index((AmigaSymbolTable *)tbl);
+  }
+  if (!tbl->line_index || tbl->line_index->len == 0) return false;
+
+  /* Upper-bound binary search for largest start <= phys_addr */
+  guint lo = 0;
+  guint hi = tbl->line_index->len;
+  while (lo < hi) {
+    guint mid = lo + (hi - lo) / 2u;
+    const AmigaLineIndexEntry *e = &g_array_index(tbl->line_index, AmigaLineIndexEntry, mid);
+    if (e->start <= phys_addr) {
+      lo = mid + 1u;
+    } else {
+      hi = mid;
+    }
+  }
+  if (lo == 0) return false;
+
+  const AmigaLineIndexEntry *cand = &g_array_index(tbl->line_index, AmigaLineIndexEntry, lo - 1u);
+  /* Fast O(log L) path for non-overlapping ranges */
+  if (phys_addr < cand->end &&
+      (lo == 1u || g_array_index(tbl->line_index, AmigaLineIndexEntry, lo - 2u).max_end <= phys_addr)) {
+    if (out_file) *out_file = cand->line->file;
+    if (out_line) *out_line = cand->line->line;
+    return true;
+  }
+
+  /* Overlap fallback: find earliest orig_idx whose [start, end) contains phys_addr */
   const AmigaLineEntry *best = NULL;
-  for (guint i = 0; i < tbl->lines->len; i++) {
-    const AmigaLineEntry *l = g_ptr_array_index(tbl->lines, i);
-    uint32_t base = segment_base_for_hunk(tbl, l->hunk_index);
-    uint32_t start = base + l->offset;
-    uint32_t end = base + l->end_offset;
-    if (phys_addr >= start && phys_addr < end) {
-      best = l;
-      break;
+  guint best_orig = G_MAXUINT;
+  for (guint k = lo; k > 0; k--) {
+    const AmigaLineIndexEntry *e = &g_array_index(tbl->line_index, AmigaLineIndexEntry, k - 1u);
+    if (e->max_end <= phys_addr) break;
+    if (phys_addr >= e->start && phys_addr < e->end && e->orig_idx < best_orig) {
+      best = e->line;
+      best_orig = e->orig_idx;
     }
   }
   if (!best) return false;

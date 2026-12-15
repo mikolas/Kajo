@@ -44,7 +44,7 @@ typedef struct {
     CompServer             *server;
     struct wlr_keyboard    *wlr_keyboard;
     struct wl_event_source *repeat_timer;
-    const CompBind         *repeat_bind;
+    const CompBind         *repeat_bind;    /* non-owning pointer into s->binds; invalidated whenever s->binds is replaced */
     uint32_t                repeat_keycode;
     uint64_t                consumed_keys[8]; /* 512-bit bitmap of compositor-consumed key presses */
     bool                    is_virtual;
@@ -96,7 +96,13 @@ handle_keyboard_repeat_timer(void *data)
         keyboard_disarm_repeat(k);
         return 0;
     }
+    const CompBinds *binds_before = s->binds;
     comp_window_handle_bind(s, k->repeat_bind);
+    if (!k->repeat_bind || s->binds != binds_before) {
+        if (s->binds != binds_before)
+            keyboard_disarm_repeat(k);
+        return 0;
+    }
     int32_t rate = k->wlr_keyboard ? k->wlr_keyboard->repeat_info.rate : 0;
     if (rate > 0 && k->repeat_timer) {
         int step_ms = 1000 / rate;
@@ -325,8 +331,11 @@ keyboard_handle_key(void *owner, void *data)
                         if (inhibited && b->allow_inhibiting &&
                             b->kind != COMP_BIND_BREAK_SHORTCUTS_INHIBIT)
                             continue;
+                        const CompBinds *binds_before = s->binds;
+                        bool can_repeat = b->repeat && b->kind != COMP_BIND_RELOAD_CONFIG;
                         handled = comp_window_handle_bind(s, b);
-                        if (handled && b->repeat && k->repeat_timer &&
+                        if (handled && can_repeat && s->binds == binds_before &&
+                            k->repeat_timer &&
                             k->wlr_keyboard->repeat_info.rate > 0 &&
                             k->wlr_keyboard->repeat_info.delay > 0) {
                             k->repeat_bind = b;

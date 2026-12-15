@@ -3,6 +3,7 @@
 #include "web_cef/cef_prefs_helper.h"
 #include "web_cef/cef_ipc.h"
 #include "web_cef/cef_media_dl.h"
+#include "web_cef/cef_mem_budget.h"
 #include "web_cef/cef_notify.h"
 #include "web_cef/cef_site_util.h"
 #include "web_cef/cef_webapps.h"
@@ -1223,6 +1224,118 @@ static void test_notify_bridge_start_stop_stress(void) {
   g_assert_cmpint(g_get_monotonic_time() - t0, <, 5000000LL);
 }
 
+static void test_mem_budget_and_demand_timer(void) {
+  /* 1. /proc/<pid>/stat PPID parsing (including spaces & nested parens in comm) */
+  pid_t ppid = 0;
+  g_assert_true(ParseProcStatPpid("1234 (kajo-web (gpu)) S 1000 1000 1000 0 -1", &ppid));
+  g_assert_cmpint(ppid, ==, 1000);
+  g_assert_false(ParseProcStatPpid("invalid line", &ppid));
+
+  /* 2. /proc/<pid>/statm resident pages parsing */
+  uint64_t pages = 0;
+  g_assert_true(ParseProcStatmResidentPages("50000 12345 4000 10 0 8000 0", &pages));
+  g_assert_cmpuint(pages, ==, 12345);
+  g_assert_false(ParseProcStatmResidentPages("50000", &pages));
+
+  /* 3. Process-tree RSS sum on synthetic /proc hierarchy */
+  g_autofree gchar* fake_proc = g_dir_make_tmp("kajo-proc-XXXXXX", nullptr);
+  g_assert_nonnull(fake_proc);
+  auto write_proc = [&](int pid, int parent, const char* comm, uint64_t res_pages) {
+    g_autofree gchar* pdir = g_strdup_printf("%s/%d", fake_proc, pid);
+    g_assert_cmpint(g_mkdir_with_parents(pdir, 0755), ==, 0);
+    g_autofree gchar* stat_p = g_build_filename(pdir, "stat", nullptr);
+    g_autofree gchar* statm_p = g_build_filename(pdir, "statm", nullptr);
+    g_autofree gchar* stat_s = g_strdup_printf("%d (%s) S %d 1 1 0 -1\n", pid, comm, parent);
+    g_autofree gchar* statm_s = g_strdup_printf("1000 %" G_GUINT64_FORMAT " 100 1 0 1 0\n", res_pages);
+    g_assert_true(g_file_set_contents(stat_p, stat_s, -1, nullptr));
+    g_assert_true(g_file_set_contents(statm_p, statm_s, -1, nullptr));
+  };
+  write_proc(100, 1, "kajo-web", 100);
+  write_proc(101, 100, "kajo-web (renderer)", 250);
+  write_proc(102, 101, "zygote child", 50);
+  write_proc(200, 1, "unrelated", 9999);
+
+  const uint64_t tree_bytes = MeasureProcessTreeRssBytes(100, fake_proc, 4096);
+  g_assert_cmpuint(tree_bytes, ==, (100ULL + 250ULL + 50ULL) * 4096ULL);
+
+  /* When smaps_rollup is present, MeasureProcessTreeRssBytes prefers PSS over statm RSS
+   * so shared libraries (libcef.so) are not multi-counted per subprocess. */
+  uint64_t parsed_pss = 0;
+  g_assert_true(ParseProcSmapsRollupPssBytes("Rss: 2048 kB\nPss: 512 kB\n", &parsed_pss));
+  g_assert_cmpuint(parsed_pss, ==, 512ULL * 1024ULL);
+  g_assert_false(ParseProcSmapsRollupPssBytes("Rss: 2048 kB\n", &parsed_pss));
+
+  g_autofree gchar* rollup_101 = g_strdup_printf("%s/101/smaps_rollup", fake_proc);
+  g_assert_true(g_file_set_contents(rollup_101, "Rss: 1000 kB\nPss: 120 kB\n", -1, nullptr));
+  const uint64_t pss_tree_bytes = MeasureProcessTreeRssBytes(100, fake_proc, 4096);
+  g_assert_cmpuint(pss_tree_bytes, ==, (100ULL + 50ULL) * 4096ULL + 120ULL * 1024ULL);
+  g_unlink(rollup_101);
+
+  for (int pid : {100, 101, 102, 200}) {
+    g_autofree gchar* pdir = g_strdup_printf("%s/%d", fake_proc, pid);
+    g_autofree gchar* stat_p = g_build_filename(pdir, "stat", nullptr);
+    g_autofree gchar* statm_p = g_build_filename(pdir, "statm", nullptr);
+    g_unlink(stat_p);
+    g_unlink(statm_p);
+    g_rmdir(pdir);
+  }
+  g_rmdir(fake_proc);
+
+  /* Live /proc measurement for self must be non-zero */
+  g_assert_cmpuint(MeasureProcessTreeRssBytes(getpid()), >, 0);
+
+  /* 4. Demand-driven idle delay calculation */
+  const int64_t now = 1000LL * 60LL * 1000000LL;
+  g_assert_false(ComputeNextIdleDelayMs({}, 30, now).has_value());
+  g_assert_false(ComputeNextIdleDelayMs({now - 60LL * 1000000LL}, 0, now).has_value());
+  auto d1 = ComputeNextIdleDelayMs({now - 5LL * 60LL * 1000000LL,
+                                    now - 20LL * 60LL * 1000000LL}, 30, now);
+  g_assert_true(d1.has_value());
+  g_assert_cmpint(*d1, ==, 10LL * 60LL * 1000LL);
+  auto d_due = ComputeNextIdleDelayMs({now - 35LL * 60LL * 1000000LL}, 30, now);
+  g_assert_true(d_due.has_value());
+  g_assert_cmpint(*d_due, ==, 0);
+
+  /* 5. Soft RSS budget hysteresis (100% enter, 90% exit) */
+  RssBudgetController ctrl;
+  constexpr uint64_t MB = 1024ULL * 1024ULL;
+  g_assert_cmpint(static_cast<int>(ctrl.Evaluate(1200 * MB, 1000, false)),
+                  ==, static_cast<int>(RssBudgetDecision::kStop));
+  g_assert_cmpint(static_cast<int>(ctrl.Evaluate(950 * MB, 1000, true)),
+                  ==, static_cast<int>(RssBudgetDecision::kPollNormal));
+  g_assert_false(ctrl.IsPressureActive());
+  g_assert_cmpint(static_cast<int>(ctrl.Evaluate(1001 * MB, 1000, true)),
+                  ==, static_cast<int>(RssBudgetDecision::kEvictAndCooldown));
+  g_assert_true(ctrl.IsPressureActive());
+  /* Still inside 90%-100% hysteresis band -> continue evicting */
+  g_assert_cmpint(static_cast<int>(ctrl.Evaluate(920 * MB, 1000, true)),
+                  ==, static_cast<int>(RssBudgetDecision::kEvictAndCooldown));
+  g_assert_true(ctrl.IsPressureActive());
+  /* Drops below 90% -> exit pressure */
+  g_assert_cmpint(static_cast<int>(ctrl.Evaluate(899 * MB, 1000, true)),
+                  ==, static_cast<int>(RssBudgetDecision::kPollNormal));
+  g_assert_false(ctrl.IsPressureActive());
+
+  /* 6. Two-tier LRU victim selection (unpinned before pinned) */
+  g_assert_false(SelectPressureVictim({}).has_value());
+  std::vector<PressureTabCandidate> mix = {
+      {1, 100, true},   /* oldest overall, but pinned */
+      {2, 500, false},  /* newer unpinned */
+      {3, 200, false},  /* oldest unpinned -> must be picked first */
+  };
+  auto v1 = SelectPressureVictim(mix);
+  g_assert_true(v1.has_value());
+  g_assert_cmpuint(*v1, ==, 3);
+
+  std::vector<PressureTabCandidate> pinned_only = {
+      {1, 300, true},
+      {4, 150, true},
+  };
+  auto v2 = SelectPressureVictim(pinned_only);
+  g_assert_true(v2.has_value());
+  g_assert_cmpuint(*v2, ==, 4);
+}
+
 int main(int argc, char** argv) {
   g_test_init(&argc, &argv, nullptr);
   g_test_add_func("/web_cef/core/log_severity", test_log_severity_parsing);
@@ -1237,6 +1350,7 @@ int main(int argc, char** argv) {
   g_test_add_func("/web_cef/core/media_dl", test_media_dl_helpers_and_ffmpeg);
   g_test_add_func("/web_cef/core/context_menu_helpers", test_context_menu_helpers);
   g_test_add_func("/web_cef/core/color_scheme_and_canvas", test_color_scheme_and_canvas_defaults);
+  g_test_add_func("/web_cef/core/mem_budget_and_demand_timer", test_mem_budget_and_demand_timer);
   g_test_add_func("/web_cef/core/popup_policy_snapshot", test_popup_policy_snapshot_concurrency);
   g_test_add_func("/web_cef/core/callback_gate_teardown", test_callback_gate_teardown);
   g_test_add_func("/web_cef/core/media_dl_cancel_race", test_media_dl_cancel_race_and_cancellable);

@@ -143,6 +143,7 @@ public:
                                       const std::string& /*theme_color*/) {}
   virtual void OnTabMediaCaptured(uint64_t /*tab_id*/, const TabMediaCapture& /*cap*/) {}
   virtual void OnTabMainNavigation(uint64_t /*tab_id*/, const std::string& /*url*/) {}
+  virtual void OnTabFormDirtyChanged(uint64_t /*tab_id*/, bool /*dirty*/) {}
 };
 
 /* Per-tab CefClient handling blocking, media sniffing, popups, downloads, and events. */
