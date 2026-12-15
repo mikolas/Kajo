@@ -78,6 +78,35 @@ inline bool ParseProcStatmResidentPages(std::string_view statm_line, uint64_t* o
   return true;
 }
 
+/* Parses Proportional Set Size ("Pss: <N> kB") from Linux /proc/<pid>/smaps_rollup.
+ * Using PSS avoids multi-counting shared libraries (e.g. libcef.so) across every
+ * Chromium renderer/utility/GPU subprocess. */
+inline bool ParseProcSmapsRollupPssBytes(std::string_view text, uint64_t* out_bytes) {
+  if (!out_bytes) return false;
+  size_t pos = 0;
+  while (pos < text.size()) {
+    const size_t eol = text.find('\n', pos);
+    const size_t line_end = (eol == std::string_view::npos) ? text.size() : eol;
+    const std::string_view line = text.substr(pos, line_end - pos);
+    if (line.size() > 4 && line.compare(0, 4, "Pss:") == 0) {
+      size_t p = 4;
+      while (p < line.size() && (line[p] == ' ' || line[p] == '\t')) ++p;
+      uint64_t kb = 0;
+      const char* begin = line.data() + p;
+      const char* end = line.data() + line.size();
+      const auto [ptr, ec] = std::from_chars(begin, end, kb);
+      if (ec == std::errc() && ptr != begin) {
+        *out_bytes = kb * 1024ULL;
+        return true;
+      }
+      return false;
+    }
+    if (eol == std::string_view::npos) break;
+    pos = eol + 1;
+  }
+  return false;
+}
+
 /* Measures total RSS (in bytes) of root_pid and all its descendant processes
  * by reading /proc/<pid>/stat (for PPID tree) and /proc/<pid>/statm (resident
  * pages). Intended to run off TID_UI (on TID_FILE_USER_VISIBLE). */
@@ -127,13 +156,28 @@ inline uint64_t MeasureProcessTreeRssBytes(pid_t root_pid,
     const pid_t cur = q.front();
     q.pop();
 
-    std::ifstream statm_f(proc_root + "/" + std::to_string(cur) + "/statm");
-    if (statm_f.is_open()) {
-      std::string statm_line;
-      uint64_t resident_pages = 0;
-      if (std::getline(statm_f, statm_line) &&
-          ParseProcStatmResidentPages(statm_line, &resident_pages)) {
-        total_bytes += resident_pages * static_cast<uint64_t>(page_size);
+    bool got_pss = false;
+    {
+      std::ifstream rollup_f(proc_root + "/" + std::to_string(cur) + "/smaps_rollup");
+      if (rollup_f.is_open()) {
+        std::string rollup_text((std::istreambuf_iterator<char>(rollup_f)),
+                                std::istreambuf_iterator<char>());
+        uint64_t pss_bytes = 0;
+        if (ParseProcSmapsRollupPssBytes(rollup_text, &pss_bytes)) {
+          total_bytes += pss_bytes;
+          got_pss = true;
+        }
+      }
+    }
+    if (!got_pss) {
+      std::ifstream statm_f(proc_root + "/" + std::to_string(cur) + "/statm");
+      if (statm_f.is_open()) {
+        std::string statm_line;
+        uint64_t resident_pages = 0;
+        if (std::getline(statm_f, statm_line) &&
+            ParseProcStatmResidentPages(statm_line, &resident_pages)) {
+          total_bytes += resident_pages * static_cast<uint64_t>(page_size);
+        }
       }
     }
 

@@ -1015,6 +1015,19 @@ static void test_mem_budget_and_demand_timer(void) {
   const uint64_t tree_bytes = MeasureProcessTreeRssBytes(100, fake_proc, 4096);
   g_assert_cmpuint(tree_bytes, ==, (100ULL + 250ULL + 50ULL) * 4096ULL);
 
+  /* When smaps_rollup is present, MeasureProcessTreeRssBytes prefers PSS over statm RSS
+   * so shared libraries (libcef.so) are not multi-counted per subprocess. */
+  uint64_t parsed_pss = 0;
+  g_assert_true(ParseProcSmapsRollupPssBytes("Rss: 2048 kB\nPss: 512 kB\n", &parsed_pss));
+  g_assert_cmpuint(parsed_pss, ==, 512ULL * 1024ULL);
+  g_assert_false(ParseProcSmapsRollupPssBytes("Rss: 2048 kB\n", &parsed_pss));
+
+  g_autofree gchar* rollup_101 = g_strdup_printf("%s/101/smaps_rollup", fake_proc);
+  g_assert_true(g_file_set_contents(rollup_101, "Rss: 1000 kB\nPss: 120 kB\n", -1, nullptr));
+  const uint64_t pss_tree_bytes = MeasureProcessTreeRssBytes(100, fake_proc, 4096);
+  g_assert_cmpuint(pss_tree_bytes, ==, (100ULL + 50ULL) * 4096ULL + 120ULL * 1024ULL);
+  g_unlink(rollup_101);
+
   for (int pid : {100, 101, 102, 200}) {
     g_autofree gchar* pdir = g_strdup_printf("%s/%d", fake_proc, pid);
     g_autofree gchar* stat_p = g_build_filename(pdir, "stat", nullptr);

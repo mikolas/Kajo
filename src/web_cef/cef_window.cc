@@ -572,7 +572,7 @@ void KajoBrowserWindow::ReloadThemeAndConfig() {
     mono_font_size_px_ = CLAMP(w->mono_font_size_px, 10, 28);
     min_font_size_px_ = CLAMP(w->min_font_size_px, 0, 24);
     suspend_idle_min_ = (w->suspend_idle_min <= 0) ? 0 : CLAMP(w->suspend_idle_min, 5, 240);
-    memory_limit_mb_ = CLAMP(w->memory_limit_mb, 512, 16384);
+    memory_limit_mb_ = (w->memory_limit_mb <= 0) ? 0 : CLAMP(w->memory_limit_mb, 512, 16384);
     color_scheme_ = w->color_scheme;
     cookie_policy_ = w->cookie_policy;
     user_scripts_enabled_ = (w->user_scripts_enabled != FALSE);
