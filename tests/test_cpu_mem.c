@@ -508,6 +508,11 @@ test_no_sync_io_on_main_thread(void)
 int
 main(int argc, char *argv[])
 {
+    g_setenv("GTK_A11Y", "none", FALSE);
+    g_setenv("GSK_RENDERER", "cairo", FALSE);
+    g_setenv("GIO_USE_VFS", "local", FALSE);
+    g_setenv("GSETTINGS_BACKEND", "memory", FALSE);
+
     g_test_init(&argc, &argv, NULL);
 
     g_test_add_func("/cpu-mem/top-procs-selection-parity", test_top_procs_selection_parity);
