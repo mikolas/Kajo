@@ -602,4 +602,32 @@ timeout 30 "$KC" -q --exit-with-command -- sh -c "
 " || OV_RC=1
 check "toggle-overview IPC opens and closes cleanly with mapped window" 0 $OV_RC
 
+# Regression: holding a reload-config keybind past repeat_delay must not UAF s->binds or re-arm repeat
+RELOAD_HOLD_CFG="$RT/reload-hold-cfg"
+mkdir -p "$RELOAD_HOLD_CFG/kajo"
+cat > "$RELOAD_HOLD_CFG/kajo/comp.toml" << 'EOF'
+[input.keyboard]
+repeat_delay = 50
+repeat_rate = 50
+EOF
+cat > "$RELOAD_HOLD_CFG/kajo/binds.toml" << 'EOF'
+[[bind]]
+key = "mod+shift+r"
+action = "reload-config"
+repeat = true
+EOF
+RELOAD_HOLD_RC=0
+XDG_CONFIG_HOME="$RELOAD_HOLD_CFG" timeout 30 "$KC" -q --exit-with-command -- sh -c "
+    set -e
+    # Hold mod+shift+r (KEY_R = 19) for 200ms (> repeat_delay=50ms) on valid config
+    \"$CL\" vkbd-hold mod+shift 19 200
+    \"$KC\" msg get-workspaces | grep -q '\"ok\"'
+
+    # Repeat on a broken config to ensure reload-config never arms key repeat
+    printf '[[[broken toml\n' > '$RELOAD_HOLD_CFG/kajo/comp.toml'
+    \"$CL\" vkbd-hold mod+shift 19 200
+    \"$KC\" msg get-workspaces | grep -q '\"ok\"'
+" || RELOAD_HOLD_RC=1
+check "virtual keyboard hold on reload-config bind past repeat delay (valid + broken config)" 0 $RELOAD_HOLD_RC
+
 exit $fail
