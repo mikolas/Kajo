@@ -273,9 +273,13 @@ amiga_window_debug_toggle_source_bp(KajoAmigaWindow *self, IdeBuffer *buf, guint
   }
 
   amiga_window_debug_sync_sidebar(self);
-  if (self->last_disasm_rows && self->last_disasm_rows->len > 0) {
-    uint32_t pc = self->has_last_regs ? self->last_regs.pc : amiga_disasm_view_get_base_addr(self->disasm_view);
-    amiga_disasm_view_set_rows(self->disasm_view, self->last_disasm_rows, pc, self->bp_addrs);
+  if (self->disasm_view) {
+    uint32_t pc = self->has_last_regs
+                      ? self->last_regs.pc
+                      : (self->last_disasm_rows && self->last_disasm_rows->len > 0
+                             ? amiga_disasm_view_get_base_addr(self->disasm_view)
+                             : UINT32_MAX);
+    amiga_disasm_view_update_state(self->disasm_view, pc, self->bp_addrs);
   }
   gtk_widget_queue_draw(self->source_view);
 }
@@ -788,6 +792,9 @@ on_rsp_connect_attempt_done(GObject *src, GAsyncResult *res, gpointer ud)
   if (!self) return;
 
   if (!ok) {
+    if (g_error_matches(err, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
+      return;
+    }
     if (self->connect_retries_left > 0 &&
         (self->attach_mode || amiga_runner_is_running(self->runner))) {
       self->connect_retries_left--;
@@ -1197,9 +1204,13 @@ static void toggle_raw_addr_bp(KajoAmigaWindow *self, uint32_t addr) {
     }
   }
   amiga_window_debug_sync_sidebar(self);
-  if (self->last_disasm_rows && self->last_disasm_rows->len > 0) {
-    uint32_t pc = self->has_last_regs ? self->last_regs.pc : amiga_disasm_view_get_base_addr(self->disasm_view);
-    amiga_disasm_view_set_rows(self->disasm_view, self->last_disasm_rows, pc, self->bp_addrs);
+  if (self->disasm_view) {
+    uint32_t pc = self->has_last_regs
+                      ? self->last_regs.pc
+                      : (self->last_disasm_rows && self->last_disasm_rows->len > 0
+                             ? amiga_disasm_view_get_base_addr(self->disasm_view)
+                             : UINT32_MAX);
+    amiga_disasm_view_update_state(self->disasm_view, pc, self->bp_addrs);
   }
 }
 

@@ -46,6 +46,7 @@ typedef struct _AmigaSymbolTable AmigaSymbolTable;
 void amiga_outline_item_free(AmigaOutlineItem *it);
 
 AmigaSymbolTable *amiga_symbols_new(void);
+AmigaSymbolTable *amiga_symbols_clone(const AmigaSymbolTable *tbl);
 void              amiga_symbols_free(AmigaSymbolTable *tbl);
 
 void amiga_symbols_add_symbol(AmigaSymbolTable *tbl,

@@ -1,17 +1,27 @@
 #include "config/kajo_config_types.h"
+#include "web_cef/cef_callback_gate.h"
 #include "web_cef/cef_prefs_helper.h"
 #include "web_cef/cef_ipc.h"
 #include "web_cef/cef_media_dl.h"
+#include "web_cef/cef_mem_budget.h"
+#include "web_cef/cef_notify.h"
 #include "web_cef/cef_site_util.h"
 #include "web_cef/cef_webapps.h"
 
 #include <gio/gio.h>
 #include <glib.h>
 #include <glib/gstdio.h>
+#include <sys/stat.h>
 
+#include <atomic>
+#include <chrono>
 #include <cstring>
+#include <functional>
 #include <map>
+#include <memory>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 using namespace kajo_web;
@@ -980,7 +990,355 @@ static void test_color_scheme_and_canvas_defaults(void) {
   g_assert_cmpstr(TabColorSchemeOverrideLabel(TabColorSchemeOverride::DARK), ==, "DARK");
 }
 
+static void test_popup_policy_snapshot_concurrency(void) {
+  /* Default browser window policy */
+  PopupPolicyStore store;
+  g_assert_true(store.ShouldAllowNativePopup("", false));
+  g_assert_true(store.ShouldAllowNativePopup("about:blank", false));
+  g_assert_true(store.ShouldAllowNativePopup(
+      "https://login.microsoftonline.com/common/oauth2/authorize", true));
+  g_assert_false(store.ShouldAllowNativePopup(
+      "https://login.microsoftonline.com/common/oauth2/authorize", false));
+  g_assert_false(store.ShouldAllowNativePopup("https://example.com/page", true));
+  g_assert_false(store.ShouldAllowNativePopup("https://example.com/page", false));
+
+  /* WebApp policy */
+  WebAppEntry teams;
+  teams.start_url = "https://teams.microsoft.com/v2/";
+  teams.scope = "https://teams.microsoft.com/";
+  store.Update(PopupPolicySnapshot::ForWebApp(teams));
+  g_assert_true(store.ShouldAllowNativePopup("https://example.com/popup", true));
+  g_assert_true(store.ShouldAllowNativePopup(
+      "https://login.microsoftonline.com/common/oauth2/authorize", false));
+  g_assert_true(store.ShouldAllowNativePopup("https://teams.microsoft.com/v2/#/chat", false));
+  g_assert_false(store.ShouldAllowNativePopup("https://github.com/org/repo", false));
+
+  /* Concurrent TID_UI updates vs TID_IO snapshot reads */
+  WebAppEntry music;
+  music.start_url = "https://music.apple.com/us/browse";
+  music.scope = "https://music.apple.com/";
+
+  std::atomic<bool> done{false};
+  std::vector<std::thread> readers;
+  for (int i = 0; i < 4; ++i) {
+    readers.emplace_back([&store, &done, i]() {
+      int iter = 0;
+      while (!done.load(std::memory_order_acquire) || iter < 200) {
+        const bool blank_ok = store.ShouldAllowNativePopup("about:blank", false);
+        g_assert_true(blank_ok);
+        (void)store.ShouldAllowNativePopup(
+            (i % 2 == 0) ? "https://teams.microsoft.com/v2/" : "https://music.apple.com/us/home",
+            (iter % 3) == 0);
+        auto snap = store.Snapshot();
+        g_assert_true(snap != nullptr);
+        ++iter;
+      }
+    });
+  }
+
+  for (int i = 0; i < 1500; ++i) {
+    if ((i % 3) == 0) {
+      store.Update(PopupPolicySnapshot::ForWebApp(teams));
+    } else if ((i % 3) == 1) {
+      store.Update(PopupPolicySnapshot::ForWebApp(music));
+    } else {
+      store.Update(PopupPolicySnapshot{});
+    }
+  }
+  done.store(true, std::memory_order_release);
+  for (auto& t : readers) t.join();
+}
+
+static void test_callback_gate_teardown(void) {
+  struct DummyWindow {
+    int magic = 0x12345678;
+    int updates = 0;
+    void OnUpdate() {
+      g_assert_cmpint(magic, ==, 0x12345678);
+      ++updates;
+    }
+  };
+
+  auto win = std::make_unique<DummyWindow>();
+  auto gate = std::make_shared<CallbackGate<DummyWindow>>(win.get());
+  g_assert_true(gate->alive.load(std::memory_order_acquire));
+  g_assert_true(gate->GetIfAlive() == win.get());
+
+  std::mutex q_mu;
+  std::vector<std::function<void()>> ui_queue;
+  std::atomic<int> skipped_after_detach{0};
+  std::atomic<bool> stop_workers{false};
+
+  std::vector<std::thread> workers;
+  for (int i = 0; i < 4; ++i) {
+    workers.emplace_back([gate, &q_mu, &ui_queue, &skipped_after_detach, &stop_workers]() {
+      for (int n = 0; n < 300; ++n) {
+        if (!gate->alive.load(std::memory_order_acquire) &&
+            stop_workers.load(std::memory_order_acquire)) {
+          break;
+        }
+        std::lock_guard<std::mutex> lock(q_mu);
+        ui_queue.emplace_back([gate, &skipped_after_detach]() {
+          if (DummyWindow* self = gate->GetIfAlive()) {
+            self->OnUpdate();
+          } else {
+            skipped_after_detach.fetch_add(1, std::memory_order_relaxed);
+          }
+        });
+      }
+    });
+  }
+
+  auto drain_ui = [&q_mu, &ui_queue]() {
+    std::vector<std::function<void()>> batch;
+    {
+      std::lock_guard<std::mutex> lock(q_mu);
+      batch.swap(ui_queue);
+    }
+    for (auto& fn : batch) fn();
+  };
+
+  /* Drain a few updates while alive, then detach and destroy on UI thread. */
+  std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  drain_ui();
+  gate->Detach();
+  g_assert_false(gate->alive.load(std::memory_order_acquire));
+  g_assert_null(gate->GetIfAlive());
+  win.reset();
+  stop_workers.store(true, std::memory_order_release);
+
+  for (auto& w : workers) w.join();
+  drain_ui();
+  g_assert_cmpint(skipped_after_detach.load(std::memory_order_relaxed), >=, 0);
+}
+
+static void test_media_dl_cancel_race_and_cancellable(void) {
+  g_autofree gchar* tmp_dir = g_dir_make_tmp("kajo-cef-cancel-XXXXXX", nullptr);
+  g_assert_nonnull(tmp_dir);
+  g_autofree gchar* bin_dir = g_build_filename(tmp_dir, "bin", nullptr);
+  g_assert_cmpint(g_mkdir_with_parents(bin_dir, 0700), ==, 0);
+
+  g_autofree gchar* fake_ffmpeg = g_build_filename(bin_dir, "ffmpeg", nullptr);
+  g_autofree gchar* fake_ytdlp = g_build_filename(bin_dir, "yt-dlp", nullptr);
+  const char* sleeper_script = "#!/bin/sh\nexec sleep 30\n";
+  g_assert_true(g_file_set_contents(fake_ffmpeg, sleeper_script, -1, nullptr));
+  g_assert_true(g_file_set_contents(fake_ytdlp, sleeper_script, -1, nullptr));
+  g_assert_cmpint(g_chmod(fake_ffmpeg, 0755), ==, 0);
+  g_assert_cmpint(g_chmod(fake_ytdlp, 0755), ==, 0);
+
+  const char* orig_path_env = g_getenv("PATH");
+  const std::string orig_path = orig_path_env ? orig_path_env : "";
+  const std::string test_path = std::string(bin_dir) + (orig_path.empty() ? "" : (":" + orig_path));
+  g_assert_true(g_setenv("PATH", test_path.c_str(), TRUE));
+
+  {
+    std::mutex mu;
+    std::map<uint32_t, ChromeDownloadView> last_views;
+    MediaDownloadManager mgr([&mu, &last_views](const ChromeDownloadView& v) {
+      std::lock_guard<std::mutex> lock(mu);
+      last_views[v.id] = v;
+    });
+
+    /* 1. Cancel blocking ffmpeg, yt-dlp, and ProbeYtDlpAsync promptly (< 4s vs 30s sleep). */
+    const gint64 t0 = g_get_monotonic_time();
+    const uint32_t ff_id = mgr.StartFfmpegStream(
+        "https://cdn.example/live.m3u8", "BlockingFF", tmp_dir, "", "", "");
+    const uint32_t yt_id = mgr.StartYtDlp(
+        "https://video.example/watch?v=1", "BlockingYT", tmp_dir, "");
+    g_assert_cmpuint(ff_id, >, 0);
+    g_assert_cmpuint(yt_id, >, 0);
+
+    mgr.ProbeYtDlpAsync("https://video.example/watch?v=2", "", "", "",
+                        [](bool, std::string, std::vector<YtDlpFormatOption>, std::string) {});
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(40));
+    g_assert_true(mgr.Cancel(ff_id));
+    g_assert_true(mgr.Cancel(yt_id));
+    mgr.CancelAll();
+    const gint64 elapsed_us = g_get_monotonic_time() - t0;
+    g_assert_cmpint(elapsed_us, <, 4000000LL);
+
+    {
+      std::lock_guard<std::mutex> lock(mu);
+      g_assert_true(last_views[ff_id].canceled);
+      g_assert_true(last_views[yt_id].canceled);
+    }
+
+    /* 2. Tight spawn-vs-cancel race loop exercising pre-spawn and post-spawn kill paths. */
+    const gint64 r0 = g_get_monotonic_time();
+    for (int i = 0; i < 10; ++i) {
+      const uint32_t j1 = mgr.StartFfmpegStream(
+          "https://cdn.example/race.m3u8", "RaceFF", tmp_dir, "", "", "");
+      const uint32_t j2 = mgr.StartYtDlp(
+          "https://video.example/race", "RaceYT", tmp_dir, "");
+      mgr.ProbeYtDlpAsync("https://video.example/race-probe", "", "", "",
+                          [](bool, std::string, std::vector<YtDlpFormatOption>, std::string) {});
+      if ((i % 2) == 1) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(i % 5));
+      }
+      if (j1) mgr.Cancel(j1);
+      if (j2) mgr.Cancel(j2);
+      mgr.CancelAll();
+    }
+    g_assert_cmpint(g_get_monotonic_time() - r0, <, 10000000LL);
+  }
+
+  /* Restore PATH only after MediaDownloadManager joined all worker threads. */
+  if (orig_path_env) {
+    g_setenv("PATH", orig_path.c_str(), TRUE);
+  } else {
+    g_unsetenv("PATH");
+  }
+
+  g_unlink(fake_ffmpeg);
+  g_unlink(fake_ytdlp);
+  g_rmdir(bin_dir);
+  g_rmdir(tmp_dir);
+}
+
+static void test_notify_bridge_start_stop_stress(void) {
+  const gint64 t0 = g_get_monotonic_time();
+  WebNotificationBridge bridge(
+      [](const WebNotificationTarget&) {},
+      [](const WebNotificationTarget&, uint32_t) {});
+
+  for (int i = 0; i < 12; ++i) {
+    bridge.Start();
+    for (int j = 0; j < 4; ++j) {
+      WebNotificationRequest req;
+      req.origin = "https://app.example";
+      req.title = "Stress Notification";
+      req.body = "Payload " + std::to_string(i) + ":" + std::to_string(j);
+      req.tag = "tag-" + std::to_string(j);
+      req.js_notif_id = "js-" + std::to_string(i) + "-" + std::to_string(j);
+      bridge.SendNotification(std::move(req));
+      bridge.CloseByJsId("js-" + std::to_string(i) + "-" + std::to_string(j));
+    }
+    if ((i % 3) == 1) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    } else if ((i % 3) == 2) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(8));
+    }
+    bridge.Stop();
+  }
+  g_assert_cmpint(g_get_monotonic_time() - t0, <, 5000000LL);
+}
+
+static void test_mem_budget_and_demand_timer(void) {
+  /* 1. /proc/<pid>/stat PPID parsing (including spaces & nested parens in comm) */
+  pid_t ppid = 0;
+  g_assert_true(ParseProcStatPpid("1234 (kajo-web (gpu)) S 1000 1000 1000 0 -1", &ppid));
+  g_assert_cmpint(ppid, ==, 1000);
+  g_assert_false(ParseProcStatPpid("invalid line", &ppid));
+
+  /* 2. /proc/<pid>/statm resident pages parsing */
+  uint64_t pages = 0;
+  g_assert_true(ParseProcStatmResidentPages("50000 12345 4000 10 0 8000 0", &pages));
+  g_assert_cmpuint(pages, ==, 12345);
+  g_assert_false(ParseProcStatmResidentPages("50000", &pages));
+
+  /* 3. Process-tree RSS sum on synthetic /proc hierarchy */
+  g_autofree gchar* fake_proc = g_dir_make_tmp("kajo-proc-XXXXXX", nullptr);
+  g_assert_nonnull(fake_proc);
+  auto write_proc = [&](int pid, int parent, const char* comm, uint64_t res_pages) {
+    g_autofree gchar* pdir = g_strdup_printf("%s/%d", fake_proc, pid);
+    g_assert_cmpint(g_mkdir_with_parents(pdir, 0755), ==, 0);
+    g_autofree gchar* stat_p = g_build_filename(pdir, "stat", nullptr);
+    g_autofree gchar* statm_p = g_build_filename(pdir, "statm", nullptr);
+    g_autofree gchar* stat_s = g_strdup_printf("%d (%s) S %d 1 1 0 -1\n", pid, comm, parent);
+    g_autofree gchar* statm_s = g_strdup_printf("1000 %" G_GUINT64_FORMAT " 100 1 0 1 0\n", res_pages);
+    g_assert_true(g_file_set_contents(stat_p, stat_s, -1, nullptr));
+    g_assert_true(g_file_set_contents(statm_p, statm_s, -1, nullptr));
+  };
+  write_proc(100, 1, "kajo-web", 100);
+  write_proc(101, 100, "kajo-web (renderer)", 250);
+  write_proc(102, 101, "zygote child", 50);
+  write_proc(200, 1, "unrelated", 9999);
+
+  const uint64_t tree_bytes = MeasureProcessTreeRssBytes(100, fake_proc, 4096);
+  g_assert_cmpuint(tree_bytes, ==, (100ULL + 250ULL + 50ULL) * 4096ULL);
+
+  /* When smaps_rollup is present, MeasureProcessTreeRssBytes prefers PSS over statm RSS
+   * so shared libraries (libcef.so) are not multi-counted per subprocess. */
+  uint64_t parsed_pss = 0;
+  g_assert_true(ParseProcSmapsRollupPssBytes("Rss: 2048 kB\nPss: 512 kB\n", &parsed_pss));
+  g_assert_cmpuint(parsed_pss, ==, 512ULL * 1024ULL);
+  g_assert_false(ParseProcSmapsRollupPssBytes("Rss: 2048 kB\n", &parsed_pss));
+
+  g_autofree gchar* rollup_101 = g_strdup_printf("%s/101/smaps_rollup", fake_proc);
+  g_assert_true(g_file_set_contents(rollup_101, "Rss: 1000 kB\nPss: 120 kB\n", -1, nullptr));
+  const uint64_t pss_tree_bytes = MeasureProcessTreeRssBytes(100, fake_proc, 4096);
+  g_assert_cmpuint(pss_tree_bytes, ==, (100ULL + 50ULL) * 4096ULL + 120ULL * 1024ULL);
+  g_unlink(rollup_101);
+
+  for (int pid : {100, 101, 102, 200}) {
+    g_autofree gchar* pdir = g_strdup_printf("%s/%d", fake_proc, pid);
+    g_autofree gchar* stat_p = g_build_filename(pdir, "stat", nullptr);
+    g_autofree gchar* statm_p = g_build_filename(pdir, "statm", nullptr);
+    g_unlink(stat_p);
+    g_unlink(statm_p);
+    g_rmdir(pdir);
+  }
+  g_rmdir(fake_proc);
+
+  /* Live /proc measurement for self must be non-zero */
+  g_assert_cmpuint(MeasureProcessTreeRssBytes(getpid()), >, 0);
+
+  /* 4. Demand-driven idle delay calculation */
+  const int64_t now = 1000LL * 60LL * 1000000LL;
+  g_assert_false(ComputeNextIdleDelayMs({}, 30, now).has_value());
+  g_assert_false(ComputeNextIdleDelayMs({now - 60LL * 1000000LL}, 0, now).has_value());
+  auto d1 = ComputeNextIdleDelayMs({now - 5LL * 60LL * 1000000LL,
+                                    now - 20LL * 60LL * 1000000LL}, 30, now);
+  g_assert_true(d1.has_value());
+  g_assert_cmpint(*d1, ==, 10LL * 60LL * 1000LL);
+  auto d_due = ComputeNextIdleDelayMs({now - 35LL * 60LL * 1000000LL}, 30, now);
+  g_assert_true(d_due.has_value());
+  g_assert_cmpint(*d_due, ==, 0);
+
+  /* 5. Soft RSS budget hysteresis (100% enter, 90% exit) */
+  RssBudgetController ctrl;
+  constexpr uint64_t MB = 1024ULL * 1024ULL;
+  g_assert_cmpint(static_cast<int>(ctrl.Evaluate(1200 * MB, 1000, false)),
+                  ==, static_cast<int>(RssBudgetDecision::kStop));
+  g_assert_cmpint(static_cast<int>(ctrl.Evaluate(950 * MB, 1000, true)),
+                  ==, static_cast<int>(RssBudgetDecision::kPollNormal));
+  g_assert_false(ctrl.IsPressureActive());
+  g_assert_cmpint(static_cast<int>(ctrl.Evaluate(1001 * MB, 1000, true)),
+                  ==, static_cast<int>(RssBudgetDecision::kEvictAndCooldown));
+  g_assert_true(ctrl.IsPressureActive());
+  /* Still inside 90%-100% hysteresis band -> continue evicting */
+  g_assert_cmpint(static_cast<int>(ctrl.Evaluate(920 * MB, 1000, true)),
+                  ==, static_cast<int>(RssBudgetDecision::kEvictAndCooldown));
+  g_assert_true(ctrl.IsPressureActive());
+  /* Drops below 90% -> exit pressure */
+  g_assert_cmpint(static_cast<int>(ctrl.Evaluate(899 * MB, 1000, true)),
+                  ==, static_cast<int>(RssBudgetDecision::kPollNormal));
+  g_assert_false(ctrl.IsPressureActive());
+
+  /* 6. Two-tier LRU victim selection (unpinned before pinned) */
+  g_assert_false(SelectPressureVictim({}).has_value());
+  std::vector<PressureTabCandidate> mix = {
+      {1, 100, true},   /* oldest overall, but pinned */
+      {2, 500, false},  /* newer unpinned */
+      {3, 200, false},  /* oldest unpinned -> must be picked first */
+  };
+  auto v1 = SelectPressureVictim(mix);
+  g_assert_true(v1.has_value());
+  g_assert_cmpuint(*v1, ==, 3);
+
+  std::vector<PressureTabCandidate> pinned_only = {
+      {1, 300, true},
+      {4, 150, true},
+  };
+  auto v2 = SelectPressureVictim(pinned_only);
+  g_assert_true(v2.has_value());
+  g_assert_cmpuint(*v2, ==, 4);
+}
+
 int main(int argc, char** argv) {
+  /* Never contact the user's live desktop notification daemon during unit tests. */
+  g_setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent-kajo-test-dbus", TRUE);
   g_test_init(&argc, &argv, nullptr);
   g_test_add_func("/web_cef/core/log_severity", test_log_severity_parsing);
   g_test_add_func("/web_cef/core/same_site", test_same_site_cookie_matching);
@@ -994,5 +1352,10 @@ int main(int argc, char** argv) {
   g_test_add_func("/web_cef/core/media_dl", test_media_dl_helpers_and_ffmpeg);
   g_test_add_func("/web_cef/core/context_menu_helpers", test_context_menu_helpers);
   g_test_add_func("/web_cef/core/color_scheme_and_canvas", test_color_scheme_and_canvas_defaults);
+  g_test_add_func("/web_cef/core/mem_budget_and_demand_timer", test_mem_budget_and_demand_timer);
+  g_test_add_func("/web_cef/core/popup_policy_snapshot", test_popup_policy_snapshot_concurrency);
+  g_test_add_func("/web_cef/core/callback_gate_teardown", test_callback_gate_teardown);
+  g_test_add_func("/web_cef/core/media_dl_cancel_race", test_media_dl_cancel_race_and_cancellable);
+  g_test_add_func("/web_cef/core/notify_bridge_stress", test_notify_bridge_start_stop_stress);
   return g_test_run();
 }

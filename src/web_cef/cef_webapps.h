@@ -2,6 +2,7 @@
 #define KAJO_WEB_CEF_WEBAPPS_H
 
 #include <cstdint>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -95,6 +96,36 @@ bool InstallWebAppDesktopFiles(const WebAppEntry& app,
 
 void RemoveWebAppDesktopFilesWithDirs(const WebAppEntry& app, const std::string& xdg_data_home);
 void RemoveWebAppDesktopFiles(const WebAppEntry& app);
+
+/* Immutable popup-policy snapshot written on TID_UI and read on TID_IO. */
+struct PopupPolicySnapshot {
+  bool allow_new_popup_disposition = false;
+  bool allow_auth_flow_urls = false;
+  std::string scope;
+  std::string start_url;
+
+  static PopupPolicySnapshot ForWebApp(const WebAppEntry& app);
+};
+
+/* Pure evaluation helper for native popup allowlist decisions. */
+bool ShouldAllowNativePopup(const PopupPolicySnapshot& policy,
+                            const std::string& url,
+                            bool is_new_popup_disposition);
+
+/* Thread-safe holder publishing immutable PopupPolicySnapshot instances from
+ * TID_UI for lock-minimal reads on TID_IO without touching TabCallbacks*. */
+class PopupPolicyStore {
+public:
+  PopupPolicyStore();
+
+  void Update(PopupPolicySnapshot policy);
+  std::shared_ptr<const PopupPolicySnapshot> Snapshot() const;
+  bool ShouldAllowNativePopup(const std::string& url, bool is_new_popup_disposition) const;
+
+private:
+  mutable std::mutex mu_;
+  std::shared_ptr<const PopupPolicySnapshot> snapshot_;
+};
 
 }  // namespace kajo_web
 

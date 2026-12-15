@@ -41,6 +41,11 @@ void amiga_disasm_view_set_rows(AmigaDisasmView *self,
                                 uint32_t         current_pc,
                                 GHashTable      *bp_set);
 
+/* Updates current_pc and breakpoint indicators in place without rebuilding the list store. */
+void amiga_disasm_view_update_state(AmigaDisasmView *self,
+                                    uint32_t         current_pc,
+                                    GHashTable      *bp_set);
+
 void amiga_disasm_view_go_to(AmigaDisasmView *self, uint32_t addr, bool push_history);
 void amiga_disasm_view_focus_goto(AmigaDisasmView *self);
 bool amiga_disasm_view_nav_back(AmigaDisasmView *self);
