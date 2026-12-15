@@ -15,9 +15,11 @@ typedef struct {
     GtkWidget  *list_vbox;
     GtkWidget  *clear_btn;
     GtkWidget  *settings_btn;
+    gboolean    list_dirty;
 } NotificationsWidget;
 
-static void rebuild_notification_list(NotificationsWidget *nw);
+static void update_notification_badge(NotificationsWidget *nw);
+static void rebuild_notification_cards(NotificationsWidget *nw);
 
 static void
 on_notifications_settings_clicked(GtkButton *btn G_GNUC_UNUSED, gpointer user_data)
@@ -87,15 +89,9 @@ on_card_pressed(GtkGestureClick *gesture, gint n_press G_GNUC_UNUSED, gdouble x,
 }
 
 static void
-rebuild_notification_list(NotificationsWidget *nw)
+update_notification_badge(NotificationsWidget *nw)
 {
-    if (!nw->list_vbox || !nw->base.app) return;
-
-    /* Clear existing rows */
-    GtkWidget *child;
-    while ((child = gtk_widget_get_first_child(nw->list_vbox)) != NULL) {
-        gtk_box_remove(GTK_BOX(nw->list_vbox), child);
-    }
+    if (!nw || !nw->base.app) return;
 
     ShellNotificationDaemon *daemon = shell_app_get_notification_daemon(nw->base.app);
     const GPtrArray *history = daemon ? shell_notification_daemon_get_history(daemon) : NULL;
@@ -146,6 +142,23 @@ rebuild_notification_list(NotificationsWidget *nw)
     }
     if (nw->clear_btn)
         gtk_widget_set_sensitive(nw->clear_btn, count > 0);
+}
+
+static void
+rebuild_notification_cards(NotificationsWidget *nw)
+{
+    if (!nw || !nw->list_vbox || !nw->base.app) return;
+
+    /* Clear existing rows */
+    GtkWidget *child;
+    while ((child = gtk_widget_get_first_child(nw->list_vbox)) != NULL) {
+        gtk_box_remove(GTK_BOX(nw->list_vbox), child);
+    }
+
+    ShellNotificationDaemon *daemon = shell_app_get_notification_daemon(nw->base.app);
+    const GPtrArray *history = daemon ? shell_notification_daemon_get_history(daemon) : NULL;
+
+    nw->list_dirty = FALSE;
 
     if (!history || history->len == 0) {
         GtkWidget *empty_lbl = gtk_label_new("[ NO NEW NOTIFICATIONS ]");
@@ -232,10 +245,29 @@ rebuild_notification_list(NotificationsWidget *nw)
 }
 
 static void
-on_notification_history_changed(ShellNotificationDaemon *daemon, gpointer user_data)
+on_notifications_popover_map(GtkWidget *popover G_GNUC_UNUSED, gpointer user_data)
 {
     NotificationsWidget *nw = user_data;
-    rebuild_notification_list(nw);
+    if (nw && nw->list_dirty) {
+        update_notification_badge(nw);
+        rebuild_notification_cards(nw);
+    }
+}
+
+static void
+on_notification_history_changed(ShellNotificationDaemon *daemon G_GNUC_UNUSED, gpointer user_data)
+{
+    NotificationsWidget *nw = user_data;
+    if (!nw) return;
+
+    update_notification_badge(nw);
+
+    gboolean popover_open = nw->popover && gtk_widget_get_mapped(nw->popover);
+    if (popover_open) {
+        rebuild_notification_cards(nw);
+    } else {
+        nw->list_dirty = TRUE;
+    }
 }
 
 /* ─── Declarative GtkPopover Template Subclass ─── */
@@ -294,6 +326,8 @@ build_notifications_popover(NotificationsWidget *nw)
     nw->settings_btn = popover->settings_btn;
     g_signal_connect(popover->clear_btn, "clicked", G_CALLBACK(on_clear_all_clicked), nw);
     g_signal_connect(popover->settings_btn, "clicked", G_CALLBACK(on_notifications_settings_clicked), nw);
+    g_signal_connect(popover, "map", G_CALLBACK(on_notifications_popover_map), nw);
+    nw->list_dirty = TRUE;
 
     return GTK_WIDGET(popover);
 }
@@ -329,6 +363,8 @@ notifications_widget_destroy(ShellWidget *widget)
 {
     NotificationsWidget *nw = (NotificationsWidget *)widget;
     if (nw) {
+        if (nw->popover)
+            g_signal_handlers_disconnect_by_data(nw->popover, nw);
         if (nw->clear_btn)
             g_signal_handlers_disconnect_by_data(nw->clear_btn, nw);
         if (nw->settings_btn)
@@ -359,7 +395,7 @@ notifications_widget_enable(ShellWidget *widget)
         shell_notification_daemon_on_history_changed(
             shell_app_get_notification_daemon(nw->base.app),
             on_notification_history_changed, nw);
-        rebuild_notification_list(nw);
+        on_notification_history_changed(shell_app_get_notification_daemon(nw->base.app), nw);
     }
 }
 

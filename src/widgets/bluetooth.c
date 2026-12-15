@@ -16,8 +16,31 @@
 #define BLUEZ_AGENT_INTERFACE   "org.bluez.Agent1"
 #define BLUEZ_AGENT_MGR_IFACE   "org.bluez.AgentManager1"
 #define AGENT_PATH              "/org/bluez/desktop_shell_agent"
+#define BLUETOOTH_REFRESH_DEBOUNCE_MS 100
 
 extern const ShellWidgetClass bluetooth_widget_class;
+
+typedef struct {
+    gchar *dev_path;
+    GtkWidget *list_row;
+    GtkWidget *row_box;
+    GtkWidget *icon;
+    GtkWidget *name_lbl;
+    GtkWidget *sub_lbl;
+    GtkWidget *act_btn;
+    gulong act_handler_id;
+    gchar *name;
+    gboolean paired;
+    gboolean connected;
+    guint generation;
+} BluetoothDeviceRow;
+
+typedef struct {
+    const char *path;
+    const char *name;
+    gboolean paired;
+    gboolean connected;
+} BluetoothDeviceSnapshot;
 
 typedef struct {
     ShellWidget base;
@@ -35,12 +58,19 @@ typedef struct {
     GtkWidget *discovered_list_box;
     GtkWidget *paired_section_label;
     GtkWidget *discovered_section_label;
+    GtkWidget *paired_placeholder;
+    GtkWidget *discovered_placeholder;
     GtkWidget *devices_scroll;
+
+    GHashTable *device_rows;
+    guint refresh_generation;
+    guint row_alloc_count;
 
     GDBusObjectManager *object_manager;
     GDBusProxy *adapter_proxy;
     GDBusConnection *bus;
     guint agent_reg_id;
+    guint refresh_timer_id;
 
     gboolean is_powered;
     gboolean is_discovering;
@@ -261,9 +291,247 @@ clear_list_box(GtkWidget *list_box)
     GtkWidget *child = gtk_widget_get_first_child(list_box);
     while (child != NULL) {
         GtkWidget *next = gtk_widget_get_next_sibling(child);
-        gtk_list_box_remove(GTK_LIST_BOX(list_box), child);
+        if (GTK_IS_LIST_BOX_ROW(child)) {
+            gtk_list_box_remove(GTK_LIST_BOX(list_box), child);
+        }
         child = next;
     }
+}
+
+static void
+bluetooth_device_row_free(gpointer data)
+{
+    BluetoothDeviceRow *row = data;
+    if (row == NULL) return;
+    g_free(row->dev_path);
+    g_free(row->name);
+    g_free(row);
+}
+
+static void
+update_discovered_placeholder(BluetoothWidget *bt)
+{
+    if (bt == NULL || bt->discovered_placeholder == NULL)
+        return;
+    const gchar *ph_text = bt->is_discovering ? "Searching for devices..." : "Click 'RE-SCAN' to search";
+    if (g_strcmp0(gtk_label_get_text(GTK_LABEL(bt->discovered_placeholder)), ph_text) != 0) {
+        gtk_label_set_text(GTK_LABEL(bt->discovered_placeholder), ph_text);
+    }
+}
+
+static void
+bluetooth_device_row_apply_state(BluetoothWidget *bt,
+                                 BluetoothDeviceRow *row,
+                                 const char *dev_name,
+                                 gboolean dev_paired,
+                                 gboolean dev_connected,
+                                 gboolean is_new)
+{
+    gboolean name_changed = is_new || g_strcmp0(row->name, dev_name) != 0;
+    gboolean paired_changed = !is_new && (row->paired != dev_paired);
+    gboolean state_changed = is_new || paired_changed || (row->connected != dev_connected);
+
+    if (name_changed) {
+        gchar *dup = g_strdup(dev_name);
+        g_free(row->name);
+        row->name = dup;
+        gtk_label_set_text(GTK_LABEL(row->name_lbl), dev_name);
+        gtk_widget_set_tooltip_text(row->name_lbl, dev_name);
+    }
+
+    if (paired_changed) {
+        GtkWidget *old_box = row->paired ? bt->paired_list_box : bt->discovered_list_box;
+        GtkWidget *new_box = dev_paired ? bt->paired_list_box : bt->discovered_list_box;
+        if (old_box != new_box && row->list_row != NULL) {
+            g_object_ref(row->list_row);
+            if (old_box != NULL && gtk_widget_get_parent(row->list_row) == old_box) {
+                gtk_list_box_remove(GTK_LIST_BOX(old_box), row->list_row);
+            }
+            if (new_box != NULL) {
+                gtk_list_box_append(GTK_LIST_BOX(new_box), row->list_row);
+            }
+            g_object_unref(row->list_row);
+        }
+    }
+
+    if (state_changed) {
+        if (dev_paired) {
+            gtk_widget_remove_css_class(row->row_box, "shell-device-row");
+            gtk_widget_add_css_class(row->row_box, "shell-row-item");
+            if (dev_connected) {
+                gtk_widget_add_css_class(row->row_box, "connected");
+            } else {
+                gtk_widget_remove_css_class(row->row_box, "connected");
+            }
+
+            gtk_image_set_from_icon_name(
+                GTK_IMAGE(row->icon),
+                dev_connected ? "tb-bluetooth-symbolic" : "tb-bluetooth-off-symbolic");
+            gtk_label_set_text(GTK_LABEL(row->sub_lbl), dev_connected ? "Connected" : "Paired");
+            gtk_button_set_label(GTK_BUTTON(row->act_btn), dev_connected ? "Disconnect" : "Connect");
+            if (dev_connected) {
+                gtk_widget_add_css_class(row->act_btn, "destructive-action");
+            } else {
+                gtk_widget_remove_css_class(row->act_btn, "destructive-action");
+            }
+        } else {
+            gtk_widget_remove_css_class(row->row_box, "shell-row-item");
+            gtk_widget_remove_css_class(row->row_box, "connected");
+            gtk_widget_add_css_class(row->row_box, "shell-device-row");
+
+            gtk_image_set_from_icon_name(GTK_IMAGE(row->icon), "tb-bluetooth-off-symbolic");
+            gtk_label_set_text(GTK_LABEL(row->sub_lbl), "Discovered");
+            gtk_button_set_label(GTK_BUTTON(row->act_btn), "Pair");
+            gtk_widget_remove_css_class(row->act_btn, "destructive-action");
+        }
+
+        if (row->act_handler_id != 0) {
+            g_signal_handler_disconnect(row->act_btn, row->act_handler_id);
+            row->act_handler_id = 0;
+        }
+        GCallback cb = dev_paired
+                           ? G_CALLBACK(dev_connected ? on_disconnect_clicked : on_connect_clicked)
+                           : G_CALLBACK(on_pair_clicked);
+        row->act_handler_id = g_signal_connect(row->act_btn, "clicked", cb, NULL);
+
+        row->paired = dev_paired;
+        row->connected = dev_connected;
+    }
+
+    if (is_new) {
+        GtkWidget *target_box = dev_paired ? bt->paired_list_box : bt->discovered_list_box;
+        if (target_box != NULL) {
+            gtk_list_box_append(GTK_LIST_BOX(target_box), row->list_row);
+        }
+    }
+}
+
+static BluetoothDeviceRow *
+bluetooth_device_row_create(BluetoothWidget *bt,
+                            const char *dev_path,
+                            const char *dev_name,
+                            gboolean dev_paired,
+                            gboolean dev_connected)
+{
+    BluetoothDeviceRow *row = g_new0(BluetoothDeviceRow, 1);
+    row->dev_path = g_strdup(dev_path);
+
+    row->list_row = gtk_list_box_row_new();
+    row->row_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
+    gtk_widget_set_valign(row->row_box, GTK_ALIGN_CENTER);
+
+    row->icon = gtk_image_new_from_icon_name("tb-bluetooth-off-symbolic");
+    gtk_image_set_pixel_size(GTK_IMAGE(row->icon), 16);
+    gtk_widget_set_valign(row->icon, GTK_ALIGN_CENTER);
+    gtk_box_append(GTK_BOX(row->row_box), row->icon);
+
+    GtkWidget *lbl_vbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
+    gtk_widget_set_valign(lbl_vbox, GTK_ALIGN_CENTER);
+    gtk_widget_set_hexpand(lbl_vbox, TRUE);
+
+    row->name_lbl = gtk_label_new("");
+    gtk_label_set_xalign(GTK_LABEL(row->name_lbl), 0.0);
+    gtk_label_set_ellipsize(GTK_LABEL(row->name_lbl), PANGO_ELLIPSIZE_END);
+    gtk_widget_set_hexpand(row->name_lbl, TRUE);
+    gtk_box_append(GTK_BOX(lbl_vbox), row->name_lbl);
+
+    row->sub_lbl = gtk_label_new("");
+    gtk_label_set_xalign(GTK_LABEL(row->sub_lbl), 0.0);
+    gtk_widget_add_css_class(row->sub_lbl, "shell-popover-subtitle");
+    gtk_box_append(GTK_BOX(lbl_vbox), row->sub_lbl);
+
+    gtk_box_append(GTK_BOX(row->row_box), lbl_vbox);
+
+    row->act_btn = gtk_button_new_with_label("");
+    gtk_widget_set_valign(row->act_btn, GTK_ALIGN_CENTER);
+    g_object_set_data_full(G_OBJECT(row->act_btn), "dev-path", g_strdup(dev_path), g_free);
+    g_object_set_data(G_OBJECT(row->act_btn), "bt-widget", bt);
+    gtk_box_append(GTK_BOX(row->row_box), row->act_btn);
+
+    gtk_list_box_row_set_child(GTK_LIST_BOX_ROW(row->list_row), row->row_box);
+
+    bt->row_alloc_count++;
+    bluetooth_device_row_apply_state(bt, row, dev_name, dev_paired, dev_connected, TRUE);
+    return row;
+}
+
+static void
+bluetooth_reconcile_device_entry(BluetoothWidget *bt,
+                                 const char *dev_path,
+                                 const char *dev_name,
+                                 gboolean dev_paired,
+                                 gboolean dev_connected)
+{
+    if (!dev_path || !dev_name || is_mac_address_format(dev_name))
+        return;
+
+    if (dev_connected) {
+        bt->connected_count++;
+        if (!bt->connected_device_name) {
+            bt->connected_device_name = g_strdup(dev_name);
+        }
+    }
+
+    if (bt->device_rows == NULL) {
+        bt->device_rows = g_hash_table_new_full(g_str_hash, g_str_equal,
+                                                NULL, bluetooth_device_row_free);
+    }
+
+    BluetoothDeviceRow *row = g_hash_table_lookup(bt->device_rows, dev_path);
+    if (row == NULL) {
+        row = bluetooth_device_row_create(bt, dev_path, dev_name, dev_paired, dev_connected);
+        g_hash_table_insert(bt->device_rows, row->dev_path, row);
+    } else {
+        bluetooth_device_row_apply_state(bt, row, dev_name, dev_paired, dev_connected, FALSE);
+    }
+    row->generation = bt->refresh_generation;
+}
+
+static void
+bluetooth_prune_stale_device_rows(BluetoothWidget *bt)
+{
+    if (bt->device_rows == NULL)
+        return;
+
+    GHashTableIter iter;
+    gpointer key = NULL;
+    gpointer value = NULL;
+    g_hash_table_iter_init(&iter, bt->device_rows);
+    while (g_hash_table_iter_next(&iter, &key, &value)) {
+        BluetoothDeviceRow *row = value;
+        if (row->generation != bt->refresh_generation) {
+            if (row->list_row != NULL) {
+                GtkWidget *parent = gtk_widget_get_parent(row->list_row);
+                if (parent != NULL && GTK_IS_LIST_BOX(parent)) {
+                    gtk_list_box_remove(GTK_LIST_BOX(parent), row->list_row);
+                }
+            }
+            g_hash_table_iter_remove(&iter);
+        }
+    }
+}
+
+static gboolean
+bluetooth_begin_devices_reconcile(BluetoothWidget *bt)
+{
+    g_free(bt->connected_device_name);
+    bt->connected_device_name = NULL;
+    bt->connected_count = 0;
+
+    if (!bt->is_powered) {
+        gtk_widget_set_visible(bt->paired_section_label, FALSE);
+        gtk_widget_set_visible(bt->paired_list_box, FALSE);
+        gtk_widget_set_visible(bt->discovered_section_label, FALSE);
+        gtk_widget_set_visible(bt->discovered_list_box, FALSE);
+        return FALSE;
+    }
+
+    gtk_widget_set_visible(bt->paired_section_label, TRUE);
+    gtk_widget_set_visible(bt->paired_list_box, TRUE);
+    gtk_widget_set_visible(bt->discovered_section_label, TRUE);
+    gtk_widget_set_visible(bt->discovered_list_box, TRUE);
+    bt->refresh_generation++;
+    return TRUE;
 }
 
 static void
@@ -313,170 +581,45 @@ update_connected_devices_summary(BluetoothWidget *bt)
 static void
 refresh_devices_list(BluetoothWidget *bt)
 {
-    if (bt->object_manager == NULL || bt->paired_list_box == NULL) return;
+    if (bt->paired_list_box == NULL) return;
 
-    clear_list_box(bt->paired_list_box);
-    clear_list_box(bt->discovered_list_box);
-
-    g_free(bt->connected_device_name);
-    bt->connected_device_name = NULL;
-    bt->connected_count = 0;
-
-    guint paired_count = 0;
-    guint discovered_count = 0;
-
-    if (!bt->is_powered) {
-        gtk_widget_set_visible(bt->paired_section_label, FALSE);
-        gtk_widget_set_visible(bt->paired_list_box, FALSE);
-        gtk_widget_set_visible(bt->discovered_section_label, FALSE);
-        gtk_widget_set_visible(bt->discovered_list_box, FALSE);
+    if (!bluetooth_begin_devices_reconcile(bt))
         return;
-    }
 
-    gtk_widget_set_visible(bt->paired_section_label, TRUE);
-    gtk_widget_set_visible(bt->paired_list_box, TRUE);
-    gtk_widget_set_visible(bt->discovered_section_label, TRUE);
-    gtk_widget_set_visible(bt->discovered_list_box, TRUE);
+    if (bt->object_manager != NULL) {
+        GList *objects = g_dbus_object_manager_get_objects(bt->object_manager);
+        for (GList *l = objects; l != NULL; l = l->next) {
+            GDBusObject *obj = G_DBUS_OBJECT(l->data);
+            GDBusInterface *iface = g_dbus_object_get_interface(obj, BLUEZ_DEVICE_INTERFACE);
+            if (!iface)
+                continue;
 
-    GList *objects = g_dbus_object_manager_get_objects(bt->object_manager);
-    for (GList *l = objects; l != NULL; l = l->next) {
-        GDBusObject *obj = G_DBUS_OBJECT(l->data);
-        GDBusInterface *iface = g_dbus_object_get_interface(obj, BLUEZ_DEVICE_INTERFACE);
-        if (!iface)
-            continue;
+            GDBusProxy *dev_proxy = G_DBUS_PROXY(iface);
+            const char *dev_path = g_dbus_object_get_object_path(obj);
 
-        GDBusProxy *dev_proxy = G_DBUS_PROXY(iface);
-        const char *dev_path = g_dbus_object_get_object_path(obj);
+            GVariant *alias_v = g_dbus_proxy_get_cached_property(dev_proxy, "Alias");
+            GVariant *name_v = g_dbus_proxy_get_cached_property(dev_proxy, "Name");
+            GVariant *paired_v = g_dbus_proxy_get_cached_property(dev_proxy, "Paired");
+            GVariant *conn_v = g_dbus_proxy_get_cached_property(dev_proxy, "Connected");
 
-        GVariant *alias_v = g_dbus_proxy_get_cached_property(dev_proxy, "Alias");
-        GVariant *name_v = g_dbus_proxy_get_cached_property(dev_proxy, "Name");
-        GVariant *paired_v = g_dbus_proxy_get_cached_property(dev_proxy, "Paired");
-        GVariant *conn_v = g_dbus_proxy_get_cached_property(dev_proxy, "Connected");
+            const char *dev_name = alias_v ? g_variant_get_string(alias_v, NULL)
+                                           : (name_v ? g_variant_get_string(name_v, NULL) : NULL);
+            gboolean dev_paired = paired_v ? g_variant_get_boolean(paired_v) : FALSE;
+            gboolean dev_connected = conn_v ? g_variant_get_boolean(conn_v) : FALSE;
 
-        const char *dev_name = alias_v ? g_variant_get_string(alias_v, NULL)
-                                       : (name_v ? g_variant_get_string(name_v, NULL) : NULL);
-        gboolean dev_paired = paired_v ? g_variant_get_boolean(paired_v) : FALSE;
-        gboolean dev_connected = conn_v ? g_variant_get_boolean(conn_v) : FALSE;
+            bluetooth_reconcile_device_entry(bt, dev_path, dev_name, dev_paired, dev_connected);
 
-        if (!dev_name || is_mac_address_format(dev_name)) {
             if (alias_v) g_variant_unref(alias_v);
             if (name_v) g_variant_unref(name_v);
             if (paired_v) g_variant_unref(paired_v);
             if (conn_v) g_variant_unref(conn_v);
             g_object_unref(iface);
-            continue;
         }
-
-        if (dev_connected) {
-            bt->connected_count++;
-            if (!bt->connected_device_name) {
-                bt->connected_device_name = g_strdup(dev_name);
-            }
-        }
-
-        if (dev_paired) {
-            paired_count++;
-            GtkWidget *row_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
-            gtk_widget_set_valign(row_box, GTK_ALIGN_CENTER);
-            gtk_widget_add_css_class(row_box, "shell-row-item");
-            if (dev_connected) {
-                gtk_widget_add_css_class(row_box, "connected");
-            }
-
-            GtkWidget *icon = gtk_image_new_from_icon_name(dev_connected ? "tb-bluetooth-symbolic" : "tb-bluetooth-off-symbolic");
-            gtk_image_set_pixel_size(GTK_IMAGE(icon), 16);
-            gtk_widget_set_valign(icon, GTK_ALIGN_CENTER);
-            gtk_box_append(GTK_BOX(row_box), icon);
-
-            GtkWidget *lbl_vbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
-            gtk_widget_set_valign(lbl_vbox, GTK_ALIGN_CENTER);
-            gtk_widget_set_hexpand(lbl_vbox, TRUE);
-
-            GtkWidget *name_lbl = gtk_label_new(dev_name);
-            gtk_label_set_xalign(GTK_LABEL(name_lbl), 0.0);
-            gtk_label_set_ellipsize(GTK_LABEL(name_lbl), PANGO_ELLIPSIZE_END);
-            gtk_widget_set_tooltip_text(name_lbl, dev_name);
-            gtk_widget_set_hexpand(name_lbl, TRUE);
-            gtk_box_append(GTK_BOX(lbl_vbox), name_lbl);
-
-            GtkWidget *sub_lbl = gtk_label_new(dev_connected ? "Connected" : "Paired");
-            gtk_label_set_xalign(GTK_LABEL(sub_lbl), 0.0);
-            gtk_widget_add_css_class(sub_lbl, "shell-popover-subtitle");
-            gtk_box_append(GTK_BOX(lbl_vbox), sub_lbl);
-
-            gtk_box_append(GTK_BOX(row_box), lbl_vbox);
-
-            GtkWidget *act_btn = gtk_button_new_with_label(dev_connected ? "Disconnect" : "Connect");
-            gtk_widget_set_valign(act_btn, GTK_ALIGN_CENTER);
-            if (dev_connected) {
-                gtk_widget_add_css_class(act_btn, "destructive-action");
-            }
-            g_object_set_data_full(G_OBJECT(act_btn), "dev-path", g_strdup(dev_path), g_free);
-            g_object_set_data(G_OBJECT(act_btn), "bt-widget", bt);
-            g_signal_connect(act_btn, "clicked",
-                             G_CALLBACK(dev_connected ? on_disconnect_clicked : on_connect_clicked), NULL);
-            gtk_box_append(GTK_BOX(row_box), act_btn);
-            gtk_list_box_append(GTK_LIST_BOX(bt->paired_list_box), row_box);
-        } else {
-            discovered_count++;
-            GtkWidget *row_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
-            gtk_widget_set_valign(row_box, GTK_ALIGN_CENTER);
-            gtk_widget_add_css_class(row_box, "shell-device-row");
-
-            GtkWidget *icon = gtk_image_new_from_icon_name("tb-bluetooth-off-symbolic");
-            gtk_image_set_pixel_size(GTK_IMAGE(icon), 16);
-            gtk_widget_set_valign(icon, GTK_ALIGN_CENTER);
-            gtk_box_append(GTK_BOX(row_box), icon);
-
-            GtkWidget *lbl_vbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
-            gtk_widget_set_valign(lbl_vbox, GTK_ALIGN_CENTER);
-            gtk_widget_set_hexpand(lbl_vbox, TRUE);
-
-            GtkWidget *name_lbl = gtk_label_new(dev_name);
-            gtk_label_set_xalign(GTK_LABEL(name_lbl), 0.0);
-            gtk_label_set_ellipsize(GTK_LABEL(name_lbl), PANGO_ELLIPSIZE_END);
-            gtk_widget_set_tooltip_text(name_lbl, dev_name);
-            gtk_widget_set_hexpand(name_lbl, TRUE);
-            gtk_box_append(GTK_BOX(lbl_vbox), name_lbl);
-
-            GtkWidget *sub_lbl = gtk_label_new("Discovered");
-            gtk_label_set_xalign(GTK_LABEL(sub_lbl), 0.0);
-            gtk_widget_add_css_class(sub_lbl, "shell-popover-subtitle");
-            gtk_box_append(GTK_BOX(lbl_vbox), sub_lbl);
-
-            gtk_box_append(GTK_BOX(row_box), lbl_vbox);
-
-            GtkWidget *act_btn = gtk_button_new_with_label("Pair");
-            gtk_widget_set_valign(act_btn, GTK_ALIGN_CENTER);
-            g_object_set_data_full(G_OBJECT(act_btn), "dev-path", g_strdup(dev_path), g_free);
-            g_object_set_data(G_OBJECT(act_btn), "bt-widget", bt);
-            g_signal_connect(act_btn, "clicked", G_CALLBACK(on_pair_clicked), NULL);
-            gtk_box_append(GTK_BOX(row_box), act_btn);
-            gtk_list_box_append(GTK_LIST_BOX(bt->discovered_list_box), row_box);
-        }
-
-        if (alias_v) g_variant_unref(alias_v);
-        if (name_v) g_variant_unref(name_v);
-        if (paired_v) g_variant_unref(paired_v);
-        if (conn_v) g_variant_unref(conn_v);
-        g_object_unref(iface);
-    }
-    g_list_free_full(objects, g_object_unref);
-
-    /* Display Placeholders when empty */
-    if (paired_count == 0) {
-        GtkWidget *ph = gtk_label_new("No paired devices");
-        gtk_widget_add_css_class(ph, "shell-device-placeholder");
-        gtk_label_set_xalign(GTK_LABEL(ph), 0.0);
-        gtk_list_box_append(GTK_LIST_BOX(bt->paired_list_box), ph);
+        g_list_free_full(objects, g_object_unref);
     }
 
-    if (discovered_count == 0) {
-        GtkWidget *ph = gtk_label_new(bt->is_discovering ? "Searching for devices..." : "Click 'RE-SCAN' to search");
-        gtk_widget_add_css_class(ph, "shell-device-placeholder");
-        gtk_label_set_xalign(GTK_LABEL(ph), 0.0);
-        gtk_list_box_append(GTK_LIST_BOX(bt->discovered_list_box), ph);
-    }
+    bluetooth_prune_stale_device_rows(bt);
+    update_discovered_placeholder(bt);
 }
 
 static gboolean
@@ -486,12 +629,134 @@ is_popover_open(BluetoothWidget *bt)
     return gtk_widget_get_mapped(bt->popover) || gtk_widget_get_visible(bt->popover);
 }
 
-static void
-on_object_added_or_removed(GDBusObjectManager *manager, GDBusObject *object, gpointer user_data)
+static gboolean
+bluetooth_property_name_is_relevant(const gchar *interface_name, const gchar *prop_name)
 {
-    (void)manager; (void)object;
+    if (interface_name == NULL || prop_name == NULL)
+        return FALSE;
+
+    if (g_strcmp0(interface_name, BLUEZ_ADAPTER_INTERFACE) == 0) {
+        return g_strcmp0(prop_name, "Powered") == 0 ||
+               g_strcmp0(prop_name, "Discovering") == 0;
+    }
+
+    if (g_strcmp0(interface_name, BLUEZ_DEVICE_INTERFACE) == 0) {
+        return g_strcmp0(prop_name, "Alias") == 0 ||
+               g_strcmp0(prop_name, "Name") == 0 ||
+               g_strcmp0(prop_name, "Paired") == 0 ||
+               g_strcmp0(prop_name, "Connected") == 0;
+    }
+
+    return FALSE;
+}
+
+gboolean
+bluetooth_property_change_is_relevant(const gchar *interface_name,
+                                      GVariant *changed_properties,
+                                      const gchar *const *invalidated_properties)
+{
+    if (interface_name == NULL)
+        return FALSE;
+
+    if (g_strcmp0(interface_name, BLUEZ_ADAPTER_INTERFACE) != 0 &&
+        g_strcmp0(interface_name, BLUEZ_DEVICE_INTERFACE) != 0) {
+        return FALSE;
+    }
+
+    if (changed_properties != NULL &&
+        g_variant_is_of_type(changed_properties, G_VARIANT_TYPE_VARDICT)) {
+        GVariantIter iter;
+        const gchar *key = NULL;
+        GVariant *val = NULL;
+        g_variant_iter_init(&iter, changed_properties);
+        while (g_variant_iter_next(&iter, "{&sv}", &key, &val)) {
+            gboolean match = bluetooth_property_name_is_relevant(interface_name, key);
+            if (val != NULL)
+                g_variant_unref(val);
+            if (match)
+                return TRUE;
+        }
+    }
+
+    if (invalidated_properties != NULL) {
+        for (const gchar *const *p = invalidated_properties; *p != NULL; p++) {
+            if (bluetooth_property_name_is_relevant(interface_name, *p))
+                return TRUE;
+        }
+    }
+
+    return FALSE;
+}
+
+static gboolean
+bluez_object_is_relevant(GDBusObject *object)
+{
+    if (object == NULL)
+        return FALSE;
+
+    GDBusInterface *iface = g_dbus_object_get_interface(object, BLUEZ_DEVICE_INTERFACE);
+    if (iface != NULL) {
+        g_object_unref(iface);
+        return TRUE;
+    }
+
+    iface = g_dbus_object_get_interface(object, BLUEZ_ADAPTER_INTERFACE);
+    if (iface != NULL) {
+        g_object_unref(iface);
+        return TRUE;
+    }
+
+    return FALSE;
+}
+
+static gboolean
+on_bluetooth_refresh_timeout(gpointer user_data)
+{
     BluetoothWidget *bt = user_data;
+    bt->refresh_timer_id = 0;
     refresh_bluetooth_state(bt);
+    return G_SOURCE_REMOVE;
+}
+
+static void
+schedule_bluetooth_refresh(BluetoothWidget *bt)
+{
+    if (bt == NULL || bt->refresh_timer_id != 0)
+        return;
+    bt->refresh_timer_id = g_timeout_add(BLUETOOTH_REFRESH_DEBOUNCE_MS,
+                                         on_bluetooth_refresh_timeout, bt);
+}
+
+static void
+on_object_added(GDBusObjectManager *manager, GDBusObject *object, gpointer user_data)
+{
+    (void)manager;
+    BluetoothWidget *bt = user_data;
+    if (!bluez_object_is_relevant(object))
+        return;
+    schedule_bluetooth_refresh(bt);
+}
+
+static void
+on_object_removed(GDBusObjectManager *manager, GDBusObject *object, gpointer user_data)
+{
+    (void)manager;
+    BluetoothWidget *bt = user_data;
+    gboolean adapter_removed = FALSE;
+
+    if (bt->adapter_proxy != NULL && object != NULL) {
+        const gchar *removed_path = g_dbus_object_get_object_path(object);
+        const gchar *adapter_path = g_dbus_proxy_get_object_path(bt->adapter_proxy);
+        if (g_strcmp0(removed_path, adapter_path) == 0) {
+            g_clear_object(&bt->adapter_proxy);
+            adapter_removed = TRUE;
+        }
+    }
+
+    if (!adapter_removed && !bluez_object_is_relevant(object))
+        return;
+
+    schedule_bluetooth_refresh(bt);
 }
 
 static void
@@ -502,10 +767,13 @@ on_interface_proxy_properties_changed(GDBusObjectManager *manager,
                                        const gchar *const *invalidated_properties,
                                        gpointer user_data)
 {
-    (void)manager; (void)object_proxy; (void)interface_proxy;
-    (void)changed_properties; (void)invalidated_properties;
+    (void)manager;
+    (void)object_proxy;
     BluetoothWidget *bt = user_data;
-    refresh_bluetooth_state(bt);
+    const gchar *interface_name = interface_proxy ? g_dbus_proxy_get_interface_name(interface_proxy) : NULL;
+    if (!bluetooth_property_change_is_relevant(interface_name, changed_properties, invalidated_properties))
+        return;
+    schedule_bluetooth_refresh(bt);
 }
 
 static void
@@ -532,6 +800,11 @@ on_popover_visibility_changed(GObject *gobject, GParamSpec *pspec, gpointer user
 static void
 refresh_bluetooth_state(BluetoothWidget *bt)
 {
+    if (bt->refresh_timer_id != 0) {
+        g_source_remove(bt->refresh_timer_id);
+        bt->refresh_timer_id = 0;
+    }
+
     if (bt->bus == NULL) {
         GError *error = NULL;
         bt->bus = g_bus_get_sync(G_BUS_TYPE_SYSTEM, NULL, &error);
@@ -550,8 +823,8 @@ refresh_bluetooth_state(BluetoothWidget *bt)
             bt->bus, G_DBUS_OBJECT_MANAGER_CLIENT_FLAGS_NONE,
             BLUEZ_SERVICE, "/", NULL, NULL, NULL, NULL, &error);
         if (bt->object_manager) {
-            g_signal_connect(bt->object_manager, "object-added", G_CALLBACK(on_object_added_or_removed), bt);
-            g_signal_connect(bt->object_manager, "object-removed", G_CALLBACK(on_object_added_or_removed), bt);
+            g_signal_connect(bt->object_manager, "object-added", G_CALLBACK(on_object_added), bt);
+            g_signal_connect(bt->object_manager, "object-removed", G_CALLBACK(on_object_removed), bt);
             g_signal_connect(bt->object_manager, "interface-proxy-properties-changed", G_CALLBACK(on_interface_proxy_properties_changed), bt);
         } else if (error) {
             g_clear_error(&error);
@@ -576,6 +849,12 @@ refresh_bluetooth_state(BluetoothWidget *bt)
 
         if (!adapter_path) {
             bt->is_powered = FALSE;
+            bt->is_discovering = FALSE;
+            if (is_popover_open(bt)) {
+                refresh_devices_list(bt);
+            } else {
+                update_connected_devices_summary(bt);
+            }
             update_bluetooth_ui(bt);
             return;
         }
@@ -661,6 +940,8 @@ update_bluetooth_ui(BluetoothWidget *bt)
     if (bt->scan_btn != NULL) {
         gtk_button_set_label(GTK_BUTTON(bt->scan_btn), bt->is_discovering ? "STOP SCAN" : "RE-SCAN");
     }
+
+    update_discovered_placeholder(bt);
 }
 
 static void
@@ -742,6 +1023,16 @@ build_bluetooth_popover(BluetoothWidget *bt)
     bt->discovered_list_box = popover->discovered_list_box;
     bt->scan_btn = popover->scan_btn;
 
+    bt->paired_placeholder = gtk_label_new("No paired devices");
+    gtk_widget_add_css_class(bt->paired_placeholder, "shell-device-placeholder");
+    gtk_label_set_xalign(GTK_LABEL(bt->paired_placeholder), 0.0);
+    gtk_list_box_set_placeholder(GTK_LIST_BOX(bt->paired_list_box), bt->paired_placeholder);
+
+    bt->discovered_placeholder = gtk_label_new("Click 'RE-SCAN' to search");
+    gtk_widget_add_css_class(bt->discovered_placeholder, "shell-device-placeholder");
+    gtk_label_set_xalign(GTK_LABEL(bt->discovered_placeholder), 0.0);
+    gtk_list_box_set_placeholder(GTK_LIST_BOX(bt->discovered_list_box), bt->discovered_placeholder);
+
     g_signal_connect(bt->power_switch, "state-set",
                      G_CALLBACK(on_power_switch_toggled), bt);
 
@@ -789,6 +1080,11 @@ bluetooth_widget_destroy(ShellWidget *widget)
     BluetoothWidget *bt = (BluetoothWidget *)widget;
     if (bt == NULL) return;
 
+    if (bt->refresh_timer_id != 0) {
+        g_source_remove(bt->refresh_timer_id);
+        bt->refresh_timer_id = 0;
+    }
+
     if (bt->popover) {
         g_signal_handlers_disconnect_by_data(bt->popover, bt);
         ShellBluetoothPopover *pop = (ShellBluetoothPopover *)bt->popover;
@@ -801,6 +1097,7 @@ bluetooth_widget_destroy(ShellWidget *widget)
         g_signal_handlers_disconnect_by_data(bt->scan_btn, bt);
     clear_list_box(bt->paired_list_box);
     clear_list_box(bt->discovered_list_box);
+    g_clear_pointer(&bt->device_rows, g_hash_table_unref);
 
     if (bt->agent_reg_id > 0 && bt->bus != NULL) {
         g_dbus_connection_unregister_object(bt->bus, bt->agent_reg_id);
@@ -855,3 +1152,112 @@ const ShellWidgetClass bluetooth_widget_class = {
     .enable = bluetooth_widget_enable,
     .disable = bluetooth_widget_disable,
 };
+
+/* ─── Unit Test Helpers ─── */
+
+void
+bluetooth_widget_test_reconcile(ShellWidget *widget,
+                                gboolean is_powered,
+                                gboolean is_discovering,
+                                const BluetoothDeviceSnapshot *devices,
+                                gsize count)
+{
+    BluetoothWidget *bt = (BluetoothWidget *)widget;
+    if (bt == NULL || bt->paired_list_box == NULL)
+        return;
+
+    bt->is_powered = is_powered;
+    bt->is_discovering = is_discovering;
+
+    if (bluetooth_begin_devices_reconcile(bt)) {
+        for (gsize i = 0; i < count; i++) {
+            bluetooth_reconcile_device_entry(bt,
+                                             devices[i].path,
+                                             devices[i].name,
+                                             devices[i].paired,
+                                             devices[i].connected);
+        }
+        bluetooth_prune_stale_device_rows(bt);
+        update_discovered_placeholder(bt);
+    }
+    update_bluetooth_ui(bt);
+}
+
+guint
+bluetooth_widget_test_get_row_alloc_count(const ShellWidget *widget)
+{
+    const BluetoothWidget *bt = (const BluetoothWidget *)widget;
+    return bt ? bt->row_alloc_count : 0;
+}
+
+GtkWidget *
+bluetooth_widget_test_get_device_button(const ShellWidget *widget, const char *dev_path)
+{
+    const BluetoothWidget *bt = (const BluetoothWidget *)widget;
+    if (bt == NULL || bt->device_rows == NULL || dev_path == NULL)
+        return NULL;
+    BluetoothDeviceRow *row = g_hash_table_lookup(bt->device_rows, dev_path);
+    return row ? row->act_btn : NULL;
+}
+
+GtkWidget *
+bluetooth_widget_test_get_device_row_box(const ShellWidget *widget, const char *dev_path)
+{
+    const BluetoothWidget *bt = (const BluetoothWidget *)widget;
+    if (bt == NULL || bt->device_rows == NULL || dev_path == NULL)
+        return NULL;
+    BluetoothDeviceRow *row = g_hash_table_lookup(bt->device_rows, dev_path);
+    return row ? row->row_box : NULL;
+}
+
+void
+bluetooth_widget_test_get_list_counts(const ShellWidget *widget,
+                                      guint *paired_rows,
+                                      guint *discovered_rows,
+                                      guint *connected_count)
+{
+    const BluetoothWidget *bt = (const BluetoothWidget *)widget;
+    guint paired = 0;
+    guint discovered = 0;
+
+    if (bt && bt->paired_list_box) {
+        for (GtkWidget *c = gtk_widget_get_first_child(bt->paired_list_box);
+             c != NULL; c = gtk_widget_get_next_sibling(c)) {
+            if (GTK_IS_LIST_BOX_ROW(c))
+                paired++;
+        }
+    }
+    if (bt && bt->discovered_list_box) {
+        for (GtkWidget *c = gtk_widget_get_first_child(bt->discovered_list_box);
+             c != NULL; c = gtk_widget_get_next_sibling(c)) {
+            if (GTK_IS_LIST_BOX_ROW(c))
+                discovered++;
+        }
+    }
+    if (paired_rows) *paired_rows = paired;
+    if (discovered_rows) *discovered_rows = discovered;
+    if (connected_count) *connected_count = bt ? bt->connected_count : 0;
+}
+
+gboolean
+bluetooth_widget_test_lists_visible(const ShellWidget *widget)
+{
+    const BluetoothWidget *bt = (const BluetoothWidget *)widget;
+    if (bt == NULL || bt->paired_list_box == NULL || bt->discovered_list_box == NULL)
+        return FALSE;
+    return gtk_widget_get_visible(bt->paired_list_box) ||
+           gtk_widget_get_visible(bt->discovered_list_box);
+}
+
+void
+bluetooth_widget_test_schedule_refresh(ShellWidget *widget)
+{
+    schedule_bluetooth_refresh((BluetoothWidget *)widget);
+}
+
+guint
+bluetooth_widget_test_get_refresh_timer_id(const ShellWidget *widget)
+{
+    const BluetoothWidget *bt = (const BluetoothWidget *)widget;
+    return bt ? bt->refresh_timer_id : 0;
+}

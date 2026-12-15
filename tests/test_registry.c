@@ -22,6 +22,32 @@ extern guint cpu_mem_widget_get_timer_id(const ShellWidget *widget);
 extern guint custom_script_widget_get_timer_id(const ShellWidget *widget);
 extern guint battery_widget_get_timer_id(const ShellWidget *widget);
 
+typedef struct {
+    const char *path;
+    const char *name;
+    gboolean paired;
+    gboolean connected;
+} BluetoothDeviceSnapshot;
+
+extern gboolean bluetooth_property_change_is_relevant(const gchar *interface_name,
+                                                      GVariant *changed_properties,
+                                                      const gchar *const *invalidated_properties);
+extern void bluetooth_widget_test_reconcile(ShellWidget *widget,
+                                            gboolean is_powered,
+                                            gboolean is_discovering,
+                                            const BluetoothDeviceSnapshot *devices,
+                                            gsize count);
+extern guint bluetooth_widget_test_get_row_alloc_count(const ShellWidget *widget);
+extern GtkWidget *bluetooth_widget_test_get_device_button(const ShellWidget *widget, const char *dev_path);
+extern GtkWidget *bluetooth_widget_test_get_device_row_box(const ShellWidget *widget, const char *dev_path);
+extern void bluetooth_widget_test_get_list_counts(const ShellWidget *widget,
+                                                  guint *paired_rows,
+                                                  guint *discovered_rows,
+                                                  guint *connected_count);
+extern gboolean bluetooth_widget_test_lists_visible(const ShellWidget *widget);
+extern void bluetooth_widget_test_schedule_refresh(ShellWidget *widget);
+extern guint bluetooth_widget_test_get_refresh_timer_id(const ShellWidget *widget);
+
 void
 shell_osk_toggle(ShellOSK *self G_GNUC_UNUSED)
 {
@@ -919,6 +945,252 @@ test_widget_idle_timer_gating(void)
 
     while (g_main_context_iteration(NULL, FALSE)) {
     }
+
+    shell_widget_registry_destroy(reg);
+}
+
+static GVariant *
+make_single_prop_vardict(const char *key, GVariant *value)
+{
+    GVariantBuilder b;
+    g_variant_builder_init(&b, G_VARIANT_TYPE_VARDICT);
+    g_variant_builder_add(&b, "{sv}", key, value);
+    return g_variant_ref_sink(g_variant_builder_end(&b));
+}
+
+static void
+test_bluetooth_property_change_filtering(void)
+{
+    /* 1. Ignored high-frequency BLE properties on org.bluez.Device1 */
+    static const char *const ignored_device_props[] = {
+        "RSSI", "TxPower", "ManufacturerData", "ServiceData", "UUIDs", "Modalias"
+    };
+    for (guint i = 0; i < G_N_ELEMENTS(ignored_device_props); i++) {
+        g_autoptr(GVariant) changed = make_single_prop_vardict(
+            ignored_device_props[i], g_variant_new_int16(-55));
+        g_assert_false(bluetooth_property_change_is_relevant(
+            "org.bluez.Device1", changed, NULL));
+    }
+
+    /* 2. Relevant properties on org.bluez.Device1 */
+    static const char *const relevant_device_props[] = {
+        "Alias", "Name", "Paired", "Connected"
+    };
+    for (guint i = 0; i < G_N_ELEMENTS(relevant_device_props); i++) {
+        g_autoptr(GVariant) changed = make_single_prop_vardict(
+            relevant_device_props[i], g_variant_new_boolean(TRUE));
+        g_assert_true(bluetooth_property_change_is_relevant(
+            "org.bluez.Device1", changed, NULL));
+    }
+
+    /* Mixed dict with ignored + relevant property -> relevant */
+    {
+        GVariantBuilder b;
+        g_variant_builder_init(&b, G_VARIANT_TYPE_VARDICT);
+        g_variant_builder_add(&b, "{sv}", "RSSI", g_variant_new_int16(-62));
+        g_variant_builder_add(&b, "{sv}", "Connected", g_variant_new_boolean(TRUE));
+        g_autoptr(GVariant) mixed = g_variant_ref_sink(g_variant_builder_end(&b));
+        g_assert_true(bluetooth_property_change_is_relevant(
+            "org.bluez.Device1", mixed, NULL));
+    }
+
+    /* 3. Relevant and ignored properties on org.bluez.Adapter1 */
+    {
+        g_autoptr(GVariant) powered = make_single_prop_vardict(
+            "Powered", g_variant_new_boolean(TRUE));
+        g_autoptr(GVariant) discovering = make_single_prop_vardict(
+            "Discovering", g_variant_new_boolean(TRUE));
+        g_autoptr(GVariant) discoverable = make_single_prop_vardict(
+            "Discoverable", g_variant_new_boolean(FALSE));
+        g_autoptr(GVariant) alias = make_single_prop_vardict(
+            "Alias", g_variant_new_string("hci0"));
+
+        g_assert_true(bluetooth_property_change_is_relevant(
+            "org.bluez.Adapter1", powered, NULL));
+        g_assert_true(bluetooth_property_change_is_relevant(
+            "org.bluez.Adapter1", discovering, NULL));
+        g_assert_false(bluetooth_property_change_is_relevant(
+            "org.bluez.Adapter1", discoverable, NULL));
+        g_assert_false(bluetooth_property_change_is_relevant(
+            "org.bluez.Adapter1", alias, NULL));
+    }
+
+    /* 4. Invalidated properties */
+    {
+        const gchar *inv_connected[] = { "RSSI", "Connected", NULL };
+        const gchar *inv_rssi[] = { "RSSI", "TxPower", NULL };
+        const gchar *inv_powered[] = { "Powered", NULL };
+
+        g_assert_true(bluetooth_property_change_is_relevant(
+            "org.bluez.Device1", NULL, inv_connected));
+        g_assert_false(bluetooth_property_change_is_relevant(
+            "org.bluez.Device1", NULL, inv_rssi));
+        g_assert_true(bluetooth_property_change_is_relevant(
+            "org.bluez.Adapter1", NULL, inv_powered));
+        g_assert_false(bluetooth_property_change_is_relevant(
+            "org.bluez.Adapter1", NULL, inv_connected));
+    }
+
+    /* 5. Unrelated BlueZ interfaces and NULL interface */
+    {
+        g_autoptr(GVariant) connected = make_single_prop_vardict(
+            "Connected", g_variant_new_boolean(TRUE));
+        g_autoptr(GVariant) powered = make_single_prop_vardict(
+            "Powered", g_variant_new_boolean(TRUE));
+        const gchar *inv_connected[] = { "Connected", NULL };
+
+        g_assert_false(bluetooth_property_change_is_relevant(
+            "org.bluez.MediaControl1", connected, inv_connected));
+        g_assert_false(bluetooth_property_change_is_relevant(
+            "org.bluez.GattCharacteristic1", connected, NULL));
+        g_assert_false(bluetooth_property_change_is_relevant(
+            "org.bluez.Battery1", powered, NULL));
+        g_assert_false(bluetooth_property_change_is_relevant(
+            NULL, connected, inv_connected));
+    }
+}
+
+static void
+test_bluetooth_row_reconciliation_and_churn(void)
+{
+    if (!gtk_init_check() || !gdk_display_get_default()) {
+        g_test_skip("No display available for GTK4 bluetooth reconciliation test");
+        return;
+    }
+
+    ShellWidgetRegistry *reg = shell_widget_registry_new();
+    const ShellWidgetClass *cls = shell_widget_registry_find(reg, "bluetooth");
+    g_assert_nonnull(cls);
+
+    ShellWidget *w = cls->create(NULL);
+    g_assert_nonnull(w);
+    w->klass = cls;
+    w->mode = WIDGET_MODE_FULL;
+    GtkWidget *btn = cls->get_widget(w);
+    g_assert_nonnull(btn);
+    g_object_ref_sink(btn);
+
+    /* Build 20 devices: 10 paired (device 0 connected), 10 discovered */
+    char paths[20][64];
+    char names[20][64];
+    BluetoothDeviceSnapshot devices[20];
+    for (int i = 0; i < 20; i++) {
+        g_snprintf(paths[i], sizeof(paths[i]), "/org/bluez/hci0/dev_AA_BB_CC_DD_EE_%02X", i);
+        g_snprintf(names[i], sizeof(names[i]), "BT Device %02d", i);
+        devices[i].path = paths[i];
+        devices[i].name = names[i];
+        devices[i].paired = (i < 10);
+        devices[i].connected = (i == 0);
+    }
+
+    bluetooth_widget_test_reconcile(w, TRUE, FALSE, devices, 20);
+
+    guint paired_rows = 0, discovered_rows = 0, connected_count = 0;
+    bluetooth_widget_test_get_list_counts(w, &paired_rows, &discovered_rows, &connected_count);
+    g_assert_cmpuint(paired_rows, ==, 10);
+    g_assert_cmpuint(discovered_rows, ==, 10);
+    g_assert_cmpuint(connected_count, ==, 1);
+    g_assert_cmpuint(bluetooth_widget_test_get_row_alloc_count(w), ==, 20);
+
+    /* Capture existing GTK widget pointers for device 1 (paired, disconnected) and device 10 (discovered) */
+    GtkWidget *dev1_btn = bluetooth_widget_test_get_device_button(w, paths[1]);
+    GtkWidget *dev1_box = bluetooth_widget_test_get_device_row_box(w, paths[1]);
+    GtkWidget *dev10_btn = bluetooth_widget_test_get_device_button(w, paths[10]);
+    GtkWidget *dev10_box = bluetooth_widget_test_get_device_row_box(w, paths[10]);
+    g_assert_nonnull(dev1_btn);
+    g_assert_nonnull(dev1_box);
+    g_assert_nonnull(dev10_btn);
+    g_assert_nonnull(dev10_box);
+    g_assert_cmpstr(gtk_button_get_label(GTK_BUTTON(dev1_btn)), ==, "Connect");
+    g_assert_false(gtk_widget_has_css_class(dev1_box, "connected"));
+    g_assert_true(gtk_widget_has_css_class(dev1_box, "shell-row-item"));
+    g_assert_true(gtk_widget_has_css_class(dev10_box, "shell-device-row"));
+    g_assert_cmpstr(gtk_button_get_label(GTK_BUTTON(dev10_btn)), ==, "Pair");
+
+    /* Simulate a burst of 100 BLE RSSI signals + 1 Connected signal over 20 devices */
+    guint refresh_invocations = 0;
+    guint allocs_before_burst = bluetooth_widget_test_get_row_alloc_count(w);
+    for (int i = 0; i < 100; i++) {
+        g_autoptr(GVariant) rssi = make_single_prop_vardict("RSSI", g_variant_new_int16((gint16)(-40 - (i % 30))));
+        if (bluetooth_property_change_is_relevant("org.bluez.Device1", rssi, NULL)) {
+            refresh_invocations++;
+            bluetooth_widget_test_reconcile(w, TRUE, FALSE, devices, 20);
+        }
+    }
+    {
+        g_autoptr(GVariant) conn = make_single_prop_vardict("Connected", g_variant_new_boolean(TRUE));
+        if (bluetooth_property_change_is_relevant("org.bluez.Device1", conn, NULL)) {
+            refresh_invocations++;
+            devices[1].connected = TRUE;
+            bluetooth_widget_test_reconcile(w, TRUE, FALSE, devices, 20);
+        }
+    }
+    guint allocs_during_burst = bluetooth_widget_test_get_row_alloc_count(w) - allocs_before_burst;
+
+    /* 100 RSSI signals ignored, 1 Connected refresh, 0 new row allocations (vs 2020 before) */
+    g_assert_cmpuint(refresh_invocations, ==, 1);
+    g_assert_cmpuint(allocs_during_burst, ==, 0);
+    g_assert_true(bluetooth_widget_test_get_device_button(w, paths[1]) == dev1_btn);
+    g_assert_true(bluetooth_widget_test_get_device_row_box(w, paths[1]) == dev1_box);
+    g_assert_cmpstr(gtk_button_get_label(GTK_BUTTON(dev1_btn)), ==, "Disconnect");
+    g_assert_true(gtk_widget_has_css_class(dev1_btn, "destructive-action"));
+    g_assert_true(gtk_widget_has_css_class(dev1_box, "connected"));
+    bluetooth_widget_test_get_list_counts(w, &paired_rows, &discovered_rows, &connected_count);
+    g_assert_cmpuint(connected_count, ==, 2);
+
+    /* Paired transition: move device 10 from discovered -> paired in place */
+    devices[10].paired = TRUE;
+    bluetooth_widget_test_reconcile(w, TRUE, FALSE, devices, 20);
+    g_assert_cmpuint(bluetooth_widget_test_get_row_alloc_count(w), ==, 20);
+    g_assert_true(bluetooth_widget_test_get_device_button(w, paths[10]) == dev10_btn);
+    g_assert_true(gtk_widget_has_css_class(dev10_box, "shell-row-item"));
+    g_assert_false(gtk_widget_has_css_class(dev10_box, "shell-device-row"));
+    g_assert_cmpstr(gtk_button_get_label(GTK_BUTTON(dev10_btn)), ==, "Connect");
+    bluetooth_widget_test_get_list_counts(w, &paired_rows, &discovered_rows, &connected_count);
+    g_assert_cmpuint(paired_rows, ==, 11);
+    g_assert_cmpuint(discovered_rows, ==, 9);
+
+    /* Paired transition back: paired -> discovered in place */
+    devices[10].paired = FALSE;
+    bluetooth_widget_test_reconcile(w, TRUE, FALSE, devices, 20);
+    g_assert_cmpuint(bluetooth_widget_test_get_row_alloc_count(w), ==, 20);
+    g_assert_true(bluetooth_widget_test_get_device_button(w, paths[10]) == dev10_btn);
+    g_assert_true(gtk_widget_has_css_class(dev10_box, "shell-device-row"));
+    g_assert_false(gtk_widget_has_css_class(dev10_box, "shell-row-item"));
+    g_assert_cmpstr(gtk_button_get_label(GTK_BUTTON(dev10_btn)), ==, "Pair");
+    bluetooth_widget_test_get_list_counts(w, &paired_rows, &discovered_rows, &connected_count);
+    g_assert_cmpuint(paired_rows, ==, 10);
+    g_assert_cmpuint(discovered_rows, ==, 10);
+
+    /* Remove one device -> pruned from list box */
+    bluetooth_widget_test_reconcile(w, TRUE, FALSE, devices, 19);
+    bluetooth_widget_test_get_list_counts(w, &paired_rows, &discovered_rows, &connected_count);
+    g_assert_cmpuint(paired_rows, ==, 10);
+    g_assert_cmpuint(discovered_rows, ==, 9);
+    g_assert_null(bluetooth_widget_test_get_device_button(w, paths[19]));
+
+    /* Adapter power-off hides both list boxes and resets connected count */
+    bluetooth_widget_test_reconcile(w, FALSE, FALSE, devices, 19);
+    g_assert_false(bluetooth_widget_test_lists_visible(w));
+    bluetooth_widget_test_get_list_counts(w, &paired_rows, &discovered_rows, &connected_count);
+    g_assert_cmpuint(connected_count, ==, 0);
+
+    /* Debounce coalescing: multiple schedules keep the same single timer ID */
+    bluetooth_widget_test_schedule_refresh(w);
+    guint timer_id = bluetooth_widget_test_get_refresh_timer_id(w);
+    g_assert_cmpuint(timer_id, !=, 0);
+    bluetooth_widget_test_schedule_refresh(w);
+    bluetooth_widget_test_schedule_refresh(w);
+    g_assert_cmpuint(bluetooth_widget_test_get_refresh_timer_id(w), ==, timer_id);
+
+    /* Destroy while timer is pending must cancel timer cleanly with no UAF */
+    cls->destroy(w);
+    g_object_unref(btn);
+
+    g_usleep(120000);
+    while (g_main_context_iteration(NULL, FALSE)) {
+    }
+
     shell_widget_registry_destroy(reg);
 }
 
@@ -936,6 +1208,8 @@ main(int argc, char *argv[])
     g_test_add_func("/registry/privacy-rapid-lifecycle-and-gtask-cancellation", test_privacy_rapid_lifecycle_and_gtask_cancellation);
     g_test_add_func("/registry/privacy-inotify-watch-teardown", test_privacy_inotify_watch_teardown);
     g_test_add_func("/registry/widget-idle-timer-gating", test_widget_idle_timer_gating);
+    g_test_add_func("/registry/bluetooth-property-change-filtering", test_bluetooth_property_change_filtering);
+    g_test_add_func("/registry/bluetooth-row-reconciliation-and-churn", test_bluetooth_row_reconciliation_and_churn);
 
     return g_test_run();
 }
