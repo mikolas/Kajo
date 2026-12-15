@@ -723,9 +723,32 @@ void amiga_window_jump_disasm(KajoAmigaWindow *self, uint32_t addr) {
   amiga_disasm_view_go_to(self->disasm_view, addr, true);
 }
 
-static void on_wizard_created(const char *dir, gpointer ud) { kajo_amiga_window_open_project_dir(KAJO_AMIGA_WINDOW(ud), dir); }
-void amiga_window_act_new_project(KajoAmigaWindow *self) {
-  amiga_project_wizard_present(GTK_WINDOW(self), self->toolchain, on_wizard_created, self);
+static void
+wizard_weak_free(gpointer ud)
+{
+  GWeakRef *weak = ud;
+  if (!weak) return;
+  g_weak_ref_clear(weak);
+  g_free(weak);
+}
+
+static void
+on_wizard_created(const char *dir, gpointer ud)
+{
+  GWeakRef *weak = ud;
+  g_autoptr(KajoAmigaWindow) self = weak ? g_weak_ref_get(weak) : NULL;
+  if (self && !gtk_widget_in_destruction(GTK_WIDGET(self)) && self->root_stack) {
+    kajo_amiga_window_open_project_dir(self, dir);
+  }
+}
+
+void
+amiga_window_act_new_project(KajoAmigaWindow *self)
+{
+  GWeakRef *weak = g_new0(GWeakRef, 1);
+  g_weak_ref_init(weak, self);
+  amiga_project_wizard_present(GTK_WINDOW(self), self->toolchain,
+                               on_wizard_created, weak, wizard_weak_free);
 }
 static void on_act_new_project(gpointer ud) { amiga_window_act_new_project(KAJO_AMIGA_WINDOW(ud)); }
 static void on_open_folder_done(GObject *src, GAsyncResult *res, gpointer ud) {
