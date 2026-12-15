@@ -218,6 +218,9 @@ void KajoWebAppWindow::LoadUrl(const std::string& url) {
 void KajoWebAppWindow::UpdateAppMetadata(const WebAppEntry& app) {
   CEF_REQUIRE_UI_THREAD();
   app_ = app;
+  if (tab_client_) {
+    tab_client_->SetPopupPolicy(PopupPolicySnapshot::ForWebApp(app_));
+  }
   UpdateWindowBorderAndTitle();
 }
 
@@ -247,6 +250,7 @@ void KajoWebAppWindow::OnWindowCreated(CefRefPtr<CefWindow> window) {
 
   bv_delegate_ = new WebAppBrowserViewDelegate(this);
   tab_client_ = new CefTabClient(1, coord_ ? coord_->Adblock() : nullptr, this);
+  tab_client_->SetPopupPolicy(PopupPolicySnapshot::ForWebApp(app_));
 
   CefBrowserSettings content_bs;
   content_bs.background_color = ContentBrowserDefaultBackgroundColor();
@@ -1226,13 +1230,6 @@ void KajoWebAppWindow::OnTabPermissionDismiss(uint64_t /*tab_id*/, uint64_t prom
     UpdateInfobarOverlayBounds();
     PushInfobarState();
   }
-}
-
-bool KajoWebAppWindow::ShouldAllowNativePopup(uint64_t /*tab_id*/,
-                                              const std::string& url,
-                                              cef_window_open_disposition_t disposition) {
-  return disposition == CEF_WOD_NEW_POPUP || IsLikelyAuthFlowUrl(url) ||
-         IsUrlInWebAppScope(app_, url);
 }
 
 bool KajoWebAppWindow::OnTabShouldInterceptNavigation(uint64_t /*tab_id*/,

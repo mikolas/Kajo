@@ -8,6 +8,8 @@
 
 typedef struct {
     ShellScreensaver *owner;
+    GdkMonitor       *monitor;
+    gboolean          is_primary;
     GtkWidget        *window;
     GtkWidget        *tile_box;
     GtkWidget        *clock_label;
@@ -18,13 +20,27 @@ typedef struct {
 } ScreensaverSurface;
 
 struct _ShellScreensaver {
-    ShellApp  *app;
-    GPtrArray *surfaces;      /* Array of ScreensaverSurface* */
-    guint      tick_timer_id;
-    gint64     activated_us;
-    guint      drift_step;
-    gboolean   is_active;
+    ShellApp   *app;
+    GPtrArray  *surfaces;            /* Array of ScreensaverSurface* */
+    GListModel *monitors;
+    gulong      monitors_changed_id;
+    guint       tick_timer_id;
+    gint64      activated_us;
+    guint       drift_step;
+    gboolean    is_active;
 };
+
+static void
+on_screensaver_window_destroy(GtkWidget *widget, gpointer user_data)
+{
+    ScreensaverSurface *surf = user_data;
+    if (surf && surf->window == widget) {
+        surf->window      = NULL;
+        surf->tile_box    = NULL;
+        surf->clock_label = NULL;
+        surf->date_label  = NULL;
+    }
+}
 
 static void
 screensaver_surface_free(gpointer data)
@@ -33,9 +49,11 @@ screensaver_surface_free(gpointer data)
     if (!surf)
         return;
     if (surf->window) {
+        g_signal_handlers_disconnect_by_func(surf->window, on_screensaver_window_destroy, surf);
         gtk_window_destroy(GTK_WINDOW(surf->window));
         surf->window = NULL;
     }
+    g_clear_object(&surf->monitor);
     g_free(surf);
 }
 
@@ -73,7 +91,7 @@ update_screensaver_labels(ShellScreensaver *self, gboolean apply_drift)
 
     for (guint i = 0; i < self->surfaces->len; i++) {
         ScreensaverSurface *surf = g_ptr_array_index(self->surfaces, i);
-        if (!surf)
+        if (!surf || !surf->window)
             continue;
         if (surf->clock_label && time_str)
             gtk_label_set_text(GTK_LABEL(surf->clock_label), time_str);
@@ -146,7 +164,7 @@ on_screensaver_motion(GtkEventControllerMotion *controller G_GNUC_UNUSED,
                       gpointer                  user_data)
 {
     ScreensaverSurface *surf = user_data;
-    if (!surf || !surf->owner || !surf->owner->is_active)
+    if (!surf || !surf->window || !surf->owner || !surf->owner->is_active)
         return;
 
     /* Ignore synthetic pointer-enter motion immediately upon surface map */
@@ -176,29 +194,34 @@ create_surface_for_monitor(ShellScreensaver *self,
 {
     ScreensaverSurface *surf = g_new0(ScreensaverSurface, 1);
     surf->owner = self;
+    surf->monitor = monitor ? g_object_ref(monitor) : NULL;
+    surf->is_primary = is_primary;
 
     GtkWidget *win = gtk_window_new();
     surf->window = win;
     gtk_window_set_title(GTK_WINDOW(win), "Kajo Screen Saver");
     gtk_window_set_decorated(GTK_WINDOW(win), FALSE);
     gtk_widget_add_css_class(win, "shell-screensaver-window");
+    g_signal_connect(win, "destroy", G_CALLBACK(on_screensaver_window_destroy), surf);
 
-    gtk_layer_init_for_window(GTK_WINDOW(win));
-    gtk_layer_set_layer(GTK_WINDOW(win), GTK_LAYER_SHELL_LAYER_OVERLAY);
-    gtk_layer_set_namespace(GTK_WINDOW(win), "kajo-screensaver");
-    gtk_layer_set_exclusive_zone(GTK_WINDOW(win), -1);
-    if (monitor)
-        gtk_layer_set_monitor(GTK_WINDOW(win), monitor);
+    if (gtk_layer_is_supported()) {
+        gtk_layer_init_for_window(GTK_WINDOW(win));
+        gtk_layer_set_layer(GTK_WINDOW(win), GTK_LAYER_SHELL_LAYER_OVERLAY);
+        gtk_layer_set_namespace(GTK_WINDOW(win), "kajo-screensaver");
+        gtk_layer_set_exclusive_zone(GTK_WINDOW(win), -1);
+        if (monitor)
+            gtk_layer_set_monitor(GTK_WINDOW(win), monitor);
 
-    gtk_layer_set_anchor(GTK_WINDOW(win), GTK_LAYER_SHELL_EDGE_TOP, TRUE);
-    gtk_layer_set_anchor(GTK_WINDOW(win), GTK_LAYER_SHELL_EDGE_BOTTOM, TRUE);
-    gtk_layer_set_anchor(GTK_WINDOW(win), GTK_LAYER_SHELL_EDGE_LEFT, TRUE);
-    gtk_layer_set_anchor(GTK_WINDOW(win), GTK_LAYER_SHELL_EDGE_RIGHT, TRUE);
+        gtk_layer_set_anchor(GTK_WINDOW(win), GTK_LAYER_SHELL_EDGE_TOP, TRUE);
+        gtk_layer_set_anchor(GTK_WINDOW(win), GTK_LAYER_SHELL_EDGE_BOTTOM, TRUE);
+        gtk_layer_set_anchor(GTK_WINDOW(win), GTK_LAYER_SHELL_EDGE_LEFT, TRUE);
+        gtk_layer_set_anchor(GTK_WINDOW(win), GTK_LAYER_SHELL_EDGE_RIGHT, TRUE);
 
-    gtk_layer_set_keyboard_mode(
-        GTK_WINDOW(win),
-        is_primary ? GTK_LAYER_SHELL_KEYBOARD_MODE_EXCLUSIVE
-                   : GTK_LAYER_SHELL_KEYBOARD_MODE_ON_DEMAND);
+        gtk_layer_set_keyboard_mode(
+            GTK_WINDOW(win),
+            is_primary ? GTK_LAYER_SHELL_KEYBOARD_MODE_EXCLUSIVE
+                       : GTK_LAYER_SHELL_KEYBOARD_MODE_ON_DEMAND);
+    }
 
     GtkWidget *root_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
     gtk_widget_set_hexpand(root_box, TRUE);
@@ -252,6 +275,113 @@ create_surface_for_monitor(ShellScreensaver *self,
     return surf;
 }
 
+static gboolean
+monitors_list_contains(GListModel *monitors, GdkMonitor *target)
+{
+    if (!monitors || !target)
+        return FALSE;
+
+    guint n_monitors = g_list_model_get_n_items(monitors);
+    for (guint i = 0; i < n_monitors; i++) {
+        GdkMonitor *mon = g_list_model_get_item(monitors, i);
+        gboolean match = (mon == target);
+        if (mon)
+            g_object_unref(mon);
+        if (match)
+            return TRUE;
+    }
+    return FALSE;
+}
+
+static ScreensaverSurface *
+find_surface_for_monitor(ShellScreensaver *self, GdkMonitor *monitor)
+{
+    if (!self || !self->surfaces || !monitor)
+        return NULL;
+
+    for (guint i = 0; i < self->surfaces->len; i++) {
+        ScreensaverSurface *surf = g_ptr_array_index(self->surfaces, i);
+        if (surf && surf->window && surf->monitor == monitor)
+            return surf;
+    }
+    return NULL;
+}
+
+static void
+on_screensaver_monitors_changed(GListModel *monitors,
+                                guint       position G_GNUC_UNUSED,
+                                guint       removed G_GNUC_UNUSED,
+                                guint       added G_GNUC_UNUSED,
+                                gpointer    user_data)
+{
+    ShellScreensaver *self = user_data;
+    if (!self || !self->is_active || !self->surfaces)
+        return;
+
+    /* Remove surfaces whose window was already destroyed or whose monitor disconnected */
+    for (guint i = self->surfaces->len; i > 0; i--) {
+        ScreensaverSurface *surf = g_ptr_array_index(self->surfaces, i - 1);
+        if (!surf || !surf->window || !monitors_list_contains(monitors, surf->monitor)) {
+            g_ptr_array_remove_index(self->surfaces, i - 1);
+        }
+    }
+
+    guint n_monitors = monitors ? g_list_model_get_n_items(monitors) : 0;
+    if (n_monitors == 0)
+        return;
+
+    gboolean has_primary = FALSE;
+    for (guint i = 0; i < self->surfaces->len; i++) {
+        ScreensaverSurface *surf = g_ptr_array_index(self->surfaces, i);
+        if (surf && surf->window && surf->is_primary) {
+            has_primary = TRUE;
+            break;
+        }
+    }
+
+    /* Promote monitor 0 to exclusive keyboard mode if the primary monitor left */
+    if (!has_primary) {
+        GdkMonitor *first_mon = g_list_model_get_item(monitors, 0);
+        if (first_mon) {
+            ScreensaverSurface *first_surf = find_surface_for_monitor(self, first_mon);
+            if (first_surf && first_surf->window) {
+                first_surf->is_primary = TRUE;
+                if (gtk_layer_is_supported()) {
+                    gtk_layer_set_keyboard_mode(GTK_WINDOW(first_surf->window),
+                                                GTK_LAYER_SHELL_KEYBOARD_MODE_EXCLUSIVE);
+                }
+                has_primary = TRUE;
+            }
+            g_object_unref(first_mon);
+        }
+    }
+
+    /* Create surfaces for any newly connected monitors */
+    guint prev_len = self->surfaces->len;
+    for (guint i = 0; i < n_monitors; i++) {
+        GdkMonitor *mon = g_list_model_get_item(monitors, i);
+        if (!mon)
+            continue;
+        if (!find_surface_for_monitor(self, mon)) {
+            gboolean make_primary = (!has_primary && i == 0);
+            ScreensaverSurface *surf = create_surface_for_monitor(self, mon, make_primary);
+            g_ptr_array_add(self->surfaces, surf);
+            if (make_primary)
+                has_primary = TRUE;
+        }
+        g_object_unref(mon);
+    }
+
+    if (self->surfaces->len > prev_len) {
+        update_screensaver_labels(self, TRUE);
+        for (guint i = prev_len; i < self->surfaces->len; i++) {
+            ScreensaverSurface *surf = g_ptr_array_index(self->surfaces, i);
+            if (surf && surf->window)
+                gtk_window_present(GTK_WINDOW(surf->window));
+        }
+    }
+}
+
 ShellScreensaver *
 shell_screensaver_new(ShellApp *app)
 {
@@ -292,6 +422,13 @@ shell_screensaver_start(ShellScreensaver *self)
     self->activated_us = g_get_monotonic_time();
     self->drift_step = 0;
 
+    if (monitors) {
+        self->monitors = g_object_ref(monitors);
+        self->monitors_changed_id = g_signal_connect(
+            monitors, "items-changed",
+            G_CALLBACK(on_screensaver_monitors_changed), self);
+    }
+
     if (n_monitors == 0) {
         ScreensaverSurface *surf = create_surface_for_monitor(self, NULL, TRUE);
         g_ptr_array_add(self->surfaces, surf);
@@ -326,6 +463,11 @@ shell_screensaver_stop(ShellScreensaver *self)
 
     self->is_active = FALSE;
 
+    if (self->monitors) {
+        g_clear_signal_handler(&self->monitors_changed_id, self->monitors);
+        g_clear_object(&self->monitors);
+    }
+
     if (self->tick_timer_id > 0) {
         g_source_remove(self->tick_timer_id);
         self->tick_timer_id = 0;
@@ -351,6 +493,10 @@ shell_screensaver_destroy(ShellScreensaver *self)
         return;
 
     shell_screensaver_stop(self);
+    if (self->monitors) {
+        g_clear_signal_handler(&self->monitors_changed_id, self->monitors);
+        g_clear_object(&self->monitors);
+    }
     if (self->surfaces) {
         g_ptr_array_free(self->surfaces, TRUE);
         self->surfaces = NULL;

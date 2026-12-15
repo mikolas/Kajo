@@ -577,21 +577,73 @@ web_model_cycle_visual(const KajoWebModel *m, gboolean forward)
     return ((const KajoWebTabMeta *)g_ptr_array_index(m->tabs, nxt))->id;
 }
 
+static gboolean
+is_suspendable_kajo_uri(const gchar *uri)
+{
+    if (!uri || !g_str_has_prefix(uri, "kajo://"))
+        return TRUE;
+
+    const gchar *page = uri + 7; /* skip "kajo://" */
+    gsize len = 0;
+    while (page[len] && page[len] != '/' && page[len] != '?' && page[len] != '#')
+        len++;
+
+    static const gchar *const k_stateless_pages[] = {
+        "newtab",
+        "bookmarks",
+        "history",
+        "adblock",
+        "permissions",
+        "apps",
+        "gpu",
+    };
+
+    for (gsize i = 0; i < G_N_ELEMENTS(k_stateless_pages); i++) {
+        if (strlen(k_stateless_pages[i]) == len &&
+            g_ascii_strncasecmp(page, k_stateless_pages[i], len) == 0) {
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
+gboolean
+web_model_is_suspend_eligible(const KajoWebModel   *m,
+                              const KajoWebTabMeta *t,
+                              gboolean              allow_pinned)
+{
+    if (!m || !t)
+        return FALSE;
+    if (t->id == m->active_id || t->audible || t->suspended ||
+        t->capture_active || t->download_active || t->form_dirty)
+        return FALSE;
+    if (!allow_pinned && t->pinned)
+        return FALSE;
+    if (t->uri && g_str_has_prefix(t->uri, "kajo://") && !is_suspendable_kajo_uri(t->uri))
+        return FALSE;
+    return TRUE;
+}
+
 gboolean
 web_model_can_suspend(const KajoWebModel   *m,
                       const KajoWebTabMeta *t,
                       gint                  suspend_idle_min,
                       gint64                now_us)
 {
-    if (!m || !t || suspend_idle_min <= 0)
+    if (suspend_idle_min <= 0)
         return FALSE;
-    if (t->id == m->active_id || t->pinned || t->audible || t->suspended ||
-        t->capture_active || t->download_active)
-        return FALSE;
-    if (t->uri && g_str_has_prefix(t->uri, "kajo://"))
+    if (!web_model_is_suspend_eligible(m, t, FALSE))
         return FALSE;
     gint64 threshold_us = (gint64)suspend_idle_min * 60 * G_USEC_PER_SEC;
     return (now_us - t->last_active_us) >= threshold_us;
+}
+
+gboolean
+web_model_can_suspend_under_pressure(const KajoWebModel   *m,
+                                     const KajoWebTabMeta *t,
+                                     gboolean              allow_pinned)
+{
+    return web_model_is_suspend_eligible(m, t, allow_pinned);
 }
 
 void

@@ -184,6 +184,142 @@ test_map_and_outlines(void)
   g_rmdir(tmp);
 }
 
+static void
+test_indexed_lookup_parity_and_clone(void)
+{
+  AmigaSymbolTable *tbl = amiga_symbols_new();
+
+  /* Insert symbols unsorted with duplicate addresses across hunks */
+  amiga_symbols_add_symbol(tbl, "late_fn", 0, 0x0080u, 16);
+  amiga_symbols_add_symbol(tbl, "first_at_20", 0, 0x0020u, 8);
+  amiga_symbols_add_symbol(tbl, "second_at_20", 0, 0x0020u, 8);
+  amiga_symbols_add_symbol(tbl, "early_fn", 0, 0x0010u, 16);
+  amiga_symbols_add_symbol(tbl, "hunk1_sym", 1, 0x0004u, 8);
+  amiga_symbols_add_symbol(tbl, "third_at_20", 0, 0x0020u, 8);
+
+  /* Address before first symbol */
+  const char *name = NULL;
+  uint32_t delta = 0;
+  g_assert_false(amiga_symbols_resolve_addr(tbl, 0x0002u, &name, &delta));
+
+  /* Duplicate address must preserve insertion-order tie-breaking */
+  g_assert_true(amiga_symbols_resolve_addr(tbl, 0x0020u, &name, &delta));
+  g_assert_cmpstr(name, ==, "first_at_20");
+  g_assert_cmpuint(delta, ==, 0u);
+
+  g_assert_true(amiga_symbols_resolve_addr(tbl, 0x0026u, &name, &delta));
+  g_assert_cmpstr(name, ==, "first_at_20");
+  g_assert_cmpuint(delta, ==, 6u);
+
+  /* Unsorted line entries + finalize + lookup */
+  amiga_symbols_add_line(tbl, "main.c", 30, 0, 0x0040u);
+  amiga_symbols_add_line(tbl, "main.c", 10, 0, 0x0010u);
+  amiga_symbols_add_line(tbl, "main.c", 20, 0, 0x0020u);
+  amiga_symbols_finalize_line_ranges(tbl);
+
+  const char *file = NULL;
+  uint32_t line = 0;
+  g_assert_false(amiga_symbols_addr_to_line(tbl, 0x000Eu, &file, &line));
+  g_assert_true(amiga_symbols_addr_to_line(tbl, 0x0014u, &file, &line));
+  g_assert_cmpstr(file, ==, "main.c");
+  g_assert_cmpuint(line, ==, 10u);
+  g_assert_true(amiga_symbols_addr_to_line(tbl, 0x002Eu, &file, &line));
+  g_assert_cmpuint(line, ==, 20u);
+
+  /* Relocate segments and verify index rebuilds cleanly */
+  AmigaSegmentList sl = { .segments = g_ptr_array_new_with_free_func(g_free) };
+  AmigaSegmentInfo *s0 = g_new0(AmigaSegmentInfo, 1);
+  s0->index = 0; s0->address = 0x00040000u; s0->size = 0x200u;
+  AmigaSegmentInfo *s1 = g_new0(AmigaSegmentInfo, 1);
+  s1->index = 1; s1->address = 0x00050000u; s1->size = 0x200u;
+  g_ptr_array_add(sl.segments, s0);
+  g_ptr_array_add(sl.segments, s1);
+  amiga_symbols_apply_segments(tbl, &sl);
+  g_ptr_array_unref(sl.segments);
+
+  g_assert_true(amiga_symbols_resolve_addr(tbl, 0x00040024u, &name, &delta));
+  g_assert_cmpstr(name, ==, "first_at_20");
+  g_assert_cmpuint(delta, ==, 4u);
+
+  g_assert_true(amiga_symbols_resolve_addr(tbl, 0x00050008u, &name, &delta));
+  g_assert_cmpstr(name, ==, "hunk1_sym");
+  g_assert_cmpuint(delta, ==, 4u);
+
+  g_assert_true(amiga_symbols_addr_to_line(tbl, 0x00040024u, &file, &line));
+  g_assert_cmpuint(line, ==, 20u);
+
+  /* Clone produces an independent immutable indexed snapshot */
+  AmigaSymbolTable *snap = amiga_symbols_clone(tbl);
+  g_assert_nonnull(snap);
+  amiga_symbols_add_symbol(tbl, "mutated_only_in_orig", 0, 0x0024u, 4);
+  amiga_symbols_free(tbl);
+
+  g_assert_true(amiga_symbols_resolve_addr(snap, 0x00040024u, &name, &delta));
+  g_assert_cmpstr(name, ==, "first_at_20");
+  g_assert_cmpuint(delta, ==, 4u);
+  g_assert_true(amiga_symbols_addr_to_line(snap, 0x00040024u, &file, &line));
+  g_assert_cmpuint(line, ==, 20u);
+  amiga_symbols_free(snap);
+}
+
+static void
+test_symbol_resolve_benchmark_scaling(void)
+{
+  const struct {
+    guint n_rows;
+    guint n_syms;
+  } cases[] = {
+    { 20000u,  5000u },
+    { 50000u, 10000u },
+  };
+
+  double ms_20k = 0.0;
+  double ms_50k = 0.0;
+
+  for (size_t c = 0; c < G_N_ELEMENTS(cases); c++) {
+    guint n_rows = cases[c].n_rows;
+    guint n_syms = cases[c].n_syms;
+    AmigaSymbolTable *tbl = amiga_symbols_new();
+
+    /* Insert symbols in scrambled order */
+    for (guint i = 0; i < n_syms; i++) {
+      guint perm = (i * 2654435761u) % n_syms;
+      char sname[32];
+      g_snprintf(sname, sizeof(sname), "sym_%05u", perm);
+      amiga_symbols_add_symbol(tbl, sname, 0, perm * 16u, 16u);
+    }
+
+    /* Warm index build via clone (matches offline worker snapshot path) */
+    AmigaSymbolTable *snap = amiga_symbols_clone(tbl);
+    amiga_symbols_free(tbl);
+
+    gint64 t0 = g_get_monotonic_time();
+    guint resolved = 0;
+    for (guint r = 0; r < n_rows; r++) {
+      uint32_t addr = (r * 4u) % (n_syms * 16u) + 2u; /* non-exact address */
+      const char *sname = NULL;
+      uint32_t delta = 0;
+      if (amiga_symbols_resolve_addr(snap, addr, &sname, &delta)) {
+        resolved++;
+      }
+    }
+    gint64 t1 = g_get_monotonic_time();
+    double elapsed_ms = (double)(t1 - t0) / 1000.0;
+    g_assert_cmpuint(resolved, ==, n_rows);
+    g_test_message("Benchmark %u rows x %u symbols: %.2f ms", n_rows, n_syms, elapsed_ms);
+    if (c == 0) ms_20k = elapsed_ms;
+    else ms_50k = elapsed_ms;
+
+    amiga_symbols_free(snap);
+  }
+
+  /* Verify sub-linear / O(R log S) scaling and fast absolute runtime */
+  g_assert_cmpfloat(ms_50k, <, 100.0);
+  if (ms_20k > 0.2) {
+    g_assert_cmpfloat(ms_50k / ms_20k, <, 4.5);
+  }
+}
+
 int
 main(int argc, char **argv)
 {
@@ -193,5 +329,7 @@ main(int argc, char **argv)
   g_test_add_func("/amiga/symbols/elf-dwarf-loader", test_elf_dwarf_loader);
 #endif
   g_test_add_func("/amiga/symbols/map-and-outlines", test_map_and_outlines);
+  g_test_add_func("/amiga/symbols/indexed-lookup-parity-and-clone", test_indexed_lookup_parity_and_clone);
+  g_test_add_func("/amiga/symbols/benchmark-scaling", test_symbol_resolve_benchmark_scaling);
   return g_test_run();
 }

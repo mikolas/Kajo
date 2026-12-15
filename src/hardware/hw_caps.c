@@ -1,4 +1,5 @@
 #include "hw_caps.h"
+#include "hw_caps_private.h"
 #include "../compositor/kajo_comp_ipc.h"
 #include <gio/gio.h>
 #include <math.h>
@@ -10,6 +11,27 @@
 static ShellHwCaps     *cached_caps = NULL;
 static GDBusConnection *cached_system_bus = NULL;
 static gchar           *cached_session_path = NULL;
+
+static GMutex                rapl_mutex;
+static ShellPowerBackendType rapl_backend = SHELL_POWER_BACKEND_UNKNOWN;
+static gchar                *rapl_cached_path = NULL;
+static GPtrArray            *rapl_hwmon_paths = NULL;
+static guint64               rapl_prev_energy = 0;
+static gint64                rapl_prev_time = 0;
+static gdouble               rapl_last_watts = 0.0;
+static gchar                *rapl_sysfs_root = NULL;
+static guint                 rapl_probe_count = 0;
+
+static void
+rapl_cache_reset_locked(void)
+{
+    rapl_backend = SHELL_POWER_BACKEND_UNKNOWN;
+    g_clear_pointer(&rapl_cached_path, g_free);
+    g_clear_pointer(&rapl_hwmon_paths, g_ptr_array_unref);
+    rapl_prev_energy = 0;
+    rapl_prev_time = 0;
+    rapl_last_watts = 0.0;
+}
 
 static gchar *
 read_trimmed_file(const gchar *path)
@@ -249,6 +271,12 @@ shell_hw_caps_cleanup(void)
     }
     g_clear_pointer(&cached_session_path, g_free);
     g_clear_object(&cached_system_bus);
+
+    g_mutex_lock(&rapl_mutex);
+    rapl_cache_reset_locked();
+    g_clear_pointer(&rapl_sysfs_root, g_free);
+    rapl_probe_count = 0;
+    g_mutex_unlock(&rapl_mutex);
 }
 
 gboolean
@@ -387,98 +415,250 @@ shell_hw_caps_set_display_brightness_pct(const ShellHwCaps *caps, gint pct)
     return TRUE;
 }
 
-gdouble
-shell_hw_caps_read_rapl_watts(void)
+void
+shell_hw_caps_set_sysfs_root_for_test(const gchar *sysfs_root)
 {
-    static guint64 prev_energy = 0;
-    static gint64  prev_time   = 0;
-    static gdouble last_watts  = 0.0;
+    g_mutex_lock(&rapl_mutex);
+    g_free(rapl_sysfs_root);
+    rapl_sysfs_root = sysfs_root ? g_strdup(sysfs_root) : NULL;
+    rapl_cache_reset_locked();
+    rapl_probe_count = 0;
+    g_mutex_unlock(&rapl_mutex);
+}
 
-    static const char *rapl_paths[] = {
-        "/sys/class/powercap/intel-rapl/intel-rapl:0/energy_uj",
-        "/sys/class/powercap/intel-rapl:0/energy_uj",
-        "/sys/class/powercap/amd_energy/energy1_input",
-        "/sys/class/powercap/intel-rapl/intel-rapl:1/energy_uj",
+void
+shell_hw_caps_reset_rapl_cache_for_test(void)
+{
+    g_mutex_lock(&rapl_mutex);
+    rapl_cache_reset_locked();
+    rapl_probe_count = 0;
+    g_mutex_unlock(&rapl_mutex);
+}
+
+ShellPowerBackendType
+shell_hw_caps_get_rapl_backend_for_test(void)
+{
+    g_mutex_lock(&rapl_mutex);
+    ShellPowerBackendType backend = rapl_backend;
+    g_mutex_unlock(&rapl_mutex);
+    return backend;
+}
+
+guint
+shell_hw_caps_get_rapl_probe_count_for_test(void)
+{
+    g_mutex_lock(&rapl_mutex);
+    guint count = rapl_probe_count;
+    g_mutex_unlock(&rapl_mutex);
+    return count;
+}
+
+static gdouble
+rapl_read_energy_locked(const gchar *path, gboolean *out_read_ok)
+{
+    g_autofree gchar *contents = NULL;
+    if (!g_file_get_contents(path, &contents, NULL, NULL)) {
+        if (out_read_ok)
+            *out_read_ok = FALSE;
+        return 0.0;
+    }
+
+    if (out_read_ok)
+        *out_read_ok = TRUE;
+
+    guint64 cur_energy = g_ascii_strtoull(contents, NULL, 10);
+    if (cur_energy == 0)
+        return 0.0;
+
+    gint64 now = g_get_monotonic_time();
+    if (rapl_prev_energy > 0 && rapl_prev_time > 0 && cur_energy >= rapl_prev_energy) {
+        gdouble dt_sec = (gdouble)(now - rapl_prev_time) / 1000000.0;
+        if (dt_sec > 0.1) {
+            rapl_last_watts  = ((gdouble)(cur_energy - rapl_prev_energy) / 1000000.0) / dt_sec;
+            rapl_prev_energy = cur_energy;
+            rapl_prev_time   = now;
+            return rapl_last_watts;
+        }
+        return rapl_last_watts;
+    }
+
+    rapl_prev_energy = cur_energy;
+    rapl_prev_time   = now;
+    return 0.0;
+}
+
+static gdouble
+rapl_read_hwmon_rails_locked(GPtrArray *paths, gboolean *out_read_ok)
+{
+    guint64 total_microwatts = 0;
+    gboolean any_failed = FALSE;
+
+    for (guint i = 0; i < paths->len; i++) {
+        const gchar *path = g_ptr_array_index(paths, i);
+        g_autofree gchar *contents = NULL;
+        if (!g_file_get_contents(path, &contents, NULL, NULL)) {
+            any_failed = TRUE;
+            continue;
+        }
+        guint64 microwatts = g_ascii_strtoull(contents, NULL, 10);
+        if (microwatts > 0)
+            total_microwatts += microwatts;
+    }
+
+    if (out_read_ok)
+        *out_read_ok = !any_failed;
+
+    return total_microwatts > 0 ? (gdouble)total_microwatts / 1000000.0 : 0.0;
+}
+
+static gdouble
+rapl_read_battery_locked(const gchar *path, gboolean *out_read_ok)
+{
+    g_autofree gchar *contents = NULL;
+    if (!g_file_get_contents(path, &contents, NULL, NULL)) {
+        if (out_read_ok)
+            *out_read_ok = FALSE;
+        return 0.0;
+    }
+
+    if (out_read_ok)
+        *out_read_ok = TRUE;
+
+    guint64 microwatts = g_ascii_strtoull(contents, NULL, 10);
+    return microwatts > 0 ? (gdouble)microwatts / 1000000.0 : 0.0;
+}
+
+static gdouble
+rapl_probe_and_read_locked(void)
+{
+    const gchar *sys_root = rapl_sysfs_root ? rapl_sysfs_root : "/sys";
+    rapl_probe_count++;
+
+    static const char *rapl_rel_paths[] = {
+        "class/powercap/intel-rapl/intel-rapl:0/energy_uj",
+        "class/powercap/intel-rapl:0/energy_uj",
+        "class/powercap/amd_energy/energy1_input",
+        "class/powercap/intel-rapl/intel-rapl:1/energy_uj",
         NULL
     };
 
-    for (int i = 0; rapl_paths[i] != NULL; i++) {
-        gchar *contents = NULL;
-        if (g_file_get_contents(rapl_paths[i], &contents, NULL, NULL)) {
+    for (int i = 0; rapl_rel_paths[i] != NULL; i++) {
+        g_autofree gchar *path = g_build_filename(sys_root, rapl_rel_paths[i], NULL);
+        g_autofree gchar *contents = NULL;
+        if (g_file_get_contents(path, &contents, NULL, NULL)) {
             guint64 cur_energy = g_ascii_strtoull(contents, NULL, 10);
-            g_free(contents);
             if (cur_energy > 0) {
-                gint64 now = g_get_monotonic_time();
-                if (prev_energy > 0 && prev_time > 0 && cur_energy >= prev_energy) {
-                    gdouble dt_sec = (gdouble)(now - prev_time) / 1000000.0;
-                    if (dt_sec > 0.1) {
-                        last_watts  = ((gdouble)(cur_energy - prev_energy) / 1000000.0) / dt_sec;
-                        prev_energy = cur_energy;
-                        prev_time   = now;
-                        return last_watts;
-                    }
-                    return last_watts;
-                }
-                prev_energy = cur_energy;
-                prev_time   = now;
-                break;
+                rapl_backend = SHELL_POWER_BACKEND_RAPL;
+                rapl_cached_path = g_steal_pointer(&path);
+                rapl_prev_energy = cur_energy;
+                rapl_prev_time   = g_get_monotonic_time();
+                rapl_last_watts  = 0.0;
+                return 0.0;
             }
         }
     }
 
     /* Fallback 1: HWMON instant power inputs (skipping GPU/NVMe sensors) */
     for (int h = 0; h < 12; h++) {
-        gchar name_path[128];
-        snprintf(name_path, sizeof(name_path), "/sys/class/hwmon/hwmon%d/name", h);
-        gchar *sensor_name = NULL;
+        g_autofree gchar *name_path = g_strdup_printf("%s/class/hwmon/hwmon%d/name", sys_root, h);
+        g_autofree gchar *sensor_name = NULL;
         if (g_file_get_contents(name_path, &sensor_name, NULL, NULL)) {
             g_strstrip(sensor_name);
             if (g_strcmp0(sensor_name, "amdgpu") == 0 ||
                 g_strcmp0(sensor_name, "nvidia") == 0 ||
                 g_strcmp0(sensor_name, "nouveau") == 0 ||
                 g_strcmp0(sensor_name, "nvme") == 0) {
-                g_free(sensor_name);
                 continue;
             }
-            g_free(sensor_name);
         }
 
         guint64 total_microwatts = 0;
-        int found_rails = 0;
+        g_autoptr(GPtrArray) found_paths = g_ptr_array_new_with_free_func(g_free);
 
         for (int p = 1; p <= 4; p++) {
-            gchar hwmon_path[128];
-            snprintf(hwmon_path, sizeof(hwmon_path), "/sys/class/hwmon/hwmon%d/power%d_input", h, p);
-            gchar *contents = NULL;
+            g_autofree gchar *hwmon_path = g_strdup_printf("%s/class/hwmon/hwmon%d/power%d_input", sys_root, h, p);
+            g_autofree gchar *contents = NULL;
             if (g_file_get_contents(hwmon_path, &contents, NULL, NULL)) {
                 guint64 microwatts = g_ascii_strtoull(contents, NULL, 10);
-                g_free(contents);
                 if (microwatts > 0) {
                     total_microwatts += microwatts;
-                    found_rails++;
+                    g_ptr_array_add(found_paths, g_steal_pointer(&hwmon_path));
                 }
             }
         }
 
-        if (found_rails > 0 && total_microwatts > 0)
+        if (found_paths->len > 0 && total_microwatts > 0) {
+            rapl_backend = SHELL_POWER_BACKEND_HWMON;
+            rapl_hwmon_paths = g_steal_pointer(&found_paths);
             return (gdouble)total_microwatts / 1000000.0;
-    }
-
-    /* Fallback 2: Laptop power supply battery power_now */
-    static const char *bat_paths[] = {
-        "/sys/class/power_supply/BAT0/power_now",
-        "/sys/class/power_supply/BAT1/power_now",
-        NULL
-    };
-    for (int b = 0; bat_paths[b] != NULL; b++) {
-        gchar *contents = NULL;
-        if (g_file_get_contents(bat_paths[b], &contents, NULL, NULL)) {
-            guint64 microwatts = g_ascii_strtoull(contents, NULL, 10);
-            g_free(contents);
-            if (microwatts > 0)
-                return (gdouble)microwatts / 1000000.0;
         }
     }
 
+    /* Fallback 2: Laptop power supply battery power_now */
+    static const char *bat_rel_paths[] = {
+        "class/power_supply/BAT0/power_now",
+        "class/power_supply/BAT1/power_now",
+        NULL
+    };
+    g_autofree gchar *readable_bat_path = NULL;
+    for (int b = 0; bat_rel_paths[b] != NULL; b++) {
+        g_autofree gchar *path = g_build_filename(sys_root, bat_rel_paths[b], NULL);
+        g_autofree gchar *contents = NULL;
+        if (g_file_get_contents(path, &contents, NULL, NULL)) {
+            guint64 microwatts = g_ascii_strtoull(contents, NULL, 10);
+            if (microwatts > 0) {
+                rapl_backend = SHELL_POWER_BACKEND_BATTERY;
+                rapl_cached_path = g_steal_pointer(&path);
+                return (gdouble)microwatts / 1000000.0;
+            }
+            if (!readable_bat_path)
+                readable_bat_path = g_steal_pointer(&path);
+        }
+    }
+
+    if (readable_bat_path) {
+        rapl_backend = SHELL_POWER_BACKEND_BATTERY;
+        rapl_cached_path = g_steal_pointer(&readable_bat_path);
+        return 0.0;
+    }
+
+    rapl_backend = SHELL_POWER_BACKEND_NONE;
     return 0.0;
+}
+
+gdouble
+shell_hw_caps_read_rapl_watts(void)
+{
+    g_mutex_lock(&rapl_mutex);
+
+    gdouble watts = 0.0;
+    gboolean read_ok = TRUE;
+
+    switch (rapl_backend) {
+    case SHELL_POWER_BACKEND_NONE:
+        watts = 0.0;
+        break;
+    case SHELL_POWER_BACKEND_RAPL:
+        watts = rapl_read_energy_locked(rapl_cached_path, &read_ok);
+        if (!read_ok)
+            rapl_cache_reset_locked();
+        break;
+    case SHELL_POWER_BACKEND_HWMON:
+        watts = rapl_read_hwmon_rails_locked(rapl_hwmon_paths, &read_ok);
+        if (!read_ok)
+            rapl_cache_reset_locked();
+        break;
+    case SHELL_POWER_BACKEND_BATTERY:
+        watts = rapl_read_battery_locked(rapl_cached_path, &read_ok);
+        if (!read_ok)
+            rapl_cache_reset_locked();
+        break;
+    case SHELL_POWER_BACKEND_UNKNOWN:
+    default:
+        watts = rapl_probe_and_read_locked();
+        break;
+    }
+
+    g_mutex_unlock(&rapl_mutex);
+    return watts;
 }

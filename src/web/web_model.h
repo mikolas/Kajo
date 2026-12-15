@@ -61,6 +61,7 @@ typedef struct {
     gboolean  suspended;
     gboolean  capture_active;  /* WebRTC / mic / cam active */
     gboolean  download_active; /* Active download initiated by tab */
+    gboolean  form_dirty;      /* Unsaved form input in tab */
     gint64    last_active_us;  /* g_get_monotonic_time() */
 } KajoWebTabMeta;
 
@@ -115,10 +116,16 @@ KajoWebTabMeta  *web_model_find_tab(KajoWebModel *m, guint64 id);
 KajoWebTabMeta  *web_model_get_active(KajoWebModel *m);
 guint64          web_model_cycle_mru(KajoWebModel *m, gboolean forward);
 guint64          web_model_cycle_visual(const KajoWebModel *m, gboolean forward);
+gboolean         web_model_is_suspend_eligible(const KajoWebModel   *m,
+                                               const KajoWebTabMeta *t,
+                                               gboolean              allow_pinned);
 gboolean         web_model_can_suspend(const KajoWebModel   *m,
                                        const KajoWebTabMeta *t,
                                        gint                  suspend_idle_min,
                                        gint64                now_us);
+gboolean         web_model_can_suspend_under_pressure(const KajoWebModel   *m,
+                                                      const KajoWebTabMeta *t,
+                                                      gboolean              allow_pinned);
 void             web_model_set_group_collapsed(KajoWebModel *m, const gchar *group, gboolean collapsed);
 gboolean         web_model_is_group_collapsed(const KajoWebModel *m, const gchar *group);
 

@@ -947,6 +947,14 @@ test_idle_exe = executable(
 )
 test('idle-manager', test_idle_exe)
 
+test_screensaver_lifecycle_exe = executable(
+  'test-screensaver-lifecycle',
+  files('tests/test_screensaver_lifecycle.c'),
+  dependencies: [gtk4_dep, layer_shell_dep, gio_dep, m_dep],
+  build_by_default: false,
+)
+test('screensaver-lifecycle', test_screensaver_lifecycle_exe)
+
 test_ipc_exe = executable(
   'test-ipc',
   files('tests/test_ipc.c', 'src/ipc/socket.c', 'src/ipc/ipc_client.c'),
@@ -1052,6 +1060,22 @@ test_icon_cache_and_widgets_exe = executable(
   build_by_default: false,
 )
 test('icon-cache-and-widgets', test_icon_cache_and_widgets_exe)
+
+test_cpu_mem_exe = executable(
+  'test-cpu-mem',
+  files(
+    'tests/test_cpu_mem.c',
+    'src/widgets/cpu-mem.c',
+    'src/hardware/hw_caps.c',
+    'src/common/alive_token.c',
+    'src/common/spawn_detached.c',
+    'src/compositor/kajo_comp_ipc.c',
+  ),
+  shell_resources,
+  dependencies: [gtk4_dep, gio_dep, gio_unix_dep, json_glib_dep, m_dep],
+  build_by_default: false,
+)
+test('cpu-mem', test_cpu_mem_exe)
 
 test_osk_xkb_exe = executable(
   'test-osk-xkb',
@@ -1478,6 +1502,7 @@ if build_web_cef
       'src/web_cef/cef_prefs_helper.cc',
       'src/web_cef/cef_ipc.cc',
       'src/web_cef/cef_media_dl.cc',
+      'src/web_cef/cef_notify.cc',
       'src/web_cef/cef_webapps.cc',
     ),
     include_directories: include_directories('src'),

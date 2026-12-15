@@ -28,9 +28,11 @@
 #include "web/web_model.h"
 #include "web/web_storage.h"
 #include "web_cef/cef_adblock.h"
+#include "web_cef/cef_callback_gate.h"
 #include "web_cef/cef_chrome_ui.h"
 #include "web_cef/cef_ipc.h"
 #include "web_cef/cef_media_dl.h"
+#include "web_cef/cef_mem_budget.h"
 #include "web_cef/cef_overlay_reaper.h"
 #include "web_cef/cef_prefs_helper.h"
 #include "web_cef/cef_tab.h"
@@ -140,6 +142,7 @@ public:
   void OnTabRequestClose(uint64_t tab_id) override;
   void OnTabMediaCaptured(uint64_t tab_id, const TabMediaCapture& cap) override;
   void OnTabMainNavigation(uint64_t tab_id, const std::string& url) override;
+  void OnTabFormDirtyChanged(uint64_t tab_id, bool dirty) override;
   void OnTabBlockedChanged(uint64_t tab_id) override;
   void OnTabFindResult(uint64_t tab_id, int count, int active_ordinal, bool final_update) override;
   bool OnTabShortcut(uint64_t tab_id, const CefKeyEvent& event) override;
@@ -268,9 +271,15 @@ private:
                       CefRefPtr<CefBrowser> browser,
                       CefRefPtr<CefTabClient> client);
   bool HasGrantedNotificationsForTab(const KajoWebTabMeta* t);
-  bool SuspendTab(uint64_t tab_id, bool manual = false);
+  bool SuspendTab(uint64_t tab_id, bool manual = false, bool under_pressure = false);
   void SweepIdleTabs();
   void ScheduleIdleSuspendTimer();
+  void ScheduleRssMonitorTimer(int64_t delay_ms);
+  void EnsureRssMonitorState(bool force_immediate = false);
+  void RunRssBudgetCheck(uint64_t gen);
+  void HandleRssMeasurement(uint64_t gen, uint64_t rss_bytes);
+  bool HasPressureEligibleBackgroundTab();
+  std::optional<uint64_t> PickPressureEvictionVictim();
   void PeekRailTemporarily(int duration_ms);
   void FocusOmnibar();
   void OpenBookmarkPopover();
@@ -395,8 +404,11 @@ private:
   uint64_t next_perm_req_id_ = 1;
   ChromeInstallAppDraft install_draft_;
   std::shared_ptr<const LoadedUserScripts> user_scripts_;
+  using WindowCallbackGate = CallbackGate<KajoBrowserWindow>;
+
   std::vector<CefRefPtr<CefClient>> chrome_clients_;
   std::vector<CefRefPtr<CefURLRequest>> active_filter_reqs_;
+  std::shared_ptr<WindowCallbackGate> callback_gate_;
   std::unique_ptr<MediaDownloadManager> media_dl_;
   bool ffmpeg_available_ = false;
   bool yt_dlp_available_ = false;
@@ -467,6 +479,7 @@ private:
   int mono_font_size_px_ = 13;
   int min_font_size_px_ = 9;
   int suspend_idle_min_ = 30;
+  int memory_limit_mb_ = 2048;
   int color_scheme_ = 0;
   int cookie_policy_ = 0;
   bool user_scripts_enabled_ = false;
@@ -493,6 +506,9 @@ private:
   uint64_t rail_hover_gen_ = 0;
   uint64_t topbar_hover_gen_ = 0;
   uint64_t suspend_timer_gen_ = 0;
+  uint64_t rss_timer_gen_ = 0;
+  bool rss_timer_armed_ = false;
+  RssBudgetController rss_budget_;
   bool closing_ = false;
 
   IMPLEMENT_REFCOUNTING(KajoBrowserWindow);

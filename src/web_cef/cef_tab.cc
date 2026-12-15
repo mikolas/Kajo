@@ -268,6 +268,7 @@ CefTabClient::CefTabClient(uint64_t tab_id,
     : tab_id_(tab_id), adblock_(std::move(adblock)), callbacks_(callbacks) {}
 
 void CefTabClient::DetachCallbacks() {
+  CEF_REQUIRE_UI_THREAD();
   detached_.store(true, std::memory_order_release);
   {
     std::lock_guard<std::mutex> lock(cb_mu_);
@@ -281,6 +282,7 @@ void CefTabClient::DetachCallbacks() {
 }
 
 TabCallbacks* CefTabClient::GetCallbacks() {
+  CEF_REQUIRE_UI_THREAD();
   std::lock_guard<std::mutex> lock(cb_mu_);
   return callbacks_;
 }
@@ -295,6 +297,11 @@ void CefTabClient::SetCookiePolicy(int cookie_policy) {
 
 void CefTabClient::SetDevToolsEnabled(bool enabled) {
   devtools_enabled_.store(enabled, std::memory_order_relaxed);
+}
+
+void CefTabClient::SetPopupPolicy(PopupPolicySnapshot policy) {
+  CEF_REQUIRE_UI_THREAD();
+  popup_policy_.Update(std::move(policy));
 }
 
 void CefTabClient::SetUserScripts(bool enabled,
@@ -371,15 +378,10 @@ bool CefTabClient::OnBeforePopup(CefRefPtr<CefBrowser> browser,
                                  CefBrowserSettings& settings,
                                  CefRefPtr<CefDictionaryValue>& extra_info,
                                  bool* no_javascript_access) {
+  CEF_REQUIRE_IO_THREAD();
   const std::string url = target_url.ToString();
-  bool allow_native = false;
-  if (url.empty() || url == "about:blank") {
-    allow_native = true;
-  } else if (target_disposition == CEF_WOD_NEW_POPUP && IsLikelyAuthFlowUrl(url)) {
-    allow_native = true;
-  } else if (TabCallbacks* cb = GetCallbacks()) {
-    allow_native = cb->ShouldAllowNativePopup(tab_id_, url, target_disposition);
-  }
+  const bool allow_native = popup_policy_.ShouldAllowNativePopup(
+      url, target_disposition == CEF_WOD_NEW_POPUP);
   if (!allow_native) {
     const bool bg = (target_disposition == CEF_WOD_NEW_BACKGROUND_TAB);
     CefRefPtr<CefTabClient> self(this);
@@ -1166,6 +1168,10 @@ bool CefTabClient::OnProcessMessageReceived(CefRefPtr<CefBrowser> browser,
                                args->GetString(2).ToString(),
                                args->GetString(3).ToString(),
                                args->GetString(4).ToString());
+    return true;
+  }
+  if (name == "kajo-form-dirty" && args && args->GetSize() >= 1) {
+    cb->OnTabFormDirtyChanged(tab_id_, args->GetBool(0));
     return true;
   }
   return false;
