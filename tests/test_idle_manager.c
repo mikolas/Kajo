@@ -44,6 +44,11 @@ shell_screensaver_set_dpms(gboolean power_on G_GNUC_UNUSED)
 {
 }
 
+void
+shell_app_set_dpms_off(ShellApp *self G_GNUC_UNUSED, gboolean dpms_off G_GNUC_UNUSED)
+{
+}
+
 typedef struct {
     gint     call_count;
     gboolean last_value;

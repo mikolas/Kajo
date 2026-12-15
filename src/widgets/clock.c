@@ -1,5 +1,6 @@
 #include <gtk/gtk.h>
 #include "widget.h"
+#include "../common/clock_util.h"
 
 typedef struct {
     ShellWidget base;
@@ -16,6 +17,8 @@ typedef struct {
     gint last_month;
     gint last_day;
     guint timer_id;
+    gboolean enabled;
+    gboolean active;
 } ClockWidget;
 
 static void clock_update_date_widgets(ClockWidget *clock, GDateTime *now, gboolean force_select_today)
@@ -79,6 +82,7 @@ static void on_clock_popover_map(GtkWidget *widget G_GNUC_UNUSED, gpointer user_
     ClockWidget *clock = user_data;
     if (!clock) return;
 
+    clock_update_time(clock);
     GDateTime *now = g_date_time_new_now_local();
     clock_update_date_widgets(clock, now, TRUE);
     g_date_time_unref(now);
@@ -137,11 +141,41 @@ static void clock_build_popover(ClockWidget *clock)
     gtk_menu_button_set_popover(GTK_MENU_BUTTON(clock->button), clock->popover);
 }
 
+static void clock_stop_timer(ClockWidget *clock)
+{
+    if (clock && clock->timer_id > 0) {
+        g_source_remove(clock->timer_id);
+        clock->timer_id = 0;
+    }
+}
+
+static gboolean clock_tick(gpointer user_data);
+
+static void clock_schedule_next_minute(ClockWidget *clock)
+{
+    if (!clock)
+        return;
+
+    clock_stop_timer(clock);
+    if (!clock->enabled || !clock->active)
+        return;
+
+    clock->timer_id = g_timeout_add(kajo_ms_until_next_minute(), clock_tick, clock);
+}
+
 static gboolean clock_tick(gpointer user_data)
 {
     ClockWidget *clock = user_data;
+    if (!clock)
+        return G_SOURCE_REMOVE;
+
+    clock->timer_id = 0;
+    if (!clock->enabled || !clock->active)
+        return G_SOURCE_REMOVE;
+
     clock_update_time(clock);
-    return G_SOURCE_CONTINUE;
+    clock_schedule_next_minute(clock);
+    return G_SOURCE_REMOVE;
 }
 
 static ShellWidget *clock_create(ShellCompositor *compositor G_GNUC_UNUSED)
@@ -199,25 +233,58 @@ static GtkWidget *clock_get_widget(ShellWidget *widget)
 static void clock_enable(ShellWidget *widget)
 {
     ClockWidget *clock = (ClockWidget *)widget;
+    if (!clock)
+        return;
+
+    clock->enabled = TRUE;
+    clock->active = widget->app ? shell_app_is_panel_active(widget->app) : TRUE;
 
     if (clock->icon_img)
         gtk_image_set_pixel_size(GTK_IMAGE(clock->icon_img), shell_widget_get_icon_size(widget));
     shell_widget_apply_mode_visibility(widget->mode, clock->icon_img, clock->label);
 
-    if (clock->timer_id == 0) {
-        clock_update_time(clock);
-        clock->timer_id = g_timeout_add_seconds(1, clock_tick, clock);
+    clock_update_time(clock);
+    if (clock->active) {
+        clock_schedule_next_minute(clock);
+    } else {
+        clock_stop_timer(clock);
     }
 }
 
 static void clock_disable(ShellWidget *widget)
 {
     ClockWidget *clock = (ClockWidget *)widget;
+    if (!clock)
+        return;
 
-    if (clock->timer_id > 0) {
-        g_source_remove(clock->timer_id);
-        clock->timer_id = 0;
+    clock->enabled = FALSE;
+    clock_stop_timer(clock);
+}
+
+static void clock_set_active(ShellWidget *widget, gboolean active)
+{
+    ClockWidget *clock = (ClockWidget *)widget;
+    if (!clock)
+        return;
+
+    clock->active = active;
+    if (!clock->enabled) {
+        clock_stop_timer(clock);
+        return;
     }
+
+    if (active) {
+        clock_update_time(clock);
+        clock_schedule_next_minute(clock);
+    } else {
+        clock_stop_timer(clock);
+    }
+}
+
+guint clock_widget_get_timer_id(const ShellWidget *widget)
+{
+    const ClockWidget *clock = (const ClockWidget *)widget;
+    return clock ? clock->timer_id : 0;
 }
 
 const ShellWidgetClass clock_widget_class = {
@@ -228,4 +295,5 @@ const ShellWidgetClass clock_widget_class = {
     .get_widget = clock_get_widget,
     .enable     = clock_enable,
     .disable    = clock_disable,
+    .set_active = clock_set_active,
 };

@@ -43,6 +43,11 @@ typedef struct _ShellWidget {
  *     before destroy() while the widget's GTK4 subtree still has a positive
  *     reference count.
  *
+ * - set_active(widget, active): (Optional)
+ *     Notifies the widget when panel visibility, session lock, screensaver,
+ *     DPMS state, or widget mode changes so it can suspend background timers
+ *     while inactive and refresh immediately upon reveal/resume.
+ *
  * - destroy(widget):
  *     Disconnects GTK signal handlers, clears dynamic child containers,
  *     cancels in-flight async operations, and frees the ShellWidget struct.
@@ -60,6 +65,7 @@ struct _ShellWidgetClass {
     GtkWidget *(*get_widget)(ShellWidget *widget);
     void (*enable)(ShellWidget *widget);
     void (*disable)(ShellWidget *widget);
+    void (*set_active)(ShellWidget *widget, gboolean active);
 };
 
 static inline void
@@ -179,6 +185,8 @@ shell_widget_create_popover_shell(const char  *width_class,
 }
 
 const KajoShellCfg *shell_app_get_config(ShellApp *self);
+gboolean            shell_app_is_panel_active(const ShellApp *self);
+gboolean            shell_app_is_session_active(const ShellApp *self);
 
 static inline gint
 shell_widget_get_icon_size(ShellWidget *widget)

@@ -46,6 +46,13 @@ struct _ShellApp {
     ShellTouchGestures      *touch_gestures;
     KajoPortalSettings      *portal_settings;
     GPtrArray               *active_widgets;
+
+    /* Unified visibility and idle lifecycle flags */
+    gboolean                 panel_visible;
+    gboolean                 session_locked;
+    gboolean                 screensaver_active;
+    gboolean                 dpms_off;
+    gboolean                 last_panel_active;
 };
 
 ShellApp           *shell_app_new(GtkApplication *app);
@@ -64,6 +71,16 @@ ShellOSD    *shell_app_get_osd(ShellApp *self);
 void         shell_brightness_change(ShellApp *self, gint delta_percent);
 void         shell_volume_change(ShellApp *self, gint delta_percent);
 void         shell_volume_toggle_mute(ShellApp *self);
+
+/* Unified visibility and idle lifecycle coordinator */
+gboolean     shell_app_is_panel_active(const ShellApp *self);
+gboolean     shell_app_is_session_active(const ShellApp *self);
+gboolean     shell_app_is_dpms_off(const ShellApp *self);
+void         shell_app_set_panel_visible(ShellApp *self, gboolean visible);
+void         shell_app_set_session_locked(ShellApp *self, gboolean locked);
+void         shell_app_set_screensaver_active(ShellApp *self, gboolean active);
+void         shell_app_set_dpms_off(ShellApp *self, gboolean dpms_off);
+void         shell_app_notify_system_wake(ShellApp *self);
 
 #ifdef __cplusplus
 }

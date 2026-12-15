@@ -21,9 +21,14 @@ typedef struct {
     guint timer_id;
     guint watch_id;
     gpointer active_sd;
+    gboolean enabled;
+    gboolean panel_active;
 } CustomScriptWidget;
 
 static void run_script_update(CustomScriptWidget *cs);
+static gboolean custom_script_should_poll(const CustomScriptWidget *cs);
+static void custom_script_stop_polling(CustomScriptWidget *cs);
+static void custom_script_sync_timer(CustomScriptWidget *cs, gboolean run_now);
 
 static void
 on_script_btn_clicked(GtkButton *btn G_GNUC_UNUSED, gpointer user_data)
@@ -56,26 +61,38 @@ custom_script_widget_configure(ShellWidget *widget, const ShellWidgetConfig *wc)
     if (!cs || !wc)
         return;
 
+    gboolean interval_changed = FALSE;
+    gboolean exec_cmd_changed = FALSE;
+
     if (wc->interval_sec > 0 && wc->interval_sec != cs->interval_sec) {
         cs->interval_sec = wc->interval_sec;
-        /* A running timer keeps its old period: restart it with the new one. */
-        if (cs->timer_id != 0) {
-            g_source_remove(cs->timer_id);
-            cs->timer_id = g_timeout_add_seconds((guint)cs->interval_sec, on_cs_timer_tick, cs);
-        }
+        interval_changed = TRUE;
     }
 
     if (wc->exec_cmd) {
+        exec_cmd_changed = (g_strcmp0(cs->exec_cmd, wc->exec_cmd) != 0);
+        gchar *copy = g_strdup(wc->exec_cmd);
         g_free(cs->exec_cmd);
-        cs->exec_cmd = g_strdup(wc->exec_cmd);
+        cs->exec_cmd = copy;
     }
     if (wc->click_left_cmd) {
+        gchar *copy = g_strdup(wc->click_left_cmd);
         g_free(cs->click_left_cmd);
-        cs->click_left_cmd = g_strdup(wc->click_left_cmd);
+        cs->click_left_cmd = copy;
     }
     if (wc->click_right_cmd) {
+        gchar *copy = g_strdup(wc->click_right_cmd);
         g_free(cs->click_right_cmd);
-        cs->click_right_cmd = g_strdup(wc->click_right_cmd);
+        cs->click_right_cmd = copy;
+    }
+
+    if (interval_changed && cs->timer_id != 0) {
+        g_source_remove(cs->timer_id);
+        cs->timer_id = 0;
+    }
+
+    if (cs->enabled) {
+        custom_script_sync_timer(cs, exec_cmd_changed);
     }
 }
 
@@ -161,9 +178,63 @@ run_script_update(CustomScriptWidget *cs)
 }
 
 static gboolean
+custom_script_should_poll(const CustomScriptWidget *cs)
+{
+    if (!cs || !cs->enabled || !cs->panel_active)
+        return FALSE;
+    if (cs->exec_cmd == NULL || cs->exec_cmd[0] == '\0')
+        return FALSE;
+    return (cs->base.mode == WIDGET_MODE_LABEL ||
+            cs->base.mode == WIDGET_MODE_FULL);
+}
+
+static void
+custom_script_stop_polling(CustomScriptWidget *cs)
+{
+    if (!cs)
+        return;
+    if (cs->timer_id != 0) {
+        g_source_remove(cs->timer_id);
+        cs->timer_id = 0;
+    }
+    if (cs->active_sd) {
+        ((ScriptData *)cs->active_sd)->cs = NULL;
+        cs->active_sd = NULL;
+    }
+    if (cs->watch_id != 0) {
+        g_source_remove(cs->watch_id);
+        cs->watch_id = 0;
+    }
+}
+
+static void
+custom_script_sync_timer(CustomScriptWidget *cs, gboolean run_now)
+{
+    if (!cs)
+        return;
+
+    if (custom_script_should_poll(cs)) {
+        if (run_now || cs->timer_id == 0) {
+            run_script_update(cs);
+        }
+        if (cs->timer_id == 0) {
+            gint interval = cs->interval_sec > 0 ? cs->interval_sec : 5;
+            cs->timer_id = g_timeout_add_seconds((guint)interval, on_cs_timer_tick, cs);
+        }
+    } else {
+        custom_script_stop_polling(cs);
+    }
+}
+
+static gboolean
 on_cs_timer_tick(gpointer user_data)
 {
     CustomScriptWidget *cs = user_data;
+    if (!custom_script_should_poll(cs)) {
+        if (cs)
+            cs->timer_id = 0;
+        return G_SOURCE_REMOVE;
+    }
     run_script_update(cs);
     return G_SOURCE_CONTINUE;
 }
@@ -243,16 +314,15 @@ custom_script_widget_enable(ShellWidget *widget)
     if (!cs)
         return;
 
+    cs->enabled = TRUE;
+    cs->panel_active = widget->app ? shell_app_is_panel_active(widget->app) : TRUE;
+
     if (cs->icon_img) {
         gtk_image_set_pixel_size(GTK_IMAGE(cs->icon_img), shell_widget_get_icon_size(widget));
     }
     shell_widget_apply_mode_visibility(widget->mode, cs->icon_img, cs->label);
 
-    run_script_update(cs);
-    if (cs->timer_id == 0) {
-        gint interval = cs->interval_sec > 0 ? cs->interval_sec : 5;
-        cs->timer_id = g_timeout_add_seconds((guint)interval, on_cs_timer_tick, cs);
-    }
+    custom_script_sync_timer(cs, TRUE);
 }
 
 static void
@@ -262,18 +332,29 @@ custom_script_widget_disable(ShellWidget *widget)
     if (!cs)
         return;
 
-    if (cs->timer_id != 0) {
-        g_source_remove(cs->timer_id);
-        cs->timer_id = 0;
-    }
-    if (cs->active_sd) {
-        ((ScriptData *)cs->active_sd)->cs = NULL;
-        cs->active_sd = NULL;
-    }
-    if (cs->watch_id != 0) {
-        g_source_remove(cs->watch_id);
-        cs->watch_id = 0;
-    }
+    cs->enabled = FALSE;
+    custom_script_stop_polling(cs);
+}
+
+static void
+custom_script_widget_set_active(ShellWidget *widget, gboolean active)
+{
+    CustomScriptWidget *cs = (CustomScriptWidget *)widget;
+    if (!cs)
+        return;
+
+    gboolean was_active = cs->panel_active;
+    gboolean was_polling = (cs->timer_id != 0);
+    cs->panel_active = active;
+    shell_widget_apply_mode_visibility(widget->mode, cs->icon_img, cs->label);
+    custom_script_sync_timer(cs, (active && !was_active) || !was_polling);
+}
+
+guint
+custom_script_widget_get_timer_id(const ShellWidget *widget)
+{
+    const CustomScriptWidget *cs = (const CustomScriptWidget *)widget;
+    return cs ? cs->timer_id : 0;
 }
 
 const ShellWidgetClass custom_script_widget_class = {
@@ -284,4 +365,5 @@ const ShellWidgetClass custom_script_widget_class = {
     .get_widget = custom_script_widget_get_widget,
     .enable = custom_script_widget_enable,
     .disable = custom_script_widget_disable,
+    .set_active = custom_script_widget_set_active,
 };

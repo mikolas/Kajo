@@ -13,6 +13,27 @@ shell_app_get_config(ShellApp *self)
     return self ? self->config : NULL;
 }
 
+gboolean
+shell_app_is_dpms_off(const ShellApp *self)
+{
+    (void)self;
+    return FALSE;
+}
+
+void
+shell_app_set_screensaver_active(ShellApp *self, gboolean active)
+{
+    (void)self;
+    (void)active;
+}
+
+void
+shell_app_set_dpms_off(ShellApp *self, gboolean dpms_off)
+{
+    (void)self;
+    (void)dpms_off;
+}
+
 void
 niri_send_action(const char *action_json)
 {
@@ -57,7 +78,8 @@ test_external_window_destroy(void)
     g_assert_null(surf->date_label);
 
     /* Tick, label drift, and motion callbacks must skip destroyed surfaces safely */
-    g_assert_cmpint(on_screensaver_tick(ss), ==, G_SOURCE_CONTINUE);
+    g_assert_cmpint(on_screensaver_tick(ss), ==, G_SOURCE_REMOVE);
+    g_assert_cmpuint(ss->tick_timer_id, !=, 0);
     update_screensaver_labels(ss, TRUE);
     on_screensaver_motion(NULL, 100.0, 100.0, surf);
     g_assert_true(shell_screensaver_is_active(ss));
@@ -131,7 +153,8 @@ test_monitor_hotplug(void)
         gtk_window_destroy(GTK_WINDOW(s0->window));
         drain_main_context();
         g_assert_null(s0->window);
-        g_assert_cmpint(on_screensaver_tick(ss), ==, G_SOURCE_CONTINUE);
+        g_assert_cmpint(on_screensaver_tick(ss), ==, G_SOURCE_REMOVE);
+        g_assert_cmpuint(ss->tick_timer_id, !=, 0);
 
         /* Now items-changed removes mon0 -> mon1 becomes monitor 0 and is promoted */
         g_list_store_remove(store, 0);
@@ -172,7 +195,9 @@ test_monitor_hotplug(void)
     drain_main_context();
     g_assert_true(shell_screensaver_is_active(ss));
     g_assert_cmpuint(ss->surfaces->len, ==, 0);
-    g_assert_cmpint(on_screensaver_tick(ss), ==, G_SOURCE_CONTINUE);
+    g_assert_cmpuint(ss->tick_timer_id, ==, 0);
+    g_assert_cmpint(on_screensaver_tick(ss), ==, G_SOURCE_REMOVE);
+    g_assert_cmpuint(ss->tick_timer_id, ==, 0);
 
     /* Reconnect a monitor -> fresh primary surface created */
     g_list_store_append(store, mon0);
@@ -209,7 +234,8 @@ test_repeated_start_stop(void)
         g_assert_cmpuint(ss->surfaces->len, >=, 1);
         g_assert_nonnull(ss->monitors);
         g_assert_cmpuint(ss->monitors_changed_id, !=, 0);
-        g_assert_cmpint(on_screensaver_tick(ss), ==, G_SOURCE_CONTINUE);
+        g_assert_cmpint(on_screensaver_tick(ss), ==, G_SOURCE_REMOVE);
+        g_assert_cmpuint(ss->tick_timer_id, !=, 0);
 
         /* Second start while active must be a no-op */
         gulong saved_handler_id = ss->monitors_changed_id;

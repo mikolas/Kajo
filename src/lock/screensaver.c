@@ -1,6 +1,7 @@
 #include "screensaver.h"
 #include "../shell.h"
 #include "../config.h"
+#include "../common/clock_util.h"
 #include "../compositor/compositor.h"
 
 #include <gtk4-layer-shell.h>
@@ -28,6 +29,7 @@ struct _ShellScreensaver {
     gint64      activated_us;
     guint       drift_step;
     gboolean    is_active;
+    gboolean    dpms_off;
 };
 
 static void
@@ -107,22 +109,72 @@ update_screensaver_labels(ShellScreensaver *self, gboolean apply_drift)
     }
 }
 
+static void
+screensaver_stop_timer(ShellScreensaver *self)
+{
+    if (self && self->tick_timer_id > 0) {
+        g_source_remove(self->tick_timer_id);
+        self->tick_timer_id = 0;
+    }
+}
+
+static gboolean on_screensaver_tick(gpointer user_data);
+
+static void
+screensaver_schedule_timer(ShellScreensaver *self)
+{
+    if (!self)
+        return;
+
+    screensaver_stop_timer(self);
+    if (!self->is_active || self->dpms_off || !self->surfaces || self->surfaces->len == 0)
+        return;
+
+    self->tick_timer_id = g_timeout_add(kajo_ms_until_next_minute(), on_screensaver_tick, self);
+}
+
 static gboolean
 on_screensaver_tick(gpointer user_data)
 {
     ShellScreensaver *self = user_data;
-    if (!self || !self->is_active)
+    if (!self)
         return G_SOURCE_REMOVE;
 
-    g_autoptr(GDateTime) now = g_date_time_new_now_local();
-    gboolean drift = FALSE;
-    if (now && g_date_time_get_second(now) == 0) {
-        self->drift_step++;
-        drift = TRUE;
+    if (self->tick_timer_id > 0) {
+        GSource *cur = g_main_current_source();
+        if (!cur || g_source_get_id(cur) != self->tick_timer_id)
+            g_source_remove(self->tick_timer_id);
+        self->tick_timer_id = 0;
+    }
+    if (!self->is_active || self->dpms_off)
+        return G_SOURCE_REMOVE;
+
+    self->drift_step++;
+    update_screensaver_labels(self, TRUE);
+    screensaver_schedule_timer(self);
+    return G_SOURCE_REMOVE;
+}
+
+void
+shell_screensaver_set_dpms_off(ShellScreensaver *self, gboolean dpms_off)
+{
+    if (!self)
+        return;
+
+    dpms_off = !!dpms_off;
+    self->dpms_off = dpms_off;
+
+    if (!self->is_active || !self->surfaces || self->surfaces->len == 0) {
+        screensaver_stop_timer(self);
+        return;
     }
 
-    update_screensaver_labels(self, drift);
-    return G_SOURCE_CONTINUE;
+    if (dpms_off) {
+        screensaver_stop_timer(self);
+    } else {
+        update_screensaver_labels(self, FALSE);
+        screensaver_schedule_timer(self);
+    }
 }
 
 static gboolean
@@ -327,8 +379,10 @@ on_screensaver_monitors_changed(GListModel *monitors,
     }
 
     guint n_monitors = monitors ? g_list_model_get_n_items(monitors) : 0;
-    if (n_monitors == 0)
+    if (n_monitors == 0) {
+        screensaver_stop_timer(self);
         return;
+    }
 
     gboolean has_primary = FALSE;
     for (guint i = 0; i < self->surfaces->len; i++) {
@@ -379,6 +433,8 @@ on_screensaver_monitors_changed(GListModel *monitors,
             if (surf && surf->window)
                 gtk_window_present(GTK_WINDOW(surf->window));
         }
+        if (self->tick_timer_id == 0)
+            screensaver_schedule_timer(self);
     }
 }
 
@@ -407,7 +463,12 @@ shell_screensaver_start(ShellScreensaver *self)
 
     if (mode == SCREENSAVER_MODE_DPMS) {
         self->is_active = TRUE;
+        self->dpms_off = TRUE;
         shell_screensaver_set_dpms(FALSE);
+        if (self->app) {
+            shell_app_set_screensaver_active(self->app, TRUE);
+            shell_app_set_dpms_off(self->app, TRUE);
+        }
         return;
     }
 
@@ -419,6 +480,7 @@ shell_screensaver_start(ShellScreensaver *self)
     guint n_monitors = monitors ? g_list_model_get_n_items(monitors) : 0;
 
     self->is_active = TRUE;
+    self->dpms_off = self->app ? shell_app_is_dpms_off(self->app) : FALSE;
     self->activated_us = g_get_monotonic_time();
     self->drift_step = 0;
 
@@ -450,8 +512,10 @@ shell_screensaver_start(ShellScreensaver *self)
             gtk_window_present(GTK_WINDOW(surf->window));
     }
 
-    if (self->tick_timer_id == 0) {
-        self->tick_timer_id = g_timeout_add_seconds(1, on_screensaver_tick, self);
+    screensaver_schedule_timer(self);
+
+    if (self->app) {
+        shell_app_set_screensaver_active(self->app, TRUE);
     }
 }
 
@@ -462,22 +526,25 @@ shell_screensaver_stop(ShellScreensaver *self)
         return;
 
     self->is_active = FALSE;
+    self->dpms_off = FALSE;
 
     if (self->monitors) {
         g_clear_signal_handler(&self->monitors_changed_id, self->monitors);
         g_clear_object(&self->monitors);
     }
 
-    if (self->tick_timer_id > 0) {
-        g_source_remove(self->tick_timer_id);
-        self->tick_timer_id = 0;
-    }
+    screensaver_stop_timer(self);
 
     if (self->surfaces && self->surfaces->len > 0) {
         g_ptr_array_remove_range(self->surfaces, 0, self->surfaces->len);
     }
 
     shell_screensaver_set_dpms(TRUE);
+
+    if (self->app) {
+        shell_app_set_dpms_off(self->app, FALSE);
+        shell_app_set_screensaver_active(self->app, FALSE);
+    }
 }
 
 gboolean
@@ -492,6 +559,7 @@ shell_screensaver_destroy(ShellScreensaver *self)
     if (!self)
         return;
 
+    self->app = NULL;
     shell_screensaver_stop(self);
     if (self->monitors) {
         g_clear_signal_handler(&self->monitors_changed_id, self->monitors);

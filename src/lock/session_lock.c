@@ -4,6 +4,7 @@
 #include "screensaver.h"
 #include "../shell.h"
 #include "../config.h"
+#include "../common/clock_util.h"
 #include "../launcher/launcher_surface.h"
 
 #include <gtk4-session-lock.h>
@@ -28,6 +29,7 @@ struct _ShellSessionLock {
     GPtrArray              *surfaces;         /* Array of LockMonitorSurface* */
     guint                   clock_timer_id;
     gboolean                is_locked;
+    gboolean                dpms_off;
     gboolean                auth_in_progress;
     GCancellable           *cancellable;
 
@@ -112,15 +114,66 @@ update_lock_clocks(ShellSessionLock *self)
     }
 }
 
+static void
+lock_stop_clock_timer(ShellSessionLock *self)
+{
+    if (self && self->clock_timer_id > 0) {
+        g_source_remove(self->clock_timer_id);
+        self->clock_timer_id = 0;
+    }
+}
+
+static gboolean on_lock_clock_tick(gpointer user_data);
+
+static void
+lock_schedule_clock_timer(ShellSessionLock *self)
+{
+    if (!self)
+        return;
+
+    lock_stop_clock_timer(self);
+    if (!self->is_locked || self->dpms_off)
+        return;
+
+    self->clock_timer_id = g_timeout_add(kajo_ms_until_next_minute(), on_lock_clock_tick, self);
+}
+
 static gboolean
 on_lock_clock_tick(gpointer user_data)
 {
     ShellSessionLock *self = user_data;
-    if (!self || !self->is_locked)
+    if (!self)
+        return G_SOURCE_REMOVE;
+
+    self->clock_timer_id = 0;
+    if (!self->is_locked || self->dpms_off)
         return G_SOURCE_REMOVE;
 
     update_lock_clocks(self);
-    return G_SOURCE_CONTINUE;
+    lock_schedule_clock_timer(self);
+    return G_SOURCE_REMOVE;
+}
+
+void
+shell_session_lock_set_dpms_off(ShellSessionLock *self, gboolean dpms_off)
+{
+    if (!self)
+        return;
+
+    dpms_off = !!dpms_off;
+    self->dpms_off = dpms_off;
+
+    if (!self->is_locked) {
+        lock_stop_clock_timer(self);
+        return;
+    }
+
+    if (dpms_off) {
+        lock_stop_clock_timer(self);
+    } else {
+        update_lock_clocks(self);
+        lock_schedule_clock_timer(self);
+    }
 }
 
 static void
@@ -285,6 +338,10 @@ on_lock_key_pressed(GtkEventControllerKey *controller G_GNUC_UNUSED,
     if (!surf || !surf->owner)
         return FALSE;
 
+    if (surf->owner->app && shell_app_is_dpms_off(surf->owner->app)) {
+        shell_app_set_dpms_off(surf->owner->app, FALSE);
+    }
+
     if (keyval == GDK_KEY_Escape) {
         if (surf->password_entry && !surf->owner->auth_in_progress) {
             set_surfaces_auth_state(surf->owner, FALSE, NULL, FALSE, TRUE);
@@ -298,9 +355,13 @@ on_lock_key_pressed(GtkEventControllerKey *controller G_GNUC_UNUSED,
 }
 
 static void
-on_screen_off_clicked(GtkButton *btn G_GNUC_UNUSED, gpointer user_data G_GNUC_UNUSED)
+on_screen_off_clicked(GtkButton *btn G_GNUC_UNUSED, gpointer user_data)
 {
+    ShellSessionLock *self = user_data;
     shell_screensaver_set_dpms(FALSE);
+    if (self && self->app) {
+        shell_app_set_dpms_off(self->app, TRUE);
+    }
 }
 
 static void
@@ -488,11 +549,13 @@ on_session_locked(GtkSessionLockInstance *instance G_GNUC_UNUSED,
         return;
 
     self->is_locked = TRUE;
+    self->dpms_off = self->app ? shell_app_is_dpms_off(self->app) : FALSE;
     set_logind_locked_hint(self, TRUE);
     update_lock_clocks(self);
+    lock_schedule_clock_timer(self);
 
-    if (self->clock_timer_id == 0) {
-        self->clock_timer_id = g_timeout_add_seconds(1, on_lock_clock_tick, self);
+    if (self->app) {
+        shell_app_set_session_locked(self->app, TRUE);
     }
 }
 
@@ -507,14 +570,14 @@ on_session_lock_failed(GtkSessionLockInstance *instance G_GNUC_UNUSED,
     g_warning("session-lock: failed to acquire ext-session-lock-v1 lock");
     self->is_locked = FALSE;
     self->auth_in_progress = FALSE;
-
-    if (self->clock_timer_id > 0) {
-        g_source_remove(self->clock_timer_id);
-        self->clock_timer_id = 0;
-    }
+    lock_stop_clock_timer(self);
 
     if (self->surfaces && self->surfaces->len > 0) {
         g_ptr_array_remove_range(self->surfaces, 0, self->surfaces->len);
+    }
+
+    if (self->app) {
+        shell_app_set_session_locked(self->app, FALSE);
     }
 }
 
@@ -527,17 +590,19 @@ on_session_unlocked(GtkSessionLockInstance *instance G_GNUC_UNUSED,
         return;
 
     self->is_locked = FALSE;
+    self->dpms_off = FALSE;
     self->auth_in_progress = FALSE;
     set_logind_locked_hint(self, FALSE);
     shell_screensaver_set_dpms(TRUE);
-
-    if (self->clock_timer_id > 0) {
-        g_source_remove(self->clock_timer_id);
-        self->clock_timer_id = 0;
-    }
+    lock_stop_clock_timer(self);
 
     if (self->surfaces && self->surfaces->len > 0) {
         g_ptr_array_remove_range(self->surfaces, 0, self->surfaces->len);
+    }
+
+    if (self->app) {
+        shell_app_set_dpms_off(self->app, FALSE);
+        shell_app_set_session_locked(self->app, FALSE);
     }
 }
 
@@ -564,6 +629,11 @@ on_logind_prepare_for_sleep(GDBusConnection *connection G_GNUC_UNUSED,
         }
     } else {
         shell_screensaver_set_dpms(TRUE);
+        if (self->app) {
+            shell_app_notify_system_wake(self->app);
+        } else if (self->is_locked) {
+            shell_session_lock_set_dpms_off(self, FALSE);
+        }
     }
 }
 

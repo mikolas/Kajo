@@ -21,6 +21,18 @@ shell_app_get_config(ShellApp *self G_GNUC_UNUSED)
     return NULL;
 }
 
+gboolean
+shell_app_is_panel_active(const ShellApp *self G_GNUC_UNUSED)
+{
+    return TRUE;
+}
+
+gboolean
+shell_app_is_session_active(const ShellApp *self G_GNUC_UNUSED)
+{
+    return TRUE;
+}
+
 /* --- Legacy O(N^2) reference comparator from original cpu-mem.c --- */
 
 static void
