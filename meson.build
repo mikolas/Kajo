@@ -1036,6 +1036,22 @@ test_registry_exe = executable(
 )
 test('widget-registry', test_registry_exe)
 
+test_cpu_mem_exe = executable(
+  'test-cpu-mem',
+  files(
+    'tests/test_cpu_mem.c',
+    'src/widgets/cpu-mem.c',
+    'src/hardware/hw_caps.c',
+    'src/common/alive_token.c',
+    'src/common/spawn_detached.c',
+    'src/compositor/kajo_comp_ipc.c',
+  ),
+  shell_resources,
+  dependencies: [gtk4_dep, gio_dep, gio_unix_dep, json_glib_dep, m_dep],
+  build_by_default: false,
+)
+test('cpu-mem', test_cpu_mem_exe)
+
 test_osk_xkb_exe = executable(
   'test-osk-xkb',
   files('tests/test_osk_xkb.c', 'src/osk/osk_xkb.c'),
