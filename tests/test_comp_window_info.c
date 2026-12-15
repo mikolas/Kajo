@@ -237,6 +237,88 @@ test_switcher_many_windows_and_empty(void)
     free_test_server(s);
 }
 
+static void
+test_switcher_live_metadata_and_stale_id(void)
+{
+    CompServer *s = make_test_server();
+    s->scene = wlr_scene_create();
+    g_assert_nonnull(s->scene);
+    s->tree_overlay = wlr_scene_tree_create(&s->scene->tree);
+    g_assert_nonnull(s->tree_overlay);
+
+    CompWindow *w1 = add_test_window(s, "Initial Title 1", "org.kajo.app",
+                                     true, false, false, false, 300, true);
+    CompWindow *w2 = add_test_window(s, "Initial Title 2", "org.kajo.app",
+                                     true, false, false, true, 200, true);
+    CompWindow *w3 = add_test_window(s, "Initial Title 3", "org.kajo.other",
+                                     true, false, false, false, 100, true);
+
+    /* Open switcher with held modifier so it stays active and renders cards. */
+    comp_switcher_step(s, true, COMP_SWITCH_SCOPE_ALL, false, COMP_MOD_ALT);
+    g_assert_true(comp_switcher_is_active(s));
+
+    /* Simulate update_window_strings(): free old buffers and allocate replacements.
+     * Previously this left dangling pointers in CompSwitcher->items that triggered
+     * heap-use-after-free in comp_text_render_label() on subsequent rebuilds. */
+    talloc_free(w1->title);
+    talloc_free(w1->app_id);
+    w1->title  = talloc_strdup(w1, "Updated Live Title 1");
+    w1->app_id = talloc_strdup(w1, "org.kajo.app.renamed");
+
+    talloc_free(w2->title);
+    w2->title = talloc_strdup(w2, "");
+    talloc_free(w2->app_id);
+    w2->app_id = talloc_strdup(w2, "org.kajo.fallback");
+
+    /* Live metadata refresh for visible cards and offscreen/unknown IDs. */
+    comp_switcher_on_window_metadata(s, w1->id);
+    comp_switcher_on_window_metadata(s, w2->id);
+    comp_switcher_on_window_metadata(s, 0);
+    comp_switcher_on_window_metadata(s, 0xdeadbeef00009999ULL);
+
+    /* Step forward and backward to force scene rebuilds with updated strings. */
+    comp_switcher_step(s, true, COMP_SWITCH_SCOPE_ALL, false, COMP_MOD_ALT);
+    comp_switcher_step(s, false, COMP_SWITCH_SCOPE_ALL, false, COMP_MOD_ALT);
+    g_assert_true(comp_switcher_is_active(s));
+
+    /* Stale ID fallback: invalidate w3's generational ID without unmapping it
+     * from the switcher, then rebuild the scene; must fall back to "(untitled)"
+     * safely without UB or uninitialized reads. */
+    CompWinId stale_id = w3->id;
+    comp_win_free_id(s, stale_id);
+    comp_switcher_step(s, true, COMP_SWITCH_SCOPE_ALL, false, COMP_MOD_ALT);
+    g_assert_true(comp_switcher_is_active(s));
+
+    comp_switcher_cancel(s);
+    g_assert_false(comp_switcher_is_active(s));
+
+    /* same_app switcher: changing app_id while open must preserve the active
+     * switcher session and avoid crashing on metadata refresh or stepping. */
+    talloc_free(w1->app_id);
+    w1->app_id = talloc_strdup(w1, "org.kajo.same");
+    talloc_free(w2->app_id);
+    w2->app_id = talloc_strdup(w2, "org.kajo.same");
+
+    comp_switcher_step(s, true, COMP_SWITCH_SCOPE_ALL, true, COMP_MOD_ALT);
+    g_assert_true(comp_switcher_is_active(s));
+
+    talloc_free(w2->app_id);
+    w2->app_id = talloc_strdup(w2, "org.kajo.changed");
+    comp_switcher_on_window_metadata(s, w2->id);
+    g_assert_true(comp_switcher_is_active(s));
+
+    comp_switcher_step(s, true, COMP_SWITCH_SCOPE_ALL, true, COMP_MOD_ALT);
+    g_assert_true(comp_switcher_is_active(s));
+
+    comp_switcher_cancel(s);
+    g_assert_false(comp_switcher_is_active(s));
+
+    wlr_scene_node_destroy(&s->scene->tree.node);
+    s->scene = NULL;
+    s->tree_overlay = NULL;
+    free_test_server(s);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -246,5 +328,6 @@ main(int argc, char **argv)
     g_test_add_func("/comp/window_info/list_truncation_and_bounds", test_list_info_truncation_and_bounds);
     g_test_add_func("/comp/window_info/get_info_lookup", test_get_info_lookup);
     g_test_add_func("/comp/window_info/switcher_many_windows_and_empty", test_switcher_many_windows_and_empty);
+    g_test_add_func("/comp/window_info/switcher_live_metadata_and_stale_id", test_switcher_live_metadata_and_stale_id);
     return g_test_run();
 }

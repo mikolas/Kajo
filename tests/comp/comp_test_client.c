@@ -1166,6 +1166,148 @@ test_fx_win(const char *app_id, int w, int h, const char *rgba_hex, const char *
     return 0;
 }
 
+typedef struct {
+    struct wl_seat                         *seat;
+    struct zwp_virtual_keyboard_manager_v1 *vkbd_mgr;
+} VkbdEnv;
+
+static void
+on_vkbd_global(void *data, struct wl_registry *reg, uint32_t name, const char *iface, uint32_t ver)
+{
+    (void)ver;
+    VkbdEnv *e = data;
+    if (strcmp(iface, wl_seat_interface.name) == 0) {
+        e->seat = wl_registry_bind(reg, name, &wl_seat_interface, 1);
+    } else if (strcmp(iface, zwp_virtual_keyboard_manager_v1_interface.name) == 0) {
+        e->vkbd_mgr = wl_registry_bind(reg, name, &zwp_virtual_keyboard_manager_v1_interface, 1);
+    }
+}
+
+static const struct wl_registry_listener k_vkbd_reg_listener = { on_vkbd_global, on_global_remove };
+
+static uint32_t
+vkbd_mods_from_spec(struct xkb_keymap *kmap, const char *mods_spec)
+{
+    if (!kmap || !mods_spec || strcmp(mods_spec, "none") == 0)
+        return 0;
+    uint32_t mask = 0;
+    const char *p = mods_spec;
+    while (*p) {
+        const char *sep = strpbrk(p, "+,");
+        size_t len = sep ? (size_t)(sep - p) : strlen(p);
+        const char *xkb_name = NULL;
+        if (len == 5 && strncmp(p, "shift", 5) == 0)
+            xkb_name = XKB_MOD_NAME_SHIFT;
+        else if (len == 4 && strncmp(p, "ctrl", 4) == 0)
+            xkb_name = XKB_MOD_NAME_CTRL;
+        else if (len == 3 && strncmp(p, "alt", 3) == 0)
+            xkb_name = XKB_MOD_NAME_ALT;
+        else if ((len == 3 && strncmp(p, "mod", 3) == 0) ||
+                 (len == 5 && strncmp(p, "super", 5) == 0) ||
+                 (len == 4 && strncmp(p, "logo", 4) == 0))
+            xkb_name = XKB_MOD_NAME_LOGO;
+        if (xkb_name) {
+            xkb_mod_index_t idx = xkb_keymap_mod_get_index(kmap, xkb_name);
+            if (idx != XKB_MOD_INVALID && idx < 32)
+                mask |= (1u << idx);
+        }
+        if (!sep)
+            break;
+        p = sep + 1;
+    }
+    return mask;
+}
+
+static int
+test_vkbd_hold(const char *mods_spec, int keycode, int hold_ms)
+{
+    if (!mods_spec || keycode <= 0 || hold_ms < 0)
+        return 2;
+
+    struct wl_display *d = wl_display_connect(NULL);
+    if (!d)
+        return 3;
+
+    VkbdEnv env = {0};
+    struct wl_registry *reg = wl_display_get_registry(d);
+    wl_registry_add_listener(reg, &k_vkbd_reg_listener, &env);
+    if (wl_display_roundtrip(d) < 0 || !env.seat || !env.vkbd_mgr) {
+        if (env.vkbd_mgr)
+            zwp_virtual_keyboard_manager_v1_destroy(env.vkbd_mgr);
+        if (env.seat)
+            wl_seat_destroy(env.seat);
+        wl_registry_destroy(reg);
+        wl_display_disconnect(d);
+        return 1;
+    }
+
+    int rc = 1;
+    struct zwp_virtual_keyboard_v1 *vkbd =
+        zwp_virtual_keyboard_manager_v1_create_virtual_keyboard(env.vkbd_mgr, env.seat);
+    struct xkb_context *xctx = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
+    struct xkb_keymap *kmap =
+        xctx ? xkb_keymap_new_from_names(xctx, NULL, XKB_KEYMAP_COMPILE_NO_FLAGS) : NULL;
+    char *kmap_str = kmap ? xkb_keymap_get_as_string(kmap, XKB_KEYMAP_FORMAT_TEXT_V1) : NULL;
+    if (vkbd && kmap && kmap_str) {
+        size_t klen = strlen(kmap_str) + 1;
+        char tmpl[] = "/tmp/kajo-vkbd-XXXXXX";
+        int kfd = mkstemp(tmpl);
+        if (kfd >= 0) {
+            unlink(tmpl);
+            if (write(kfd, kmap_str, klen) == (ssize_t)klen) {
+                zwp_virtual_keyboard_v1_keymap(vkbd, WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1,
+                                               kfd, (uint32_t)klen);
+                uint32_t depressed = vkbd_mods_from_spec(kmap, mods_spec);
+                zwp_virtual_keyboard_v1_modifiers(vkbd, depressed, 0, 0, 0);
+                if (wl_display_roundtrip(d) >= 0) {
+                    zwp_virtual_keyboard_v1_key(vkbd, 10, (uint32_t)keycode,
+                                                WL_KEYBOARD_KEY_STATE_PRESSED);
+                    if (wl_display_roundtrip(d) >= 0) {
+                        int remaining = hold_ms;
+                        bool ok = true;
+                        while (remaining > 0) {
+                            int slice = remaining > 10 ? 10 : remaining;
+                            struct timespec ts = {
+                                .tv_sec = slice / 1000,
+                                .tv_nsec = (long)(slice % 1000) * 1000000L,
+                            };
+                            nanosleep(&ts, NULL);
+                            remaining -= slice;
+                            if (wl_display_dispatch_pending(d) < 0 || wl_display_flush(d) < 0) {
+                                ok = false;
+                                break;
+                            }
+                        }
+                        if (ok) {
+                            zwp_virtual_keyboard_v1_key(vkbd, 10u + (uint32_t)hold_ms,
+                                                        (uint32_t)keycode,
+                                                        WL_KEYBOARD_KEY_STATE_RELEASED);
+                            zwp_virtual_keyboard_v1_modifiers(vkbd, 0, 0, 0, 0);
+                            if (wl_display_roundtrip(d) >= 0)
+                                rc = 0;
+                        }
+                    }
+                }
+            }
+            close(kfd);
+        }
+    }
+
+    free(kmap_str);
+    if (kmap)
+        xkb_keymap_unref(kmap);
+    if (xctx)
+        xkb_context_unref(xctx);
+    if (vkbd)
+        zwp_virtual_keyboard_v1_destroy(vkbd);
+    wl_display_roundtrip(d);
+    zwp_virtual_keyboard_manager_v1_destroy(env.vkbd_mgr);
+    wl_seat_destroy(env.seat);
+    wl_registry_destroy(reg);
+    wl_display_disconnect(d);
+    return rc;
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -1191,8 +1333,10 @@ main(int argc, char *argv[])
     }
     if (argc == 3 && strcmp(argv[1], "rogue") == 0)
         return test_rogue(argv[2]);
+    if (argc == 5 && strcmp(argv[1], "vkbd-hold") == 0)
+        return test_vkbd_hold(argv[2], atoi(argv[3]), atoi(argv[4]));
     if (argc == 2 && strcmp(argv[1], "shell") == 0)
         return test_shell();
-    fprintf(stderr, "usage: %s globals IFACE... | churn N | windows N | hold N FILE | fx-layer ... | fx-win ... | rogue FILE | shell\n", argv[0]);
+    fprintf(stderr, "usage: %s globals IFACE... | churn N | windows N | hold N FILE | fx-layer ... | fx-win ... | rogue FILE | vkbd-hold MODS KEYCODE HOLD_MS | shell\n", argv[0]);
     return 2;
 }
