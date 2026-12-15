@@ -1337,6 +1337,8 @@ static void test_mem_budget_and_demand_timer(void) {
 }
 
 int main(int argc, char** argv) {
+  /* Never contact the user's live desktop notification daemon during unit tests. */
+  g_setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent-kajo-test-dbus", TRUE);
   g_test_init(&argc, &argv, nullptr);
   g_test_add_func("/web_cef/core/log_severity", test_log_severity_parsing);
   g_test_add_func("/web_cef/core/same_site", test_same_site_cookie_matching);
