@@ -394,6 +394,30 @@ test_amiga_wizard_complete_after_parent_dispose(void)
   rm_rf(tmp_dir);
 }
 
+static gboolean
+on_wait_timeout(gpointer ud)
+{
+  gboolean *expired = ud;
+  *expired = TRUE;
+  return G_SOURCE_REMOVE;
+}
+
+static void
+wait_weak_ref_cleared(GWeakRef *weak, guint timeout_ms)
+{
+  gboolean expired = FALSE;
+  guint tid = g_timeout_add(timeout_ms, on_wait_timeout, &expired);
+  while (!expired) {
+    g_autoptr(GObject) obj = g_weak_ref_get(weak);
+    if (!obj) break;
+    g_main_context_iteration(NULL, TRUE);
+  }
+  if (!expired) {
+    g_source_remove(tid);
+  }
+  drain_main_context();
+}
+
 static void
 test_amiga_wizard_browse_cancel_on_destroy(void)
 {
@@ -417,9 +441,7 @@ test_amiga_wizard_browse_cancel_on_destroy(void)
 
   /* Destroy wizard while browse dialog is active; pending callback must not UAF. */
   gtk_window_destroy(wiz);
-  for (int i = 0; i < 64; i++) {
-    drain_main_context();
-  }
+  wait_weak_ref_cleared(&wiz_weak, 2000);
 
   g_autoptr(GtkWindow) still_alive = g_weak_ref_get(&wiz_weak);
   g_assert_null(still_alive);
@@ -450,9 +472,7 @@ test_amiga_wizard_browse_cancel_on_destroy(void)
   g_object_run_dispose(G_OBJECT(win));
   drain_main_context();
   g_object_unref(win);
-  for (int i = 0; i < 64; i++) {
-    drain_main_context();
-  }
+  wait_weak_ref_cleared(&wiz2_weak, 2000);
 
   g_autoptr(GtkWindow) still_alive2 = g_weak_ref_get(&wiz2_weak);
   g_assert_null(still_alive2);
@@ -462,11 +482,14 @@ test_amiga_wizard_browse_cancel_on_destroy(void)
 int
 main(int argc, char **argv)
 {
-  /* Avoid AT-SPI D-Bus launch warnings, GVFS daemon probe warnings under
-   * isolated XDG_RUNTIME_DIR, and slow software GL in headless tests. */
+  /* Avoid AT-SPI D-Bus launch warnings, live session portal/dconf access,
+   * GVFS daemon probe warnings under isolated XDG_RUNTIME_DIR, and slow
+   * software GL in headless tests. */
   g_setenv("GTK_A11Y", "none", FALSE);
   g_setenv("GSK_RENDERER", "cairo", FALSE);
   g_setenv("GIO_USE_VFS", "local", FALSE);
+  g_setenv("GSETTINGS_BACKEND", "memory", FALSE);
+  g_setenv("DBUS_SESSION_BUS_ADDRESS", "", TRUE);
 
   g_test_init(&argc, &argv, NULL);
 
