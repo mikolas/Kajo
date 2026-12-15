@@ -395,6 +395,9 @@ KajoBrowserWindow::~KajoBrowserWindow() {
     ResolvePermissionReq(req, false, false);
   }
   pending_permissions_.clear();
+  if (callback_gate_) {
+    callback_gate_->Detach();
+  }
   if (media_dl_) {
     media_dl_->CancelAll();
     media_dl_.reset();
@@ -409,13 +412,17 @@ void KajoBrowserWindow::InitBackend() {
   storage_ = web_storage_new(cfg_.data_dir.c_str());
   ffmpeg_available_ = IsFfmpegAvailable();
   yt_dlp_available_ = IsYtDlpAvailable();
-  KajoBrowserWindow* raw_self = this;
+  callback_gate_ = std::make_shared<WindowCallbackGate>(this);
+  std::shared_ptr<WindowCallbackGate> gate = callback_gate_;
   media_dl_ = std::make_unique<MediaDownloadManager>(
-      [raw_self](const ChromeDownloadView& dl) {
-        CefRefPtr<KajoBrowserWindow> self(raw_self);
-        CefPostTask(TID_UI, new UiTask([self, dl]() {
-          if (!self->closing_) {
-            self->OnTabDownloadUpdated(0, dl, nullptr);
+      [gate](const ChromeDownloadView& dl) {
+        if (!gate || !gate->alive.load(std::memory_order_acquire)) return;
+        CefPostTask(TID_UI, new UiTask([gate, dl]() {
+          CEF_REQUIRE_UI_THREAD();
+          if (KajoBrowserWindow* self = gate->GetIfAlive()) {
+            if (!self->closing_) {
+              self->OnTabDownloadUpdated(0, dl, nullptr);
+            }
           }
         }));
       });
@@ -1403,6 +1410,9 @@ void KajoBrowserWindow::OnWindowClosing(CefRefPtr<CefWindow> window) {
     if (kv.second.client) kv.second.client->DetachCallbacks();
   }
   download_callbacks_.clear();
+  if (callback_gate_) {
+    callback_gate_->Detach();
+  }
   if (media_dl_) {
     media_dl_->CancelAll();
     media_dl_.reset();

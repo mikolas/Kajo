@@ -1453,6 +1453,7 @@ if build_web_cef
       'src/web_cef/cef_prefs_helper.cc',
       'src/web_cef/cef_ipc.cc',
       'src/web_cef/cef_media_dl.cc',
+      'src/web_cef/cef_notify.cc',
       'src/web_cef/cef_webapps.cc',
     ),
     include_directories: include_directories('src'),
