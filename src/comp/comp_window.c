@@ -1289,6 +1289,7 @@ handle_set_metadata(void *owner, void *data)
     update_window_strings(w);
     if (w->mapped) {
         reapply_dynamic_rules_for_window(w);
+        comp_switcher_on_window_metadata(w->server, w->id);
         comp_ipc_emit_windows(w->server);
     }
 }

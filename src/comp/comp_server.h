@@ -306,6 +306,10 @@ typedef struct CompOutput {
     bool                      hdr_auto_timer_armed;
 } CompOutput;
 
+/* Snapshot of a mapped window's metadata.
+ * title and app_id are borrowed pointers into CompWindow and are valid only
+ * synchronously until the next window event; callers must not retain them
+ * across events. */
 typedef struct CompWindowInfo {
     CompWinId   id;
     const char *title;
@@ -433,6 +437,7 @@ void comp_switcher_step(CompServer *server, bool forward, CompSwitchScope scope,
 void comp_switcher_confirm(CompServer *server);
 void comp_switcher_cancel(CompServer *server);
 void comp_switcher_on_window_unmap(CompServer *server, CompWinId id);
+void comp_switcher_on_window_metadata(CompServer *server, CompWinId id);
 void comp_switcher_handle_modifiers(CompServer *server, uint32_t mods);
 bool comp_switcher_handle_key(CompServer *server, uint32_t mods, uint32_t keysym);
 bool comp_switcher_handle_click(CompServer *server, double lx, double ly);
