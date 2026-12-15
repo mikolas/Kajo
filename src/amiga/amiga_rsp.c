@@ -36,6 +36,7 @@ struct _AmigaRspClient {
 
   bool               no_ack_mode;
   bool               rx_active;
+  uint64_t           conn_gen;
   GString           *rx_buf;
 
   GQueue            *wire_tx_queue;    /* WireChunk* serialized on out_stream */
@@ -742,9 +743,18 @@ wire_chunk_free(WireChunk *wc)
 static void
 close_connection_locked(AmigaRspClient *self)
 {
+  self->conn_gen++;
   self->rx_active = false;
   self->no_ack_mode = false;
   if (self->rx_buf) g_string_set_size(self->rx_buf, 0);
+  if (self->wire_tx_inflight) {
+    WireChunk *wc = g_steal_pointer(&self->wire_tx_inflight);
+    if (wc->notify_task) {
+      g_task_return_new_error(wc->notify_task, G_IO_ERROR, G_IO_ERROR_CONNECTION_CLOSED,
+                              "Connection closed");
+    }
+    wire_chunk_free(wc);
+  }
   if (self->wire_tx_queue) {
     while (!g_queue_is_empty(self->wire_tx_queue)) {
       WireChunk *wc = g_queue_pop_head(self->wire_tx_queue);
@@ -768,12 +778,12 @@ static void
 amiga_rsp_client_dispose(GObject *obj)
 {
   AmigaRspClient *self = AMIGA_RSP_CLIENT(obj);
+  fail_all_pending(self, G_IO_ERROR, G_IO_ERROR_CANCELLED, "RSP client disposed");
+  close_connection_locked(self);
   if (self->cancellable) {
     g_cancellable_cancel(self->cancellable);
     g_clear_object(&self->cancellable);
   }
-  fail_all_pending(self, G_IO_ERROR, G_IO_ERROR_CANCELLED, "RSP client disposed");
-  close_connection_locked(self);
   g_clear_object(&self->sock_client);
   G_OBJECT_CLASS(amiga_rsp_client_parent_class)->dispose(obj);
 }
@@ -951,23 +961,37 @@ process_rx_buffer(AmigaRspClient *self)
   }
 }
 
+typedef struct {
+  GWeakRef weak_client;
+  uint64_t conn_gen;
+} WireRxCtx;
+
+typedef struct {
+  GWeakRef  weak_client;
+  GBytes   *bytes;
+  uint64_t  conn_gen;
+} WireTxCtx;
+
 static void
 on_rx_chunk(GObject *src, GAsyncResult *res, gpointer ud)
 {
-  GWeakRef *weak = ud;
+  WireRxCtx *ctx = ud;
   g_autoptr(GError) err = NULL;
   g_autoptr(GBytes) bytes = g_input_stream_read_bytes_finish(G_INPUT_STREAM(src), res, &err);
 
-  g_autoptr(AmigaRspClient) self = g_weak_ref_get(weak);
-  g_weak_ref_clear(weak);
-  g_free(weak);
+  g_autoptr(AmigaRspClient) self = g_weak_ref_get(&ctx->weak_client);
+  uint64_t conn_gen = ctx->conn_gen;
+  g_weak_ref_clear(&ctx->weak_client);
+  g_free(ctx);
 
-  if (!self) return;
-  self->rx_active = false;
-
+  if (!self || conn_gen != self->conn_gen) return;
   if (g_error_matches(err, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
+    fail_all_pending(self, G_IO_ERROR, G_IO_ERROR_CANCELLED, "Cancelled");
+    close_connection_locked(self);
     return;
   }
+  self->rx_active = false;
+
   if (!bytes || g_bytes_get_size(bytes) == 0) {
     fail_all_pending(self, G_IO_ERROR, G_IO_ERROR_CONNECTION_CLOSED,
                      err ? err->message : "Amiberry RSP socket closed");
@@ -980,7 +1004,8 @@ on_rx_chunk(GObject *src, GAsyncResult *res, gpointer ud)
   g_string_append_len(self->rx_buf, data, (gssize)sz);
   process_rx_buffer(self);
 
-  if (self->in_stream && self->state != AMIGA_RSP_DISCONNECTED) {
+  if (self->in_stream && self->state != AMIGA_RSP_DISCONNECTED &&
+      conn_gen == self->conn_gen) {
     arm_rx(self);
   }
 }
@@ -993,25 +1018,28 @@ arm_rx(AmigaRspClient *self)
     return;
   }
   self->rx_active = true;
-  GWeakRef *weak = g_new0(GWeakRef, 1);
-  g_weak_ref_init(weak, self);
+  WireRxCtx *ctx = g_new0(WireRxCtx, 1);
+  g_weak_ref_init(&ctx->weak_client, self);
+  ctx->conn_gen = self->conn_gen;
   g_input_stream_read_bytes_async(
-      self->in_stream, 8192, G_PRIORITY_DEFAULT, self->cancellable, on_rx_chunk, weak);
+      self->in_stream, 8192, G_PRIORITY_DEFAULT, self->cancellable, on_rx_chunk, ctx);
 }
 
 static void
 on_tx_written(GObject *src, GAsyncResult *res, gpointer ud)
 {
-  GWeakRef *weak = ud;
+  WireTxCtx *ctx = ud;
   g_autoptr(GError) err = NULL;
   gsize bw = 0;
   bool ok = g_output_stream_write_all_finish(G_OUTPUT_STREAM(src), res, &bw, &err);
 
-  g_autoptr(AmigaRspClient) self = g_weak_ref_get(weak);
-  g_weak_ref_clear(weak);
-  g_free(weak);
+  g_autoptr(AmigaRspClient) self = g_weak_ref_get(&ctx->weak_client);
+  uint64_t conn_gen = ctx->conn_gen;
+  g_weak_ref_clear(&ctx->weak_client);
+  g_clear_pointer(&ctx->bytes, g_bytes_unref);
+  g_free(ctx);
 
-  if (!self) return;
+  if (!self || conn_gen != self->conn_gen) return;
   WireChunk *done = g_steal_pointer(&self->wire_tx_inflight);
 
   if (g_error_matches(err, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
@@ -1019,6 +1047,8 @@ on_tx_written(GObject *src, GAsyncResult *res, gpointer ud)
       g_task_return_new_error(done->notify_task, G_IO_ERROR, G_IO_ERROR_CANCELLED, "Cancelled");
     }
     wire_chunk_free(done);
+    fail_all_pending(self, G_IO_ERROR, G_IO_ERROR_CANCELLED, "Cancelled");
+    close_connection_locked(self);
     return;
   }
   if (!ok) {
@@ -1036,8 +1066,10 @@ on_tx_written(GObject *src, GAsyncResult *res, gpointer ud)
     g_task_return_boolean(done->notify_task, TRUE);
   }
   wire_chunk_free(done);
-  pump_wire_tx(self);
-  pump_tx(self);
+  if (conn_gen == self->conn_gen) {
+    pump_wire_tx(self);
+    pump_tx(self);
+  }
 }
 
 static void
@@ -1053,11 +1085,13 @@ pump_wire_tx(AmigaRspClient *self)
 
   gsize len = 0;
   const void *data = g_bytes_get_data(wc->bytes, &len);
-  GWeakRef *weak = g_new0(GWeakRef, 1);
-  g_weak_ref_init(weak, self);
+  WireTxCtx *ctx = g_new0(WireTxCtx, 1);
+  g_weak_ref_init(&ctx->weak_client, self);
+  ctx->bytes = g_bytes_ref(wc->bytes);
+  ctx->conn_gen = self->conn_gen;
   g_output_stream_write_all_async(
       self->out_stream, data, len,
-      G_PRIORITY_DEFAULT, self->cancellable, on_tx_written, weak);
+      G_PRIORITY_DEFAULT, self->cancellable, on_tx_written, ctx);
 }
 
 static void
@@ -1134,9 +1168,33 @@ amiga_rsp_client_set_stop_callback(AmigaRspClient *client,
 }
 
 typedef struct {
-  GTask    *outer_task;
-  GWeakRef  weak_client;
+  GTask        *outer_task;
+  GWeakRef      weak_client;
+  uint64_t      conn_gen;
+  GCancellable *caller_cancellable;
+  gulong        cancel_handler_id;
 } ConnectCtx;
+
+static void
+connect_ctx_free(ConnectCtx *cx)
+{
+  if (!cx) return;
+  if (cx->caller_cancellable && cx->cancel_handler_id != 0) {
+    g_cancellable_disconnect(cx->caller_cancellable, cx->cancel_handler_id);
+    cx->cancel_handler_id = 0;
+  }
+  g_clear_object(&cx->caller_cancellable);
+  g_clear_object(&cx->outer_task);
+  g_weak_ref_clear(&cx->weak_client);
+  g_free(cx);
+}
+
+static void
+on_caller_connect_cancelled(GCancellable *cancellable G_GNUC_UNUSED, gpointer ud)
+{
+  GCancellable *client_cancel = ud;
+  g_cancellable_cancel(client_cancel);
+}
 
 static void
 on_no_ack_done(GObject *src, GAsyncResult *res, gpointer ud)
@@ -1146,15 +1204,23 @@ on_no_ack_done(GObject *src, GAsyncResult *res, gpointer ud)
   g_autofree char *reply = amiga_rsp_client_raw_command_finish(AMIGA_RSP_CLIENT(src), res, &err);
   g_autoptr(AmigaRspClient) self = g_weak_ref_get(&cx->weak_client);
 
+  if (!self || cx->conn_gen != self->conn_gen) {
+    if (err) {
+      g_task_return_error(cx->outer_task, g_steal_pointer(&err));
+    } else {
+      g_task_return_new_error(cx->outer_task, G_IO_ERROR, G_IO_ERROR_CANCELLED, "Cancelled");
+    }
+    connect_ctx_free(cx);
+    return;
+  }
+
   if (err) {
-    if (self) close_connection_locked(self);
+    close_connection_locked(self);
     g_task_return_error(cx->outer_task, g_steal_pointer(&err));
   } else {
     g_task_return_boolean(cx->outer_task, TRUE);
   }
-  g_object_unref(cx->outer_task);
-  g_weak_ref_clear(&cx->weak_client);
-  g_free(cx);
+  connect_ctx_free(cx);
 }
 
 static void
@@ -1165,20 +1231,29 @@ on_tcp_connected(GObject *src, GAsyncResult *res, gpointer ud)
   GSocketConnection *conn = g_socket_client_connect_to_host_finish(G_SOCKET_CLIENT(src), res, &err);
   g_autoptr(AmigaRspClient) self = g_weak_ref_get(&cx->weak_client);
 
-  if (!self || g_error_matches(err, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
-    if (conn) g_object_unref(conn);
+  if (!self || cx->conn_gen != self->conn_gen) {
+    if (conn) {
+      g_io_stream_close(G_IO_STREAM(conn), NULL, NULL);
+      g_object_unref(conn);
+    }
     g_task_return_new_error(cx->outer_task, G_IO_ERROR, G_IO_ERROR_CANCELLED, "Cancelled");
-    g_object_unref(cx->outer_task);
-    g_weak_ref_clear(&cx->weak_client);
-    g_free(cx);
+    connect_ctx_free(cx);
+    return;
+  }
+  if (g_error_matches(err, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
+    if (conn) {
+      g_io_stream_close(G_IO_STREAM(conn), NULL, NULL);
+      g_object_unref(conn);
+    }
+    self->state = AMIGA_RSP_DISCONNECTED;
+    g_task_return_new_error(cx->outer_task, G_IO_ERROR, G_IO_ERROR_CANCELLED, "Cancelled");
+    connect_ctx_free(cx);
     return;
   }
   if (!conn) {
     self->state = AMIGA_RSP_DISCONNECTED;
     g_task_return_error(cx->outer_task, g_steal_pointer(&err));
-    g_object_unref(cx->outer_task);
-    g_weak_ref_clear(&cx->weak_client);
-    g_free(cx);
+    connect_ctx_free(cx);
     return;
   }
 
@@ -1213,19 +1288,36 @@ amiga_rsp_client_connect_async(AmigaRspClient      *client,
     g_object_unref(task);
     return;
   }
+  if (!client->sock_client) {
+    g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_CLOSED, "RSP client disposed");
+    g_object_unref(task);
+    return;
+  }
+  fail_all_pending(client, G_IO_ERROR, G_IO_ERROR_CANCELLED, "Reconnecting");
   close_connection_locked(client);
-  g_cancellable_cancel(client->cancellable);
-  g_clear_object(&client->cancellable);
+  if (client->cancellable) {
+    g_cancellable_cancel(client->cancellable);
+    g_clear_object(&client->cancellable);
+  }
   client->cancellable = g_cancellable_new();
   client->state = AMIGA_RSP_CONNECTING;
 
   ConnectCtx *cx = g_new0(ConnectCtx, 1);
   cx->outer_task = task;
   g_weak_ref_init(&cx->weak_client, client);
+  cx->conn_gen = client->conn_gen;
+  if (cancellable) {
+    cx->caller_cancellable = g_object_ref(cancellable);
+    cx->cancel_handler_id = g_cancellable_connect(
+        cancellable,
+        G_CALLBACK(on_caller_connect_cancelled),
+        g_object_ref(client->cancellable),
+        g_object_unref);
+  }
 
   const char *h = (host && host[0]) ? host : "127.0.0.1";
   g_socket_client_connect_to_host_async(
-      client->sock_client, h, port ? port : 2345, cancellable, on_tcp_connected, cx);
+      client->sock_client, h, port ? port : 2345, client->cancellable, on_tcp_connected, cx);
 }
 
 bool

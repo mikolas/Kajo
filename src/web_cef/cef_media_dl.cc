@@ -219,15 +219,22 @@ struct MediaDownloadManager::Job {
   uint32_t id = 0;
   std::atomic<bool> canceled{false};
   std::atomic<bool> finished{false};
+  GCancellable* cancellable = nullptr;
   std::mutex proc_mu;
   GSubprocess* proc = nullptr;
   std::weak_ptr<MediaLoopbackProxy> proxy;
   std::thread worker;
 
+  Job() : cancellable(g_cancellable_new()) {}
+
   ~Job() {
     if (proc) {
       g_object_unref(proc);
       proc = nullptr;
+    }
+    if (cancellable) {
+      g_object_unref(cancellable);
+      cancellable = nullptr;
     }
   }
 };
@@ -1289,6 +1296,7 @@ bool MediaDownloadManager::Cancel(uint32_t id) {
     job = it->second;
   }
   job->canceled.store(true, std::memory_order_release);
+  if (job->cancellable) g_cancellable_cancel(job->cancellable);
   std::shared_ptr<MediaLoopbackProxy> proxy;
   {
     std::lock_guard<std::mutex> plock(job->proc_mu);
@@ -1308,6 +1316,7 @@ void MediaDownloadManager::CancelAll() {
   for (auto& kv : snapshot) {
     if (!kv.second) continue;
     kv.second->canceled.store(true, std::memory_order_release);
+    if (kv.second->cancellable) g_cancellable_cancel(kv.second->cancellable);
     std::shared_ptr<MediaLoopbackProxy> proxy;
     {
       std::lock_guard<std::mutex> plock(kv.second->proc_mu);
@@ -1441,6 +1450,9 @@ void MediaDownloadManager::RunFfmpegJob(const std::shared_ptr<Job>& job,
       g_subprocess_launcher_unsetenv(launcher, "https_proxy");
       g_subprocess_launcher_unsetenv(launcher, "HTTPS_PROXY");
     }
+    if (job->canceled.load(std::memory_order_acquire)) {
+      return false;
+    }
     g_autoptr(GError) err = nullptr;
     GSubprocess* proc = g_subprocess_launcher_spawnv(launcher, argv.data(), &err);
     if (!proc) {
@@ -1449,6 +1461,11 @@ void MediaDownloadManager::RunFfmpegJob(const std::shared_ptr<Job>& job,
     }
     {
       std::lock_guard<std::mutex> plock(job->proc_mu);
+      if (job->canceled.load(std::memory_order_acquire)) {
+        g_subprocess_force_exit(proc);
+        g_object_unref(proc);
+        return false;
+      }
       job->proc = proc;
     }
 
@@ -1456,16 +1473,19 @@ void MediaDownloadManager::RunFfmpegJob(const std::shared_ptr<Job>& job,
     std::thread stderr_thread;
     if (GInputStream* err_pipe = g_subprocess_get_stderr_pipe(proc)) {
       g_object_ref(err_pipe);
-      stderr_thread = std::thread([err_pipe, &stderr_buf]() {
+      GCancellable* cancel = job->cancellable;
+      if (cancel) g_object_ref(cancel);
+      stderr_thread = std::thread([err_pipe, cancel, &stderr_buf]() {
         char buf[1024];
         for (;;) {
-          gssize r = g_input_stream_read(err_pipe, buf, sizeof(buf), nullptr, nullptr);
+          gssize r = g_input_stream_read(err_pipe, buf, sizeof(buf), cancel, nullptr);
           if (r <= 0) break;
           stderr_buf.append(buf, static_cast<size_t>(r));
           if (stderr_buf.size() > 8192) {
             stderr_buf.erase(0, stderr_buf.size() - 4096);
           }
         }
+        if (cancel) g_object_unref(cancel);
         g_object_unref(err_pipe);
       });
     }
@@ -1477,7 +1497,7 @@ void MediaDownloadManager::RunFfmpegJob(const std::shared_ptr<Job>& job,
       gint64 last_emit_us = start_us;
       while (!job->canceled.load(std::memory_order_acquire)) {
         gsize len = 0;
-        g_autofree gchar* line = g_data_input_stream_read_line(dis, &len, nullptr, nullptr);
+        g_autofree gchar* line = g_data_input_stream_read_line(dis, &len, job->cancellable, nullptr);
         if (!line) break;
         if (ParseFfmpegProgressLine(std::string(line, len), &sample)) {
           gint64 now_us = g_get_monotonic_time();
@@ -1500,7 +1520,7 @@ void MediaDownloadManager::RunFfmpegJob(const std::shared_ptr<Job>& job,
       }
     }
 
-    gboolean ok = g_subprocess_wait_check(proc, nullptr, nullptr);
+    gboolean ok = g_subprocess_wait_check(proc, job->cancellable, nullptr);
     if (stderr_thread.joinable()) stderr_thread.join();
     last_stderr = LastNonEmptyLine(stderr_buf);
     {
@@ -1794,51 +1814,65 @@ void MediaDownloadManager::RunYtDlpWorker(const std::shared_ptr<Job>& job,
       static_cast<GSubprocessFlags>(G_SUBPROCESS_FLAGS_STDOUT_PIPE |
                                     G_SUBPROCESS_FLAGS_STDERR_MERGE));
   g_autoptr(GError) err = nullptr;
-  GSubprocess* proc = g_subprocess_launcher_spawnv(launcher, argv.data(), &err);
+  GSubprocess* proc = nullptr;
+  if (!job->canceled.load(std::memory_order_acquire)) {
+    proc = g_subprocess_launcher_spawnv(launcher, argv.data(), &err);
+  }
   std::string final_path;
   std::string last_err;
   bool ok = false;
   if (proc) {
+    bool spawned_canceled = false;
     {
       std::lock_guard<std::mutex> plock(job->proc_mu);
-      job->proc = proc;
+      if (job->canceled.load(std::memory_order_acquire)) {
+        g_subprocess_force_exit(proc);
+        g_object_unref(proc);
+        proc = nullptr;
+        spawned_canceled = true;
+      } else {
+        job->proc = proc;
+      }
     }
-    if (GInputStream* pipe = g_subprocess_get_stdout_pipe(proc)) {
-      g_autoptr(GDataInputStream) dis = g_data_input_stream_new(pipe);
-      gint64 last_emit_us = 0;
-      while (!job->canceled.load(std::memory_order_acquire)) {
-        gsize len = 0;
-        g_autofree gchar* line_c = g_data_input_stream_read_line(dis, &len, nullptr, nullptr);
-        if (!line_c) break;
-        std::string line(line_c, len);
-        while (!line.empty() && (line.back() == '\r' || line.back() == '\n')) line.pop_back();
-        static const char kFinalPrefix[] = "KAJO_FINAL_PATH:";
-        if (line.rfind(kFinalPrefix, 0) == 0) {
-          final_path = line.substr(sizeof(kFinalPrefix) - 1);
-          continue;
-        }
-        if (line.rfind("ERROR:", 0) == 0) last_err = line;
-        int pct = dl.percent;
-        int64_t spd = dl.current_speed;
-        int64_t tot = dl.total_bytes;
-        if (ParseYtDlpProgressLine(line, &pct, &spd, &tot)) {
-          gint64 now_us = g_get_monotonic_time();
-          if ((now_us - last_emit_us) >= 250000 || pct == 100) {
-            last_emit_us = now_us;
-            dl.percent = pct;
-            dl.current_speed = spd;
-            dl.total_bytes = tot;
-            if (tot > 0) dl.received_bytes = (tot * pct) / 100;
-            dl.updated_at_ms = g_get_real_time() / 1000;
-            EmitUpdate(dl);
+    if (!spawned_canceled && proc) {
+      if (GInputStream* pipe = g_subprocess_get_stdout_pipe(proc)) {
+        g_autoptr(GDataInputStream) dis = g_data_input_stream_new(pipe);
+        gint64 last_emit_us = 0;
+        while (!job->canceled.load(std::memory_order_acquire)) {
+          gsize len = 0;
+          g_autofree gchar* line_c =
+              g_data_input_stream_read_line(dis, &len, job->cancellable, nullptr);
+          if (!line_c) break;
+          std::string line(line_c, len);
+          while (!line.empty() && (line.back() == '\r' || line.back() == '\n')) line.pop_back();
+          static const char kFinalPrefix[] = "KAJO_FINAL_PATH:";
+          if (line.rfind(kFinalPrefix, 0) == 0) {
+            final_path = line.substr(sizeof(kFinalPrefix) - 1);
+            continue;
+          }
+          if (line.rfind("ERROR:", 0) == 0) last_err = line;
+          int pct = dl.percent;
+          int64_t spd = dl.current_speed;
+          int64_t tot = dl.total_bytes;
+          if (ParseYtDlpProgressLine(line, &pct, &spd, &tot)) {
+            gint64 now_us = g_get_monotonic_time();
+            if ((now_us - last_emit_us) >= 250000 || pct == 100) {
+              last_emit_us = now_us;
+              dl.percent = pct;
+              dl.current_speed = spd;
+              dl.total_bytes = tot;
+              if (tot > 0) dl.received_bytes = (tot * pct) / 100;
+              dl.updated_at_ms = g_get_real_time() / 1000;
+              EmitUpdate(dl);
+            }
           }
         }
       }
-    }
-    ok = g_subprocess_wait_check(proc, nullptr, nullptr) != FALSE;
-    {
-      std::lock_guard<std::mutex> plock(job->proc_mu);
-      g_clear_object(&job->proc);
+      ok = g_subprocess_wait_check(proc, job->cancellable, nullptr) != FALSE;
+      {
+        std::lock_guard<std::mutex> plock(job->proc_mu);
+        g_clear_object(&job->proc);
+      }
     }
   } else if (err && err->message) {
     last_err = err->message;
@@ -1927,25 +1961,38 @@ void MediaDownloadManager::ProbeYtDlpAsync(const std::string& page_url,
         static_cast<GSubprocessFlags>(G_SUBPROCESS_FLAGS_STDOUT_PIPE |
                                       G_SUBPROCESS_FLAGS_STDERR_PIPE));
     g_autoptr(GError) err = nullptr;
-    GSubprocess* proc = g_subprocess_launcher_spawnv(launcher, argv.data(), &err);
+    GSubprocess* proc = nullptr;
+    if (!job->canceled.load(std::memory_order_acquire)) {
+      proc = g_subprocess_launcher_spawnv(launcher, argv.data(), &err);
+    }
     std::string stdout_s;
     std::string stderr_s;
     bool ok = false;
     if (proc) {
+      bool spawned_canceled = false;
       {
         std::lock_guard<std::mutex> plock(job->proc_mu);
-        job->proc = proc;
+        if (job->canceled.load(std::memory_order_acquire)) {
+          g_subprocess_force_exit(proc);
+          g_object_unref(proc);
+          proc = nullptr;
+          spawned_canceled = true;
+        } else {
+          job->proc = proc;
+        }
       }
-      g_autofree gchar* out_c = nullptr;
-      g_autofree gchar* err_c = nullptr;
-      g_autoptr(GError) comm_err = nullptr;
-      ok = g_subprocess_communicate_utf8(proc, nullptr, nullptr, &out_c, &err_c, &comm_err) != FALSE;
-      ok = ok && g_subprocess_get_successful(proc);
-      if (out_c) stdout_s = out_c;
-      if (err_c) stderr_s = err_c;
-      {
-        std::lock_guard<std::mutex> plock(job->proc_mu);
-        g_clear_object(&job->proc);
+      if (!spawned_canceled && proc) {
+        g_autofree gchar* out_c = nullptr;
+        g_autofree gchar* err_c = nullptr;
+        g_autoptr(GError) comm_err = nullptr;
+        ok = g_subprocess_communicate_utf8(proc, nullptr, job->cancellable, &out_c, &err_c, &comm_err) != FALSE;
+        ok = ok && g_subprocess_get_successful(proc);
+        if (out_c) stdout_s = out_c;
+        if (err_c) stderr_s = err_c;
+        {
+          std::lock_guard<std::mutex> plock(job->proc_mu);
+          g_clear_object(&job->proc);
+        }
       }
     } else if (err && err->message) {
       stderr_s = err->message;

@@ -127,9 +127,6 @@ public:
                              CefRefPtr<CefPermissionPromptCallback> callback) override;
   void OnTabPermissionDismiss(uint64_t tab_id, uint64_t prompt_id) override;
 
-  bool ShouldAllowNativePopup(uint64_t tab_id,
-                              const std::string& url,
-                              cef_window_open_disposition_t disposition) override;
   bool OnTabShouldInterceptNavigation(uint64_t tab_id,
                                       const std::string& url,
                                       bool is_redirect,

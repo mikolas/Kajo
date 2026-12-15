@@ -7,6 +7,7 @@
 
 #include "amiga_disasm.h"
 #include "amiga_symbols.h"
+#include <gio/gio.h>
 #include <glib.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -87,6 +88,12 @@ bool amiga_disasm_parse_objdump_elf(const char             *objdump_text,
                                     const AmigaSymbolTable *syms,
                                     GPtrArray             **out_rows);
 
+bool amiga_disasm_parse_objdump_elf_cancellable(const char             *objdump_text,
+                                                const AmigaHunkInfo    *hunk_info,
+                                                const AmigaSymbolTable *syms,
+                                                GCancellable           *cancellable,
+                                                GPtrArray             **out_rows);
+
 /* Parses raw-binary `m68k-amiga-elf-objdump -D -b binary -m m68k:68000`
  * per-section output alongside `hunk_info` metadata (`section_objdump_texts[i]`
  * corresponds to `hunk_info->sections[i]`; DATA/BSS/unmatched CODE hunks work
@@ -96,6 +103,13 @@ bool amiga_disasm_parse_objdump_hunk(const AmigaHunkInfo  *hunk_info,
                                      guint                 n_sections,
                                      const AmigaSymbolTable *syms,
                                      GPtrArray           **out_rows);
+
+bool amiga_disasm_parse_objdump_hunk_cancellable(const AmigaHunkInfo    *hunk_info,
+                                                 const char *const      *section_objdump_texts,
+                                                 guint                   n_sections,
+                                                 const AmigaSymbolTable *syms,
+                                                 GCancellable           *cancellable,
+                                                 GPtrArray             **out_rows);
 
 G_END_DECLS
 

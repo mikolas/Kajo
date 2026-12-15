@@ -24,7 +24,8 @@ GtkWidget *amiga_welcome_view_new(const AmigaToolchainStatus *tc,
 void amiga_project_wizard_present(GtkWindow                  *parent,
                                   const AmigaToolchainStatus *tc,
                                   AmigaDirSelectedCb          on_created,
-                                  gpointer                    user_data);
+                                  gpointer                    user_data,
+                                  GDestroyNotify              user_data_destroy);
 
 /* 3. Center-Pane [⚙ kajo-amiga.toml] Setup View with [ FORM | RAW TOML ] + 4 tabs */
 #define AMIGA_TYPE_PROJECT_SETUP_VIEW (amiga_project_setup_view_get_type())

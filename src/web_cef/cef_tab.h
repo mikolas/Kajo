@@ -23,6 +23,7 @@
 #include "web_cef/cef_adblock.h"
 #include "web_cef/cef_chrome_ui.h"
 #include "web_cef/cef_prefs_helper.h"
+#include "web_cef/cef_webapps.h"
 
 namespace kajo_web {
 
@@ -113,11 +114,6 @@ public:
     return false;
   }
   virtual void OnTabContextMenuDismissed(uint64_t /*tab_id*/) {}
-  virtual bool ShouldAllowNativePopup(uint64_t /*tab_id*/,
-                                      const std::string& /*url*/,
-                                      cef_window_open_disposition_t /*disposition*/) {
-    return false;
-  }
   virtual bool OnTabShouldInterceptNavigation(uint64_t /*tab_id*/,
                                             const std::string& /*url*/,
                                             bool /*is_redirect*/,
@@ -147,6 +143,7 @@ public:
                                       const std::string& /*theme_color*/) {}
   virtual void OnTabMediaCaptured(uint64_t /*tab_id*/, const TabMediaCapture& /*cap*/) {}
   virtual void OnTabMainNavigation(uint64_t /*tab_id*/, const std::string& /*url*/) {}
+  virtual void OnTabFormDirtyChanged(uint64_t /*tab_id*/, bool /*dirty*/) {}
 };
 
 /* Per-tab CefClient handling blocking, media sniffing, popups, downloads, and events. */
@@ -172,6 +169,7 @@ public:
   void SetHttpsOnly(bool https_only);
   void SetCookiePolicy(int cookie_policy);
   void SetDevToolsEnabled(bool enabled);
+  void SetPopupPolicy(PopupPolicySnapshot policy);
   void SetUserScripts(bool enabled, std::shared_ptr<const LoadedUserScripts> scripts);
   void RefreshCosmeticInjection(CefRefPtr<CefBrowser> browser, CefRefPtr<CefFrame> frame);
 
@@ -366,6 +364,7 @@ private:
   std::mutex url_mu_;
   std::mutex scripts_mu_;
   std::mutex media_mu_;
+  PopupPolicyStore popup_policy_;
   TabCallbacks* callbacks_;
   std::atomic<bool> detached_{false};
   std::atomic<bool> https_only_{false};

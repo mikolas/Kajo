@@ -440,6 +440,35 @@ const char* kWebNotifyShimScript = R"JS(
   if (typeof window.__kajoNotifySyncReq === 'function') {
     window.__kajoNotifySyncReq();
   }
+
+  if (typeof window.__kajoFormDirty === 'function') {
+    let formDirty = false;
+    const setDirty = (v) => {
+      if (formDirty !== v) {
+        formDirty = v;
+        try { window.__kajoFormDirty(v); } catch (_) {}
+      }
+    };
+    const isEditable = (el) => {
+      if (!el || !el.tagName) return false;
+      const tag = el.tagName.toUpperCase();
+      if (tag === 'TEXTAREA' || tag === 'SELECT') return true;
+      if (tag === 'INPUT') {
+        const t = (el.type || 'text').toLowerCase();
+        return t !== 'hidden' && t !== 'submit' && t !== 'button' && t !== 'reset';
+      }
+      return !!el.isContentEditable;
+    };
+    document.addEventListener('input', (e) => {
+      if (e && e.isTrusted && isEditable(e.target)) setDirty(true);
+    }, { capture: true, passive: true });
+    document.addEventListener('change', (e) => {
+      if (e && e.isTrusted && isEditable(e.target)) setDirty(true);
+    }, { capture: true, passive: true });
+    document.addEventListener('submit', () => {
+      setDirty(false);
+    }, { capture: true, passive: true });
+  }
 })();
 )JS";
 
@@ -547,6 +576,17 @@ public:
                             : "";
         args->SetString(i, s);
       }
+      frame->SendProcessMessage(PID_BROWSER, msg);
+      retval = CefV8Value::CreateUndefined();
+      return true;
+    }
+
+    if (fn == "__kajoFormDirty") {
+      const bool dirty = (arguments.size() > 0 && arguments[0]->IsBool())
+                             ? arguments[0]->GetBoolValue()
+                             : false;
+      CefRefPtr<CefProcessMessage> msg = CefProcessMessage::Create("kajo-form-dirty");
+      msg->GetArgumentList()->SetBool(0, dirty);
       frame->SendProcessMessage(PID_BROWSER, msg);
       retval = CefV8Value::CreateUndefined();
       return true;
@@ -905,6 +945,7 @@ void KajoCefApp::OnContextCreated(CefRefPtr<CefBrowser> browser,
   bind_fn("__kajoNotifyReqPerm");
   bind_fn("__kajoNotifySyncReq");
   bind_fn("__kajoSendWebAppProbe");
+  bind_fn("__kajoFormDirty");
   frame->ExecuteJavaScript(kWebNotifyShimScript, url, 0);
 }
 

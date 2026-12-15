@@ -781,4 +781,49 @@ void RemoveWebAppDesktopFiles(const WebAppEntry& app) {
   RemoveWebAppDesktopFilesWithDirs(app, "");
 }
 
+PopupPolicySnapshot PopupPolicySnapshot::ForWebApp(const WebAppEntry& app) {
+  PopupPolicySnapshot snap;
+  snap.allow_new_popup_disposition = true;
+  snap.allow_auth_flow_urls = true;
+  snap.scope = app.scope;
+  snap.start_url = app.start_url;
+  return snap;
+}
+
+bool ShouldAllowNativePopup(const PopupPolicySnapshot& policy,
+                            const std::string& url,
+                            bool is_new_popup_disposition) {
+  if (url.empty() || url == "about:blank") return true;
+  if (is_new_popup_disposition && IsLikelyAuthFlowUrl(url)) return true;
+  if (policy.allow_new_popup_disposition && is_new_popup_disposition) return true;
+  if (policy.allow_auth_flow_urls && IsLikelyAuthFlowUrl(url)) return true;
+  if (!policy.scope.empty() || !policy.start_url.empty()) {
+    WebAppEntry scope_entry;
+    scope_entry.scope = policy.scope;
+    scope_entry.start_url = policy.start_url;
+    if (IsUrlInWebAppScope(scope_entry, url)) return true;
+  }
+  return false;
+}
+
+PopupPolicyStore::PopupPolicyStore()
+    : snapshot_(std::make_shared<const PopupPolicySnapshot>()) {}
+
+void PopupPolicyStore::Update(PopupPolicySnapshot policy) {
+  auto next = std::make_shared<const PopupPolicySnapshot>(std::move(policy));
+  std::lock_guard<std::mutex> lock(mu_);
+  snapshot_ = std::move(next);
+}
+
+std::shared_ptr<const PopupPolicySnapshot> PopupPolicyStore::Snapshot() const {
+  std::lock_guard<std::mutex> lock(mu_);
+  return snapshot_;
+}
+
+bool PopupPolicyStore::ShouldAllowNativePopup(const std::string& url,
+                                              bool is_new_popup_disposition) const {
+  const auto snap = Snapshot();
+  return kajo_web::ShouldAllowNativePopup(*snap, url, is_new_popup_disposition);
+}
+
 }  // namespace kajo_web

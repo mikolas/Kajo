@@ -44,6 +44,14 @@ struct PendingClose {
   std::string js_notif_id;
 };
 
+void DeletePendingSend(gpointer data) {
+  delete static_cast<PendingSend*>(data);
+}
+
+void DeletePendingClose(gpointer data) {
+  delete static_cast<PendingClose*>(data);
+}
+
 struct NotifyCallData {
   std::weak_ptr<WebNotificationBridge::Impl> weak_impl;
   WebNotificationTarget target;
@@ -159,7 +167,8 @@ void OnNotifyReply(GObject* source, GAsyncResult* res, gpointer user_data) {
 }
 
 gboolean DoSendOnWorker(gpointer user_data) {
-  std::unique_ptr<PendingSend> pending(static_cast<PendingSend*>(user_data));
+  auto* pending = static_cast<PendingSend*>(user_data);
+  if (!pending) return G_SOURCE_REMOVE;
   auto impl = pending->weak_impl.lock();
   if (!impl || impl->stopping.load() || !impl->conn) return G_SOURCE_REMOVE;
 
@@ -227,7 +236,8 @@ gboolean DoSendOnWorker(gpointer user_data) {
 }
 
 gboolean DoCloseOnWorker(gpointer user_data) {
-  std::unique_ptr<PendingClose> pending(static_cast<PendingClose*>(user_data));
+  auto* pending = static_cast<PendingClose*>(user_data);
+  if (!pending) return G_SOURCE_REMOVE;
   auto impl = pending->weak_impl.lock();
   if (!impl || impl->stopping.load() || !impl->conn) return G_SOURCE_REMOVE;
 
@@ -288,12 +298,24 @@ void WebNotificationBridge::Start() {
     GMainLoop* loop = g_main_loop_new(ctx, FALSE);
     GCancellable* cancel = g_cancellable_new();
 
+    bool already_stopping = false;
+    {
+      std::lock_guard<std::mutex> lock(impl->mu);
+      impl->ctx = ctx;
+      impl->loop = loop;
+      impl->cancellable = cancel;
+      already_stopping = impl->stopping.load(std::memory_order_acquire);
+    }
+
     g_autoptr(GError) bus_err = nullptr;
-    GDBusConnection* conn = g_bus_get_sync(G_BUS_TYPE_SESSION, cancel, &bus_err);
+    GDBusConnection* conn = nullptr;
+    if (!already_stopping) {
+      conn = g_bus_get_sync(G_BUS_TYPE_SESSION, cancel, &bus_err);
+    }
 
     guint action_id = 0;
     guint closed_id = 0;
-    if (conn) {
+    if (conn && !impl->stopping.load(std::memory_order_acquire)) {
       action_id = g_dbus_connection_signal_subscribe(
           conn,
           "org.freedesktop.Notifications",
@@ -319,21 +341,21 @@ void WebNotificationBridge::Start() {
     }
 
     std::vector<WebNotificationRequest> pending_drain;
+    bool should_run = false;
     {
       std::lock_guard<std::mutex> lock(impl->mu);
-      impl->ctx = ctx;
-      impl->loop = loop;
       impl->conn = conn;
-      impl->cancellable = cancel;
       impl->action_sub_id = action_id;
       impl->closed_sub_id = closed_id;
       pending_drain.swap(impl->queued_sends);
+      should_run = !impl->stopping.load(std::memory_order_acquire);
     }
 
-    if (!impl->stopping.load()) {
+    if (should_run) {
       for (auto& queued : pending_drain) {
         auto* p = new PendingSend{impl, std::move(queued)};
-        g_main_context_invoke_full(ctx, G_PRIORITY_DEFAULT, DoSendOnWorker, p, nullptr);
+        g_main_context_invoke_full(
+            ctx, G_PRIORITY_DEFAULT, DoSendOnWorker, p, DeletePendingSend);
       }
       impl.reset(); /* Drop extra ref inside run loop so destructor can clear if needed. */
       g_main_loop_run(loop);
@@ -341,35 +363,32 @@ void WebNotificationBridge::Start() {
       impl.reset();
     }
 
+    if (auto impl_cleanup = weak_impl.lock()) {
+      std::lock_guard<std::mutex> lock(impl_cleanup->mu);
+      impl_cleanup->action_sub_id = 0;
+      impl_cleanup->closed_sub_id = 0;
+      impl_cleanup->conn = nullptr;
+      impl_cleanup->cancellable = nullptr;
+      impl_cleanup->loop = nullptr;
+      impl_cleanup->ctx = nullptr;
+    }
+
+    if (conn) {
+      if (action_id) g_dbus_connection_signal_unsubscribe(conn, action_id);
+      if (closed_id) g_dbus_connection_signal_unsubscribe(conn, closed_id);
+    }
+
+    /* Drain pending idle destroy-notifies (e.g. FreeWeakPtr from signal
+     * unsubscribe and cancelled GDBus reply callbacks) before tearing down ctx. */
+    while (g_main_context_iteration(ctx, FALSE)) {
+    }
+
     g_main_context_pop_thread_default(ctx);
 
-    auto impl_cleanup = weak_impl.lock();
-    if (impl_cleanup) {
-      std::lock_guard<std::mutex> lock(impl_cleanup->mu);
-      if (impl_cleanup->conn) {
-        if (impl_cleanup->action_sub_id) {
-          g_dbus_connection_signal_unsubscribe(impl_cleanup->conn, impl_cleanup->action_sub_id);
-          impl_cleanup->action_sub_id = 0;
-        }
-        if (impl_cleanup->closed_sub_id) {
-          g_dbus_connection_signal_unsubscribe(impl_cleanup->conn, impl_cleanup->closed_sub_id);
-          impl_cleanup->closed_sub_id = 0;
-        }
-        g_clear_object(&impl_cleanup->conn);
-      }
-      g_clear_object(&impl_cleanup->cancellable);
-      g_clear_pointer(&impl_cleanup->loop, g_main_loop_unref);
-      g_clear_pointer(&impl_cleanup->ctx, g_main_context_unref);
-    } else {
-      if (conn) {
-        if (action_id) g_dbus_connection_signal_unsubscribe(conn, action_id);
-        if (closed_id) g_dbus_connection_signal_unsubscribe(conn, closed_id);
-        g_object_unref(conn);
-      }
-      g_object_unref(cancel);
-      g_main_loop_unref(loop);
-      g_main_context_unref(ctx);
-    }
+    if (conn) g_object_unref(conn);
+    g_object_unref(cancel);
+    g_main_loop_unref(loop);
+    g_main_context_unref(ctx);
   });
 }
 
@@ -379,6 +398,7 @@ void WebNotificationBridge::Stop() {
 
   {
     std::lock_guard<std::mutex> lock(impl_->mu);
+    impl_->queued_sends.clear();
     if (impl_->cancellable) g_cancellable_cancel(impl_->cancellable);
     if (impl_->ctx && impl_->loop) {
       g_main_context_invoke_full(impl_->ctx, G_PRIORITY_HIGH, QuitLoopOnWorker,
@@ -403,7 +423,8 @@ void WebNotificationBridge::SendNotification(WebNotificationRequest req) {
     return;
   }
   auto* pending = new PendingSend{impl_, std::move(req)};
-  g_main_context_invoke_full(impl_->ctx, G_PRIORITY_DEFAULT, DoSendOnWorker, pending, nullptr);
+  g_main_context_invoke_full(
+      impl_->ctx, G_PRIORITY_DEFAULT, DoSendOnWorker, pending, DeletePendingSend);
 }
 
 void WebNotificationBridge::CloseByJsId(const std::string& js_notif_id) {
@@ -411,7 +432,8 @@ void WebNotificationBridge::CloseByJsId(const std::string& js_notif_id) {
   std::lock_guard<std::mutex> lock(impl_->mu);
   if (!impl_->ctx || !impl_->conn) return;
   auto* pending = new PendingClose{impl_, js_notif_id};
-  g_main_context_invoke_full(impl_->ctx, G_PRIORITY_DEFAULT, DoCloseOnWorker, pending, nullptr);
+  g_main_context_invoke_full(
+      impl_->ctx, G_PRIORITY_DEFAULT, DoCloseOnWorker, pending, DeletePendingClose);
 }
 
 }  // namespace kajo_web
