@@ -577,8 +577,14 @@ test_notifications_map_gated_rebuild(void)
 
     GtkWidget *btn = notifications_widget_class.get_widget(sw);
     GtkWidget *host = gtk_window_new();
+    gtk_window_set_default_size(GTK_WINDOW(host), 400, 120);
     gtk_window_set_child(GTK_WINDOW(host), btn);
     gtk_window_present(GTK_WINDOW(host));
+    for (int i = 0; i < 100 && (!gtk_widget_get_mapped(btn) || gtk_widget_get_width(btn) <= 0); i++) {
+        while (g_main_context_iteration(NULL, FALSE)) {
+        }
+        g_usleep(5000);
+    }
     drain_main_context();
 
     notifications_widget_class.enable(sw);
@@ -607,8 +613,9 @@ test_notifications_map_gated_rebuild(void)
 
     /* Open popover -> map signal flushes deferred card build */
     gtk_popover_popup(popover);
-    for (int i = 0; i < 40 && !gtk_widget_get_mapped(GTK_WIDGET(popover)); i++) {
-        g_main_context_iteration(NULL, FALSE);
+    for (int i = 0; i < 100 && !gtk_widget_get_mapped(GTK_WIDGET(popover)); i++) {
+        while (g_main_context_iteration(NULL, FALSE)) {
+        }
         g_usleep(5000);
     }
     drain_main_context();
@@ -802,6 +809,12 @@ test_launcher_pre_folded_keywords_and_direct_icons(void)
 int
 main(int argc, char *argv[])
 {
+    g_setenv("GTK_A11Y", "none", FALSE);
+    g_setenv("GSK_RENDERER", "cairo", FALSE);
+    g_setenv("GIO_USE_VFS", "local", FALSE);
+    g_setenv("GSETTINGS_BACKEND", "memory", FALSE);
+    g_setenv("GTK_IM_MODULE", "gtk-im-context-simple", FALSE);
+
     g_test_xdg_data = g_dir_make_tmp("kajo-icon-widget-test-XXXXXX", NULL);
     g_assert_nonnull(g_test_xdg_data);
     g_setenv("XDG_DATA_HOME", g_test_xdg_data, TRUE);
