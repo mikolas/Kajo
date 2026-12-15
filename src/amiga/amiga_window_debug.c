@@ -788,6 +788,9 @@ on_rsp_connect_attempt_done(GObject *src, GAsyncResult *res, gpointer ud)
   if (!self) return;
 
   if (!ok) {
+    if (g_error_matches(err, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
+      return;
+    }
     if (self->connect_retries_left > 0 &&
         (self->attach_mode || amiga_runner_is_running(self->runner))) {
       self->connect_retries_left--;
