@@ -471,6 +471,7 @@ void KajoBrowserWindow::OnConfigStoreChanged() {
   if (closing_) return;
   const std::string prev_custom_rules = adblock_custom_rules_path_;
   const bool prev_us_enabled = user_scripts_enabled_;
+  const int prev_memory_limit_mb = memory_limit_mb_;
   ReloadThemeAndConfig();
   ApplyColorSchemeToContext();
   ApplyWebRtcPolicyToContext();
@@ -496,6 +497,10 @@ void KajoBrowserWindow::OnConfigStoreChanged() {
       kv.second.client->SetDevToolsEnabled(developer_extras_);
       kv.second.client->SetUserScripts(user_scripts_enabled_, user_scripts_);
     }
+  }
+  ScheduleIdleSuspendTimer();
+  if (memory_limit_mb_ < prev_memory_limit_mb) {
+    EnsureRssMonitorState(/*force_immediate=*/true);
   }
   RebuildLayout();
   PushStateImmediate(/*force_overlays=*/true);
@@ -567,6 +572,7 @@ void KajoBrowserWindow::ReloadThemeAndConfig() {
     mono_font_size_px_ = CLAMP(w->mono_font_size_px, 10, 28);
     min_font_size_px_ = CLAMP(w->min_font_size_px, 0, 24);
     suspend_idle_min_ = (w->suspend_idle_min <= 0) ? 0 : CLAMP(w->suspend_idle_min, 5, 240);
+    memory_limit_mb_ = (w->memory_limit_mb <= 0) ? 0 : CLAMP(w->memory_limit_mb, 512, 16384);
     color_scheme_ = w->color_scheme;
     cookie_policy_ = w->cookie_policy;
     user_scripts_enabled_ = (w->user_scripts_enabled != FALSE);
@@ -832,23 +838,43 @@ void KajoBrowserWindow::OnWindowCreated(CefRefPtr<CefWindow> window) {
 
   window_->Show();
   UpdateOverlayBounds();
-  ScheduleIdleSuspendTimer();
 
-  /* Open CLI URLs, saved session (lazy-restoring inactive tabs as suspended), or default New Tab */
+  /* Open CLI URLs (lazy-loading background URLs as suspended), saved session, or default New Tab */
   if (!cfg_.initial_urls.empty()) {
-    for (size_t i = 0; i < cfg_.initial_urls.size(); ++i) {
-      const std::string& raw = cfg_.initial_urls[i];
-      std::string target;
+    std::vector<std::string> targets;
+    targets.reserve(cfg_.initial_urls.size());
+    for (const std::string& raw : cfg_.initial_urls) {
+      if (raw.empty()) continue;
       if (raw.rfind("chrome://", 0) == 0 || raw.rfind("devtools://", 0) == 0) {
-        target = raw;
+        targets.push_back(raw);
       } else {
         g_autofree gchar* resolved = web_model_resolve_input(
             raw.c_str(),
             static_cast<KajoWebSearchEngine>(search_engine_),
             search_custom_url_.empty() ? nullptr : search_custom_url_.c_str());
-        target = resolved ? resolved : raw;
+        targets.push_back(resolved ? std::string(resolved) : raw);
       }
-      OpenNewTab(target, i == cfg_.initial_urls.size() - 1);
+    }
+    if (targets.empty()) {
+      OpenNewTab(DefaultNewTabUrl(), true);
+    } else {
+      const gint64 now = g_get_monotonic_time();
+      for (size_t i = 0; i < targets.size(); ++i) {
+        const bool is_fg = (i + 1 == targets.size());
+        const std::string& target = targets[i];
+        KajoWebTabMeta* tm = web_model_add_tab_ex(
+            model_, target.c_str(), is_fg ? "Loading..." : target.c_str(),
+            nullptr, FALSE, is_fg, now);
+        if (tm) {
+          if (is_fg) {
+            AttachTabView(tm->id, target, true);
+          } else {
+            tm->suspended = TRUE;
+          }
+        }
+      }
+      PersistSession();
+      PushStateToChrome();
     }
   } else if (!cfg_.private_mode && restore_session_ && storage_) {
     KajoWebModel* saved = web_model_new();
@@ -894,6 +920,7 @@ void KajoBrowserWindow::OnWindowCreated(CefRefPtr<CefWindow> window) {
   } else {
     OpenNewTab(DefaultNewTabUrl(), true);
   }
+  ScheduleIdleSuspendTimer();
 
   if (cfg_.auto_adblock_sync && adblock_auto_sync_ && adblock_ && adblock_->IsEnabled() &&
       adblock_->HasMissingOrStaleLists(24)) {
@@ -1315,6 +1342,9 @@ void KajoBrowserWindow::OnWindowClosing(CefRefPtr<CefWindow> window) {
   ++rail_hover_gen_;
   ++topbar_hover_gen_;
   ++suspend_timer_gen_;
+  ++rss_timer_gen_;
+  rss_timer_armed_ = false;
+  rss_budget_.Reset();
   DismissContextMenu(false);
   for (auto& req : pending_permissions_) {
     ResolvePermissionReq(req, false, false);
@@ -1562,6 +1592,7 @@ uint64_t KajoBrowserWindow::OpenNewTab(const std::string& url,
       group.empty() ? nullptr : group.c_str(), FALSE, foreground, g_get_monotonic_time());
   if (!meta) return 0;
   AttachTabView(meta->id, target, foreground);
+  ScheduleIdleSuspendTimer();
   return meta->id;
 }
 
@@ -1584,6 +1615,7 @@ uint64_t KajoBrowserWindow::OpenNewTabAfter(uint64_t parent_tab_id,
     child_chain_parent_id_ = parent_tab_id;
     child_chain_last_id_ = meta->id;
   }
+  ScheduleIdleSuspendTimer();
   return meta->id;
 }
 
@@ -1806,6 +1838,7 @@ void KajoBrowserWindow::ActivateTab(uint64_t tab_id) {
   if (target_meta) target_meta->suspended = FALSE;
   if (content_panel_) content_panel_->Layout();
   if (window_) window_->Layout();
+  ScheduleIdleSuspendTimer();
   PushStateImmediate();
 }
 
@@ -1847,6 +1880,7 @@ void KajoBrowserWindow::CloseTab(uint64_t tab_id) {
     ActivateTab(model_->active_id);
   }
   PersistSession();
+  ScheduleIdleSuspendTimer();
   PushStateToChrome();
 }
 
@@ -1861,6 +1895,7 @@ void KajoBrowserWindow::ReopenClosedTab() {
   const std::string uri = reopened->uri ? reopened->uri : DefaultNewTabUrl();
   AttachTabView(reopened->id, uri, true);
   PersistSession();
+  ScheduleIdleSuspendTimer();
   PushStateToChrome();
 }
 
@@ -1902,19 +1937,26 @@ bool KajoBrowserWindow::HasGrantedNotificationsForTab(const KajoWebTabMeta* t) {
   return !origin.empty() && QueryTabWebNotifyPermission(t->id, origin) == "granted";
 }
 
-bool KajoBrowserWindow::SuspendTab(uint64_t tab_id, bool manual) {
+bool KajoBrowserWindow::SuspendTab(uint64_t tab_id, bool manual, bool under_pressure) {
   if (!model_ || closing_) return false;
   KajoWebTabMeta* t = web_model_find_tab(model_, tab_id);
-  if (!t || t->suspended || t->capture_active || t->download_active) {
+  if (!t || t->suspended || t->capture_active || t->download_active || t->form_dirty) {
     return false;
   }
   if (t->id == model_->active_id) {
     return false;
   }
-  if (!manual &&
-      (HasGrantedNotificationsForTab(t) ||
-       !web_model_can_suspend(model_, t, suspend_idle_min_, g_get_monotonic_time()))) {
-    return false;
+  if (!manual) {
+    if (t->audible || HasGrantedNotificationsForTab(t)) {
+      return false;
+    }
+    if (under_pressure) {
+      if (!web_model_can_suspend_under_pressure(model_, t, TRUE)) {
+        return false;
+      }
+    } else if (!web_model_can_suspend(model_, t, suspend_idle_min_, g_get_monotonic_time())) {
+      return false;
+    }
   }
   CancelPermissionsForTab(tab_id);
   if (auto it = tabs_.find(tab_id); it != tabs_.end()) {
@@ -1932,6 +1974,7 @@ bool KajoBrowserWindow::SuspendTab(uint64_t tab_id, bool manual) {
   t->suspended = TRUE;
   t->loading = FALSE;
   t->audible = FALSE;
+  t->form_dirty = FALSE;
   return true;
 }
 
@@ -1953,20 +1996,145 @@ void KajoBrowserWindow::SweepIdleTabs() {
   }
   bool any = false;
   for (uint64_t tid : to_suspend) {
-    if (SuspendTab(tid, false)) any = true;
+    if (SuspendTab(tid, false, false)) any = true;
   }
   if (any) PushStateToChrome();
+}
+
+bool KajoBrowserWindow::HasPressureEligibleBackgroundTab() {
+  if (!model_ || closing_) return false;
+  for (guint i = 0; i < model_->tabs->len; ++i) {
+    const auto* t = static_cast<const KajoWebTabMeta*>(g_ptr_array_index(model_->tabs, i));
+    if (web_model_can_suspend_under_pressure(model_, t, TRUE) &&
+        !HasGrantedNotificationsForTab(t)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+std::optional<uint64_t> KajoBrowserWindow::PickPressureEvictionVictim() {
+  if (!model_ || closing_) return std::nullopt;
+  std::vector<PressureTabCandidate> candidates;
+  candidates.reserve(model_->tabs->len);
+  for (guint i = 0; i < model_->tabs->len; ++i) {
+    const auto* t = static_cast<const KajoWebTabMeta*>(g_ptr_array_index(model_->tabs, i));
+    if (web_model_can_suspend_under_pressure(model_, t, TRUE) &&
+        !HasGrantedNotificationsForTab(t)) {
+      candidates.push_back({t->id, t->last_active_us, t->pinned != FALSE});
+    }
+  }
+  return SelectPressureVictim(candidates);
+}
+
+void KajoBrowserWindow::ScheduleRssMonitorTimer(int64_t delay_ms) {
+  if (closing_) return;
+  const uint64_t gen = ++rss_timer_gen_;
+  rss_timer_armed_ = true;
+  CefRefPtr<KajoBrowserWindow> self(this);
+  auto run_fn = [self, gen]() {
+    if (self->closing_ || self->rss_timer_gen_ != gen) return;
+    self->RunRssBudgetCheck(gen);
+  };
+  if (delay_ms <= 0) {
+    CefPostTask(TID_UI, new UiTask(std::move(run_fn)));
+  } else {
+    CefPostDelayedTask(TID_UI, new UiTask(std::move(run_fn)), delay_ms);
+  }
+}
+
+void KajoBrowserWindow::EnsureRssMonitorState(bool force_immediate) {
+  if (closing_) return;
+  if (memory_limit_mb_ <= 0 || !HasPressureEligibleBackgroundTab()) {
+    ++rss_timer_gen_;
+    rss_timer_armed_ = false;
+    rss_budget_.Reset();
+    return;
+  }
+  if (force_immediate) {
+    ScheduleRssMonitorTimer(0);
+  } else if (!rss_timer_armed_) {
+    ScheduleRssMonitorTimer(kRssPollIntervalMs);
+  }
+}
+
+void KajoBrowserWindow::RunRssBudgetCheck(uint64_t gen) {
+  if (closing_ || rss_timer_gen_ != gen) return;
+  if (memory_limit_mb_ <= 0 || !HasPressureEligibleBackgroundTab()) {
+    rss_timer_armed_ = false;
+    rss_budget_.Reset();
+    return;
+  }
+  const pid_t root_pid = getpid();
+  CefRefPtr<KajoBrowserWindow> self(this);
+  CefPostTask(TID_FILE_USER_VISIBLE, new UiTask([self, gen, root_pid]() {
+    const uint64_t rss_bytes = MeasureProcessTreeRssBytes(root_pid);
+    CefPostTask(TID_UI, new UiTask([self, gen, rss_bytes]() {
+      self->HandleRssMeasurement(gen, rss_bytes);
+    }));
+  }));
+}
+
+void KajoBrowserWindow::HandleRssMeasurement(uint64_t gen, uint64_t rss_bytes) {
+  if (closing_ || rss_timer_gen_ != gen) return;
+  rss_timer_armed_ = false;
+
+  const bool has_eligible = HasPressureEligibleBackgroundTab();
+  const RssBudgetDecision decision =
+      rss_budget_.Evaluate(rss_bytes, memory_limit_mb_, has_eligible);
+  if (decision == RssBudgetDecision::kStop) {
+    return;
+  }
+  if (decision == RssBudgetDecision::kEvictAndCooldown) {
+    if (auto victim = PickPressureEvictionVictim()) {
+      if (SuspendTab(*victim, false, true)) {
+        PushStateToChrome();
+      }
+    }
+    if (HasPressureEligibleBackgroundTab()) {
+      ScheduleRssMonitorTimer(kRssEvictCooldownMs);
+    } else {
+      rss_budget_.Reset();
+    }
+    ScheduleIdleSuspendTimer();
+    return;
+  }
+  if (HasPressureEligibleBackgroundTab()) {
+    ScheduleRssMonitorTimer(kRssPollIntervalMs);
+  }
 }
 
 void KajoBrowserWindow::ScheduleIdleSuspendTimer() {
   if (closing_) return;
   const uint64_t gen = ++suspend_timer_gen_;
-  CefRefPtr<KajoBrowserWindow> self(this);
-  CefPostDelayedTask(TID_UI, new UiTask([self, gen]() {
-    if (self->closing_ || self->suspend_timer_gen_ != gen) return;
-    self->SweepIdleTabs();
-    self->ScheduleIdleSuspendTimer();
-  }), 60000);
+
+  if (model_ && suspend_idle_min_ > 0) {
+    std::vector<int64_t> eligible_last_active_us;
+    eligible_last_active_us.reserve(model_->tabs->len);
+    for (guint i = 0; i < model_->tabs->len; ++i) {
+      const auto* t = static_cast<const KajoWebTabMeta*>(g_ptr_array_index(model_->tabs, i));
+      if (web_model_is_suspend_eligible(model_, t, FALSE) &&
+          !HasGrantedNotificationsForTab(t)) {
+        eligible_last_active_us.push_back(t->last_active_us);
+      }
+    }
+    if (auto delay_ms = ComputeNextIdleDelayMs(
+            eligible_last_active_us, suspend_idle_min_, g_get_monotonic_time())) {
+      CefRefPtr<KajoBrowserWindow> self(this);
+      auto task_fn = [self, gen]() {
+        if (self->closing_ || self->suspend_timer_gen_ != gen) return;
+        self->SweepIdleTabs();
+        self->ScheduleIdleSuspendTimer();
+      };
+      if (*delay_ms <= 0) {
+        CefPostTask(TID_UI, new UiTask(std::move(task_fn)));
+      } else {
+        CefPostDelayedTask(TID_UI, new UiTask(std::move(task_fn)), *delay_ms);
+      }
+    }
+  }
+
+  EnsureRssMonitorState(/*force_immediate=*/false);
 }
 
 void KajoBrowserWindow::PeekRailTemporarily(int duration_ms) {
@@ -2036,9 +2204,18 @@ void KajoBrowserWindow::ResolvePermissionReq(PendingPermissionReq& req, bool all
     coord_->SaveSharedPermissions();
   }
   if (req.media_cb) {
-    if (allow) req.media_cb->Continue(req.media_perms);
-    else req.media_cb->Cancel();
+    if (allow) {
+      req.media_cb->Continue(req.media_perms);
+      if (model_) {
+        if (KajoWebTabMeta* t = web_model_find_tab(model_, req.tab_id)) {
+          t->capture_active = TRUE;
+        }
+      }
+    } else {
+      req.media_cb->Cancel();
+    }
     req.media_cb = nullptr;
+    ScheduleIdleSuspendTimer();
   }
   if (req.prompt_cb) {
     req.prompt_cb->Continue(allow ? CEF_PERMISSION_RESULT_ACCEPT : CEF_PERMISSION_RESULT_DENY);
@@ -2051,6 +2228,7 @@ void KajoBrowserWindow::ResolvePermissionReq(PendingPermissionReq& req, bool all
     DeliverNotifyPermResult(req.tab_id, req.notify_js_req_id, req.notify_origin,
                             allow ? "granted" : "denied");
     req.notify_js_req_id = -1;
+    ScheduleIdleSuspendTimer();
   }
 }
 
@@ -2770,10 +2948,16 @@ void KajoBrowserWindow::RemoveDownload(uint32_t did, int64_t db_id, bool cancel_
   if (model_) {
     std::set<uint64_t> busy_tabs;
     for (const auto& kv : active_download_tabs_) busy_tabs.insert(kv.second);
+    bool dl_state_changed = false;
     for (guint i = 0; i < model_->tabs->len; ++i) {
       auto* t = static_cast<KajoWebTabMeta*>(g_ptr_array_index(model_->tabs, i));
-      t->download_active = busy_tabs.count(t->id) ? TRUE : FALSE;
+      const gboolean next = busy_tabs.count(t->id) ? TRUE : FALSE;
+      if (t->download_active != next) {
+        t->download_active = next;
+        dl_state_changed = true;
+      }
     }
+    if (dl_state_changed) ScheduleIdleSuspendTimer();
   }
   if (db_id > 0 && storage_ && !cfg_.private_mode) {
     web_storage_delete_download(storage_, db_id);
@@ -2782,20 +2966,39 @@ void KajoBrowserWindow::RemoveDownload(uint32_t did, int64_t db_id, bool cancel_
 
 void KajoBrowserWindow::HandleExternalOpen(const std::vector<std::string>& urls) {
   if (closing_) return;
-  for (size_t i = 0; i < urls.size(); ++i) {
-    const std::string& raw = urls[i];
+  std::vector<std::string> targets;
+  targets.reserve(urls.size());
+  for (const std::string& raw : urls) {
     if (raw.empty()) continue;
-    std::string target;
     if (raw.rfind("chrome://", 0) == 0 || raw.rfind("devtools://", 0) == 0) {
-      target = raw;
+      targets.push_back(raw);
     } else {
       g_autofree gchar* resolved = web_model_resolve_input(
           raw.c_str(),
           static_cast<KajoWebSearchEngine>(search_engine_),
           search_custom_url_.empty() ? nullptr : search_custom_url_.c_str());
-      target = resolved ? resolved : raw;
+      targets.push_back(resolved ? std::string(resolved) : raw);
     }
-    OpenNewTab(target, true);
+  }
+  if (!targets.empty()) {
+    const gint64 now = g_get_monotonic_time();
+    for (size_t i = 0; i < targets.size(); ++i) {
+      const bool is_fg = (i + 1 == targets.size());
+      const std::string& target = targets[i];
+      KajoWebTabMeta* tm = web_model_add_tab_ex(
+          model_, target.c_str(), is_fg ? "Loading..." : target.c_str(),
+          nullptr, FALSE, is_fg, now);
+      if (tm) {
+        if (is_fg) {
+          AttachTabView(tm->id, target, true);
+        } else {
+          tm->suspended = TRUE;
+        }
+      }
+    }
+    PersistSession();
+    ScheduleIdleSuspendTimer();
+    PushStateToChrome();
   }
   if (window_) window_->Activate();
 }
@@ -2866,7 +3069,10 @@ bool KajoBrowserWindow::OnQuery(CefRefPtr<CefBrowser> browser,
   } else if (cmd == "duplicate_tab") {
     DuplicateTab(static_cast<uint64_t>(get_int("tab_id")));
   } else if (cmd == "suspend_tab") {
-    if (SuspendTab(static_cast<uint64_t>(get_int("tab_id")), true)) PushStateImmediate();
+    if (SuspendTab(static_cast<uint64_t>(get_int("tab_id")), true)) {
+      ScheduleIdleSuspendTimer();
+      PushStateImmediate();
+    }
   } else if (cmd == "suspend_inactive_tabs") {
     if (model_) {
       std::vector<uint64_t> ids;
@@ -2877,7 +3083,10 @@ bool KajoBrowserWindow::OnQuery(CefRefPtr<CefBrowser> browser,
       for (uint64_t tid : ids) {
         if (SuspendTab(tid, true)) any = true;
       }
-      if (any) PushStateImmediate();
+      if (any) {
+        ScheduleIdleSuspendTimer();
+        PushStateImmediate();
+      }
     }
   } else if (cmd == "close_other_tabs") {
     uint64_t keep_id = static_cast<uint64_t>(get_int("tab_id"));
@@ -2936,6 +3145,7 @@ bool KajoBrowserWindow::OnQuery(CefRefPtr<CefBrowser> browser,
     if (KajoWebTabMeta* t = web_model_find_tab(model_, tid)) {
       web_model_set_pinned(model_, tid, !t->pinned);
       PersistSession();
+      ScheduleIdleSuspendTimer();
       PushStateImmediate();
     }
   } else if (cmd == "toggle_mute") {
@@ -3202,6 +3412,7 @@ bool KajoBrowserWindow::OnQuery(CefRefPtr<CefBrowser> browser,
         if (KajoWebTabMeta* t = web_model_find_tab(model_, model_->active_id)) {
           web_model_set_pinned(model_, t->id, !t->pinned);
           PersistSession();
+          ScheduleIdleSuspendTimer();
           PushStateImmediate();
         }
       }
@@ -3213,7 +3424,10 @@ bool KajoBrowserWindow::OnQuery(CefRefPtr<CefBrowser> browser,
         }
         bool any = false;
         for (uint64_t id : ids) { if (SuspendTab(id, true)) any = true; }
-        if (any) PushStateImmediate();
+        if (any) {
+          ScheduleIdleSuspendTimer();
+          PushStateImmediate();
+        }
       }
     } else if (act == "toggle_topbar_mode") {
       OnAccelerator(window_, ACCEL_TOGGLE_TOPBAR);
@@ -3896,6 +4110,7 @@ void KajoBrowserWindow::OnTabAddressChanged(uint64_t tab_id, const std::string& 
     }
   }
   PersistSession();
+  ScheduleIdleSuspendTimer();
   PushStateToChrome();
 }
 
@@ -3991,6 +4206,7 @@ void KajoBrowserWindow::OnTabAudioStateChanged(uint64_t tab_id, bool audible) {
     const gboolean next = audible ? TRUE : FALSE;
     if (t->audible != next) {
       t->audible = next;
+      ScheduleIdleSuspendTimer();
       PushStateToChrome();
     }
   }
@@ -4247,6 +4463,15 @@ bool KajoBrowserWindow::OnTabBeforeBrowseAction(uint64_t tab_id,
 }
 
 void KajoBrowserWindow::OnTabMainNavigation(uint64_t tab_id, const std::string& url) {
+  if (model_) {
+    if (KajoWebTabMeta* t = web_model_find_tab(model_, tab_id)) {
+      if (t->form_dirty || t->capture_active) {
+        t->form_dirty = FALSE;
+        t->capture_active = FALSE;
+        ScheduleIdleSuspendTimer();
+      }
+    }
+  }
   if (TabEntry* e = FindEntry(tab_id)) {
     e->media.clear();
     e->ytdlp_probing = false;
@@ -4254,6 +4479,17 @@ void KajoBrowserWindow::OnTabMainNavigation(uint64_t tab_id, const std::string& 
     e->last_media_path_key = ExtractUrlPathKey(url);
     e->last_probe_url = StripUrlFragment(url);
     PushStateToChrome();
+  }
+}
+
+void KajoBrowserWindow::OnTabFormDirtyChanged(uint64_t tab_id, bool dirty) {
+  if (!model_ || closing_) return;
+  if (KajoWebTabMeta* t = web_model_find_tab(model_, tab_id)) {
+    const gboolean next = dirty ? TRUE : FALSE;
+    if (t->form_dirty != next) {
+      t->form_dirty = next;
+      ScheduleIdleSuspendTimer();
+    }
   }
 }
 
@@ -4389,10 +4625,16 @@ void KajoBrowserWindow::OnTabDownloadUpdated(uint64_t tab_id,
   if (model_) {
     std::set<uint64_t> busy_tabs;
     for (const auto& kv : active_download_tabs_) busy_tabs.insert(kv.second);
+    bool dl_state_changed = false;
     for (guint i = 0; i < model_->tabs->len; ++i) {
       auto* t = static_cast<KajoWebTabMeta*>(g_ptr_array_index(model_->tabs, i));
-      t->download_active = busy_tabs.count(t->id) ? TRUE : FALSE;
+      const gboolean next = busy_tabs.count(t->id) ? TRUE : FALSE;
+      if (t->download_active != next) {
+        t->download_active = next;
+        dl_state_changed = true;
+      }
     }
+    if (dl_state_changed) ScheduleIdleSuspendTimer();
   }
   bool found = false;
   bool became_complete = false;
@@ -4728,6 +4970,9 @@ void KajoBrowserWindow::OnTabCrashed(uint64_t tab_id,
   if (!t || t->suspended) return;
   t->loading = FALSE;
   t->audible = FALSE;
+  t->form_dirty = FALSE;
+  t->capture_active = FALSE;
+  ScheduleIdleSuspendTimer();
 
   const char* reason_base = (status == TS_PROCESS_CRASHED)
                                 ? "Renderer crashed"
@@ -4764,6 +5009,14 @@ bool KajoBrowserWindow::OnTabMediaPermissionRequest(
                            : 0;
   if (decision == 1) {
     callback->Continue(perms);
+    if (model_) {
+      if (KajoWebTabMeta* t = web_model_find_tab(model_, tab_id)) {
+        if (!t->capture_active) {
+          t->capture_active = TRUE;
+          ScheduleIdleSuspendTimer();
+        }
+      }
+    }
     return true;
   }
   if (decision == -1) {
