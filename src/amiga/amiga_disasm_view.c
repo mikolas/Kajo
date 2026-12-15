@@ -122,6 +122,7 @@ amiga_disasm_view_dispose(GObject *obj)
   if (self->listview) {
     gtk_list_view_set_model(GTK_LIST_VIEW(self->listview), NULL);
     gtk_list_view_set_factory(GTK_LIST_VIEW(self->listview), NULL);
+    self->listview = NULL;
   }
   g_clear_object(&self->selection);
   g_clear_object(&self->store);
