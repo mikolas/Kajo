@@ -1,4 +1,5 @@
 #include <gtk/gtk.h>
+#include <string.h>
 #include "widget.h"
 #include "../compositor/compositor.h"
 #include "../icons.h"
@@ -10,6 +11,7 @@ typedef struct {
     ShellWidget base;
     GtkWidget *box;           /* main horizontal container */
     ShellCompositor *compositor;
+    gchar *last_fingerprint;
 } WorkspacesWidget;
 
 static void workspaces_rebuild(WorkspacesWidget *ws);
@@ -38,6 +40,49 @@ on_app_icon_clicked(GtkButton *button, gpointer user_data)
     if (ws->compositor != NULL) {
         shell_compositor_focus_window(ws->compositor, window_id);
     }
+}
+
+gchar *
+workspaces_format_window_tooltip(ShellCompositor *compositor, guint64 window_id)
+{
+    if (!compositor)
+        return NULL;
+
+    const GArray *all_windows = shell_compositor_get_windows(compositor);
+    if (!all_windows)
+        return NULL;
+
+    for (guint i = 0; i < all_windows->len; i++) {
+        const CompositorWindow *win = &g_array_index(all_windows, CompositorWindow, i);
+        if (win->id == window_id) {
+            return g_strdup_printf(
+                "%s — %s",
+                win->app_id ? win->app_id : "Window",
+                (win->title && *win->title) ? win->title : "Untitled");
+        }
+    }
+    return NULL;
+}
+
+static gboolean
+on_app_icon_query_tooltip(GtkWidget  *widget,
+                          gint        x G_GNUC_UNUSED,
+                          gint        y G_GNUC_UNUSED,
+                          gboolean    keyboard_mode G_GNUC_UNUSED,
+                          GtkTooltip *tooltip,
+                          gpointer    user_data)
+{
+    WorkspacesWidget *ws = user_data;
+    if (!ws || !ws->compositor)
+        return FALSE;
+
+    guint64 window_id = (guint64)(guintptr)g_object_get_data(G_OBJECT(widget), "window-id");
+    g_autofree gchar *win_tt = workspaces_format_window_tooltip(ws->compositor, window_id);
+    if (!win_tt)
+        return FALSE;
+
+    gtk_tooltip_set_text(tooltip, win_tt);
+    return TRUE;
 }
 
 /* --- Scroll handler --- */
@@ -92,26 +137,76 @@ on_scroll(GtkEventControllerScroll *controller,
 
 /* --- Rebuild --- */
 
+static gchar *
+build_workspaces_fingerprint(WorkspacesWidget *ws,
+                             const GArray     *workspaces,
+                             const guint      *sorted_indices,
+                             GArray          **ws_windows,
+                             gint              icon_sz)
+{
+    GString *fp = g_string_sized_new(256);
+    g_string_append_printf(fp, "m=%d;sz=%d;n=%u;",
+                           (int)ws->base.mode, icon_sz,
+                           workspaces ? workspaces->len : 0);
+
+    if (!workspaces)
+        return g_string_free(fp, FALSE);
+
+    for (guint si = 0; si < workspaces->len; si++) {
+        const CompositorWorkspace *w =
+            &g_array_index(workspaces, CompositorWorkspace, sorted_indices[si]);
+        GArray *wins = ws_windows[si];
+        guint win_count = wins ? wins->len : 0;
+        const gchar *wname = w->name ? w->name : "";
+
+        g_string_append_printf(fp,
+            "W:%" G_GUINT64_FORMAT ":%u:%d%d%d:%zu:%s:%u[",
+            w->id, (guint)w->idx,
+            w->is_active ? 1 : 0,
+            w->is_focused ? 1 : 0,
+            w->is_urgent ? 1 : 0,
+            strlen(wname), wname,
+            win_count);
+
+        guint show_count = MIN(win_count, MAX_ICONS_PER_WORKSPACE);
+        for (guint j = 0; j < show_count; j++) {
+            const CompositorWindow *win = &g_array_index(wins, CompositorWindow, j);
+            const gchar *aid = win->app_id ? win->app_id : "";
+            g_string_append_printf(fp, "%" G_GUINT64_FORMAT ":%zu:%s,",
+                                   win->id, strlen(aid), aid);
+        }
+        g_string_append_c(fp, ']');
+    }
+
+    return g_string_free(fp, FALSE);
+}
+
+static void
+clear_box_children(GtkWidget *box)
+{
+    GtkWidget *child = gtk_widget_get_first_child(box);
+    while (child != NULL) {
+        GtkWidget *next = gtk_widget_get_next_sibling(child);
+        gtk_box_remove(GTK_BOX(box), child);
+        child = next;
+    }
+}
+
 static void
 workspaces_rebuild(WorkspacesWidget *ws)
 {
-    /* Remove all existing children */
-    GtkWidget *child = gtk_widget_get_first_child(ws->box);
-    while (child != NULL) {
-        GtkWidget *next = gtk_widget_get_next_sibling(child);
-        gtk_box_remove(GTK_BOX(ws->box), child);
-        child = next;
-    }
+    const GArray *workspaces = (ws->compositor != NULL)
+        ? shell_compositor_get_workspaces(ws->compositor)
+        : NULL;
 
-    if (ws->compositor == NULL) {
-        GtkWidget *label = gtk_label_new("\xe2\x80\x94"); /* em dash */
-        gtk_box_append(GTK_BOX(ws->box), label);
-        return;
-    }
-
-    const GArray *workspaces = shell_compositor_get_workspaces(ws->compositor);
     if (workspaces == NULL || workspaces->len == 0) {
-        GtkWidget *label = gtk_label_new("\xe2\x80\x94");
+        if (g_strcmp0(ws->last_fingerprint, "empty") == 0)
+            return;
+        g_free(ws->last_fingerprint);
+        ws->last_fingerprint = g_strdup("empty");
+
+        clear_box_children(ws->box);
+        GtkWidget *label = gtk_label_new("\xe2\x80\x94"); /* em dash */
         gtk_box_append(GTK_BOX(ws->box), label);
         return;
     }
@@ -135,6 +230,36 @@ workspaces_rebuild(WorkspacesWidget *ws)
         sorted_indices[j + 1] = key;
     }
 
+    /* Fetch windows per workspace once for both fingerprinting and potential rebuild */
+    GArray **ws_windows = g_new0(GArray *, workspaces->len);
+    for (guint si = 0; si < workspaces->len; si++) {
+        const CompositorWorkspace *workspace =
+            &g_array_index(workspaces, CompositorWorkspace, sorted_indices[si]);
+        ws_windows[si] = shell_compositor_get_windows_for_workspace(
+            ws->compositor, workspace->id);
+    }
+
+    gint cfg_sz = shell_widget_get_icon_size((ShellWidget *)ws);
+    gint icon_sz = MIN(APP_ICON_SIZE, cfg_sz);
+
+    gchar *fp = build_workspaces_fingerprint(ws, workspaces, sorted_indices, ws_windows, icon_sz);
+    if (g_strcmp0(ws->last_fingerprint, fp) == 0) {
+        g_free(fp);
+        for (guint si = 0; si < workspaces->len; si++) {
+            if (ws_windows[si])
+                g_array_free(ws_windows[si], TRUE);
+        }
+        g_free(ws_windows);
+        g_free(sorted_indices);
+        return;
+    }
+
+    g_free(ws->last_fingerprint);
+    ws->last_fingerprint = fp;
+
+    /* Remove all existing children */
+    clear_box_children(ws->box);
+
     for (guint si = 0; si < workspaces->len; si++) {
         guint i = sorted_indices[si];
         const CompositorWorkspace *workspace = &g_array_index(workspaces, CompositorWorkspace, i);
@@ -152,8 +277,7 @@ workspaces_rebuild(WorkspacesWidget *ws)
             gtk_widget_add_css_class(workspace_box, "urgent");
 
         /* App icons for windows on this workspace */
-        GArray *windows = shell_compositor_get_windows_for_workspace(
-            ws->compositor, workspace->id);
+        GArray *windows = ws_windows[si];
         guint win_count = (windows != NULL) ? windows->len : 0;
 
         /* Workspace label button (hidden in ICON mode when window icons exist) */
@@ -191,8 +315,6 @@ workspaces_rebuild(WorkspacesWidget *ws)
                 guint show_count = (win_count > MAX_ICONS_PER_WORKSPACE)
                                        ? MAX_ICONS_PER_WORKSPACE : win_count;
 
-                gint cfg_sz = shell_widget_get_icon_size((ShellWidget *)ws);
-                gint icon_sz = MIN(APP_ICON_SIZE, cfg_sz);
                 for (guint j = 0; j < show_count; j++) {
                     CompositorWindow *win = &g_array_index(windows, CompositorWindow, j);
 
@@ -205,14 +327,11 @@ workspaces_rebuild(WorkspacesWidget *ws)
                     gtk_widget_set_valign(icon_btn, GTK_ALIGN_CENTER);
                     gtk_widget_add_css_class(icon_btn, "workspace-app-icon");
 
-                    gchar *win_tt = g_strdup_printf("%s — %s",
-                        win->app_id ? win->app_id : "Window",
-                        (win->title && *win->title) ? win->title : "Untitled");
-                    gtk_widget_set_tooltip_text(icon_btn, win_tt);
-                    g_free(win_tt);
-
+                    gtk_widget_set_has_tooltip(icon_btn, TRUE);
                     g_object_set_data(G_OBJECT(icon_btn), "window-id",
                                       (gpointer)(guintptr)win->id);
+                    g_signal_connect(icon_btn, "query-tooltip",
+                                     G_CALLBACK(on_app_icon_query_tooltip), ws);
                     g_signal_connect(icon_btn, "clicked",
                                      G_CALLBACK(on_app_icon_clicked), ws);
 
@@ -237,6 +356,7 @@ workspaces_rebuild(WorkspacesWidget *ws)
         gtk_box_append(GTK_BOX(ws->box), workspace_box);
     }
 
+    g_free(ws_windows);
     g_free(sorted_indices);
 }
 
@@ -290,9 +410,12 @@ workspaces_destroy(ShellWidget *widget)
 {
     WorkspacesWidget *ws = (WorkspacesWidget *)widget;
     if (ws) {
+        if (ws->box)
+            clear_box_children(ws->box);
         if (ws->compositor) {
             shell_compositor_remove_callbacks(ws->compositor, ws);
         }
+        g_clear_pointer(&ws->last_fingerprint, g_free);
         g_free(ws);
     }
 }
@@ -324,6 +447,9 @@ workspaces_disable(ShellWidget *widget)
     WorkspacesWidget *ws = (WorkspacesWidget *)widget;
     if (ws && ws->compositor) {
         shell_compositor_remove_callbacks(ws->compositor, ws);
+    }
+    if (ws) {
+        g_clear_pointer(&ws->last_fingerprint, g_free);
     }
 }
 
