@@ -59,20 +59,22 @@ cmd_sizes() {
     python3 - <<'EOF'
 import glob, re
 funcs = []
-for f in glob.glob('src/**/*.c', recursive=True):
+src_files = sorted(glob.glob('src/**/*.c', recursive=True) + glob.glob('src/**/*.cc', recursive=True))
+for f in src_files:
     if 'vendor' in f: continue
     L = open(f).read().split('\n'); i = 0
     while i < len(L):
         line = L[i]
-        if re.match(r'^[A-Za-z_][\w\s\*]*\(', line) and not line.rstrip().endswith(';') \
-           and not line.startswith(('typedef', 'return', 'if', 'else', 'static const', 'const ')):
+        if re.match(r'^[A-Za-z_][\w\s\*:<>~&]*\(', line) and not line.rstrip().endswith(';') \
+           and not line.startswith(('typedef', 'return', 'if', 'else', 'static const', 'const ', 'namespace', 'class ', 'struct ')):
             k, ok = i, False
             while k < len(L) and k < i + 15:
                 if L[k].rstrip().endswith(';') and '{' not in L[k]: break
                 if '{' in L[k]: ok = True; break
                 k += 1
             if ok:
-                name = re.findall(r'([A-Za-z_]\w*)\s*\(', line)[0]
+                m = re.findall(r'([A-Za-z_~][\w:]*)\s*\(', line)
+                name = m[0] if m else '<anon>'
                 e = k
                 while e < len(L) and not L[e].startswith('}'): e += 1
                 funcs.append((e - i + 1, f, name)); i = e + 1; continue
@@ -81,10 +83,11 @@ funcs.sort(reverse=True)
 print("== longest functions (heuristic; > 150 lines are split candidates)")
 for n, f, name in funcs[:15]: print(f"{n:5d}  {f}:{name}")
 print(f"functions > 100 lines: {sum(1 for x in funcs if x[0] > 100)}, > 300: {sum(1 for x in funcs if x[0] > 300)}")
-files = sorted(((sum(1 for _ in open(f)), f) for f in glob.glob('src/**/*.[ch]', recursive=True)
+all_files = glob.glob('src/**/*.[ch]', recursive=True) + glob.glob('src/**/*.cc', recursive=True)
+files = sorted(((sum(1 for _ in open(f)), f) for f in all_files
                 if 'vendor' not in f and 'emoji_dataset' not in f), reverse=True)
 print("== largest files (> 1500 lines are split candidates)")
-for n, f in files[:10]: print(f"{n:5d}  {f}")
+for n, f in files[:15]: print(f"{n:5d}  {f}")
 EOF
 }
 
@@ -93,7 +96,8 @@ cmd_dups() {
 import glob, re, hashlib, collections
 W = 8
 idx = collections.defaultdict(list)
-for f in glob.glob('src/**/*.c', recursive=True):
+src_files = sorted(glob.glob('src/**/*.c', recursive=True) + glob.glob('src/**/*.cc', recursive=True))
+for f in src_files:
     if 'vendor' in f: continue
     norm = []
     for n, l in enumerate(open(f).read().split('\n')):
@@ -124,7 +128,7 @@ cmd_lifetimes() {
 import re, glob
 pat = re.compile(r'\b(g_dbus_proxy_call|g_dbus_connection_call|g_file_\w+_async|g_mount_\w+_with_operation|g_volume_mount|gtk_file_dialog_\w+)\s*\(')
 print("== async calls with a NULL cancellable and a raw user_data (use-after-free risk if the owner can die first)")
-for f in sorted(glob.glob('src/**/*.c', recursive=True)):
+for f in sorted(glob.glob('src/**/*.c', recursive=True) + glob.glob('src/**/*.cc', recursive=True)):
     s = open(f).read()
     for m in pat.finditer(s):
         i, d = m.end(), 1
