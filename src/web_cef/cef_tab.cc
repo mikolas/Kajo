@@ -378,7 +378,7 @@ bool CefTabClient::OnBeforePopup(CefRefPtr<CefBrowser> browser,
                                  CefBrowserSettings& settings,
                                  CefRefPtr<CefDictionaryValue>& extra_info,
                                  bool* no_javascript_access) {
-  CEF_REQUIRE_IO_THREAD();
+  CEF_REQUIRE_UI_THREAD();
   const std::string url = target_url.ToString();
   const bool allow_native = popup_policy_.ShouldAllowNativePopup(
       url, target_disposition == CEF_WOD_NEW_POPUP);
