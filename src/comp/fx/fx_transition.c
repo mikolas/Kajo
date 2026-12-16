@@ -1,5 +1,6 @@
 /* fx_transition.c — Window open / close / resize snapshot transitions (M5, H5). */
 #include "fx_internal.h"
+#include "../comp_scene_snapshot.h"
 
 #if defined(WLR_HAS_KFX) && WLR_HAS_KFX
 
@@ -79,19 +80,11 @@ is_transition_anchor_node(const CompFxSystem *sys, const struct wlr_scene_node *
 }
 
 static bool
-clip_box_to_pass(int x, int y, int w, int h, int pass_w, int pass_h, struct wlr_box *out)
+transition_snapshot_skip_node(struct wlr_scene_node *node, void *user_data)
 {
-    int x0 = x < 0 ? 0 : x;
-    int y0 = y < 0 ? 0 : y;
-    int x1 = (x + w) > pass_w ? pass_w : (x + w);
-    int y1 = (y + h) > pass_h ? pass_h : (y + h);
-    if (x1 <= x0 || y1 <= y0)
-        return false;
-    out->x      = x0;
-    out->y      = y0;
-    out->width  = x1 - x0;
-    out->height = y1 - y0;
-    return true;
+    CompFxSystem *sys = user_data;
+    return fx_slot_from_scene_node(sys, node) != NULL ||
+           is_transition_anchor_node(sys, node);
 }
 
 static void
@@ -102,139 +95,20 @@ snapshot_walk_node(CompFxSystem *sys,
                    double scale, int pass_w, int pass_h,
                    bool ignore_disabled_subsurfaces)
 {
-    if (!node)
-        return;
-    if (!node->enabled) {
-        if (!ignore_disabled_subsurfaces || node->type == WLR_SCENE_NODE_RECT)
-            return;
-    }
-
-    int lx = rel_x + node->x;
-    int ly = rel_y + node->y;
-
-    if (node->type == WLR_SCENE_NODE_TREE) {
-        struct wlr_scene_tree *tree = wlr_scene_tree_from_node(node);
-        struct wlr_scene_node *child;
-        wl_list_for_each(child, &tree->children, link) {
-            snapshot_walk_node(sys, pass, child, lx, ly, scale, pass_w, pass_h,
-                               ignore_disabled_subsurfaces);
-        }
-        return;
-    }
-
-    if (fx_slot_from_scene_node(sys, node) || is_transition_anchor_node(sys, node))
-        return;
-
-    if (node->type == WLR_SCENE_NODE_RECT) {
-        struct wlr_scene_rect *rect = wlr_scene_rect_from_node(node);
-        if (rect->width <= 0 || rect->height <= 0 || rect->color[3] <= 0.0f)
-            return;
-        int rx = (int)lround((double)lx * scale);
-        int ry = (int)lround((double)ly * scale);
-        int rw = (int)lround((double)(lx + rect->width) * scale) - rx;
-        int rh = (int)lround((double)(ly + rect->height) * scale) - ry;
-        struct wlr_box cbox;
-        if (!clip_box_to_pass(rx, ry, rw, rh, pass_w, pass_h, &cbox))
-            return;
-        wlr_render_pass_add_rect(pass, &(struct wlr_render_rect_options){
-            .box   = cbox,
-            .color = {
-                .r = rect->color[0],
-                .g = rect->color[1],
-                .b = rect->color[2],
-                .a = rect->color[3],
-            },
-            .blend_mode = WLR_RENDER_BLEND_MODE_PREMULTIPLIED,
-        });
-        return;
-    }
-
-    if (node->type == WLR_SCENE_NODE_BUFFER) {
-        struct wlr_scene_buffer *sbuf = wlr_scene_buffer_from_node(node);
-        if (!sbuf->buffer || sbuf->opacity <= 0.0f)
-            return;
-        int log_w = sbuf->dst_width > 0 ? sbuf->dst_width : sbuf->buffer->width;
-        int log_h = sbuf->dst_height > 0 ? sbuf->dst_height : sbuf->buffer->height;
-        if (log_w <= 0 || log_h <= 0)
-            return;
-        int bx = (int)lround((double)lx * scale);
-        int by = (int)lround((double)ly * scale);
-        int bw = (int)lround((double)(lx + log_w) * scale) - bx;
-        int bh = (int)lround((double)(ly + log_h) * scale) - by;
-        struct wlr_box cbox;
-        if (!clip_box_to_pass(bx, by, bw, bh, pass_w, pass_h, &cbox))
-            return;
-
-        struct wlr_client_buffer *cbuf = wlr_client_buffer_get(sbuf->buffer);
-        struct wlr_single_pixel_buffer_v1 *spb =
-            wlr_single_pixel_buffer_v1_try_from_buffer(
-                (cbuf && cbuf->source) ? cbuf->source : sbuf->buffer);
-        if (spb) {
-            float op = sbuf->opacity;
-            float a = ((float)spb->a / (float)UINT32_MAX) * op;
-            wlr_render_pass_add_rect(pass, &(struct wlr_render_rect_options){
-                .box   = cbox,
-                .color = {
-                    .r = ((float)spb->r / (float)UINT32_MAX) * op,
-                    .g = ((float)spb->g / (float)UINT32_MAX) * op,
-                    .b = ((float)spb->b / (float)UINT32_MAX) * op,
-                    .a = a,
-                },
-                .blend_mode = WLR_RENDER_BLEND_MODE_PREMULTIPLIED,
-            });
-            return;
-        }
-
-        struct wlr_texture *tex = (cbuf && cbuf->texture)
-                                      ? cbuf->texture
-                                      : wlr_texture_from_buffer(sys->server->renderer, sbuf->buffer);
-        if (!tex)
-            return;
-
-        struct wlr_fbox src_box = sbuf->src_box;
-        if (cbox.x != bx || cbox.y != by || cbox.width != bw || cbox.height != bh) {
-            if (wlr_fbox_empty(&src_box)) {
-                int tw = (int)tex->width;
-                int th = (int)tex->height;
-                wlr_output_transform_coords(sbuf->transform, &tw, &th);
-                src_box = (struct wlr_fbox){
-                    .x      = 0.0,
-                    .y      = 0.0,
-                    .width  = (double)(tw > 0 ? tw : sbuf->buffer->width),
-                    .height = (double)(th > 0 ? th : sbuf->buffer->height),
-                };
-            }
-            double sx_scale = src_box.width / (double)bw;
-            double sy_scale = src_box.height / (double)bh;
-            src_box.x      += (double)(cbox.x - bx) * sx_scale;
-            src_box.y      += (double)(cbox.y - by) * sy_scale;
-            src_box.width   = (double)cbox.width * sx_scale;
-            src_box.height  = (double)cbox.height * sy_scale;
-        }
-
-        struct wlr_color_primaries primaries_val;
-        const struct wlr_color_primaries *primaries = NULL;
-        if (sbuf->primaries != 0) {
-            wlr_color_primaries_from_named(&primaries_val, sbuf->primaries);
-            primaries = &primaries_val;
-        }
-        float alpha = sbuf->opacity;
-        wlr_render_pass_add_texture(pass, &(struct wlr_render_texture_options){
-            .texture           = tex,
-            .src_box           = src_box,
-            .dst_box           = cbox,
-            .transform         = wlr_output_transform_invert(sbuf->transform),
-            .alpha             = &alpha,
-            .filter_mode       = sbuf->filter_mode,
-            .blend_mode        = WLR_RENDER_BLEND_MODE_PREMULTIPLIED,
-            .transfer_function = sbuf->transfer_function,
-            .primaries         = primaries,
-            .color_encoding    = sbuf->color_encoding,
-            .color_range       = sbuf->color_range,
-        });
-        if (!cbuf || !cbuf->texture)
-            wlr_texture_destroy(tex);
-    }
+    CompSceneSnapshotOpts opts = {
+        .renderer                    = sys->server->renderer,
+        .origin_lx                   = 0,
+        .origin_ly                   = 0,
+        .scale                       = scale,
+        .pass_w                      = pass_w,
+        .pass_h                      = pass_h,
+        .ignore_disabled_subsurfaces = ignore_disabled_subsurfaces,
+        .apply_srgb_luminance_mult   = false,
+        .skip_node                   = transition_snapshot_skip_node,
+        .render_custom_buffer        = NULL,
+        .user_data                   = sys,
+    };
+    comp_scene_render_node_recursive(&opts, pass, node, rel_x, rel_y);
 }
 
 static struct wlr_kfx_target *

@@ -1688,6 +1688,7 @@ kajo_comp_exe = executable(
     'src/comp/comp_text.c',
     'src/comp/comp_switcher.c',
     'src/comp/comp_overview.c',
+    'src/comp/comp_scene_snapshot.c',
     'src/comp/comp_screenshot.c',
     'src/comp/comp_screenshot_ui.c',
   ),
@@ -1801,7 +1802,7 @@ comp_test_client_exe = executable(
 )
 test_comp_fx_scene_exe = executable(
   'test-comp-fx-scene',
-  files('tests/test_comp_fx_scene.c'),
+  files('tests/test_comp_fx_scene.c', 'src/comp/comp_scene_snapshot.c'),
   comp_fx_sources,
   comp_fx_shader_headers,
   c_args: comp_strict_args + ['-DWLR_USE_UNSTABLE'],
@@ -1812,7 +1813,7 @@ test('comp-fx-scene', test_comp_fx_scene_exe)
 
 test_comp_hdr_exe = executable(
   'test-comp-hdr',
-  files('tests/test_comp_hdr.c'),
+  files('tests/test_comp_hdr.c', 'src/comp/comp_scene_snapshot.c'),
   color_mgmt_client_h,
   comp_fx_sources,
   comp_fx_shader_headers,
@@ -1850,6 +1851,7 @@ test_comp_window_info_exe = executable(
     'src/comp/comp_text.c',
     'src/comp/comp_switcher.c',
     'src/comp/comp_overview.c',
+    'src/comp/comp_scene_snapshot.c',
     'src/comp/comp_screenshot.c',
     'src/comp/comp_screenshot_ui.c',
   ),
@@ -1925,6 +1927,7 @@ test_fuzz_ipc_socket_exe = executable(
     'src/comp/comp_text.c',
     'src/comp/comp_switcher.c',
     'src/comp/comp_overview.c',
+    'src/comp/comp_scene_snapshot.c',
     'src/comp/comp_screenshot.c',
     'src/comp/comp_screenshot_ui.c',
   ),
