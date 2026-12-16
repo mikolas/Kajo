@@ -308,7 +308,7 @@ on_bright_changed(GtkRange *range, gpointer user_data)
 static void
 set_wifi_enabled(gboolean state)
 {
-    shell_dbus_nm_set_wireless_enabled(state);
+    shell_dbus_nm_set_wireless_enabled_async(state);
 }
 
 static void
@@ -347,7 +347,7 @@ on_wifi_toggled(GtkToggleButton *btn, gpointer user_data)
 static void
 set_bluetooth_powered(gboolean state)
 {
-    shell_dbus_bluez_set_powered(state);
+    shell_dbus_bluez_set_powered_async(state);
 }
 
 static void
@@ -556,26 +556,55 @@ on_action_power_clicked(GtkButton *btn G_GNUC_UNUSED, gpointer user_data)
 /* ─── State Refresh ─── */
 
 static void
-cc_refresh_dbus_toggles(ControlCenterWidget *cc)
+on_cc_wifi_state_ready(GObject *source G_GNUC_UNUSED, GAsyncResult *res, gpointer user_data)
 {
-    if (!cc)
+    g_autoptr(KajoAliveToken) tok = user_data;
+    g_autoptr(GError) err = NULL;
+    gboolean enabled = shell_dbus_nm_get_wireless_enabled_finish(res, &err);
+    ControlCenterWidget *cc = kajo_alive_token_get(tok);
+    if (!cc || g_error_matches(err, G_IO_ERROR, G_IO_ERROR_CANCELLED))
         return;
 
-    cc->wifi_enabled = shell_dbus_nm_get_wireless_enabled();
-    cc->bt_enabled = shell_dbus_bluez_get_powered();
-
+    cc->wifi_enabled = enabled;
     cc->updating_tiles = TRUE;
     if (cc->wifi_btn && cc->wifi_sub_lbl) {
         gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(cc->wifi_btn), cc->wifi_enabled);
         gtk_label_set_text(GTK_LABEL(cc->wifi_sub_lbl),
                            cc->wifi_enabled ? "Enabled" : "Disabled");
     }
+    cc->updating_tiles = FALSE;
+}
+
+static void
+on_cc_bt_state_ready(GObject *source G_GNUC_UNUSED, GAsyncResult *res, gpointer user_data)
+{
+    g_autoptr(KajoAliveToken) tok = user_data;
+    g_autoptr(GError) err = NULL;
+    gboolean powered = shell_dbus_bluez_get_powered_finish(res, &err);
+    ControlCenterWidget *cc = kajo_alive_token_get(tok);
+    if (!cc || g_error_matches(err, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+        return;
+
+    cc->bt_enabled = powered;
+    cc->updating_tiles = TRUE;
     if (cc->bt_btn && cc->bt_sub_lbl) {
         gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(cc->bt_btn), cc->bt_enabled);
         gtk_label_set_text(GTK_LABEL(cc->bt_sub_lbl),
                            cc->bt_enabled ? "Enabled" : "Disabled");
     }
     cc->updating_tiles = FALSE;
+}
+
+static void
+cc_refresh_dbus_toggles(ControlCenterWidget *cc)
+{
+    if (!cc || !cc->alive)
+        return;
+
+    shell_dbus_nm_get_wireless_enabled_async(cc->cancellable, on_cc_wifi_state_ready,
+                                             kajo_alive_token_ref(cc->alive));
+    shell_dbus_bluez_get_powered_async(cc->cancellable, on_cc_bt_state_ready,
+                                       kajo_alive_token_ref(cc->alive));
 }
 
 static void

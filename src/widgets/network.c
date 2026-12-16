@@ -1,4 +1,5 @@
 #include "widget.h"
+#include "../common/alive_token.h"
 #include "../dbus_helpers.h"
 #include <gio/gio.h>
 #include <gtk/gtk.h>
@@ -42,9 +43,13 @@ typedef struct {
     gint64 prev_time;
 
     /* D-Bus proxies */
+    KajoAliveToken *alive;
+    GCancellable *cancellable;
     GDBusProxy *nm_proxy;
     GDBusProxy *conn_proxy;
     gchar *active_conn_path;
+    guint conn_gen;
+    guint ip4_gen;
     guint timer_id;
 
     gboolean wifi_enabled;
@@ -63,8 +68,21 @@ static void refresh_network_state(NetworkWidget *net);
 static gboolean
 on_wifi_switch_toggled(GtkSwitch *sw G_GNUC_UNUSED, gboolean state, gpointer user_data G_GNUC_UNUSED)
 {
-    shell_dbus_nm_set_wireless_enabled(state);
+    shell_dbus_nm_set_wireless_enabled_async(state);
     return FALSE;
+}
+
+typedef struct {
+    KajoAliveToken *tok;
+    guint gen;
+} NetAsyncGenCtx;
+
+static void
+net_async_gen_ctx_free(NetAsyncGenCtx *ctx)
+{
+    if (!ctx) return;
+    g_clear_pointer(&ctx->tok, kajo_alive_token_unref);
+    g_free(ctx);
 }
 
 static void
@@ -79,45 +97,39 @@ on_nm_properties_changed(GDBusProxy *proxy G_GNUC_UNUSED,
 }
 
 static void
-fetch_primary_connection_info(NetworkWidget *net, const gchar *active_path)
+on_ip4_address_ready(GObject *source, GAsyncResult *res, gpointer user_data)
 {
-    if (active_path == NULL || g_strcmp0(active_path, "/") == 0) {
-        if (net->conn_proxy) {
-            g_signal_handlers_disconnect_by_data(net->conn_proxy, net);
-            g_clear_object(&net->conn_proxy);
-        }
-        g_clear_pointer(&net->active_conn_path, g_free);
-        net->is_connected = FALSE;
-        g_free(net->primary_ssid);
-        net->primary_ssid = NULL;
-        g_free(net->primary_ip);
-        net->primary_ip = NULL;
-        net->signal_strength = 0;
-        net->is_ethernet = FALSE;
+    NetAsyncGenCtx *ctx = user_data;
+    g_autoptr(GError) err = NULL;
+    g_autoptr(GVariant) reply = g_dbus_connection_call_finish(G_DBUS_CONNECTION(source), res, &err);
+
+    NetworkWidget *net = kajo_alive_token_get(ctx->tok);
+    if (!net || g_error_matches(err, G_IO_ERROR, G_IO_ERROR_CANCELLED) || ctx->gen != net->ip4_gen) {
+        net_async_gen_ctx_free(ctx);
         return;
     }
 
-    if (!net->conn_proxy || g_strcmp0(net->active_conn_path, active_path) != 0) {
-        if (net->conn_proxy) {
-            g_signal_handlers_disconnect_by_data(net->conn_proxy, net);
-            g_clear_object(&net->conn_proxy);
+    if (reply) {
+        g_autoptr(GVariant) addrs_var = NULL;
+        g_variant_get(reply, "(v)", &addrs_var);
+        if (addrs_var && g_variant_n_children(addrs_var) > 0) {
+            g_autoptr(GVariant) child = g_variant_get_child_value(addrs_var, 0);
+            g_autoptr(GVariant) address_val = g_variant_lookup_value(child, "address", G_VARIANT_TYPE_STRING);
+            if (address_val) {
+                g_free(net->primary_ip);
+                net->primary_ip = g_variant_dup_string(address_val, NULL);
+                update_network_ui(net);
+            }
         }
-        g_free(net->active_conn_path);
-        net->active_conn_path = g_strdup(active_path);
-
-        GError *error = NULL;
-        net->conn_proxy = g_dbus_proxy_new_for_bus_sync(
-            G_BUS_TYPE_SYSTEM, G_DBUS_PROXY_FLAGS_NONE, NULL,
-            NM_DBUS_SERVICE, active_path, NM_ACTIVE_CONN_INTERFACE, NULL, &error);
-
-        if (error != NULL || !net->conn_proxy) {
-            g_clear_error(&error);
-            g_clear_object(&net->conn_proxy);
-            return;
-        }
-        g_signal_connect(net->conn_proxy, "g-properties-changed",
-                         G_CALLBACK(on_nm_properties_changed), net);
     }
+    net_async_gen_ctx_free(ctx);
+}
+
+static void
+read_conn_proxy_info(NetworkWidget *net)
+{
+    if (!net || !net->conn_proxy)
+        return;
 
     GDBusProxy *conn_proxy = net->conn_proxy;
     GVariant *id_var = g_dbus_proxy_get_cached_property(conn_proxy, "Id");
@@ -138,35 +150,101 @@ fetch_primary_connection_info(NetworkWidget *net, const gchar *active_path)
     net->is_connected = TRUE;
 
     gboolean popover_open = net->popover && gtk_widget_get_mapped(net->popover);
-    if (popover_open) {
+    if (popover_open && net->alive) {
         GVariant *ip4_var = g_dbus_proxy_get_cached_property(conn_proxy, "Ip4Config");
         if (ip4_var != NULL) {
             const gchar *ip4_path = g_variant_get_string(ip4_var, NULL);
-            if (ip4_path && g_strcmp0(ip4_path, "/") != 0) {
-                GDBusProxy *ip_proxy = g_dbus_proxy_new_for_bus_sync(
-                    G_BUS_TYPE_SYSTEM, G_DBUS_PROXY_FLAGS_NONE, NULL,
-                    NM_DBUS_SERVICE, ip4_path, NM_IP4_CONFIG_INTERFACE, NULL, NULL);
-                if (ip_proxy != NULL) {
-                    GVariant *addrs_var = g_dbus_proxy_get_cached_property(ip_proxy, "AddressData");
-                    if (addrs_var != NULL) {
-                        if (g_variant_n_children(addrs_var) > 0) {
-                            GVariant *child = g_variant_get_child_value(addrs_var, 0);
-                            GVariant *address_val = g_variant_lookup_value(child, "address", G_VARIANT_TYPE_STRING);
-                            if (address_val != NULL) {
-                                g_free(net->primary_ip);
-                                net->primary_ip = g_variant_dup_string(address_val, NULL);
-                                g_variant_unref(address_val);
-                            }
-                            g_variant_unref(child);
-                        }
-                        g_variant_unref(addrs_var);
-                    }
-                    g_object_unref(ip_proxy);
-                }
+            GDBusConnection *bus = g_dbus_proxy_get_connection(conn_proxy);
+            if (bus && ip4_path && g_strcmp0(ip4_path, "/") != 0) {
+                net->ip4_gen++;
+                NetAsyncGenCtx *ctx = g_new0(NetAsyncGenCtx, 1);
+                ctx->tok = kajo_alive_token_ref(net->alive);
+                ctx->gen = net->ip4_gen;
+                g_dbus_connection_call(
+                    bus, NM_DBUS_SERVICE, ip4_path,
+                    "org.freedesktop.DBus.Properties", "Get",
+                    g_variant_new("(ss)", NM_IP4_CONFIG_INTERFACE, "AddressData"),
+                    G_VARIANT_TYPE("(v)"), G_DBUS_CALL_FLAGS_NONE, 3000,
+                    net->cancellable, on_ip4_address_ready, ctx);
             }
             g_variant_unref(ip4_var);
         }
     }
+}
+
+static void
+on_conn_proxy_ready(GObject *source G_GNUC_UNUSED, GAsyncResult *res, gpointer user_data)
+{
+    NetAsyncGenCtx *ctx = user_data;
+    g_autoptr(GError) err = NULL;
+    g_autoptr(GDBusProxy) proxy = g_dbus_proxy_new_for_bus_finish(res, &err);
+
+    NetworkWidget *net = kajo_alive_token_get(ctx->tok);
+    if (!net || !proxy || g_error_matches(err, G_IO_ERROR, G_IO_ERROR_CANCELLED) ||
+        ctx->gen != net->conn_gen) {
+        net_async_gen_ctx_free(ctx);
+        return;
+    }
+
+    if (net->conn_proxy) {
+        g_signal_handlers_disconnect_by_data(net->conn_proxy, net);
+        g_clear_object(&net->conn_proxy);
+    }
+    net->conn_proxy = g_steal_pointer(&proxy);
+    g_signal_connect(net->conn_proxy, "g-properties-changed",
+                     G_CALLBACK(on_nm_properties_changed), net);
+
+    read_conn_proxy_info(net);
+    update_network_ui(net);
+    net_async_gen_ctx_free(ctx);
+}
+
+static void
+fetch_primary_connection_info(NetworkWidget *net, const gchar *active_path)
+{
+    if (active_path == NULL || g_strcmp0(active_path, "/") == 0) {
+        net->conn_gen++;
+        net->ip4_gen++;
+        if (net->conn_proxy) {
+            g_signal_handlers_disconnect_by_data(net->conn_proxy, net);
+            g_clear_object(&net->conn_proxy);
+        }
+        g_clear_pointer(&net->active_conn_path, g_free);
+        net->is_connected = FALSE;
+        g_free(net->primary_ssid);
+        net->primary_ssid = NULL;
+        g_free(net->primary_ip);
+        net->primary_ip = NULL;
+        net->signal_strength = 0;
+        net->is_ethernet = FALSE;
+        return;
+    }
+
+    if (g_strcmp0(net->active_conn_path, active_path) != 0) {
+        net->conn_gen++;
+        net->ip4_gen++;
+        if (net->conn_proxy) {
+            g_signal_handlers_disconnect_by_data(net->conn_proxy, net);
+            g_clear_object(&net->conn_proxy);
+        }
+        g_free(net->active_conn_path);
+        net->active_conn_path = g_strdup(active_path);
+        g_clear_pointer(&net->primary_ip, g_free);
+
+        if (net->alive) {
+            NetAsyncGenCtx *ctx = g_new0(NetAsyncGenCtx, 1);
+            ctx->tok = kajo_alive_token_ref(net->alive);
+            ctx->gen = net->conn_gen;
+            g_dbus_proxy_new_for_bus(
+                G_BUS_TYPE_SYSTEM, G_DBUS_PROXY_FLAGS_NONE, NULL,
+                NM_DBUS_SERVICE, active_path, NM_ACTIVE_CONN_INTERFACE,
+                net->cancellable, on_conn_proxy_ready, ctx);
+        }
+        return;
+    }
+
+    if (net->conn_proxy)
+        read_conn_proxy_info(net);
 }
 
 static void
@@ -423,6 +501,27 @@ build_network_popover(NetworkWidget *net)
     return GTK_WIDGET(popover);
 }
 
+static void
+on_nm_proxy_ready(GObject *source G_GNUC_UNUSED, GAsyncResult *res, gpointer user_data)
+{
+    g_autoptr(KajoAliveToken) tok = user_data;
+    g_autoptr(GError) err = NULL;
+    g_autoptr(GDBusProxy) proxy = g_dbus_proxy_new_for_bus_finish(res, &err);
+
+    NetworkWidget *net = kajo_alive_token_get(tok);
+    if (!net || !proxy || g_error_matches(err, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+        return;
+
+    if (net->nm_proxy) {
+        g_signal_handlers_disconnect_by_data(net->nm_proxy, net);
+        g_clear_object(&net->nm_proxy);
+    }
+    net->nm_proxy = g_steal_pointer(&proxy);
+    g_signal_connect(net->nm_proxy, "g-properties-changed",
+                     G_CALLBACK(on_nm_properties_changed), net);
+    refresh_network_state(net);
+}
+
 /* ─── ShellWidget Interface ─── */
 
 static ShellWidget *
@@ -449,21 +548,15 @@ network_widget_create(ShellCompositor *compositor)
     net->popover = build_network_popover(net);
     gtk_menu_button_set_popover(GTK_MENU_BUTTON(net->button), net->popover);
 
-    /* Init NetworkManager D-Bus Proxy */
-    GError *error = NULL;
-    net->nm_proxy = g_dbus_proxy_new_for_bus_sync(
+    /* Init NetworkManager D-Bus Proxy asynchronously */
+    net->alive = kajo_alive_token_new(net);
+    net->cancellable = g_cancellable_new();
+    g_dbus_proxy_new_for_bus(
         G_BUS_TYPE_SYSTEM, G_DBUS_PROXY_FLAGS_NONE, NULL,
-        NM_DBUS_SERVICE, NM_DBUS_PATH, NM_DBUS_INTERFACE, NULL, &error);
+        NM_DBUS_SERVICE, NM_DBUS_PATH, NM_DBUS_INTERFACE,
+        net->cancellable, on_nm_proxy_ready, kajo_alive_token_ref(net->alive));
 
-    if (error != NULL) {
-        g_clear_error(&error);
-    }
-    if (net->nm_proxy != NULL) {
-        g_signal_connect(net->nm_proxy, "g-properties-changed",
-                         G_CALLBACK(on_nm_properties_changed), net);
-    }
-
-    refresh_network_state(net);
+    update_network_ui(net);
 
     return (ShellWidget *)net;
 }
@@ -474,6 +567,13 @@ network_widget_destroy(ShellWidget *widget)
     NetworkWidget *net = (NetworkWidget *)widget;
     if (net == NULL)
         return;
+
+    kajo_alive_token_invalidate(net->alive);
+    g_clear_pointer(&net->alive, kajo_alive_token_unref);
+    if (net->cancellable) {
+        g_cancellable_cancel(net->cancellable);
+        g_clear_object(&net->cancellable);
+    }
 
     if (net->timer_id != 0) {
         g_source_remove(net->timer_id);

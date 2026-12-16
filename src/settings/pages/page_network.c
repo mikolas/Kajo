@@ -32,6 +32,8 @@ typedef struct _SettingsPageNetwork {
     GDBusConnection *sys_bus;
     GCancellable    *cancellable;
     guint            refresh_timer_id;
+    guint            auth_gen;
+    guint            ap_scan_gen;
     gboolean         syncing_ui;
     gboolean         wifi_enabled;
     gchar           *primary_id;
@@ -156,7 +158,7 @@ on_net_wifi_switch_changed(GObject *obj, GParamSpec *pspec G_GNUC_UNUSED, gpoint
             NULL, G_DBUS_CALL_FLAGS_NONE, 5000,
             self->cancellable, on_wifi_prop_set_done, ref);
     } else {
-        shell_dbus_nm_set_wireless_enabled(state);
+        shell_dbus_nm_set_wireless_enabled_async(state);
         schedule_net_refresh(self, 1000);
     }
 }
@@ -234,6 +236,45 @@ net_start_connect(SettingsPageNetwork *self, const char *passphrase)
                                    on_net_connect_done, ref);
 }
 
+typedef struct {
+    GWeakRef self_ref;
+    guint gen;
+} NetPageGenCtx;
+
+static void
+net_page_gen_ctx_free(NetPageGenCtx *ctx)
+{
+    if (!ctx) return;
+    g_weak_ref_clear(&ctx->self_ref);
+    g_free(ctx);
+}
+
+static void
+on_net_saved_conn_checked(GObject *src G_GNUC_UNUSED, GAsyncResult *res, gpointer user_data)
+{
+    NetPageGenCtx *ctx = user_data;
+    g_autoptr(GError) err = NULL;
+    gboolean has_saved = shell_dbus_nm_has_saved_connection_finish(res, &err);
+
+    if (!g_error_matches(err, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
+        g_autoptr(SettingsPageNetwork) self = g_weak_ref_get(&ctx->self_ref);
+        if (self && ctx->gen == self->auth_gen) {
+            if (!has_saved) {
+                g_autofree gchar *title = g_strdup_printf(
+                    "🔒 PASSPHRASE REQUIRED — %s",
+                    self->auth_ssid ? self->auth_ssid : "NETWORK");
+                const char *sec_hint = (self->auth_security == SHELL_AP_SEC_SAE)
+                                           ? "WPA3-SAE Personal • scrubbed via explicit_bzero()"
+                                           : "WPA/WPA2-PSK • scrubbed via explicit_bzero()";
+                net_auth_show(self, title, sec_hint, TRUE);
+            } else {
+                net_start_connect(self, NULL);
+            }
+        }
+    }
+    net_page_gen_ctx_free(ctx);
+}
+
 static void
 on_net_ap_connect_clicked(GtkButton *btn, gpointer user_data)
 {
@@ -251,15 +292,14 @@ on_net_ap_connect_clicked(GtkButton *btn, gpointer user_data)
     self->auth_ap_path = dup_path;
     self->auth_ssid = dup_ssid;
     self->auth_security = sec;
+    self->auth_gen++;
 
-    gboolean needs_pass = (sec == SHELL_AP_SEC_PSK || sec == SHELL_AP_SEC_SAE) &&
-                          !shell_dbus_nm_has_saved_connection(ssid);
-    if (needs_pass) {
-        g_autofree gchar *title = g_strdup_printf("🔒 PASSPHRASE REQUIRED — %s", ssid);
-        const char *sec_hint = (sec == SHELL_AP_SEC_SAE)
-                                   ? "WPA3-SAE Personal • scrubbed via explicit_bzero()"
-                                   : "WPA/WPA2-PSK • scrubbed via explicit_bzero()";
-        net_auth_show(self, title, sec_hint, TRUE);
+    if (sec == SHELL_AP_SEC_PSK || sec == SHELL_AP_SEC_SAE) {
+        NetPageGenCtx *ctx = g_new0(NetPageGenCtx, 1);
+        g_weak_ref_init(&ctx->self_ref, self);
+        ctx->gen = self->auth_gen;
+        shell_dbus_nm_has_saved_connection_async(self->auth_ssid, self->cancellable,
+                                                 on_net_saved_conn_checked, ctx);
         return;
     }
 
@@ -574,14 +614,12 @@ on_active_conn_props_ready(GObject *src, GAsyncResult *res, gpointer user_data)
 }
 
 static void
-populate_access_point_rows(SettingsPageNetwork *self)
+render_access_point_rows(SettingsPageNetwork *self, GPtrArray *aps)
 {
     clear_box_children(self->list_scan);
 
-    GPtrArray *aps = shell_dbus_nm_get_access_points();
     guint ap_count = 0;
-
-    for (guint i = 0; i < aps->len; i++) {
+    for (guint i = 0; aps && i < aps->len; i++) {
         ShellAccessPoint *ap = g_ptr_array_index(aps, i);
         if (!ap->ssid || ap->ssid[0] == '\0')
             continue;
@@ -628,7 +666,6 @@ populate_access_point_rows(SettingsPageNetwork *self)
 
         gtk_box_append(GTK_BOX(self->list_scan), row);
     }
-    g_ptr_array_unref(aps);
 
     if (ap_count == 0) {
         gtk_box_append(GTK_BOX(self->list_scan),
@@ -637,6 +674,31 @@ populate_access_point_rows(SettingsPageNetwork *self)
                                ? "No Wi-Fi access points found. Click '🔍 REFRESH SCAN'."
                                : "Wi-Fi radio is disabled. Enable the switch above to scan."));
     }
+}
+
+static void
+on_net_access_points_ready(GObject *src G_GNUC_UNUSED, GAsyncResult *res, gpointer user_data)
+{
+    NetPageGenCtx *ctx = user_data;
+    g_autoptr(GError) err = NULL;
+    g_autoptr(GPtrArray) aps = shell_dbus_nm_get_access_points_finish(res, &err);
+
+    if (!g_error_matches(err, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
+        g_autoptr(SettingsPageNetwork) self = g_weak_ref_get(&ctx->self_ref);
+        if (self && ctx->gen == self->ap_scan_gen)
+            render_access_point_rows(self, aps);
+    }
+    net_page_gen_ctx_free(ctx);
+}
+
+static void
+populate_access_point_rows(SettingsPageNetwork *self)
+{
+    self->ap_scan_gen++;
+    NetPageGenCtx *ctx = g_new0(NetPageGenCtx, 1);
+    g_weak_ref_init(&ctx->self_ref, self);
+    ctx->gen = self->ap_scan_gen;
+    shell_dbus_nm_get_access_points_async(self->cancellable, on_net_access_points_ready, ctx);
 }
 
 static void

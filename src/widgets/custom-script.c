@@ -1,4 +1,5 @@
 #include "widget.h"
+#include "../common/alive_token.h"
 #include <gio/gio.h>
 #include <gtk/gtk.h>
 #include <stdio.h>
@@ -13,14 +14,16 @@ typedef struct {
     GtkWidget *button;
     GtkWidget *icon_img;
     GtkWidget *label;
+    GtkGesture *right_click;
 
     gchar *exec_cmd;
     gchar *click_left_cmd;
     gchar *click_right_cmd;
     gint interval_sec;
     guint timer_id;
-    guint watch_id;
-    gpointer active_sd;
+    KajoAliveToken *alive;
+    GSubprocess *active_proc;
+    GCancellable *proc_cancel;
     gboolean enabled;
     gboolean panel_active;
 } CustomScriptWidget;
@@ -97,46 +100,69 @@ custom_script_widget_configure(ShellWidget *widget, const ShellWidgetConfig *wc)
 }
 
 typedef struct {
-    CustomScriptWidget *cs;
-    GIOChannel *channel;
-} ScriptData;
+    KajoAliveToken *alive;
+    GCancellable   *cancellable;
+} ScriptRunCtx;
 
 static void
-script_data_free(gpointer user_data)
+script_run_ctx_free(ScriptRunCtx *ctx)
 {
-    ScriptData *sd = user_data;
-    if (sd) {
-        if (sd->cs && sd->cs->active_sd == sd) {
-            sd->cs->active_sd = NULL;
-        }
-        if (sd->channel) {
-            g_io_channel_unref(sd->channel);
-            sd->channel = NULL;
-        }
-        g_free(sd);
+    if (!ctx) return;
+    g_clear_pointer(&ctx->alive, kajo_alive_token_unref);
+    g_clear_object(&ctx->cancellable);
+    g_free(ctx);
+}
+
+static void
+custom_script_cancel_inflight(CustomScriptWidget *cs)
+{
+    if (!cs) return;
+    if (cs->proc_cancel) {
+        g_cancellable_cancel(cs->proc_cancel);
+        g_clear_object(&cs->proc_cancel);
+    }
+    if (cs->active_proc) {
+        g_subprocess_force_exit(cs->active_proc);
+        g_clear_object(&cs->active_proc);
     }
 }
 
-static gboolean
-on_script_channel_io(GIOChannel *source, GIOCondition condition G_GNUC_UNUSED, gpointer user_data)
+static void
+on_script_communicate_done(GObject *source, GAsyncResult *res, gpointer user_data)
 {
-    ScriptData *sd = user_data;
-    gchar *line = NULL;
-    gsize length = 0;
+    ScriptRunCtx *ctx = user_data;
+    g_autofree gchar *stdout_buf = NULL;
+    g_autoptr(GError) err = NULL;
 
-    if (g_io_channel_read_line(source, &line, &length, NULL, NULL) == G_IO_STATUS_NORMAL && line) {
-        g_strstrip(line);
-        if (sd && sd->cs && sd->cs->label) {
-            gtk_label_set_text(GTK_LABEL(sd->cs->label), line);
-            shell_widget_apply_mode_visibility(sd->cs->base.mode, sd->cs->icon_img, sd->cs->label);
+    gboolean ok = g_subprocess_communicate_utf8_finish(
+        G_SUBPROCESS(source), res, &stdout_buf, NULL, &err);
+
+    if (g_cancellable_is_cancelled(ctx->cancellable) ||
+        g_error_matches(err, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
+        script_run_ctx_free(ctx);
+        return;
+    }
+
+    CustomScriptWidget *cs = kajo_alive_token_get(ctx->alive);
+    if (!cs || ctx->cancellable != cs->proc_cancel) {
+        script_run_ctx_free(ctx);
+        return;
+    }
+
+    g_clear_object(&cs->active_proc);
+    g_clear_object(&cs->proc_cancel);
+    script_run_ctx_free(ctx);
+
+    if (ok && stdout_buf && cs->label) {
+        /* Keep first line (matching previous single-line reader behavior) */
+        gsize line_len = strcspn(stdout_buf, "\r\n");
+        stdout_buf[line_len] = '\0';
+        g_strstrip(stdout_buf);
+        if (stdout_buf[0] != '\0') {
+            gtk_label_set_text(GTK_LABEL(cs->label), stdout_buf);
+            shell_widget_apply_mode_visibility(cs->base.mode, cs->icon_img, cs->label);
         }
-        g_free(line);
     }
-
-    if (sd && sd->cs) {
-        sd->cs->watch_id = 0;
-    }
-    return G_SOURCE_REMOVE;
 }
 
 static void
@@ -149,32 +175,28 @@ run_script_update(CustomScriptWidget *cs)
 
     gchar **argv = NULL;
     gint argc = 0;
-    if (!g_shell_parse_argv(cs->exec_cmd, &argc, &argv, NULL)) return;
-
-    gint out_fd = -1;
-    GPid pid = 0;
-    if (g_spawn_async_with_pipes(NULL, argv, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL, &pid, NULL, &out_fd, NULL, NULL)) {
-        g_spawn_close_pid(pid);
-        GIOChannel *channel = g_io_channel_unix_new(out_fd);
-        g_io_channel_set_close_on_unref(channel, TRUE);
-        g_io_channel_set_encoding(channel, NULL, NULL);
-
-        if (cs->active_sd) {
-            ((ScriptData *)cs->active_sd)->cs = NULL;
-            cs->active_sd = NULL;
-        }
-        if (cs->watch_id != 0) {
-            g_source_remove(cs->watch_id);
-            cs->watch_id = 0;
-        }
-
-        ScriptData *sd = g_new0(ScriptData, 1);
-        sd->cs = cs;
-        sd->channel = channel;
-        cs->active_sd = sd;
-        cs->watch_id = g_io_add_watch_full(channel, G_PRIORITY_DEFAULT, G_IO_IN | G_IO_HUP, on_script_channel_io, sd, script_data_free);
+    if (!g_shell_parse_argv(cs->exec_cmd, &argc, &argv, NULL) || !argv || !argv[0]) {
+        g_strfreev(argv);
+        return;
     }
+
+    custom_script_cancel_inflight(cs);
+
+    g_autoptr(GSubprocessLauncher) launcher = g_subprocess_launcher_new(
+        G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_SILENCE);
+    GSubprocess *proc = g_subprocess_launcher_spawnv(launcher, (const gchar *const *)argv, NULL);
     g_strfreev(argv);
+    if (!proc)
+        return;
+
+    cs->active_proc = proc;
+    cs->proc_cancel = g_cancellable_new();
+    ScriptRunCtx *ctx = g_new0(ScriptRunCtx, 1);
+    ctx->alive = kajo_alive_token_ref(cs->alive);
+    ctx->cancellable = g_object_ref(cs->proc_cancel);
+
+    g_subprocess_communicate_utf8_async(
+        cs->active_proc, NULL, cs->proc_cancel, on_script_communicate_done, ctx);
 }
 
 static gboolean
@@ -197,14 +219,7 @@ custom_script_stop_polling(CustomScriptWidget *cs)
         g_source_remove(cs->timer_id);
         cs->timer_id = 0;
     }
-    if (cs->active_sd) {
-        ((ScriptData *)cs->active_sd)->cs = NULL;
-        cs->active_sd = NULL;
-    }
-    if (cs->watch_id != 0) {
-        g_source_remove(cs->watch_id);
-        cs->watch_id = 0;
-    }
+    custom_script_cancel_inflight(cs);
 }
 
 static void
@@ -245,6 +260,7 @@ custom_script_widget_create(ShellCompositor *compositor)
     CustomScriptWidget *cs = g_new0(CustomScriptWidget, 1);
     cs->base.klass = &custom_script_widget_class;
     cs->compositor = compositor;
+    cs->alive = kajo_alive_token_new(cs);
     cs->interval_sec = 5;
     cs->exec_cmd = g_strdup("echo 'Script'");
 
@@ -260,10 +276,10 @@ custom_script_widget_create(ShellCompositor *compositor)
 
     g_signal_connect(cs->button, "clicked", G_CALLBACK(on_script_btn_clicked), cs);
 
-    GtkGesture *right_click = gtk_gesture_click_new();
-    gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(right_click), 3);
-    g_signal_connect(right_click, "pressed", G_CALLBACK(on_script_right_clicked), cs);
-    gtk_widget_add_controller(cs->button, GTK_EVENT_CONTROLLER(right_click));
+    cs->right_click = gtk_gesture_click_new();
+    gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(cs->right_click), 3);
+    g_signal_connect(cs->right_click, "pressed", G_CALLBACK(on_script_right_clicked), cs);
+    gtk_widget_add_controller(cs->button, GTK_EVENT_CONTROLLER(cs->right_click));
 
     return (ShellWidget *)cs;
 }
@@ -278,21 +294,14 @@ custom_script_widget_destroy(ShellWidget *widget)
     if (cs->button) {
         g_signal_handlers_disconnect_by_data(cs->button, cs);
     }
-
-    if (cs->timer_id != 0) {
-        g_source_remove(cs->timer_id);
-        cs->timer_id = 0;
+    if (cs->right_click) {
+        g_signal_handlers_disconnect_by_data(cs->right_click, cs);
+        cs->right_click = NULL;
     }
 
-    if (cs->active_sd) {
-        ((ScriptData *)cs->active_sd)->cs = NULL;
-        cs->active_sd = NULL;
-    }
-
-    if (cs->watch_id != 0) {
-        g_source_remove(cs->watch_id);
-        cs->watch_id = 0;
-    }
+    custom_script_stop_polling(cs);
+    kajo_alive_token_invalidate(cs->alive);
+    g_clear_pointer(&cs->alive, kajo_alive_token_unref);
 
     g_free(cs->exec_cmd);
     g_free(cs->click_left_cmd);
@@ -355,6 +364,13 @@ custom_script_widget_get_timer_id(const ShellWidget *widget)
 {
     const CustomScriptWidget *cs = (const CustomScriptWidget *)widget;
     return cs ? cs->timer_id : 0;
+}
+
+const gchar *
+custom_script_widget_get_label_text(const ShellWidget *widget)
+{
+    const CustomScriptWidget *cs = (const CustomScriptWidget *)widget;
+    return (cs && cs->label) ? gtk_label_get_text(GTK_LABEL(cs->label)) : NULL;
 }
 
 const ShellWidgetClass custom_script_widget_class = {
