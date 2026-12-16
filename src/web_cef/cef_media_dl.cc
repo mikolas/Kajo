@@ -6,8 +6,10 @@
 #include <json-glib/json-glib.h>
 
 #include <arpa/inet.h>
+#include <fcntl.h>
 #include <netinet/in.h>
 #include <poll.h>
+#include <sys/random.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -866,11 +868,59 @@ bool MediaLoopbackProxy::Start() {
     return false;
   }
 
+  if (::pipe2(wake_pipe_, O_NONBLOCK | O_CLOEXEC) != 0) {
+    ::close(fd);
+    wake_pipe_[0] = -1;
+    wake_pipe_[1] = -1;
+    return false;
+  }
+
   port_ = ntohs(addr.sin_port);
-  g_autofree gchar* tok = g_strdup_printf("%08x%08x%08x%08x",
-                                          g_random_int(), g_random_int(),
-                                          g_random_int(), g_random_int());
-  token_ = tok ? tok : "kajo";
+  uint8_t rand_bytes[16] = {};
+  bool got_rand = false;
+  {
+    size_t got = 0;
+    while (got < sizeof(rand_bytes)) {
+      ssize_t r = ::getrandom(rand_bytes + got, sizeof(rand_bytes) - got, 0);
+      if (r < 0) {
+        if (errno == EINTR) continue;
+        break;
+      }
+      got += static_cast<size_t>(r);
+    }
+    got_rand = (got == sizeof(rand_bytes));
+  }
+  if (!got_rand) {
+    int ufd = ::open("/dev/urandom", O_RDONLY | O_CLOEXEC);
+    if (ufd >= 0) {
+      size_t got = 0;
+      while (got < sizeof(rand_bytes)) {
+        ssize_t r = ::read(ufd, rand_bytes + got, sizeof(rand_bytes) - got);
+        if (r <= 0) {
+          if (r < 0 && errno == EINTR) continue;
+          break;
+        }
+        got += static_cast<size_t>(r);
+      }
+      ::close(ufd);
+      got_rand = (got == sizeof(rand_bytes));
+    }
+  }
+  if (got_rand) {
+    char hex[33];
+    static const char kHex[] = "0123456789abcdef";
+    for (size_t i = 0; i < sizeof(rand_bytes); ++i) {
+      hex[i * 2] = kHex[(rand_bytes[i] >> 4) & 0xF];
+      hex[i * 2 + 1] = kHex[rand_bytes[i] & 0xF];
+    }
+    hex[32] = '\0';
+    token_ = hex;
+  } else {
+    g_autofree gchar* tok = g_strdup_printf("%08x%08x%08x%08x",
+                                            g_random_int(), g_random_int(),
+                                            g_random_int(), g_random_int());
+    token_ = tok ? tok : "kajo";
+  }
   listen_fd_ = fd;
   accept_thread_ = std::thread([this]() { AcceptLoop(); });
   return true;
@@ -878,20 +928,33 @@ bool MediaLoopbackProxy::Start() {
 
 void MediaLoopbackProxy::Stop() {
   stopped_.store(true, std::memory_order_release);
-  int lfd = listen_fd_;
-  listen_fd_ = -1;
-  if (lfd >= 0) {
-    ::shutdown(lfd, SHUT_RDWR);
-    ::close(lfd);
+  if (wake_pipe_[1] >= 0) {
+    const char b = 'q';
+    ssize_t ignored = ::write(wake_pipe_[1], &b, 1);
+    (void)ignored;
+  }
+  /* Join accept_thread_ BEFORE closing listen_fd_ or shutting down client FDs,
+   * eliminating both data races on listen_fd_ and FD-reuse races during poll/accept4. */
+  if (accept_thread_.joinable()) {
+    accept_thread_.join();
+  }
+  if (listen_fd_ >= 0) {
+    ::close(listen_fd_);
+    listen_fd_ = -1;
+  }
+  if (wake_pipe_[0] >= 0) {
+    ::close(wake_pipe_[0]);
+    wake_pipe_[0] = -1;
+  }
+  if (wake_pipe_[1] >= 0) {
+    ::close(wake_pipe_[1]);
+    wake_pipe_[1] = -1;
   }
   {
     std::lock_guard<std::mutex> lock(fds_mu_);
     for (int cfd : active_fds_) {
       if (cfd >= 0) ::shutdown(cfd, SHUT_RDWR);
     }
-  }
-  if (accept_thread_.joinable()) {
-    accept_thread_.join();
   }
   std::vector<std::unique_ptr<WorkerEntry>> rem;
   {
@@ -916,9 +979,17 @@ void MediaLoopbackProxy::PruneFinishedWorkersLocked() {
 
 void MediaLoopbackProxy::AcceptLoop() {
   while (!stopped_.load(std::memory_order_acquire) && listen_fd_ >= 0) {
-    pollfd pfd{listen_fd_, POLLIN, 0};
-    int pr = ::poll(&pfd, 1, 100);
+    pollfd pfds[2] = {
+        {listen_fd_, POLLIN, 0},
+        {wake_pipe_[0], POLLIN, 0},
+    };
+    int pr = ::poll(pfds, 2, 100);
     if (pr <= 0) continue;
+    if ((pfds[1].revents & (POLLIN | POLLHUP | POLLERR)) ||
+        stopped_.load(std::memory_order_acquire)) {
+      break;
+    }
+    if (!(pfds[0].revents & POLLIN)) continue;
 
     sockaddr_in cli{};
     socklen_t clen = sizeof(cli);

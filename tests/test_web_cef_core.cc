@@ -1336,6 +1336,38 @@ static void test_mem_budget_and_demand_timer(void) {
   g_assert_cmpuint(*v2, ==, 4);
 }
 
+static void test_loopback_proxy_start_stop_stress(void) {
+  MediaFetchStreamFn dummy_fetch =
+      [](const std::string&,
+         const std::string&,
+         const std::map<std::string, std::string>&,
+         const std::atomic<bool>*,
+         std::function<void(int, const std::map<std::string, std::string>&)>,
+         std::function<bool(const char*, size_t)>,
+         std::function<void(bool, const std::string&)> done_cb) {
+        if (done_cb) done_cb(false, "dummy");
+      };
+
+  const gint64 t0 = g_get_monotonic_time();
+  std::string prev_token;
+  for (int i = 0; i < 16; ++i) {
+    MediaLoopbackProxy proxy(dummy_fetch);
+    g_assert_true(proxy.Start());
+    g_assert_cmpuint(proxy.port(), >, 0);
+    const std::string tok = proxy.token();
+    g_assert_cmpuint(tok.size(), ==, 32);
+    g_assert_cmpstr(tok.c_str(), !=, prev_token.c_str());
+    prev_token = tok;
+    if ((i % 4) == 1) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    proxy.Stop();
+    proxy.Stop(); /* idempotent */
+  }
+  /* With wake_pipe_, 16 Start/Stop cycles complete far faster than 16 * 100ms poll timeout. */
+  g_assert_cmpint(g_get_monotonic_time() - t0, <, 800000LL);
+}
+
 int main(int argc, char** argv) {
   /* Never contact the user's live desktop notification daemon during unit tests. */
   g_setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent-kajo-test-dbus", TRUE);
@@ -1357,5 +1389,6 @@ int main(int argc, char** argv) {
   g_test_add_func("/web_cef/core/callback_gate_teardown", test_callback_gate_teardown);
   g_test_add_func("/web_cef/core/media_dl_cancel_race", test_media_dl_cancel_race_and_cancellable);
   g_test_add_func("/web_cef/core/notify_bridge_stress", test_notify_bridge_start_stop_stress);
+  g_test_add_func("/web_cef/core/loopback_proxy_stress", test_loopback_proxy_start_stop_stress);
   return g_test_run();
 }

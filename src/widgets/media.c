@@ -381,9 +381,9 @@ refresh_media_state(MediaWidget *media)
 
         if (res != NULL) {
             GVariantIter *iter;
-            gchar *name;
+            const gchar *name;
             g_variant_get(res, "(as)", &iter);
-            while (g_variant_iter_loop(iter, "s", &name)) {
+            while (g_variant_iter_loop(iter, "&s", &name)) {
                 if (g_str_has_prefix(name, MPRIS_BUS_PREFIX)) {
                     if (!first_found_bus) first_found_bus = g_strdup(name);
 
@@ -854,6 +854,7 @@ typedef struct _ShellMediaPopover {
     GtkWidget *spectrum_bar_13;
     GtkWidget *spectrum_bar_14;
     GtkWidget *spectrum_bar_15;
+    gboolean   template_disposed;
 } ShellMediaPopover;
 
 typedef struct _ShellMediaPopoverClass {
@@ -865,7 +866,11 @@ G_DEFINE_TYPE(ShellMediaPopover, shell_media_popover, GTK_TYPE_POPOVER)
 static void
 shell_media_popover_dispose(GObject *object)
 {
-    gtk_widget_dispose_template(GTK_WIDGET(object), shell_media_popover_get_type());
+    ShellMediaPopover *self = (ShellMediaPopover *)object;
+    if (!self->template_disposed) {
+        self->template_disposed = TRUE;
+        gtk_widget_dispose_template(GTK_WIDGET(self), shell_media_popover_get_type());
+    }
     G_OBJECT_CLASS(shell_media_popover_parent_class)->dispose(object);
 }
 

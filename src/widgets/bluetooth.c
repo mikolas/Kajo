@@ -249,6 +249,18 @@ on_scan_clicked(GtkButton *btn, gpointer user_data)
 }
 
 static void
+on_bluez_device_action_done(GObject *source, GAsyncResult *res, gpointer user_data)
+{
+    const char *method = user_data;
+    g_autoptr(GError) err = NULL;
+    g_autoptr(GVariant) reply = g_dbus_connection_call_finish(G_DBUS_CONNECTION(source), res, &err);
+    (void)reply;
+    if (err && !g_error_matches(err, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
+        g_debug("bluetooth: Device1.%s failed: %s", method ? method : "?", err->message);
+    }
+}
+
+static void
 on_connect_clicked(GtkButton *btn, gpointer user_data G_GNUC_UNUSED)
 {
     const char *path = g_object_get_data(G_OBJECT(btn), "dev-path");
@@ -256,7 +268,8 @@ on_connect_clicked(GtkButton *btn, gpointer user_data G_GNUC_UNUSED)
     if (path && bt && bt->bus) {
         g_dbus_connection_call(bt->bus, BLUEZ_SERVICE, path,
                                BLUEZ_DEVICE_INTERFACE, "Connect",
-                               NULL, NULL, G_DBUS_CALL_FLAGS_NONE, -1, NULL, NULL, NULL);
+                               NULL, NULL, G_DBUS_CALL_FLAGS_NONE, 30000, NULL,
+                               on_bluez_device_action_done, (gpointer)"Connect");
     }
 }
 
@@ -268,7 +281,8 @@ on_disconnect_clicked(GtkButton *btn, gpointer user_data G_GNUC_UNUSED)
     if (path && bt && bt->bus) {
         g_dbus_connection_call(bt->bus, BLUEZ_SERVICE, path,
                                BLUEZ_DEVICE_INTERFACE, "Disconnect",
-                               NULL, NULL, G_DBUS_CALL_FLAGS_NONE, -1, NULL, NULL, NULL);
+                               NULL, NULL, G_DBUS_CALL_FLAGS_NONE, 15000, NULL,
+                               on_bluez_device_action_done, (gpointer)"Disconnect");
     }
 }
 
@@ -280,7 +294,8 @@ on_pair_clicked(GtkButton *btn, gpointer user_data G_GNUC_UNUSED)
     if (path && bt && bt->bus) {
         g_dbus_connection_call(bt->bus, BLUEZ_SERVICE, path,
                                BLUEZ_DEVICE_INTERFACE, "Pair",
-                               NULL, NULL, G_DBUS_CALL_FLAGS_NONE, -1, NULL, NULL, NULL);
+                               NULL, NULL, G_DBUS_CALL_FLAGS_NONE, 30000, NULL,
+                               on_bluez_device_action_done, (gpointer)"Pair");
     }
 }
 
@@ -965,6 +980,7 @@ typedef struct _ShellBluetoothPopover {
     GtkWidget *discovered_list_box;
     GtkWidget *scan_btn;
     GtkWidget *settings_btn;
+    gboolean   template_disposed;
 } ShellBluetoothPopover;
 
 typedef struct _ShellBluetoothPopoverClass {
@@ -976,7 +992,11 @@ G_DEFINE_TYPE(ShellBluetoothPopover, shell_bluetooth_popover, GTK_TYPE_POPOVER)
 static void
 shell_bluetooth_popover_dispose(GObject *object)
 {
-    gtk_widget_dispose_template(GTK_WIDGET(object), shell_bluetooth_popover_get_type());
+    ShellBluetoothPopover *self = (ShellBluetoothPopover *)object;
+    if (!self->template_disposed) {
+        self->template_disposed = TRUE;
+        gtk_widget_dispose_template(GTK_WIDGET(self), shell_bluetooth_popover_get_type());
+    }
     G_OBJECT_CLASS(shell_bluetooth_popover_parent_class)->dispose(object);
 }
 
@@ -1140,7 +1160,11 @@ bluetooth_widget_enable(ShellWidget *widget)
 static void
 bluetooth_widget_disable(ShellWidget *widget)
 {
-    (void)widget;
+    BluetoothWidget *bt = (BluetoothWidget *)widget;
+    if (bt && bt->refresh_timer_id != 0) {
+        g_source_remove(bt->refresh_timer_id);
+        bt->refresh_timer_id = 0;
+    }
 }
 
 const ShellWidgetClass bluetooth_widget_class = {

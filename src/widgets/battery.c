@@ -382,6 +382,7 @@ typedef struct _ShellBatteryPopover {
     GtkWidget *brightness_box;
     GtkWidget *brightness_scale;
     GtkWidget *settings_btn;
+    gboolean   template_disposed;
 } ShellBatteryPopover;
 
 typedef struct _ShellBatteryPopoverClass {
@@ -393,7 +394,11 @@ G_DEFINE_TYPE(ShellBatteryPopover, shell_battery_popover, GTK_TYPE_POPOVER)
 static void
 shell_battery_popover_dispose(GObject *object)
 {
-    gtk_widget_dispose_template(GTK_WIDGET(object), shell_battery_popover_get_type());
+    ShellBatteryPopover *self = (ShellBatteryPopover *)object;
+    if (!self->template_disposed) {
+        self->template_disposed = TRUE;
+        gtk_widget_dispose_template(GTK_WIDGET(self), shell_battery_popover_get_type());
+    }
     G_OBJECT_CLASS(shell_battery_popover_parent_class)->dispose(object);
 }
 

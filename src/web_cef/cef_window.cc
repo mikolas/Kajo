@@ -487,13 +487,17 @@ void KajoBrowserWindow::OnConfigStoreChanged() {
     ReloadUserScripts();
   }
   if (adblock_ && adblock_custom_rules_path_ != prev_custom_rules) {
-    CefRefPtr<KajoBrowserWindow> self(this);
+    std::shared_ptr<WindowCallbackGate> gate = callback_gate_;
     std::shared_ptr<CefAdblockEngine> eng = adblock_;
     std::string custom_path = adblock_custom_rules_path_;
-    CefPostTask(TID_FILE_USER_VISIBLE, new UiTask([self, eng, custom_path]() {
+    CefPostTask(TID_FILE_USER_VISIBLE, new UiTask([gate, eng, custom_path]() {
       eng->ReloadFromDisk(custom_path);
-      CefPostTask(TID_UI, new UiTask([self]() {
-        if (!self->closing_) self->PushStateImmediate();
+      if (!gate || !gate->alive.load(std::memory_order_acquire)) return;
+      CefPostTask(TID_UI, new UiTask([gate]() {
+        CEF_REQUIRE_UI_THREAD();
+        if (KajoBrowserWindow* self = gate->GetIfAlive()) {
+          if (!self->closing_) self->PushStateImmediate();
+        }
       }));
     }));
   }
@@ -741,20 +745,24 @@ void KajoBrowserWindow::ShowWindow() {
   CEF_REQUIRE_UI_THREAD();
   if (config_sub_id_ == 0) {
     if (KajoConfigStore* cs = kajo_config_store_get_default()) {
-      CefRefPtr<KajoBrowserWindow> self(this);
-      auto* weak_holder = new CefRefPtr<KajoBrowserWindow>(self);
+      auto* gate_holder = new std::shared_ptr<WindowCallbackGate>(callback_gate_);
       config_sub_id_ = kajo_config_store_subscribe(
           cs,
           static_cast<KajoConfigDomain>(KAJO_CONFIG_DOMAIN_WEB | KAJO_CONFIG_DOMAIN_THEME),
           [](KajoConfigStore*, KajoConfigDomain, gpointer ud) {
-            auto* ref = static_cast<CefRefPtr<KajoBrowserWindow>*>(ud);
-            if (!ref || !(*ref)) return;
-            CefRefPtr<KajoBrowserWindow> w = *ref;
-            CefPostTask(TID_UI, new UiTask([w]() { w->OnConfigStoreChanged(); }));
+            auto* gp = static_cast<std::shared_ptr<WindowCallbackGate>*>(ud);
+            if (!gp || !(*gp) || !(*gp)->alive.load(std::memory_order_acquire)) return;
+            std::shared_ptr<WindowCallbackGate> gate = *gp;
+            CefPostTask(TID_UI, new UiTask([gate]() {
+              CEF_REQUIRE_UI_THREAD();
+              if (KajoBrowserWindow* w = gate->GetIfAlive()) {
+                w->OnConfigStoreChanged();
+              }
+            }));
           },
-          weak_holder,
+          gate_holder,
           [](gpointer ud) {
-            delete static_cast<CefRefPtr<KajoBrowserWindow>*>(ud);
+            delete static_cast<std::shared_ptr<WindowCallbackGate>*>(ud);
           });
     }
   }
@@ -2076,11 +2084,16 @@ void KajoBrowserWindow::RunRssBudgetCheck(uint64_t gen) {
     return;
   }
   const pid_t root_pid = getpid();
-  CefRefPtr<KajoBrowserWindow> self(this);
-  CefPostTask(TID_FILE_USER_VISIBLE, new UiTask([self, gen, root_pid]() {
+  std::shared_ptr<WindowCallbackGate> gate = callback_gate_;
+  CefPostTask(TID_FILE_USER_VISIBLE, new UiTask([gate, gen, root_pid]() {
+    if (!gate || !gate->alive.load(std::memory_order_acquire)) return;
     const uint64_t rss_bytes = MeasureProcessTreeRssBytes(root_pid);
-    CefPostTask(TID_UI, new UiTask([self, gen, rss_bytes]() {
-      self->HandleRssMeasurement(gen, rss_bytes);
+    if (!gate->alive.load(std::memory_order_acquire)) return;
+    CefPostTask(TID_UI, new UiTask([gate, gen, rss_bytes]() {
+      CEF_REQUIRE_UI_THREAD();
+      if (KajoBrowserWindow* self = gate->GetIfAlive()) {
+        self->HandleRssMeasurement(gen, rss_bytes);
+      }
     }));
   }));
 }
@@ -2522,13 +2535,17 @@ void KajoBrowserWindow::HandleFilterListDownloadComplete(const std::string& id,
                                                        const std::string& body) {
   if (closing_) return;
   if (ok && !body.empty() && adblock_) {
-    CefRefPtr<KajoBrowserWindow> self(this);
+    std::shared_ptr<WindowCallbackGate> gate = callback_gate_;
     std::shared_ptr<CefAdblockEngine> eng = adblock_;
     std::string body_copy = body;
-    CefPostTask(TID_FILE_USER_VISIBLE, new UiTask([self, eng, id, body_copy, http_status]() {
+    CefPostTask(TID_FILE_USER_VISIBLE, new UiTask([gate, eng, id, body_copy, http_status]() {
       const bool wrote = eng ? eng->WriteListFileOnly(id, body_copy) : false;
-      CefPostTask(TID_UI, new UiTask([self, id, wrote, http_status]() {
-        self->FinishFilterListWriteOnUi(id, wrote, http_status);
+      if (!gate || !gate->alive.load(std::memory_order_acquire)) return;
+      CefPostTask(TID_UI, new UiTask([gate, id, wrote, http_status]() {
+        CEF_REQUIRE_UI_THREAD();
+        if (KajoBrowserWindow* self = gate->GetIfAlive()) {
+          self->FinishFilterListWriteOnUi(id, wrote, http_status);
+        }
       }));
     }));
     return;
@@ -2553,15 +2570,19 @@ void KajoBrowserWindow::FinishFilterListWriteOnUi(const std::string& id,
     active_filter_reqs_.clear();
     filter_update_status_ = "Compiling filter lists...";
     PushStateToChrome();
-    CefRefPtr<KajoBrowserWindow> self(this);
+    std::shared_ptr<WindowCallbackGate> gate = callback_gate_;
     std::shared_ptr<CefAdblockEngine> eng = adblock_;
     std::string custom_path = adblock_custom_rules_path_;
     size_t ok_cnt = filter_updates_ok_;
     size_t fail_cnt = filter_updates_failed_;
-    CefPostTask(TID_FILE_USER_VISIBLE, new UiTask([self, eng, custom_path, ok_cnt, fail_cnt]() {
+    CefPostTask(TID_FILE_USER_VISIBLE, new UiTask([gate, eng, custom_path, ok_cnt, fail_cnt]() {
       if (eng) eng->ReloadFromDisk(custom_path);
-      CefPostTask(TID_UI, new UiTask([self, ok_cnt, fail_cnt]() {
-        if (!self->closing_) self->FinishFilterListReloadOnUi(ok_cnt, fail_cnt);
+      if (!gate || !gate->alive.load(std::memory_order_acquire)) return;
+      CefPostTask(TID_UI, new UiTask([gate, ok_cnt, fail_cnt]() {
+        CEF_REQUIRE_UI_THREAD();
+        if (KajoBrowserWindow* self = gate->GetIfAlive()) {
+          if (!self->closing_) self->FinishFilterListReloadOnUi(ok_cnt, fail_cnt);
+        }
       }));
     }));
   } else {

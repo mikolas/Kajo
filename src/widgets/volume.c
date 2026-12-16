@@ -604,6 +604,7 @@ typedef struct _ShellVolumePopover {
     GtkWidget *apps_box;
     GtkWidget *mute_button;
     GtkWidget *settings_btn;
+    gboolean   template_disposed;
 } ShellVolumePopover;
 
 typedef struct _ShellVolumePopoverClass {
@@ -615,7 +616,11 @@ G_DEFINE_TYPE(ShellVolumePopover, shell_volume_popover, GTK_TYPE_POPOVER)
 static void
 shell_volume_popover_dispose(GObject *object)
 {
-    gtk_widget_dispose_template(GTK_WIDGET(object), shell_volume_popover_get_type());
+    ShellVolumePopover *self = (ShellVolumePopover *)object;
+    if (!self->template_disposed) {
+        self->template_disposed = TRUE;
+        gtk_widget_dispose_template(GTK_WIDGET(self), shell_volume_popover_get_type());
+    }
     G_OBJECT_CLASS(shell_volume_popover_parent_class)->dispose(object);
 }
 

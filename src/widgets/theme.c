@@ -111,6 +111,7 @@ typedef struct _ShellThemePopover {
     GtkWidget *preset_grid;
     GtkWidget *status_badge;
     GtkWidget *settings_btn;
+    gboolean   template_disposed;
 } ShellThemePopover;
 
 typedef struct _ShellThemePopoverClass {
@@ -122,7 +123,11 @@ G_DEFINE_TYPE(ShellThemePopover, shell_theme_popover, GTK_TYPE_POPOVER)
 static void
 shell_theme_popover_dispose(GObject *object)
 {
-    gtk_widget_dispose_template(GTK_WIDGET(object), shell_theme_popover_get_type());
+    ShellThemePopover *self = (ShellThemePopover *)object;
+    if (!self->template_disposed) {
+        self->template_disposed = TRUE;
+        gtk_widget_dispose_template(GTK_WIDGET(self), shell_theme_popover_get_type());
+    }
     G_OBJECT_CLASS(shell_theme_popover_parent_class)->dispose(object);
 }
 

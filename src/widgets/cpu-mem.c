@@ -1290,6 +1290,7 @@ typedef struct _ShellCpuMemPopover {
     GtkWidget *power_label;
     GtkWidget *status_badge;
     GtkWidget *power_badge;
+    gboolean   template_disposed;
 } ShellCpuMemPopover;
 
 typedef struct _ShellCpuMemPopoverClass {
@@ -1301,7 +1302,11 @@ G_DEFINE_TYPE(ShellCpuMemPopover, shell_cpu_mem_popover, GTK_TYPE_POPOVER)
 static void
 shell_cpu_mem_popover_dispose(GObject *object)
 {
-    gtk_widget_dispose_template(GTK_WIDGET(object), shell_cpu_mem_popover_get_type());
+    ShellCpuMemPopover *self = (ShellCpuMemPopover *)object;
+    if (!self->template_disposed) {
+        self->template_disposed = TRUE;
+        gtk_widget_dispose_template(GTK_WIDGET(self), shell_cpu_mem_popover_get_type());
+    }
     G_OBJECT_CLASS(shell_cpu_mem_popover_parent_class)->dispose(object);
 }
 

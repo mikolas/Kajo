@@ -414,24 +414,67 @@ on_idle_toggled(GtkToggleButton *btn, gpointer user_data)
     update_cc_idle_ui(cc);
 }
 
+typedef struct {
+    gchar    *method_name;
+    GVariant *parameters;
+} LogindMethodCall;
+
 static void
-call_logind_manager_method(const char *method_name, GVariant *parameters)
+logind_method_call_free(LogindMethodCall *call)
 {
-    GError *error = NULL;
-    GDBusConnection *bus = g_bus_get_sync(G_BUS_TYPE_SYSTEM, NULL, &error);
+    if (!call) return;
+    g_free(call->method_name);
+    g_clear_pointer(&call->parameters, g_variant_unref);
+    g_free(call);
+}
+
+static void
+on_logind_method_done(GObject *source, GAsyncResult *res, gpointer user_data)
+{
+    g_autofree gchar *method = user_data;
+    g_autoptr(GError) err = NULL;
+    g_autoptr(GVariant) reply = g_dbus_connection_call_finish(G_DBUS_CONNECTION(source), res, &err);
+    (void)reply;
+    if (err && !g_error_matches(err, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
+        g_warning("control-center: login1.%s failed: %s",
+                  method ? method : "?", err->message);
+    }
+}
+
+static void
+on_logind_bus_ready(GObject *source G_GNUC_UNUSED, GAsyncResult *res, gpointer user_data)
+{
+    LogindMethodCall *call = user_data;
+    g_autoptr(GError) err = NULL;
+    g_autoptr(GDBusConnection) bus = g_bus_get_finish(res, &err);
     if (!bus) {
-        if (error) g_clear_error(&error);
+        if (err && !g_error_matches(err, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
+            g_warning("control-center: system bus unavailable for %s: %s",
+                      call->method_name, err->message);
+        }
+        logind_method_call_free(call);
         return;
     }
+
     g_dbus_connection_call(
         bus,
         "org.freedesktop.login1",
         "/org/freedesktop/login1",
         "org.freedesktop.login1.Manager",
-        method_name,
-        parameters,
-        NULL, G_DBUS_CALL_FLAGS_NONE, -1, NULL, NULL, NULL);
-    g_object_unref(bus);
+        call->method_name,
+        call->parameters ? g_variant_ref(call->parameters) : NULL,
+        NULL, G_DBUS_CALL_FLAGS_NONE, 10000, NULL,
+        on_logind_method_done, g_strdup(call->method_name));
+    logind_method_call_free(call);
+}
+
+static void
+call_logind_manager_method(const char *method_name, GVariant *parameters)
+{
+    LogindMethodCall *call = g_new0(LogindMethodCall, 1);
+    call->method_name = g_strdup(method_name);
+    call->parameters = parameters ? g_variant_ref_sink(parameters) : NULL;
+    g_bus_get(G_BUS_TYPE_SYSTEM, NULL, on_logind_bus_ready, call);
 }
 
 static void
@@ -677,6 +720,7 @@ typedef struct _ShellControlCenterPopover {
     GtkWidget *btn_lock;
     GtkWidget *btn_suspend;
     GtkWidget *btn_power;
+    gboolean   template_disposed;
 } ShellControlCenterPopover;
 
 typedef struct _ShellControlCenterPopoverClass {
@@ -688,7 +732,11 @@ G_DEFINE_TYPE(ShellControlCenterPopover, shell_control_center_popover, GTK_TYPE_
 static void
 shell_control_center_popover_dispose(GObject *object)
 {
-    gtk_widget_dispose_template(GTK_WIDGET(object), shell_control_center_popover_get_type());
+    ShellControlCenterPopover *self = (ShellControlCenterPopover *)object;
+    if (!self->template_disposed) {
+        self->template_disposed = TRUE;
+        gtk_widget_dispose_template(GTK_WIDGET(self), shell_control_center_popover_get_type());
+    }
     G_OBJECT_CLASS(shell_control_center_popover_parent_class)->dispose(object);
 }
 
@@ -861,6 +909,10 @@ control_center_destroy(ShellWidget *widget)
             g_signal_handlers_disconnect_by_data(pop->btn_power, cc);
     }
 
+    if (widget && widget->app && widget->app->idle_manager) {
+        shell_idle_manager_remove_listener(widget->app->idle_manager,
+                                           on_cc_idle_manager_changed, cc);
+    }
     kajo_alive_token_invalidate(cc->alive);
     g_clear_pointer(&cc->alive, kajo_alive_token_unref);
     if (cc->cancellable) {
@@ -920,6 +972,10 @@ control_center_disable(ShellWidget *widget)
     if (cc && cc->refresh_timer_id > 0) {
         g_source_remove(cc->refresh_timer_id);
         cc->refresh_timer_id = 0;
+    }
+    if (cc && cc->power_confirm_timer_id > 0) {
+        g_source_remove(cc->power_confirm_timer_id);
+        cc->power_confirm_timer_id = 0;
     }
 }
 

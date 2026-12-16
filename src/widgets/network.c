@@ -330,6 +330,7 @@ typedef struct _ShellNetworkPopover {
     GtkWidget *net_speed_label;
     GtkWidget *status_badge;
     GtkWidget *settings_btn;
+    gboolean   template_disposed;
 } ShellNetworkPopover;
 
 typedef struct _ShellNetworkPopoverClass {
@@ -341,7 +342,11 @@ G_DEFINE_TYPE(ShellNetworkPopover, shell_network_popover, GTK_TYPE_POPOVER)
 static void
 shell_network_popover_dispose(GObject *object)
 {
-    gtk_widget_dispose_template(GTK_WIDGET(object), shell_network_popover_get_type());
+    ShellNetworkPopover *self = (ShellNetworkPopover *)object;
+    if (!self->template_disposed) {
+        self->template_disposed = TRUE;
+        gtk_widget_dispose_template(GTK_WIDGET(self), shell_network_popover_get_type());
+    }
     G_OBJECT_CLASS(shell_network_popover_parent_class)->dispose(object);
 }
 

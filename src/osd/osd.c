@@ -31,6 +31,7 @@ typedef struct _ShellOSDWindow {
     GtkWidget *icon_img;
     GtkWidget *label;
     GtkWidget *level_bar;
+    gboolean   template_disposed;
 } ShellOSDWindow;
 
 typedef struct _ShellOSDWindowClass {
@@ -42,7 +43,12 @@ G_DEFINE_TYPE(ShellOSDWindow, shell_osd_window, GTK_TYPE_WINDOW)
 static void
 shell_osd_window_dispose(GObject *object)
 {
-    gtk_widget_dispose_template(GTK_WIDGET(object), shell_osd_window_get_type());
+    ShellOSDWindow *self = (ShellOSDWindow *)object;
+    if (!self->template_disposed) {
+        self->template_disposed = TRUE;
+        gtk_window_set_child(GTK_WINDOW(self), NULL);
+        gtk_widget_dispose_template(GTK_WIDGET(self), shell_osd_window_get_type());
+    }
     G_OBJECT_CLASS(shell_osd_window_parent_class)->dispose(object);
 }
 

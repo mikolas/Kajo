@@ -372,6 +372,17 @@ get_active_login1_session_path(GDBusConnection *bus)
     return g_strdup("/org/freedesktop/login1/session/auto");
 }
 
+static void
+on_login1_set_brightness_done(GObject *source, GAsyncResult *res, gpointer user_data G_GNUC_UNUSED)
+{
+    g_autoptr(GError) err = NULL;
+    g_autoptr(GVariant) reply = g_dbus_connection_call_finish(G_DBUS_CONNECTION(source), res, &err);
+    (void)reply;
+    if (err && !g_error_matches(err, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
+        g_debug("hw_caps: login1 SetBrightness failed: %s", err->message);
+    }
+}
+
 gboolean
 shell_hw_caps_set_display_brightness_pct(const ShellHwCaps *caps, gint pct)
 {
@@ -411,7 +422,7 @@ shell_hw_caps_set_display_brightness_pct(const ShellHwCaps *caps, gint pct)
         "org.freedesktop.login1.Session",
         "SetBrightness",
         g_variant_new("(ssu)", "backlight", device_name, (guint32)val),
-        NULL, G_DBUS_CALL_FLAGS_NONE, -1, NULL, NULL, NULL);
+        NULL, G_DBUS_CALL_FLAGS_NONE, 3000, NULL, on_login1_set_brightness_done, NULL);
     return TRUE;
 }
 
