@@ -212,6 +212,7 @@ test_domain_ide_files_mod(void)
     KajoWebCfg *web = kajo_web_cfg_new_default();
     g_assert_cmpint(web->hardware_acceleration, ==, KAJO_WEB_HW_ALWAYS);
     g_assert_cmpint(web->rail_mode, ==, KAJO_WEB_RAIL_AUTOHIDE);
+    g_assert_cmpint(web->memory_limit_mb, ==, 0);
     web->rail_mode = KAJO_WEB_RAIL_COMPACT;
     web->rail_side = KAJO_WEB_SIDE_RIGHT;
     web->rail_width_px = 280;
@@ -221,6 +222,15 @@ test_domain_ide_files_mod(void)
     KajoWebCfg *web2 = kajo_web_cfg_new_default();
     g_assert_true(kajo_cfg_domain_parse_toml_str(s_web, web2, web_str, -1, FALSE, "web.toml"));
     g_assert_true(kajo_cfg_domain_equal(s_web, web, web2));
+    /* memory_limit_mb normalization: 0 stays 0 (disabled), positive values clamp to [512..16384] */
+    g_assert_true(kajo_cfg_domain_parse_toml_str(s_web, web2, "memory_limit_mb = 200\n", -1, FALSE, "web.toml"));
+    g_assert_cmpint(web2->memory_limit_mb, ==, 512);
+    g_assert_true(kajo_cfg_domain_parse_toml_str(s_web, web2, "memory_limit_mb = 99999\n", -1, FALSE, "web.toml"));
+    g_assert_cmpint(web2->memory_limit_mb, ==, 16384);
+    g_assert_true(kajo_cfg_domain_parse_toml_str(s_web, web2, "memory_limit_mb = 4096\n", -1, FALSE, "web.toml"));
+    g_assert_cmpint(web2->memory_limit_mb, ==, 4096);
+    g_assert_true(kajo_cfg_domain_parse_toml_str(s_web, web2, "memory_limit_mb = 0\n", -1, FALSE, "web.toml"));
+    g_assert_cmpint(web2->memory_limit_mb, ==, 0);
     kajo_web_cfg_free(web2);
     kajo_web_cfg_free(web);
 

@@ -442,7 +442,9 @@ bool KajoBrowserWindow::SuspendTab(uint64_t tab_id, bool manual, bool under_pres
       return false;
     }
     if (under_pressure) {
-      if (!web_model_can_suspend_under_pressure(model_, t, TRUE)) {
+      const gint64 now = g_get_monotonic_time();
+      if (!web_model_can_suspend_under_pressure(model_, t, TRUE) ||
+          (now - t->last_active_us) < kRssEvictMinIdleUs) {
         return false;
       }
     } else if (!web_model_can_suspend(model_, t, suspend_idle_min_, g_get_monotonic_time())) {
@@ -506,6 +508,7 @@ bool KajoBrowserWindow::HasPressureEligibleBackgroundTab() {
 
 std::optional<uint64_t> KajoBrowserWindow::PickPressureEvictionVictim() {
   if (!model_ || closing_) return std::nullopt;
+  const gint64 now = g_get_monotonic_time();
   std::vector<PressureTabCandidate> candidates;
   candidates.reserve(model_->tabs->len);
   for (guint i = 0; i < model_->tabs->len; ++i) {
@@ -515,7 +518,7 @@ std::optional<uint64_t> KajoBrowserWindow::PickPressureEvictionVictim() {
       candidates.push_back({t->id, t->last_active_us, t->pinned != FALSE});
     }
   }
-  return SelectPressureVictim(candidates);
+  return SelectPressureVictim(candidates, now, kRssEvictMinIdleUs);
 }
 
 void KajoBrowserWindow::ScheduleRssMonitorTimer(int64_t delay_ms) {
@@ -582,13 +585,15 @@ void KajoBrowserWindow::HandleRssMeasurement(uint64_t gen, uint64_t rss_bytes) {
     return;
   }
   if (decision == RssBudgetDecision::kEvictAndCooldown) {
+    bool evicted = false;
     if (auto victim = PickPressureEvictionVictim()) {
       if (SuspendTab(*victim, false, true)) {
         PushStateToChrome();
+        evicted = true;
       }
     }
     if (HasPressureEligibleBackgroundTab()) {
-      ScheduleRssMonitorTimer(kRssEvictCooldownMs);
+      ScheduleRssMonitorTimer(evicted ? kRssEvictCooldownMs : kRssPollIntervalMs);
     } else {
       rss_budget_.Reset();
     }

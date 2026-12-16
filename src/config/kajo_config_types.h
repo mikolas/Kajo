@@ -368,7 +368,7 @@ typedef struct {
     gboolean              gpu_process_webgl;
     gboolean              smooth_scrolling;
     gint                  suspend_idle_min;       /* 0 or [5..240], default 30 */
-    gint                  memory_limit_mb;        /* [512..16384], default 2048 */
+    gint                  memory_limit_mb;        /* 0 (disabled) or [512..16384], default 0 */
 
     gboolean              adblock_enabled;
     gboolean              adblock_auto_sync;

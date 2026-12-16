@@ -1334,6 +1334,31 @@ static void test_mem_budget_and_demand_timer(void) {
   auto v2 = SelectPressureVictim(pinned_only);
   g_assert_true(v2.has_value());
   g_assert_cmpuint(*v2, ==, 4);
+
+  /* 7. Pressure eviction minimum idle grace period (kRssEvictMinIdleUs = 60s) */
+  const int64_t t_now = 1000LL * 1000000LL;
+  std::vector<PressureTabCandidate> all_recent = {
+      {10, t_now - 10LL * 1000000LL, false},
+      {11, t_now - 59LL * 1000000LL, false},
+  };
+  g_assert_false(SelectPressureVictim(all_recent, t_now, kRssEvictMinIdleUs).has_value());
+
+  std::vector<PressureTabCandidate> mixed_age = {
+      {10, t_now - 10LL * 1000000LL, false},  /* recent unpinned -> protected by grace */
+      {11, t_now - 120LL * 1000000LL, true},  /* old pinned -> eligible */
+      {12, t_now - 70LL * 1000000LL, false},  /* old unpinned -> preferred over pinned */
+  };
+  auto v3 = SelectPressureVictim(mixed_age, t_now, kRssEvictMinIdleUs);
+  g_assert_true(v3.has_value());
+  g_assert_cmpuint(*v3, ==, 12);
+
+  std::vector<PressureTabCandidate> recent_unpinned_old_pinned = {
+      {10, t_now - 10LL * 1000000LL, false},  /* recent unpinned -> protected */
+      {11, t_now - 120LL * 1000000LL, true},  /* old pinned -> picked */
+  };
+  auto v4 = SelectPressureVictim(recent_unpinned_old_pinned, t_now, kRssEvictMinIdleUs);
+  g_assert_true(v4.has_value());
+  g_assert_cmpuint(*v4, ==, 11);
 }
 
 static void test_loopback_proxy_start_stop_stress(void) {

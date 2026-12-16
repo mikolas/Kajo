@@ -25,6 +25,7 @@ namespace kajo_web {
  * tab exists, so single-tab or all-suspended sessions emit zero wakeups. */
 constexpr int64_t kRssPollIntervalMs = 30000;
 constexpr int64_t kRssEvictCooldownMs = 3000;
+constexpr int64_t kRssEvictMinIdleUs = 60LL * 1000000LL;
 constexpr uint64_t kRssHysteresisPercent = 90;
 
 /* Parses PPID (field 4) from a Linux /proc/<pid>/stat line.
@@ -273,13 +274,16 @@ struct PressureTabCandidate {
  * Tier 1: oldest eligible unpinned tab.
  * Tier 2: oldest eligible pinned tab, only when no unpinned candidate exists. */
 inline std::optional<uint64_t> SelectPressureVictim(
-    const std::vector<PressureTabCandidate>& candidates) {
+    const std::vector<PressureTabCandidate>& candidates,
+    int64_t now_us = 0,
+    int64_t min_idle_us = 0) {
   auto pick_oldest = [&](bool want_pinned) -> std::optional<uint64_t> {
     bool found = false;
     uint64_t best_id = 0;
     int64_t best_us = std::numeric_limits<int64_t>::max();
     for (const auto& c : candidates) {
       if (c.pinned != want_pinned) continue;
+      if (min_idle_us > 0 && (now_us - c.last_active_us) < min_idle_us) continue;
       if (!found || c.last_active_us < best_us) {
         found = true;
         best_id = c.id;

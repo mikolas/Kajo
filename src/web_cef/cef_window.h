@@ -479,7 +479,7 @@ private:
   int mono_font_size_px_ = 13;
   int min_font_size_px_ = 9;
   int suspend_idle_min_ = 30;
-  int memory_limit_mb_ = 2048;
+  int memory_limit_mb_ = 0;
   int color_scheme_ = 0;
   int cookie_policy_ = 0;
   bool user_scripts_enabled_ = false;
