@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 #include "../config.h"
 #include "../icons.h"
+#include "../lock/auth_ui_helpers.h"
 #include "../lock/pam_auth.h"
 #include "../theme.h"
 #include "greetd_ipc.h"
@@ -172,46 +173,20 @@ trigger_error_shake(GreeterSurface *surf)
     surf->shake_timer_id = g_timeout_add(32, on_shake_tick, surf);
 }
 
-static gboolean
-password_entry_has_focus(GreeterSurface *surf)
-{
-    if (!surf || !surf->window || !surf->password_entry)
-        return FALSE;
-
-    if (gtk_widget_get_focus_child(surf->password_entry) != NULL)
-        return TRUE;
-
-    GtkWidget *focus = gtk_window_get_focus(GTK_WINDOW(surf->window));
-    return (focus && (focus == surf->password_entry ||
-                      gtk_widget_is_ancestor(focus, surf->password_entry)));
-}
-
 static void
 focus_password_entry_preserve_cursor(GreeterSurface *surf)
 {
-    if (!surf || !surf->password_entry)
+    if (!surf)
         return;
-
-    if (!password_entry_has_focus(surf)) {
-        gtk_widget_grab_focus(surf->password_entry);
-        gtk_editable_set_position(GTK_EDITABLE(surf->password_entry), -1);
-    }
+    kajo_auth_focus_password_entry(surf->window, surf->password_entry);
 }
 
 static void
 reset_and_clear_password_entry(GreeterSurface *surf, gboolean clear_text)
 {
-    if (!surf || !surf->password_entry)
+    if (!surf)
         return;
-
-    /* Toggling show-peek-icon off/on forces GtkPasswordEntry's inner GtkText
-       back to masked mode (visibility = FALSE) even if the user clicked the eye icon */
-    gtk_password_entry_set_show_peek_icon(GTK_PASSWORD_ENTRY(surf->password_entry), FALSE);
-    gtk_password_entry_set_show_peek_icon(GTK_PASSWORD_ENTRY(surf->password_entry), TRUE);
-
-    if (clear_text) {
-        gtk_editable_set_text(GTK_EDITABLE(surf->password_entry), "");
-    }
+    kajo_auth_reset_password_entry(surf->password_entry, clear_text);
 }
 
 static void
@@ -510,19 +485,7 @@ call_logind_power_method(GreeterApp *app, const gchar *method_name)
     if (!app->system_bus)
         return;
 
-    g_dbus_connection_call(
-        app->system_bus,
-        "org.freedesktop.login1",
-        "/org/freedesktop/login1",
-        "org.freedesktop.login1.Manager",
-        method_name,
-        g_variant_new("(b)", TRUE),
-        NULL,
-        G_DBUS_CALL_FLAGS_NONE,
-        -1,
-        NULL,
-        NULL,
-        NULL);
+    kajo_auth_call_logind_power(app->system_bus, method_name);
 }
 
 static void
@@ -646,21 +609,8 @@ build_greeter_surface(GreeterApp *app, GdkMonitor *monitor, gboolean is_primary)
     gtk_widget_set_valign(center_box, GTK_ALIGN_CENTER);
 
     /* Hero Clock & Date */
-    GtkWidget *clock_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
-    gtk_widget_set_halign(clock_box, GTK_ALIGN_CENTER);
-    gtk_widget_set_margin_bottom(clock_box, 8);
-
-    surf->clock_label = gtk_label_new("00 : 00");
-    gtk_widget_add_css_class(surf->clock_label, "lock-clock-label");
-    gtk_widget_set_halign(surf->clock_label, GTK_ALIGN_CENTER);
-
-    surf->date_label = gtk_label_new("");
-    gtk_widget_add_css_class(surf->date_label, "lock-date-label");
-    gtk_widget_set_halign(surf->date_label, GTK_ALIGN_CENTER);
-
-    gtk_box_append(GTK_BOX(clock_box), surf->clock_label);
-    gtk_box_append(GTK_BOX(clock_box), surf->date_label);
-    gtk_box_append(GTK_BOX(center_box), clock_box);
+    gtk_box_append(GTK_BOX(center_box),
+                   kajo_auth_build_hero_clock(8, &surf->clock_label, &surf->date_label));
 
     if (is_primary) {
         GreeterUser *init_user = g_ptr_array_index(app->users, app->selected_user_idx);
@@ -674,18 +624,7 @@ build_greeter_surface(GreeterApp *app, GdkMonitor *monitor, gboolean is_primary)
         gtk_widget_set_halign(card, GTK_ALIGN_CENTER);
 
         /* Avatar Ring */
-        GtkWidget *avatar_wrap = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
-        gtk_widget_add_css_class(avatar_wrap, "lock-avatar-ring");
-        gtk_widget_set_halign(avatar_wrap, GTK_ALIGN_CENTER);
-
-        GtkWidget *user_icon = gtk_image_new_from_icon_name("tb-user-symbolic");
-        gtk_image_set_pixel_size(GTK_IMAGE(user_icon), 32);
-        gtk_widget_set_halign(user_icon, GTK_ALIGN_CENTER);
-        gtk_widget_set_valign(user_icon, GTK_ALIGN_CENTER);
-        gtk_widget_set_hexpand(user_icon, TRUE);
-        gtk_widget_set_vexpand(user_icon, TRUE);
-        gtk_box_append(GTK_BOX(avatar_wrap), user_icon);
-        gtk_box_append(GTK_BOX(card), avatar_wrap);
+        gtk_box_append(GTK_BOX(card), kajo_auth_build_avatar_badge());
 
         /* Real Name & @username Badge */
         surf->realname_label = gtk_label_new(init_user->real_name);
