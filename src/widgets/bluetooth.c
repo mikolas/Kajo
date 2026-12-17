@@ -69,9 +69,15 @@ typedef struct {
 
     KajoAliveToken *alive;
     GCancellable *cancellable;
+    gboolean disabled;
+    gboolean panel_active;
     gboolean bus_connecting;
     gboolean om_connecting;
     GDBusObjectManager *object_manager;
+    gulong om_added_id;
+    gulong om_removed_id;
+    gulong om_props_id;
+    gboolean om_signals_blocked;
     GDBusProxy *adapter_proxy;
     GDBusConnection *bus;
     guint agent_reg_id;
@@ -654,6 +660,54 @@ is_popover_open(BluetoothWidget *bt)
 }
 
 static gboolean
+bluetooth_should_refresh(const BluetoothWidget *bt)
+{
+    if (bt == NULL || bt->disabled)
+        return FALSE;
+    if (!shell_app_is_session_active(bt->base.app))
+        return FALSE;
+    return bt->panel_active || is_popover_open((BluetoothWidget *)bt);
+}
+
+static void
+bluetooth_sync_om_signals(BluetoothWidget *bt)
+{
+    if (bt == NULL || bt->object_manager == NULL)
+        return;
+
+    gboolean should_listen = bluetooth_should_refresh(bt);
+    if (should_listen && bt->om_signals_blocked) {
+        if (bt->om_added_id != 0)
+            g_signal_handler_unblock(bt->object_manager, bt->om_added_id);
+        if (bt->om_removed_id != 0)
+            g_signal_handler_unblock(bt->object_manager, bt->om_removed_id);
+        if (bt->om_props_id != 0)
+            g_signal_handler_unblock(bt->object_manager, bt->om_props_id);
+        bt->om_signals_blocked = FALSE;
+    } else if (!should_listen && !bt->om_signals_blocked) {
+        if (bt->om_added_id != 0)
+            g_signal_handler_block(bt->object_manager, bt->om_added_id);
+        if (bt->om_removed_id != 0)
+            g_signal_handler_block(bt->object_manager, bt->om_removed_id);
+        if (bt->om_props_id != 0)
+            g_signal_handler_block(bt->object_manager, bt->om_props_id);
+        bt->om_signals_blocked = TRUE;
+    }
+}
+
+static void
+bluetooth_clear_popover_rows(BluetoothWidget *bt)
+{
+    if (bt == NULL)
+        return;
+    clear_list_box(bt->paired_list_box);
+    clear_list_box(bt->discovered_list_box);
+    if (bt->device_rows != NULL) {
+        g_hash_table_remove_all(bt->device_rows);
+    }
+}
+
+static gboolean
 bluetooth_property_name_is_relevant(const gchar *interface_name, const gchar *prop_name)
 {
     if (interface_name == NULL || prop_name == NULL)
@@ -738,6 +792,8 @@ on_bluetooth_refresh_timeout(gpointer user_data)
 {
     BluetoothWidget *bt = user_data;
     bt->refresh_timer_id = 0;
+    if (!bluetooth_should_refresh(bt))
+        return G_SOURCE_REMOVE;
     refresh_bluetooth_state(bt);
     return G_SOURCE_REMOVE;
 }
@@ -746,6 +802,8 @@ static void
 schedule_bluetooth_refresh(BluetoothWidget *bt)
 {
     if (bt == NULL || bt->refresh_timer_id != 0)
+        return;
+    if (!bluetooth_should_refresh(bt))
         return;
     bt->refresh_timer_id = g_timeout_add(BLUETOOTH_REFRESH_DEBOUNCE_MS,
                                          on_bluetooth_refresh_timeout, bt);
@@ -808,16 +866,25 @@ on_popover_visibility_changed(GObject *gobject, GParamSpec *pspec, gpointer user
     BluetoothWidget *bt = user_data;
 
     if (gtk_widget_get_mapped(GTK_WIDGET(popover)) || gtk_widget_get_visible(GTK_WIDGET(popover))) {
-        /* Popover opened: refresh state and devices list once */
+        /* Popover opened: ensure signals are active and refresh state and devices list once */
+        bluetooth_sync_om_signals(bt);
         refresh_bluetooth_state(bt);
     } else {
-        /* Popover closed: stop active discovery if running */
+        /* Popover closed: stop active discovery if running and release popover rows */
         if (bt->is_discovering && bt->adapter_proxy != NULL) {
             g_dbus_proxy_call(bt->adapter_proxy, "StopDiscovery", NULL,
                               G_DBUS_CALL_FLAGS_NONE, -1, NULL, NULL, NULL);
             bt->is_discovering = FALSE;
         }
-        update_bluetooth_ui(bt);
+        bluetooth_clear_popover_rows(bt);
+        bluetooth_sync_om_signals(bt);
+        if (!bluetooth_should_refresh(bt) && bt->refresh_timer_id != 0) {
+            g_source_remove(bt->refresh_timer_id);
+            bt->refresh_timer_id = 0;
+        }
+        if (bluetooth_should_refresh(bt)) {
+            update_bluetooth_ui(bt);
+        }
     }
 }
 
@@ -835,16 +902,24 @@ on_bt_om_ready(GObject *source G_GNUC_UNUSED, GAsyncResult *res, gpointer user_d
 
     if (!om || g_error_matches(err, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
         bt->is_powered = FALSE;
-        update_bluetooth_ui(bt);
+        if (bluetooth_should_refresh(bt)) {
+            update_bluetooth_ui(bt);
+        }
         return;
     }
 
     bt->object_manager = g_steal_pointer(&om);
-    g_signal_connect(bt->object_manager, "object-added", G_CALLBACK(on_object_added), bt);
-    g_signal_connect(bt->object_manager, "object-removed", G_CALLBACK(on_object_removed), bt);
-    g_signal_connect(bt->object_manager, "interface-proxy-properties-changed",
-                     G_CALLBACK(on_interface_proxy_properties_changed), bt);
-    refresh_bluetooth_state(bt);
+    bt->om_added_id = g_signal_connect(bt->object_manager, "object-added",
+                                       G_CALLBACK(on_object_added), bt);
+    bt->om_removed_id = g_signal_connect(bt->object_manager, "object-removed",
+                                         G_CALLBACK(on_object_removed), bt);
+    bt->om_props_id = g_signal_connect(bt->object_manager, "interface-proxy-properties-changed",
+                                       G_CALLBACK(on_interface_proxy_properties_changed), bt);
+    bt->om_signals_blocked = FALSE;
+    bluetooth_sync_om_signals(bt);
+    if (bluetooth_should_refresh(bt)) {
+        refresh_bluetooth_state(bt);
+    }
 }
 
 static void
@@ -861,7 +936,9 @@ on_bt_bus_ready(GObject *source G_GNUC_UNUSED, GAsyncResult *res, gpointer user_
 
     if (!bus || g_error_matches(err, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
         bt->is_powered = FALSE;
-        update_bluetooth_ui(bt);
+        if (bluetooth_should_refresh(bt)) {
+            update_bluetooth_ui(bt);
+        }
         return;
     }
 
@@ -965,6 +1042,10 @@ update_bluetooth_ui(BluetoothWidget *bt)
     gtk_image_set_from_icon_name(GTK_IMAGE(bt->icon_img), icon_name);
     gtk_label_set_text(GTK_LABEL(bt->label), label_text);
     shell_widget_apply_mode_visibility(bt->base.mode, bt->icon_img, bt->label);
+
+    /* Update Popover Controls (Popout-Gated) */
+    if (!is_popover_open(bt))
+        return;
 
     if (bt->power_switch != NULL) {
         g_signal_handlers_block_by_func(bt->power_switch, on_power_switch_toggled, bt);
@@ -1106,6 +1187,7 @@ bluetooth_widget_create(ShellCompositor *compositor)
     BluetoothWidget *bt = g_new0(BluetoothWidget, 1);
     bt->base.klass = &bluetooth_widget_class;
     bt->compositor = compositor;
+    bt->panel_active = TRUE;
     bt->is_powered = TRUE;
 
     /* Build Panel Button */
@@ -1126,7 +1208,6 @@ bluetooth_widget_create(ShellCompositor *compositor)
 
     bt->alive = kajo_alive_token_new(bt);
     bt->cancellable = g_cancellable_new();
-    refresh_bluetooth_state(bt);
 
     return (ShellWidget *)bt;
 }
@@ -1168,6 +1249,10 @@ bluetooth_widget_destroy(ShellWidget *widget)
     }
     if (bt->object_manager != NULL) {
         g_signal_handlers_disconnect_by_data(bt->object_manager, bt);
+        bt->om_added_id = 0;
+        bt->om_removed_id = 0;
+        bt->om_props_id = 0;
+        bt->om_signals_blocked = FALSE;
         g_object_unref(bt->object_manager);
         bt->object_manager = NULL;
     }
@@ -1194,10 +1279,14 @@ bluetooth_widget_enable(ShellWidget *widget)
 {
     BluetoothWidget *bt = (BluetoothWidget *)widget;
     if (bt) {
+        bt->disabled = FALSE;
+        bt->panel_active = shell_app_is_panel_active(widget->app);
         if (bt->icon_img) {
             gtk_image_set_pixel_size(GTK_IMAGE(bt->icon_img), shell_widget_get_icon_size(widget));
         }
         shell_widget_apply_mode_visibility(widget->mode, bt->icon_img, bt->label);
+        bluetooth_sync_om_signals(bt);
+        refresh_bluetooth_state(bt);
     }
 }
 
@@ -1205,9 +1294,39 @@ static void
 bluetooth_widget_disable(ShellWidget *widget)
 {
     BluetoothWidget *bt = (BluetoothWidget *)widget;
-    if (bt && bt->refresh_timer_id != 0) {
-        g_source_remove(bt->refresh_timer_id);
-        bt->refresh_timer_id = 0;
+    if (bt) {
+        bt->disabled = TRUE;
+        if (bt->refresh_timer_id != 0) {
+            g_source_remove(bt->refresh_timer_id);
+            bt->refresh_timer_id = 0;
+        }
+        bluetooth_sync_om_signals(bt);
+    }
+}
+
+static void
+bluetooth_widget_set_active(ShellWidget *widget, gboolean active)
+{
+    BluetoothWidget *bt = (BluetoothWidget *)widget;
+    if (bt == NULL)
+        return;
+
+    gboolean was_active = bt->panel_active;
+    bt->panel_active = active ? TRUE : FALSE;
+
+    shell_widget_apply_mode_visibility(widget->mode, bt->icon_img, bt->label);
+    bluetooth_sync_om_signals(bt);
+
+    if (!bluetooth_should_refresh(bt)) {
+        if (bt->refresh_timer_id != 0) {
+            g_source_remove(bt->refresh_timer_id);
+            bt->refresh_timer_id = 0;
+        }
+        return;
+    }
+
+    if (bt->panel_active && !was_active) {
+        refresh_bluetooth_state(bt);
     }
 }
 
@@ -1219,6 +1338,7 @@ const ShellWidgetClass bluetooth_widget_class = {
     .get_widget = bluetooth_widget_get_widget,
     .enable = bluetooth_widget_enable,
     .disable = bluetooth_widget_disable,
+    .set_active = bluetooth_widget_set_active,
 };
 
 /* ─── Unit Test Helpers ─── */
@@ -1328,4 +1448,11 @@ bluetooth_widget_test_get_refresh_timer_id(const ShellWidget *widget)
 {
     const BluetoothWidget *bt = (const BluetoothWidget *)widget;
     return bt ? bt->refresh_timer_id : 0;
+}
+
+guint
+bluetooth_widget_test_get_device_row_count(const ShellWidget *widget)
+{
+    const BluetoothWidget *bt = (const BluetoothWidget *)widget;
+    return (bt && bt->device_rows) ? g_hash_table_size(bt->device_rows) : 0;
 }
