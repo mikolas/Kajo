@@ -23,6 +23,9 @@ enum ResourceTypeMask : uint32_t {
   RT_FONT = 1u << 6,
   RT_MEDIA = 1u << 7,
   RT_MAIN_FRAME = 1u << 8,
+  RT_PING = 1u << 9,
+  RT_WEBSOCKET = 1u << 10,
+  RT_OBJECT = 1u << 11,
   RT_ANY = 0xFFFFFFFFu,
 };
 
@@ -69,6 +72,10 @@ struct FilterSnapshot {
 
   std::vector<StrSpan> block_domains;
   std::vector<StrSpan> exc_domains;
+  std::vector<StrSpan> doc_exc_domains;
+  std::vector<StrSpan> elemhide_exc_domains;
+  std::vector<StrSpan> generichide_exc_domains;
+  std::unordered_set<std::string> badfilter_keys; /* transient; cleared in Finalize() */
 
   std::vector<CompactNetRule> domain_rule_storage;
   std::vector<KeyedIdx> domain_rule_index;

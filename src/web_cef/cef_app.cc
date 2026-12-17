@@ -28,7 +28,8 @@ const char* kWidevineSearchPaths[] = {
 
 const char* kYtAdSkipScript = R"JS(
 (() => {
-  if (window.__kajoYtAdSkip && !window.__kajoYtAdSkip.stopped) return;
+  const YT_SYM = Symbol.for('kajo.web.ytskip');
+  if (window[YT_SYM] && !window[YT_SYM].stopped) return;
   let stopped = false;
   let skipTimer = 0, obs = null, bootObs = null, bootStop = 0;
   let curPlayer = null, savedMute = null, inAd = false;
@@ -117,8 +118,12 @@ const char* kYtAdSkipScript = R"JS(
     document.removeEventListener('yt-page-data-updated', onDataUpdated);
     document.removeEventListener('DOMContentLoaded', boot);
   };
-  window.__kajoYtAdSkip = { stopped: false, stop };
-  window.__kajoYtSkipInstalled = true;
+  Object.defineProperty(window, YT_SYM, {
+    value: { stopped: false, stop },
+    enumerable: false,
+    configurable: true,
+    writable: true
+  });
   document.addEventListener('yt-navigate-finish', onNavFinish);
   document.addEventListener('yt-page-data-updated', onDataUpdated);
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
@@ -259,6 +264,9 @@ void KajoCefApp::OnBeforeCommandLineProcessing(const CefString& process_type,
     if (!command_line->HasSwitch("disable-breakpad")) {
       command_line->AppendSwitch("disable-breakpad");
     }
+    if (!command_line->HasSwitch("disable-chrome-login-prompt")) {
+      command_line->AppendSwitch("disable-chrome-login-prompt");
+    }
     if (!command_line->HasSwitch("disk-cache-size")) {
       command_line->AppendSwitchWithValue("disk-cache-size", "268435456");
     }
@@ -310,13 +318,40 @@ private:
 
 const char* kWebNotifyShimScript = R"JS(
 (() => {
-  if (window.__kajoNotifyShimInstalled) return;
-  window.__kajoNotifyShimInstalled = true;
-  if (typeof window.__kajoNotifyPermState !== 'string') {
-    window.__kajoNotifyPermState = 'default';
-  }
+  const NOTIFY_SYM = Symbol.for('kajo.web.notify');
+  const PROBE_SYM = Symbol.for('kajo.web.probe');
+  if (window[NOTIFY_SYM]) return;
+
+  const nativeShow = typeof window.__kajoNotifyShow === 'function' ? window.__kajoNotifyShow : null;
+  const nativeClose = typeof window.__kajoNotifyClose === 'function' ? window.__kajoNotifyClose : null;
+  const nativeReqPerm = typeof window.__kajoNotifyReqPerm === 'function' ? window.__kajoNotifyReqPerm : null;
+  const nativeSyncReq = typeof window.__kajoNotifySyncReq === 'function' ? window.__kajoNotifySyncReq : null;
+  const nativeProbe = typeof window.__kajoSendWebAppProbe === 'function' ? window.__kajoSendWebAppProbe : null;
+  const nativeFormDirty = typeof window.__kajoFormDirty === 'function' ? window.__kajoFormDirty : null;
+
+  try { delete window.__kajoNotifyShow; } catch (_) {}
+  try { delete window.__kajoNotifyClose; } catch (_) {}
+  try { delete window.__kajoNotifyReqPerm; } catch (_) {}
+  try { delete window.__kajoNotifySyncReq; } catch (_) {}
+  try { delete window.__kajoSendWebAppProbe; } catch (_) {}
+  try { delete window.__kajoFormDirty; } catch (_) {}
+
+  let permState = 'default';
+  const permListeners = new Set();
   const activeNotifs = new Map();
   let seq = 1;
+
+  const toPermissionsApiState = (s) => (s === 'granted' || s === 'denied') ? s : 'prompt';
+
+  const setPermState = (next) => {
+    const safe = (next === 'granted' || next === 'denied') ? next : 'default';
+    if (permState === safe) return;
+    permState = safe;
+    const apiState = toPermissionsApiState(safe);
+    for (const st of permListeners) {
+      try { st.__update(apiState); } catch (_) {}
+    }
+  };
 
   class KajoNotification extends EventTarget {
     constructor(title, options = {}) {
@@ -336,9 +371,10 @@ const char* kWebNotifyShimScript = R"JS(
       this.onclose = null;
       this.onerror = null;
       this.onshow = null;
-      this.__kajoId = 'n_' + (++seq) + '_' + Date.now();
+      const nid = 'n_' + (++seq) + '_' + Date.now();
+      Object.defineProperty(this, '_kajoId', { value: nid, enumerable: false });
 
-      if (window.__kajoNotifyPermState !== 'granted') {
+      if (permState !== 'granted') {
         queueMicrotask(() => {
           const ev = new Event('error');
           if (typeof this.onerror === 'function') { try { this.onerror(ev); } catch (_) {} }
@@ -347,9 +383,9 @@ const char* kWebNotifyShimScript = R"JS(
         return;
       }
 
-      activeNotifs.set(this.__kajoId, this);
-      if (typeof window.__kajoNotifyShow === 'function') {
-        window.__kajoNotifyShow(this.title, this.body, this.tag, this.__kajoId);
+      activeNotifs.set(nid, this);
+      if (nativeShow) {
+        nativeShow(this.title, this.body, this.tag, nid);
       }
       queueMicrotask(() => {
         const ev = new Event('show');
@@ -359,10 +395,11 @@ const char* kWebNotifyShimScript = R"JS(
     }
 
     close() {
-      if (!activeNotifs.has(this.__kajoId)) return;
-      activeNotifs.delete(this.__kajoId);
-      if (typeof window.__kajoNotifyClose === 'function') {
-        window.__kajoNotifyClose(this.__kajoId);
+      const nid = this._kajoId;
+      if (!activeNotifs.has(nid)) return;
+      activeNotifs.delete(nid);
+      if (nativeClose) {
+        nativeClose(nid);
       }
       const ev = new Event('close');
       if (typeof this.onclose === 'function') { try { this.onclose(ev); } catch (_) {} }
@@ -370,7 +407,7 @@ const char* kWebNotifyShimScript = R"JS(
     }
 
     static get permission() {
-      return window.__kajoNotifyPermState || 'default';
+      return permState || 'default';
     }
 
     static get maxActions() {
@@ -378,18 +415,18 @@ const char* kWebNotifyShimScript = R"JS(
     }
 
     static requestPermission(deprecatedCallback) {
-      if (typeof window.__kajoNotifyReqPerm !== 'function') {
-        const res = window.__kajoNotifyPermState || 'default';
+      if (!nativeReqPerm) {
+        const res = permState || 'default';
         if (typeof deprecatedCallback === 'function') {
           try { deprecatedCallback(res); } catch (_) {}
         }
         return Promise.resolve(res);
       }
-      return window.__kajoNotifyReqPerm(deprecatedCallback);
+      return nativeReqPerm(deprecatedCallback);
     }
   }
 
-  window.__kajoOnNotifyEvent = (jsId, type) => {
+  const onNotifyEvent = (jsId, type) => {
     const inst = activeNotifs.get(jsId);
     if (!inst) return;
     const ev = new Event(type);
@@ -403,6 +440,21 @@ const char* kWebNotifyShimScript = R"JS(
     }
   };
 
+  Object.defineProperty(window, NOTIFY_SYM, {
+    value: { setPerm: setPermState, onEvent: onNotifyEvent },
+    enumerable: false,
+    configurable: false,
+    writable: false
+  });
+  if (nativeProbe) {
+    Object.defineProperty(window, PROBE_SYM, {
+      value: nativeProbe,
+      enumerable: false,
+      configurable: false,
+      writable: false
+    });
+  }
+
   try {
     Object.defineProperty(window, 'Notification', {
       value: KajoNotification,
@@ -413,32 +465,63 @@ const char* kWebNotifyShimScript = R"JS(
     window.Notification = KajoNotification;
   }
 
+  if (navigator && navigator.permissions && typeof navigator.permissions.query === 'function') {
+    const origQuery = navigator.permissions.query.bind(navigator.permissions);
+    const makeNotifyStatus = () => {
+      const st = new EventTarget();
+      let cur = toPermissionsApiState(permState);
+      st.onchange = null;
+      Object.defineProperty(st, 'name', { get: () => 'notifications', enumerable: true });
+      Object.defineProperty(st, 'state', { get: () => cur, enumerable: true });
+      Object.defineProperty(st, '__update', {
+        value: (next) => {
+          if (cur === next) return;
+          cur = next;
+          const ev = new Event('change');
+          if (typeof st.onchange === 'function') { try { st.onchange(ev); } catch (_) {} }
+          st.dispatchEvent(ev);
+        },
+        enumerable: false
+      });
+      permListeners.add(st);
+      return st;
+    };
+    try {
+      navigator.permissions.query = function(desc) {
+        if (desc && desc.name === 'notifications') {
+          return Promise.resolve(makeNotifyStatus());
+        }
+        return origQuery(desc);
+      };
+    } catch (_) {}
+  }
+
   if (window.ServiceWorkerRegistration && window.ServiceWorkerRegistration.prototype) {
     const swProto = window.ServiceWorkerRegistration.prototype;
     swProto.showNotification = function(title, options = {}) {
-      if (window.__kajoNotifyPermState !== 'granted') {
+      if (permState !== 'granted') {
         return Promise.reject(new DOMException('Notification permission not granted', 'NotAllowedError'));
       }
       const jsId = 'sw_' + (++seq) + '_' + Date.now();
       const body = options && options.body != null ? String(options.body) : '';
       const tag = options && options.tag != null ? String(options.tag) : '';
-      if (typeof window.__kajoNotifyShow === 'function') {
-        window.__kajoNotifyShow(String(title || ''), body, tag, jsId);
+      if (nativeShow) {
+        nativeShow(String(title || ''), body, tag, jsId);
       }
       return Promise.resolve();
     };
   }
 
-  if (typeof window.__kajoNotifySyncReq === 'function') {
-    window.__kajoNotifySyncReq();
+  if (nativeSyncReq) {
+    nativeSyncReq();
   }
 
-  if (typeof window.__kajoFormDirty === 'function') {
+  if (nativeFormDirty) {
     let formDirty = false;
     const setDirty = (v) => {
       if (formDirty !== v) {
         formDirty = v;
-        try { window.__kajoFormDirty(v); } catch (_) {}
+        try { nativeFormDirty(v); } catch (_) {}
       }
     };
     const isEditable = (el) => {
@@ -466,7 +549,8 @@ const char* kWebNotifyShimScript = R"JS(
 
 const char* kWebAppProbeScript = R"JS(
 (() => {
-  if (typeof window.__kajoSendWebAppProbe !== 'function') return;
+  const sendProbe = window[Symbol.for('kajo.web.probe')];
+  if (typeof sendProbe !== 'function') return;
   const pageUrl = location.href || '';
   const manifestEl = document.querySelector('link[rel~="manifest" i]');
   const manifestUrl = (manifestEl && manifestEl.href) ? manifestEl.href : '';
@@ -481,7 +565,7 @@ const char* kWebAppProbeScript = R"JS(
   const themeEl = document.querySelector('meta[name="theme-color" i]');
   const themeColor = (themeEl && themeEl.content) ? themeEl.content.trim() : '';
   const title = (document.title || '').trim();
-  window.__kajoSendWebAppProbe(pageUrl, manifestUrl, iconUrl, title, themeColor);
+  sendProbe(pageUrl, manifestUrl, iconUrl, title, themeColor);
 })();
 )JS";
 
@@ -930,7 +1014,7 @@ void KajoCefApp::OnContextCreated(CefRefPtr<CefBrowser> browser,
   CefRefPtr<CefV8Handler> handler = new KajoNotifyV8Handler(this, browser);
   auto bind_fn = [&](const char* fn_name) {
     CefRefPtr<CefV8Value> fn = CefV8Value::CreateFunction(fn_name, handler);
-    global->SetValue(fn_name, fn, V8_PROPERTY_ATTRIBUTE_NONE);
+    global->SetValue(fn_name, fn, V8_PROPERTY_ATTRIBUTE_DONTENUM);
   };
   bind_fn("__kajoNotifyShow");
   bind_fn("__kajoNotifyClose");
@@ -976,7 +1060,8 @@ bool KajoCefApp::OnProcessMessageReceived(CefRefPtr<CefBrowser> browser,
       const std::string safe_perm =
           (perm == "granted" || perm == "denied") ? perm : "default";
       frame->ExecuteJavaScript(
-          "window.__kajoNotifyPermState = '" + safe_perm + "';",
+          "(() => { const b = window[Symbol.for('kajo.web.notify')]; if (b && b.setPerm) b.setPerm('" +
+          safe_perm + "'); })();",
           frame->GetURL(), 0);
     }
     return true;
@@ -989,7 +1074,8 @@ bool KajoCefApp::OnProcessMessageReceived(CefRefPtr<CefBrowser> browser,
       const std::string safe_perm =
           (perm == "granted" || perm == "denied") ? perm : "default";
       frame->ExecuteJavaScript(
-          "window.__kajoNotifyPermState = '" + safe_perm + "';",
+          "(() => { const b = window[Symbol.for('kajo.web.notify')]; if (b && b.setPerm) b.setPerm('" +
+          safe_perm + "'); })();",
           frame->GetURL(), 0);
       PendingRendererNotifyPerm pending;
       bool found = false;
@@ -1022,8 +1108,10 @@ bool KajoCefApp::OnProcessMessageReceived(CefRefPtr<CefBrowser> browser,
     if (args && args->GetSize() >= 2) {
       const std::string js_id = args->GetString(0).ToString();
       const std::string ev = args->GetString(1).ToString();
-      const std::string js = "if (window.__kajoOnNotifyEvent) window.__kajoOnNotifyEvent(\"" +
-                             JsonEscape(js_id) + "\", \"" + JsonEscape(ev) + "\");";
+      const std::string js =
+          "(() => { const b = window[Symbol.for('kajo.web.notify')]; "
+          "if (b && b.onEvent) b.onEvent(\"" +
+          JsonEscape(js_id) + "\", \"" + JsonEscape(ev) + "\"); })();";
       frame->ExecuteJavaScript(js, frame->GetURL(), 0);
     }
     return true;
@@ -1055,11 +1143,8 @@ bool KajoCefApp::OnProcessMessageReceived(CefRefPtr<CefBrowser> browser,
       frame->ExecuteJavaScript(kYtAdSkipScript, frame->GetURL(), 0);
     } else {
       frame->ExecuteJavaScript(
-          "if (window.__kajoYtAdSkip && window.__kajoYtAdSkip.stop) {"
-          "  window.__kajoYtAdSkip.stop();"
-          "  delete window.__kajoYtAdSkip;"
-          "  window.__kajoYtSkipInstalled = false;"
-          "}",
+          "(() => { const s = Symbol.for('kajo.web.ytskip'); "
+          "if (window[s] && window[s].stop) { window[s].stop(); delete window[s]; } })();",
           frame->GetURL(), 0);
     }
     return true;

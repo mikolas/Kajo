@@ -1044,6 +1044,118 @@ window.__kajoApply = (s) => {
       setTimeout(() => { if (pInp) { pInp.focus(); pInp.select(); } else bOk.focus(); }, 10);
     }
     root.appendChild(act);
+  } else if (mode === 'auth') {
+    const a = s.active_auth_dialog || {};
+    const title = a.is_proxy ? '🔒 PROXY AUTHENTICATION' : '🔒 SIGN IN REQUIRED';
+    root.appendChild(renderHeader(title));
+    const form = document.createElement('div');
+    form.className = 'form';
+    form.style.cssText = 'flex:1;overflow:auto;display:flex;flex-direction:column;gap:8px;';
+    const hostTxt = document.createElement('div');
+    hostTxt.className = 'form-lbl';
+    hostTxt.textContent = (a.host || '') + (a.port > 0 ? (':' + a.port) : '') +
+      (a.scheme ? (' · ' + a.scheme.toUpperCase()) : '');
+    form.appendChild(hostTxt);
+    if (a.realm) {
+      const rl = document.createElement('div');
+      rl.className = 'item-sub';
+      rl.style.whiteSpace = 'normal';
+      rl.textContent = 'Realm: ' + a.realm;
+      form.appendChild(rl);
+    }
+    const uLbl = document.createElement('div');
+    uLbl.className = 'form-lbl'; uLbl.textContent = 'Username';
+    const uInp = document.createElement('input');
+    uInp.className = 'form-inp'; uInp.autocomplete = 'username';
+    const pLbl = document.createElement('div');
+    pLbl.className = 'form-lbl'; pLbl.textContent = 'Password';
+    const pInp = document.createElement('input');
+    pInp.className = 'form-inp'; pInp.type = 'password'; pInp.autocomplete = 'current-password';
+    const doSubmit = () => {
+      const u = uInp.value;
+      const p = pInp.value;
+      pInp.value = '';
+      send('auth_respond', { req_id: a.req_id || 0, accept: true, username: u, password: p });
+    };
+    const doCancel = () => {
+      pInp.value = '';
+      send('auth_respond', { req_id: a.req_id || 0, accept: false, username: '', password: '' });
+    };
+    [uInp, pInp].forEach((el) => el.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); doSubmit(); }
+      else if (e.key === 'Escape') { e.preventDefault(); doCancel(); }
+    }));
+    form.append(uLbl, uInp, pLbl, pInp);
+    root.appendChild(form);
+    const act = document.createElement('div');
+    act.className = 'act-row';
+    act.style.justifyContent = 'flex-end';
+    const bCancel = document.createElement('button');
+    bCancel.className = 'btn'; bCancel.textContent = 'Cancel'; bCancel.onclick = doCancel;
+    const bOk = document.createElement('button');
+    bOk.className = 'btn primary'; bOk.textContent = 'Sign In'; bOk.onclick = doSubmit;
+    act.append(bCancel, bOk);
+    root.appendChild(act);
+    setTimeout(() => uInp.focus(), 10);
+  } else if (mode === 'certerror') {
+    const c = s.active_cert_error || {};
+    root.appendChild(renderHeader('⚠ CERTIFICATE WARNING'));
+    const form = document.createElement('div');
+    form.className = 'form';
+    form.style.cssText = 'flex:1;overflow:auto;display:flex;flex-direction:column;gap:8px;border-left:4px solid var(--metro-urgent);';
+    const hEl = document.createElement('div');
+    hEl.className = 'item-title';
+    hEl.textContent = 'Connection to ' + (c.host || 'site') + ' is not private';
+    const errEl = document.createElement('div');
+    errEl.style.cssText = 'color:#ff99a4;font-size:var(--metro-sub-size);word-break:break-word;';
+    errEl.textContent = c.error_label || ('SSL error ' + (c.error_code || ''));
+    const urlEl = document.createElement('div');
+    urlEl.className = 'item-sub';
+    urlEl.style.cssText = 'white-space:normal;word-break:break-all;';
+    urlEl.textContent = c.url || '';
+    form.append(hEl, errEl, urlEl);
+    root.appendChild(form);
+    const act = document.createElement('div');
+    act.className = 'act-row';
+    act.style.justifyContent = 'flex-end';
+    const bProc = document.createElement('button');
+    bProc.className = 'btn bad';
+    bProc.textContent = 'Proceed Unsafe (Session)';
+    bProc.onclick = () => send('certerror_respond', { req_id: c.req_id || 0, proceed: true });
+    const bBack = document.createElement('button');
+    bBack.className = 'btn primary';
+    bBack.textContent = 'Go Back (Safe)';
+    bBack.onclick = () => send('certerror_respond', { req_id: c.req_id || 0, proceed: false });
+    act.append(bProc, bBack);
+    root.appendChild(act);
+    setTimeout(() => bBack.focus(), 10);
+  } else if (mode === 'ext_proto') {
+    const p = s.active_ext_proto || {};
+    root.appendChild(renderHeader('↗ OPEN EXTERNAL APPLICATION'));
+    const form = document.createElement('div');
+    form.className = 'form';
+    form.style.cssText = 'flex:1;overflow:auto;display:flex;flex-direction:column;gap:8px;';
+    const msg = document.createElement('div');
+    msg.className = 'item-title';
+    msg.textContent = 'Open link with external "' + (p.scheme || '') + ':" handler?';
+    const urlEl = document.createElement('div');
+    urlEl.className = 'item-sub';
+    urlEl.style.cssText = 'white-space:normal;word-break:break-all;user-select:text;';
+    urlEl.textContent = p.url || '';
+    form.append(msg, urlEl);
+    root.appendChild(form);
+    const act = document.createElement('div');
+    act.className = 'act-row';
+    act.style.justifyContent = 'flex-end';
+    const bCancel = document.createElement('button');
+    bCancel.className = 'btn'; bCancel.textContent = 'Cancel';
+    bCancel.onclick = () => send('ext_proto_respond', { req_id: p.req_id || 0, allow: false });
+    const bOpen = document.createElement('button');
+    bOpen.className = 'btn primary'; bOpen.textContent = 'Open Application';
+    bOpen.onclick = () => send('ext_proto_respond', { req_id: p.req_id || 0, allow: true });
+    act.append(bCancel, bOpen);
+    root.appendChild(act);
+    setTimeout(() => bOpen.focus(), 10);
   }
 };
 
@@ -1053,6 +1165,15 @@ document.addEventListener('keydown', (e) => {
     if (curState && curState.overlay_mode === 'jsdialog') {
       const dlg = curState.active_js_dialog || {};
       send('jsdialog_respond', { req_id: dlg.req_id || 0, accept: dlg.kind === 'alert', input: '' });
+    } else if (curState && curState.overlay_mode === 'auth') {
+      const a = curState.active_auth_dialog || {};
+      send('auth_respond', { req_id: a.req_id || 0, accept: false, username: '', password: '' });
+    } else if (curState && curState.overlay_mode === 'certerror') {
+      const c = curState.active_cert_error || {};
+      send('certerror_respond', { req_id: c.req_id || 0, proceed: false });
+    } else if (curState && curState.overlay_mode === 'ext_proto') {
+      const p = curState.active_ext_proto || {};
+      send('ext_proto_respond', { req_id: p.req_id || 0, allow: false });
     } else {
       send('close_overlay');
     }

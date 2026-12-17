@@ -55,7 +55,9 @@ void KajoBrowserWindow::AttachTabView(uint64_t tab_id,
   entry.client = new CefTabClient(tab_id, adblock_, this);
   entry.client->SetHttpsOnly(https_only_);
   entry.client->SetCookiePolicy(cookie_policy_);
+  entry.client->SetNativeThirdPartyCookieControls(native_tp_cookie_controls_);
   entry.client->SetDevToolsEnabled(developer_extras_);
+  entry.client->SetDownloadDir(download_dir_);
   entry.client->SetUserScripts(user_scripts_enabled_, user_scripts_);
   tabs_[tab_id] = entry;
 
@@ -364,7 +366,7 @@ void KajoBrowserWindow::CloseTab(uint64_t tab_id) {
     DismissContextMenu(false);
   }
   CancelPermissionsForTab(tab_id);
-  CancelJsDialogsForTab(tab_id, true);
+  CancelTabModalsForTab(tab_id, true);
   ClearUnresponsiveForTab(tab_id);
   reload_after_terminate_tabs_.erase(tab_id);
   if (adblock_) adblock_->RemoveTabBlockedCount(static_cast<int>(tab_id));
@@ -465,7 +467,7 @@ bool KajoBrowserWindow::SuspendTab(uint64_t tab_id, bool manual, bool under_pres
     }
   }
   CancelPermissionsForTab(tab_id);
-  CancelJsDialogsForTab(tab_id, true);
+  CancelTabModalsForTab(tab_id, true);
   ClearUnresponsiveForTab(tab_id);
   reload_after_terminate_tabs_.erase(tab_id);
   if (auto it = tabs_.find(tab_id); it != tabs_.end()) {
@@ -848,9 +850,23 @@ void KajoBrowserWindow::ToggleOverlay(const std::string& mode) {
 void KajoBrowserWindow::CloseOverlay() {
   if (overlay_mode_.empty()) return;
   if (overlay_mode_ == "jsdialog") {
-    const PendingJsDialog* active_dlg = ActiveTabJsDialog();
-    if (active_dlg) {
+    if (const PendingJsDialog* active_dlg = ActiveTabJsDialog()) {
       RespondJsDialog(active_dlg->req_id, active_dlg->kind == "alert", "");
+      return;
+    }
+  } else if (overlay_mode_ == "auth") {
+    if (const PendingAuthReq* active_auth = ActiveTabAuthReq()) {
+      RespondAuthReq(active_auth->req_id, false, "", "");
+      return;
+    }
+  } else if (overlay_mode_ == "certerror") {
+    if (const PendingCertError* active_ce = ActiveTabCertError()) {
+      RespondCertError(active_ce->req_id, false);
+      return;
+    }
+  } else if (overlay_mode_ == "ext_proto") {
+    if (const PendingExtProtocol* active_ep = ActiveTabExtProtocol()) {
+      RespondExtProtocol(active_ep->req_id, false);
       return;
     }
   }
@@ -968,6 +984,7 @@ void KajoBrowserWindow::BuildPalette(const std::string& query) {
       {"Bookmark Page", "Ctrl+D", "open_bookmark_popover", ""},
       {"Cycle Active Tab Theme (Auto / Light / Dark)", "prefers-color-scheme", "cycle_tab_theme", ""},
       {"Find in Page", "Ctrl+F", "open_find", ""},
+      {"Print / Save as PDF", "Ctrl+P", "print_active_tab", ""},
       {"View Page Source", "Ctrl+U", "view_source", ""},
       {"Open Downloads Overlay", "Ctrl+J", "open_downloads_overlay", ""},
       {"Open Video & Media Downloader", "Ctrl+Shift+V", "open_media_overlay", ""},

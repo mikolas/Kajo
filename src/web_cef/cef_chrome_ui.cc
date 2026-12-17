@@ -541,6 +541,26 @@ std::string ChromeStateStore::SnapshotJson(ChromeJsonScope scope) const {
     << ",\"default_prompt\":\"" << JsonEscape(s.active_js_dialog.default_prompt) << "\""
     << ",\"is_reload\":" << (s.active_js_dialog.is_reload ? "true" : "false") << "},";
 
+  o << "\"active_auth_dialog\":{"
+    << "\"req_id\":" << s.active_auth_dialog.req_id
+    << ",\"is_proxy\":" << (s.active_auth_dialog.is_proxy ? "true" : "false")
+    << ",\"host\":\"" << JsonEscape(s.active_auth_dialog.host) << "\""
+    << ",\"port\":" << s.active_auth_dialog.port
+    << ",\"realm\":\"" << JsonEscape(s.active_auth_dialog.realm) << "\""
+    << ",\"scheme\":\"" << JsonEscape(s.active_auth_dialog.scheme) << "\"},";
+
+  o << "\"active_cert_error\":{"
+    << "\"req_id\":" << s.active_cert_error.req_id
+    << ",\"error_code\":" << s.active_cert_error.error_code
+    << ",\"error_label\":\"" << JsonEscape(s.active_cert_error.error_label) << "\""
+    << ",\"host\":\"" << JsonEscape(s.active_cert_error.host) << "\""
+    << ",\"url\":\"" << JsonEscape(s.active_cert_error.url) << "\"},";
+
+  o << "\"active_ext_proto\":{"
+    << "\"req_id\":" << s.active_ext_proto.req_id
+    << ",\"scheme\":\"" << JsonEscape(s.active_ext_proto.scheme) << "\""
+    << ",\"url\":\"" << JsonEscape(s.active_ext_proto.url) << "\"},";
+
   o << "\"active_unresponsive\":{"
     << "\"tab_id\":" << s.active_unresponsive.tab_id
     << ",\"title\":\"" << JsonEscape(s.active_unresponsive.title) << "\""

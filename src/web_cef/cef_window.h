@@ -85,6 +85,7 @@ public:
   void OnChromeBrowserCreated(int role, CefRefPtr<CefBrowser> browser);
   void OnChromeDraggableRegions(const std::vector<CefDraggableRegion>& regions);
   bool OnChromeShortcut(const CefKeyEvent& event);
+  bool OnChromePostKeyShortcut(const CefKeyEvent& event);
   bool OpenChromeContextMenu(int role,
                              int x,
                              int y,
@@ -146,6 +147,7 @@ public:
   void OnTabBlockedChanged(uint64_t tab_id) override;
   void OnTabFindResult(uint64_t tab_id, int count, int active_ordinal, bool final_update) override;
   bool OnTabShortcut(uint64_t tab_id, const CefKeyEvent& event) override;
+  bool OnTabPostKeyShortcut(uint64_t tab_id, const CefKeyEvent& event) override;
   void OnTabGotFocus(uint64_t tab_id) override;
   std::string GetSuggestedDownloadPath(const std::string& suggested_name, bool* out_ask) override;
   void OnTabDownloadUpdated(uint64_t tab_id,
@@ -206,6 +208,22 @@ public:
   bool OnTabRenderUnresponsive(uint64_t tab_id,
                                CefRefPtr<CefUnresponsiveProcessCallback> callback) override;
   void OnTabRenderResponsive(uint64_t tab_id) override;
+  bool OnTabAuthRequired(uint64_t tab_id,
+                         bool is_proxy,
+                         const std::string& origin_url,
+                         const std::string& host,
+                         int port,
+                         const std::string& realm,
+                         const std::string& scheme,
+                         CefRefPtr<CefAuthCallback> callback) override;
+  bool OnTabCertificateError(uint64_t tab_id,
+                             int error_code,
+                             const std::string& request_url,
+                             CefRefPtr<CefCallback> callback) override;
+  void OnTabExternalProtocol(uint64_t tab_id,
+                             const std::string& scheme,
+                             const std::string& url) override;
+  void OnTabPrintPdfSaved(uint64_t tab_id, const std::string& pdf_path) override;
 
   CefRefPtr<CefMessageRouterBrowserSide> router() const { return router_; }
 
@@ -235,6 +253,35 @@ private:
     CefRefPtr<CefJSDialogCallback> cb;
   };
 
+  struct PendingAuthReq {
+    uint64_t req_id = 0;
+    uint64_t tab_id = 0;
+    bool is_proxy = false;
+    std::string origin_url;
+    std::string host;
+    int port = 0;
+    std::string realm;
+    std::string scheme;
+    CefRefPtr<CefAuthCallback> cb;
+  };
+
+  struct PendingCertError {
+    uint64_t req_id = 0;
+    uint64_t tab_id = 0;
+    int error_code = 0;
+    std::string error_label;
+    std::string host;
+    std::string url;
+    CefRefPtr<CefCallback> cb;
+  };
+
+  struct PendingExtProtocol {
+    uint64_t req_id = 0;
+    uint64_t tab_id = 0;
+    std::string scheme;
+    std::string url;
+  };
+
   struct TabEntry {
     uint64_t id = 0;
     CefRefPtr<CefTabClient> client;
@@ -262,6 +309,8 @@ private:
   void ApplyTabColorScheme(uint64_t tab_id, bool force_clear_auto = false);
   void CycleActiveTabColorScheme();
   void ApplyWebRtcPolicyToContext();
+  void ApplyCookiePolicyToContext();
+  void ApplySpellcheckToContext();
   void ReloadUserScripts();
   void RebuildLayout();
   void ApplyRailSizing();
@@ -316,13 +365,24 @@ private:
   void ResolvePermissionReq(PendingPermissionReq& req, bool allow, bool persist);
   void CancelPermissionsForTab(uint64_t tab_id);
   bool HasInfobarContent() const;
+  static bool IsModalOverlayMode(const std::string& mode);
   const PendingJsDialog* ActiveTabJsDialog() const;
+  const PendingAuthReq* ActiveTabAuthReq() const;
+  const PendingCertError* ActiveTabCertError() const;
+  const PendingExtProtocol* ActiveTabExtProtocol() const;
   void SyncJsDialogOverlay();
   void RespondJsDialog(uint64_t req_id, bool accept, const std::string& input);
+  void RespondAuthReq(uint64_t req_id, bool accept, const std::string& user, std::string pass);
+  void RespondCertError(uint64_t req_id, bool proceed);
+  void RespondExtProtocol(uint64_t req_id, bool allow);
   void CancelJsDialogsForTab(uint64_t tab_id, bool invoke_callbacks);
+  void CancelTabModalsForTab(uint64_t tab_id, bool invoke_callbacks);
   void ClearUnresponsiveForTab(uint64_t tab_id);
   void RespondUnresponsiveTab(uint64_t tab_id, const std::string& action);
+  void PrintActiveTab();
+  void RecordPrintedPdfDownload(const std::string& pdf_path);
   void NavigateActive(const std::string& raw_input);
+  void ReloadActiveTab(bool ignore_cache);
   void ToggleActiveBookmark();
   void ToggleOverlay(const std::string& mode);
   void CloseOverlay();
@@ -440,6 +500,13 @@ private:
   uint64_t next_perm_req_id_ = 1;
   std::vector<PendingJsDialog> pending_js_dialogs_;
   uint64_t next_js_dialog_req_id_ = 1;
+  std::vector<PendingAuthReq> pending_auth_reqs_;
+  uint64_t next_auth_req_id_ = 1;
+  std::vector<PendingCertError> pending_cert_errors_;
+  uint64_t next_cert_err_req_id_ = 1;
+  std::unordered_set<std::string> allowed_cert_hosts_;
+  std::vector<PendingExtProtocol> pending_ext_protos_;
+  uint64_t next_ext_proto_req_id_ = 1;
   std::map<uint64_t, CefRefPtr<CefUnresponsiveProcessCallback>> unresponsive_tabs_;
   std::unordered_set<uint64_t> reload_after_terminate_tabs_;
   ChromeInstallAppDraft install_draft_;
@@ -522,6 +589,7 @@ private:
   int memory_limit_mb_ = 0;
   int color_scheme_ = 0;
   int cookie_policy_ = 0;
+  bool native_tp_cookie_controls_ = false;
   bool user_scripts_enabled_ = false;
   bool enable_webgl_ = true;
   bool enable_webrtc_ = true;

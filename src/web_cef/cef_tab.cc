@@ -5,11 +5,14 @@
 #include <algorithm>
 #include <cctype>
 #include <cstring>
+#include <filesystem>
 #include <functional>
 
 #include "config/kajo_config_types.h"
 #include "include/cef_response_filter.h"
 #include "include/cef_task.h"
+#include "include/views/cef_browser_view.h"
+#include "include/views/cef_window.h"
 #include "include/wrapper/cef_helpers.h"
 #include "web/web_media_sniff_core.h"
 #include "web_cef/cef_site_util.h"
@@ -33,6 +36,7 @@ enum ContextCmd {
   CMD_KAJO_OPEN_PLAYER = MENU_ID_USER_FIRST + 11,
   CMD_KAJO_VIEW_SOURCE = MENU_ID_USER_FIRST + 12,
   CMD_KAJO_INSPECT = MENU_ID_USER_FIRST + 13,
+  CMD_KAJO_PRINT = MENU_ID_USER_FIRST + 14,
 };
 
 class UiClosureTask : public CefTask {
@@ -70,9 +74,13 @@ ResourceTypeMask MapCefResourceType(cef_resource_type_t rt) {
     case ::RT_MEDIA:
       return ResourceTypeMask::RT_MEDIA;
     case ::RT_XHR:
+      return ResourceTypeMask::RT_XHR;
     case ::RT_PING:
     case ::RT_CSP_REPORT:
-      return ResourceTypeMask::RT_XHR;
+      return ResourceTypeMask::RT_PING;
+    case ::RT_OBJECT:
+    case ::RT_PLUGIN_RESOURCE:
+      return ResourceTypeMask::RT_OBJECT;
     default:
       return ResourceTypeMask::RT_OTHER;
   }
@@ -132,25 +140,14 @@ private:
   IMPLEMENT_REFCOUNTING(ManifestCaptureFilter);
 };
 
-std::string LoadErrorPageHtml(const std::string& url,
-                              int err_code,
-                              const std::string& err_text) {
-  return "<!doctype html><html><head><meta charset='utf-8'><title>Navigation Error</title>"
-         "<style>body{margin:0;background:#141414;color:#ececec;font-family:'Fira Code',monospace;padding:48px;}"
-         ".box{max-width:680px;margin:0 auto;background:#181818;border:1px solid #2b2b2b;border-left:4px solid #e81123;padding:24px;}"
-         "h1{margin:0 0 10px 0;font-size:16px;text-transform:uppercase;}"
-         "p{color:#aaaaaa;word-break:break-all;}"
-         ".btn{display:inline-block;margin-top:12px;padding:7px 14px;background:#0078d4;color:#fff;text-decoration:none;}"
-         "</style></head><body><div class='box'><h1>PAGE FAILED TO LOAD</h1>"
-         "<p>URL: " + HtmlEscape(url) + "</p>"
-         "<p>Error " + std::to_string(err_code) + ": " + HtmlEscape(err_text) + "</p>"
-         "<a class='btn' href='" + HtmlEscape(SanitizeSafeHref(url)) + "'>RETRY</a></div></body></html>";
-}
-
-/* Isolated client for about:blank/empty-URL popups (e.g. OAuth/SSO flows) so
- * they never reuse the opener tab's tab_id_ or clobber opener->browser. */
+/* Isolated client for popups (OAuth/SSO flows, payment/picker dialogs, etc.) so
+ * they preserve window.opener / postMessage / window.close while never reusing
+ * the opener tab's tab_id_ or clobbering opener->browser. */
 class CefPopupClient : public CefClient,
                        public CefLifeSpanHandler,
+                       public CefDisplayHandler,
+                       public CefDownloadHandler,
+                       public CefKeyboardHandler,
                        public CefRequestHandler,
                        public CefResourceRequestHandler,
                        public CefCookieAccessFilter,
@@ -159,15 +156,138 @@ public:
   CefPopupClient(std::shared_ptr<CefAdblockEngine> adblock,
                  bool https_only,
                  int cookie_policy,
+                 bool native_tp_cookie_controls,
+                 bool devtools_enabled,
+                 std::string download_dir,
                  std::string opener_url)
       : adblock_(std::move(adblock)),
         https_only_(https_only),
         cookie_policy_(cookie_policy),
+        native_tp_cookie_controls_(native_tp_cookie_controls),
+        devtools_enabled_(devtools_enabled),
+        download_dir_(std::move(download_dir)),
         top_url_(std::move(opener_url)) {}
 
   CefRefPtr<CefLifeSpanHandler> GetLifeSpanHandler() override { return this; }
+  CefRefPtr<CefDisplayHandler> GetDisplayHandler() override { return this; }
+  CefRefPtr<CefDownloadHandler> GetDownloadHandler() override { return this; }
+  CefRefPtr<CefKeyboardHandler> GetKeyboardHandler() override { return this; }
   CefRefPtr<CefRequestHandler> GetRequestHandler() override { return this; }
   CefRefPtr<CefJSDialogHandler> GetJSDialogHandler() override { return this; }
+
+  void OnTitleChange(CefRefPtr<CefBrowser> browser, const CefString& title) override {
+    CEF_REQUIRE_UI_THREAD();
+    CefRefPtr<CefBrowserView> bv = CefBrowserView::GetForBrowser(browser);
+    if (bv && bv->GetWindow()) {
+      const std::string t = title.ToString();
+      bv->GetWindow()->SetTitle(t.empty() ? "Kajo Web" : t);
+    }
+  }
+
+  bool OnBeforeDownload(CefRefPtr<CefBrowser> /*browser*/,
+                        CefRefPtr<CefDownloadItem> /*download_item*/,
+                        const CefString& suggested_name,
+                        CefRefPtr<CefBeforeDownloadCallback> callback) override {
+    CEF_REQUIRE_UI_THREAD();
+    std::string dir = download_dir_;
+    if (dir.empty()) {
+      const char* dl = g_get_user_special_dir(G_USER_DIRECTORY_DOWNLOAD);
+      dir = dl ? std::string(dl) : (std::string(g_get_home_dir()) + "/Downloads");
+    }
+    g_mkdir_with_parents(dir.c_str(), 0755);
+    std::string base = suggested_name.ToString();
+    if (base.empty()) base = "download";
+    for (char& c : base) {
+      if (c == '/' || c == '\\' || c == '\0') c = '_';
+    }
+    g_autofree gchar* full = g_build_filename(dir.c_str(), base.c_str(), nullptr);
+    if (callback) callback->Continue(full ? std::string(full) : base, false);
+    return true;
+  }
+
+  bool OnPreKeyEvent(CefRefPtr<CefBrowser> browser,
+                     const CefKeyEvent& event,
+                     CefEventHandle /*os_event*/,
+                     bool* is_keyboard_shortcut) override {
+    if (event.type != KEYEVENT_RAWKEYDOWN || !browser) return false;
+    const bool ctrl = (event.modifiers & EVENTFLAG_CONTROL_DOWN) != 0;
+    const bool shift = (event.modifiers & EVENTFLAG_SHIFT_DOWN) != 0;
+    const bool alt = (event.modifiers & EVENTFLAG_ALT_DOWN) != 0;
+    const int vk = event.windows_key_code;
+    if (ctrl && !alt && !shift && vk == 'W') {
+      if (browser->GetHost()) browser->GetHost()->CloseBrowser(false);
+      return true;
+    }
+    if (!ctrl && !alt && !shift && vk == 0x7B /*F12*/ && devtools_enabled_) {
+      if (browser->GetHost()) {
+        CefWindowInfo wi;
+        CefBrowserSettings bs;
+        browser->GetHost()->ShowDevTools(wi, nullptr, bs, CefPoint());
+      }
+      return true;
+    }
+    if (ClassifyTabShortcutPhase(vk, ctrl, shift, alt,
+                                 static_cast<int>(event.character),
+                                 static_cast<int>(event.unmodified_character)) ==
+        ShortcutDispatchPhase::kPostKeyFallback) {
+      if (is_keyboard_shortcut) *is_keyboard_shortcut = true;
+    }
+    return false;
+  }
+
+  bool OnKeyEvent(CefRefPtr<CefBrowser> browser,
+                  const CefKeyEvent& event,
+                  CefEventHandle /*os_event*/) override {
+    if (event.type != KEYEVENT_RAWKEYDOWN || !browser) return false;
+    const bool ctrl = (event.modifiers & EVENTFLAG_CONTROL_DOWN) != 0;
+    const bool shift = (event.modifiers & EVENTFLAG_SHIFT_DOWN) != 0;
+    const bool alt = (event.modifiers & EVENTFLAG_ALT_DOWN) != 0;
+    const int vk = event.windows_key_code;
+    if ((ctrl && !alt && vk == 'R') || (!ctrl && !alt && !shift && vk == 0x74 /*F5*/) ||
+        (ctrl && !alt && !shift && vk == 0x74)) {
+      if (shift || (ctrl && vk == 0x74)) browser->ReloadIgnoreCache();
+      else browser->Reload();
+      return true;
+    }
+    if (ctrl && !alt) {
+      const ZoomShortcutAction zact = ClassifyZoomShortcutKey(
+          vk, static_cast<int>(event.character), static_cast<int>(event.unmodified_character));
+      if (zact != ZoomShortcutAction::kNone && browser->GetHost()) {
+        double cur = browser->GetHost()->GetZoomLevel();
+        if (zact == ZoomShortcutAction::kZoomReset) cur = 0.0;
+        else if (zact == ZoomShortcutAction::kZoomIn) cur = std::min(5.0, cur + 0.5);
+        else cur = std::max(-5.0, cur - 0.5);
+        browser->GetHost()->SetZoomLevel(cur);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  bool OnBeforePopup(CefRefPtr<CefBrowser> /*browser*/,
+                     CefRefPtr<CefFrame> /*frame*/,
+                     int /*popup_id*/,
+                     const CefString& /*target_url*/,
+                     const CefString& /*target_frame_name*/,
+                     cef_window_open_disposition_t /*target_disposition*/,
+                     bool /*user_gesture*/,
+                     const CefPopupFeatures& /*popupFeatures*/,
+                     CefWindowInfo& /*windowInfo*/,
+                     CefRefPtr<CefClient>& client,
+                     CefBrowserSettings& /*settings*/,
+                     CefRefPtr<CefDictionaryValue>& /*extra_info*/,
+                     bool* /*no_javascript_access*/) override {
+    CEF_REQUIRE_UI_THREAD();
+    std::string opener_url;
+    {
+      std::lock_guard<std::mutex> lock(mu_);
+      opener_url = top_url_;
+    }
+    client = new CefPopupClient(
+        adblock_, https_only_, cookie_policy_, native_tp_cookie_controls_,
+        devtools_enabled_, download_dir_, std::move(opener_url));
+    return false;
+  }
 
   bool OnJSDialog(CefRefPtr<CefBrowser> /*browser*/,
                   const CefString& /*origin_url*/,
@@ -207,6 +327,9 @@ public:
       CefRefPtr<CefRequest> request) override {
     CEF_REQUIRE_IO_THREAD();
     if (cookie_policy_ == KAJO_WEB_COOKIES_ALWAYS) return nullptr;
+    if (cookie_policy_ == KAJO_WEB_COOKIES_NO_THIRD_PARTY && native_tp_cookie_controls_) {
+      return nullptr;
+    }
     return this;
   }
 
@@ -280,10 +403,24 @@ public:
     return RV_CONTINUE;
   }
 
+  void OnProtocolExecution(CefRefPtr<CefBrowser> /*browser*/,
+                           CefRefPtr<CefFrame> /*frame*/,
+                           CefRefPtr<CefRequest> request,
+                           bool& allow_os_execution) override {
+    CEF_REQUIRE_IO_THREAD();
+    allow_os_execution = false;
+    if (request && IsSafeExternalProtocolScheme(request->GetURL().ToString())) {
+      allow_os_execution = true;
+    }
+  }
+
 private:
   std::shared_ptr<CefAdblockEngine> adblock_;
   bool https_only_ = false;
   int cookie_policy_ = 0;
+  bool native_tp_cookie_controls_ = false;
+  bool devtools_enabled_ = true;
+  std::string download_dir_;
   std::mutex mu_;
   std::string top_url_;
   IMPLEMENT_REFCOUNTING(CefPopupClient);
@@ -324,8 +461,17 @@ void CefTabClient::SetCookiePolicy(int cookie_policy) {
   cookie_policy_.store(cookie_policy, std::memory_order_relaxed);
 }
 
+void CefTabClient::SetNativeThirdPartyCookieControls(bool enabled) {
+  native_tp_cookie_controls_.store(enabled, std::memory_order_relaxed);
+}
+
 void CefTabClient::SetDevToolsEnabled(bool enabled) {
   devtools_enabled_.store(enabled, std::memory_order_relaxed);
+}
+
+void CefTabClient::SetDownloadDir(const std::string& dir) {
+  std::lock_guard<std::mutex> lock(url_mu_);
+  download_dir_ = dir;
 }
 
 void CefTabClient::SetPopupPolicy(PopupPolicySnapshot policy) {
@@ -410,7 +556,7 @@ bool CefTabClient::OnBeforePopup(CefRefPtr<CefBrowser> browser,
   CEF_REQUIRE_UI_THREAD();
   const std::string url = target_url.ToString();
   const bool allow_native = popup_policy_.ShouldAllowNativePopup(
-      url, target_disposition == CEF_WOD_NEW_POPUP);
+      url, target_disposition == CEF_WOD_NEW_POPUP, user_gesture);
   if (!allow_native) {
     const bool bg = (target_disposition == CEF_WOD_NEW_BACKGROUND_TAB);
     CefRefPtr<CefTabClient> self(this);
@@ -422,14 +568,19 @@ bool CefTabClient::OnBeforePopup(CefRefPtr<CefBrowser> browser,
     return true;
   }
   std::string opener_url;
+  std::string dl_dir;
   {
     std::lock_guard<std::mutex> lock(url_mu_);
     opener_url = last_top_url_;
+    dl_dir = download_dir_;
   }
   client = new CefPopupClient(
       adblock_,
       https_only_.load(std::memory_order_relaxed),
       cookie_policy_.load(std::memory_order_relaxed),
+      native_tp_cookie_controls_.load(std::memory_order_relaxed),
+      devtools_enabled_.load(std::memory_order_relaxed),
+      std::move(dl_dir),
       std::move(opener_url));
   return false;
 }
@@ -503,22 +654,23 @@ void CefTabClient::OnLoadEnd(CefRefPtr<CefBrowser> browser,
   }
 }
 
-void CefTabClient::OnLoadError(CefRefPtr<CefBrowser> browser,
+void CefTabClient::OnLoadError(CefRefPtr<CefBrowser> /*browser*/,
                                CefRefPtr<CefFrame> frame,
                                ErrorCode errorCode,
                                const CefString& errorText,
                                const CefString& failedUrl) {
   if (errorCode == ERR_ABORTED || !frame || !frame->IsMain()) return;
   const std::string f_url = failedUrl.ToString();
-  if (f_url.rfind("data:", 0) == 0) return;
-  const std::string html = LoadErrorPageHtml(f_url,
-                                             static_cast<int>(errorCode),
-                                             errorText.ToString());
-  g_autofree gchar* b64 = g_base64_encode(
-      reinterpret_cast<const guchar*>(html.data()), html.size());
-  if (b64) {
-    frame->LoadURL(std::string("data:text/html;charset=utf-8;base64,") + b64);
+  if (f_url.rfind("data:", 0) == 0 || f_url.rfind("kajo://error", 0) == 0) return;
+  if (TabCallbacks* cb = GetCallbacks()) {
+    cb->OnTabAddressChanged(tab_id_, f_url);
   }
+  g_autofree gchar* esc_url = g_uri_escape_string(f_url.c_str(), nullptr, TRUE);
+  g_autofree gchar* esc_txt = g_uri_escape_string(errorText.ToString().c_str(), nullptr, TRUE);
+  std::string err_page = "kajo://error?code=" + std::to_string(static_cast<int>(errorCode)) +
+                         "&text=" + (esc_txt ? std::string(esc_txt) : "") +
+                         "&url=" + (esc_url ? std::string(esc_url) : "");
+  frame->LoadURL(err_page);
 }
 
 void CefTabClient::OnAddressChange(CefRefPtr<CefBrowser> browser,
@@ -608,6 +760,55 @@ CefRefPtr<CefResourceRequestHandler> CefTabClient::GetResourceRequestHandler(
   return this;
 }
 
+bool CefTabClient::GetAuthCredentials(CefRefPtr<CefBrowser> /*browser*/,
+                                      const CefString& origin_url,
+                                      bool isProxy,
+                                      const CefString& host,
+                                      int port,
+                                      const CefString& realm,
+                                      const CefString& scheme,
+                                      CefRefPtr<CefAuthCallback> callback) {
+  g_debug("kajo-web: GetAuthCredentials tab=%lu host=%s realm=%s io=%d ui=%d",
+          static_cast<unsigned long>(tab_id_), host.ToString().c_str(),
+          realm.ToString().c_str(), CefCurrentlyOn(TID_IO) ? 1 : 0,
+          CefCurrentlyOn(TID_UI) ? 1 : 0);
+  if (detached_.load(std::memory_order_acquire) || !callback) return false;
+  CefRefPtr<CefTabClient> self(this);
+  const std::string origin_s = origin_url.ToString();
+  const std::string host_s = host.ToString();
+  const std::string realm_s = realm.ToString();
+  const std::string scheme_s = scheme.ToString();
+  CefPostTask(TID_UI, new UiClosureTask(
+      [self, isProxy, origin_s, host_s, port, realm_s, scheme_s, callback]() {
+        if (self->detached_.load(std::memory_order_acquire)) {
+          callback->Cancel();
+          return;
+        }
+        if (TabCallbacks* cb = self->GetCallbacks()) {
+          if (cb->OnTabAuthRequired(self->tab_id_, isProxy, origin_s, host_s,
+                                    port, realm_s, scheme_s, callback)) {
+            return;
+          }
+        }
+        callback->Cancel();
+      }));
+  return true;
+}
+
+bool CefTabClient::OnCertificateError(CefRefPtr<CefBrowser> /*browser*/,
+                                      cef_errorcode_t cert_error,
+                                      const CefString& request_url,
+                                      CefRefPtr<CefSSLInfo> /*ssl_info*/,
+                                      CefRefPtr<CefCallback> callback) {
+  CEF_REQUIRE_UI_THREAD();
+  if (detached_.load(std::memory_order_acquire) || !callback) return false;
+  if (TabCallbacks* cb = GetCallbacks()) {
+    return cb->OnTabCertificateError(
+        tab_id_, static_cast<int>(cert_error), request_url.ToString(), callback);
+  }
+  return false;
+}
+
 bool CefTabClient::OnRenderProcessUnresponsive(
     CefRefPtr<CefBrowser> /*browser*/,
     CefRefPtr<CefUnresponsiveProcessCallback> callback) {
@@ -644,7 +845,12 @@ CefRefPtr<CefCookieAccessFilter> CefTabClient::GetCookieAccessFilter(
     CefRefPtr<CefRequest> request) {
   CEF_REQUIRE_IO_THREAD();
   if (detached_.load(std::memory_order_acquire)) return nullptr;
-  if (cookie_policy_.load(std::memory_order_relaxed) == KAJO_WEB_COOKIES_ALWAYS) {
+  const int policy = cookie_policy_.load(std::memory_order_relaxed);
+  if (policy == KAJO_WEB_COOKIES_ALWAYS) {
+    return nullptr;
+  }
+  if (policy == KAJO_WEB_COOKIES_NO_THIRD_PARTY &&
+      native_tp_cookie_controls_.load(std::memory_order_relaxed)) {
     return nullptr;
   }
   return this;
@@ -967,6 +1173,25 @@ void CefTabClient::OnResourceLoadComplete(CefRefPtr<CefBrowser> browser,
   }));
 }
 
+void CefTabClient::OnProtocolExecution(CefRefPtr<CefBrowser> /*browser*/,
+                                       CefRefPtr<CefFrame> /*frame*/,
+                                       CefRefPtr<CefRequest> request,
+                                       bool& allow_os_execution) {
+  CEF_REQUIRE_IO_THREAD();
+  allow_os_execution = false;
+  if (detached_.load(std::memory_order_acquire) || !request) return;
+  const std::string url = request->GetURL().ToString();
+  std::string scheme;
+  if (!IsSafeExternalProtocolScheme(url, &scheme)) return;
+  CefRefPtr<CefTabClient> self(this);
+  CefPostTask(TID_UI, new UiClosureTask([self, scheme, url]() {
+    if (self->detached_.load(std::memory_order_acquire)) return;
+    if (TabCallbacks* cb = self->GetCallbacks()) {
+      cb->OnTabExternalProtocol(self->tab_id_, scheme, url);
+    }
+  }));
+}
+
 bool CefTabClient::OnBeforeDownload(CefRefPtr<CefBrowser> browser,
                                     CefRefPtr<CefDownloadItem> download_item,
                                     const CefString& suggested_name,
@@ -1015,12 +1240,34 @@ void CefTabClient::OnFindResult(CefRefPtr<CefBrowser> browser,
   if (TabCallbacks* cb = GetCallbacks()) cb->OnTabFindResult(tab_id_, count, activeMatchOrdinal, finalUpdate);
 }
 
-bool CefTabClient::OnPreKeyEvent(CefRefPtr<CefBrowser> browser,
+bool CefTabClient::OnPreKeyEvent(CefRefPtr<CefBrowser> /*browser*/,
                                  const CefKeyEvent& event,
-                                 CefEventHandle os_event,
+                                 CefEventHandle /*os_event*/,
                                  bool* is_keyboard_shortcut) {
+  if (event.type == KEYEVENT_RAWKEYDOWN) {
+    const bool ctrl = (event.modifiers & EVENTFLAG_CONTROL_DOWN) != 0;
+    const bool shift = (event.modifiers & EVENTFLAG_SHIFT_DOWN) != 0;
+    const bool alt = (event.modifiers & EVENTFLAG_ALT_DOWN) != 0;
+    const ShortcutDispatchPhase phase = ClassifyTabShortcutPhase(
+        event.windows_key_code, ctrl, shift, alt,
+        static_cast<int>(event.character),
+        static_cast<int>(event.unmodified_character));
+    if (phase == ShortcutDispatchPhase::kPostKeyFallback) {
+      if (is_keyboard_shortcut) *is_keyboard_shortcut = true;
+      return false;
+    }
+  }
   if (TabCallbacks* cb = GetCallbacks()) {
     if (cb->OnTabShortcut(tab_id_, event)) return true;
+  }
+  return false;
+}
+
+bool CefTabClient::OnKeyEvent(CefRefPtr<CefBrowser> /*browser*/,
+                              const CefKeyEvent& event,
+                              CefEventHandle /*os_event*/) {
+  if (TabCallbacks* cb = GetCallbacks()) {
+    if (cb->OnTabPostKeyShortcut(tab_id_, event)) return true;
   }
   return false;
 }
@@ -1075,6 +1322,10 @@ void CefTabClient::OnBeforeContextMenu(CefRefPtr<CefBrowser> browser,
       page.rfind("view-source:", 0) != 0;
   if (can_view_source && !model->IsVisible(MENU_ID_VIEW_SOURCE)) {
     model->AddItem(CMD_KAJO_VIEW_SOURCE, "View Page Source");
+  }
+  if (page.rfind("http://", 0) == 0 || page.rfind("https://", 0) == 0 ||
+      page.rfind("file://", 0) == 0) {
+    model->AddItem(CMD_KAJO_PRINT, "Print / Save as PDF...");
   }
 
   if (devtools_enabled_.load(std::memory_order_relaxed)) {
@@ -1159,6 +1410,9 @@ bool CefTabClient::OnContextMenuCommand(CefRefPtr<CefBrowser> browser,
         return cb->OnTabContextCommand(tab_id_, KAJO_CTX_VIEW_SOURCE, page);
       }
       return true;
+    case MENU_ID_PRINT:
+    case CMD_KAJO_PRINT:
+      return cb->OnTabContextCommand(tab_id_, KAJO_CTX_PRINT, page);
     default:
       return false;
   }
@@ -1225,6 +1479,98 @@ void CefTabClient::OnResetDialogState(CefRefPtr<CefBrowser> /*browser*/) {
   if (TabCallbacks* cb = GetCallbacks()) {
     cb->OnTabResetJsDialogs(tab_id_);
   }
+}
+
+void CefTabClient::OnPrintStart(CefRefPtr<CefBrowser> /*browser*/) {
+  CEF_REQUIRE_UI_THREAD();
+}
+
+void CefTabClient::OnPrintSettings(CefRefPtr<CefBrowser> /*browser*/,
+                                   CefRefPtr<CefPrintSettings> settings,
+                                   bool get_defaults) {
+  CEF_REQUIRE_UI_THREAD();
+  if (!settings || !get_defaults) return;
+  settings->SetDPI(300);
+  settings->SetOrientation(false);
+  settings->SetColorModel(COLOR_MODEL_COLOR);
+  settings->SetCopies(1);
+  /* A4 at 300 DPI (2481 x 3507) with ~10mm margins. */
+  settings->SetPrinterPrintableArea(CefSize(2481, 3507),
+                                    CefRect(120, 120, 2241, 3267),
+                                    false);
+}
+
+bool CefTabClient::OnPrintDialog(CefRefPtr<CefBrowser> /*browser*/,
+                                 bool /*has_selection*/,
+                                 CefRefPtr<CefPrintDialogCallback> callback) {
+  CEF_REQUIRE_UI_THREAD();
+  if (!callback || detached_.load(std::memory_order_acquire)) return false;
+  CefRefPtr<CefPrintSettings> ps = CefPrintSettings::Create();
+  ps->SetDPI(300);
+  ps->SetOrientation(false);
+  ps->SetColorModel(COLOR_MODEL_COLOR);
+  ps->SetCopies(1);
+  ps->SetPrinterPrintableArea(CefSize(2481, 3507),
+                              CefRect(120, 120, 2241, 3267),
+                              false);
+  callback->Continue(ps);
+  return true;
+}
+
+bool CefTabClient::OnPrintJob(CefRefPtr<CefBrowser> /*browser*/,
+                              const CefString& document_name,
+                              const CefString& pdf_file_path,
+                              CefRefPtr<CefPrintJobCallback> callback) {
+  CEF_REQUIRE_UI_THREAD();
+  std::string dir;
+  {
+    std::lock_guard<std::mutex> lock(url_mu_);
+    dir = download_dir_;
+  }
+  if (dir.empty()) {
+    const char* dl = g_get_user_special_dir(G_USER_DIRECTORY_DOWNLOAD);
+    dir = dl ? std::string(dl) : (std::string(g_get_home_dir()) + "/Downloads");
+  }
+  g_mkdir_with_parents(dir.c_str(), 0755);
+  const std::string base = SanitizePdfFilename(document_name.ToString());
+  std::filesystem::path dest = std::filesystem::path(dir) / base;
+  std::error_code ec;
+  if (std::filesystem::exists(dest, ec)) {
+    const std::string stem = dest.stem().string();
+    for (int i = 1; i <= 999; ++i) {
+      std::filesystem::path cand =
+          std::filesystem::path(dir) / (stem + "-" + std::to_string(i) + ".pdf");
+      if (!std::filesystem::exists(cand, ec)) {
+        dest = cand;
+        break;
+      }
+    }
+  }
+  const std::string src_path = pdf_file_path.ToString();
+  bool copied = false;
+  if (!src_path.empty()) {
+    copied = std::filesystem::copy_file(
+        src_path, dest, std::filesystem::copy_options::overwrite_existing, ec);
+  }
+  if (callback) callback->Continue();
+  if (copied) {
+    if (TabCallbacks* cb = GetCallbacks()) {
+      cb->OnTabPrintPdfSaved(tab_id_, dest.string());
+    }
+  }
+  return copied;
+}
+
+void CefTabClient::OnPrintReset(CefRefPtr<CefBrowser> /*browser*/) {
+  CEF_REQUIRE_UI_THREAD();
+}
+
+CefSize CefTabClient::GetPdfPaperSize(CefRefPtr<CefBrowser> /*browser*/,
+                                      int device_units_per_inch) {
+  CEF_REQUIRE_UI_THREAD();
+  const int dpi = std::max(72, device_units_per_inch);
+  return CefSize(static_cast<int>(dpi * 8.27 + 0.5),
+                 static_cast<int>(dpi * 11.69 + 0.5));
 }
 
 void CefTabClient::PushNotifyPermissionSync(CefRefPtr<CefBrowser> browser, const std::string& url) {

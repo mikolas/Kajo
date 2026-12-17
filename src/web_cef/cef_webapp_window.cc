@@ -90,8 +90,26 @@ public:
   bool OnPreKeyEvent(CefRefPtr<CefBrowser> /*browser*/,
                      const CefKeyEvent& event,
                      CefEventHandle /*os_event*/,
-                     bool* /*is_keyboard_shortcut*/) override {
+                     bool* is_keyboard_shortcut) override {
+    if (event.type == KEYEVENT_RAWKEYDOWN) {
+      const bool ctrl = (event.modifiers & EVENTFLAG_CONTROL_DOWN) != 0;
+      const bool shift = (event.modifiers & EVENTFLAG_SHIFT_DOWN) != 0;
+      const bool alt = (event.modifiers & EVENTFLAG_ALT_DOWN) != 0;
+      if (ClassifyTabShortcutPhase(event.windows_key_code, ctrl, shift, alt,
+                                   static_cast<int>(event.character),
+                                   static_cast<int>(event.unmodified_character)) ==
+          ShortcutDispatchPhase::kPostKeyFallback) {
+        if (is_keyboard_shortcut) *is_keyboard_shortcut = true;
+        return false;
+      }
+    }
     if (owner_) return owner_->HandleShortcut(event);
+    return false;
+  }
+  bool OnKeyEvent(CefRefPtr<CefBrowser> /*browser*/,
+                  const CefKeyEvent& event,
+                  CefEventHandle /*os_event*/) override {
+    if (owner_) return owner_->HandlePostKeyShortcut(event);
     return false;
   }
   void OnBeforeContextMenu(CefRefPtr<CefBrowser> /*browser*/,
@@ -253,9 +271,14 @@ void KajoWebAppWindow::OnWindowCreated(CefRefPtr<CefWindow> window) {
   bv_delegate_ = new WebAppBrowserViewDelegate(this);
   tab_client_ = new CefTabClient(1, coord_ ? coord_->Adblock() : nullptr, this);
   tab_client_->SetPopupPolicy(PopupPolicySnapshot::ForWebApp(app_));
+  if (const char* dl = g_get_user_special_dir(G_USER_DIRECTORY_DOWNLOAD)) {
+    tab_client_->SetDownloadDir(dl);
+  }
 
   CefBrowserSettings content_bs;
   content_bs.background_color = ContentBrowserDefaultBackgroundColor();
+  int wa_cookie_policy = KAJO_WEB_COOKIES_NO_THIRD_PARTY;
+  bool wa_https_only = false;
   if (KajoConfigStore* cs = kajo_config_store_get_default()) {
     if (const KajoWebCfg* w = kajo_config_store_acquire_web(cs)) {
       content_bs.default_font_size = CLAMP(w->default_font_size_px, 10, 32);
@@ -263,11 +286,33 @@ void KajoWebAppWindow::OnWindowCreated(CefRefPtr<CefWindow> window) {
       content_bs.minimum_font_size = CLAMP(w->min_font_size_px, 0, 24);
       content_bs.webgl = w->enable_webgl ? STATE_ENABLED : STATE_DISABLED;
       default_zoom_pct_ = CLAMP(w->default_zoom_pct, 50, 200);
+      wa_cookie_policy = w->cookie_policy;
+      wa_https_only = w->https_only != FALSE;
       kajo_web_cfg_unref(w);
     }
   }
 
   CefRefPtr<CefRequestContext> rc = coord_ ? coord_->SharedRequestContext() : nullptr;
+  bool wa_native_tp = false;
+  if (rc) {
+    if (rc->CanSetPreference("profile.cookie_controls_mode")) {
+      CefRefPtr<CefValue> val = CefValue::Create();
+      val->SetInt((wa_cookie_policy == KAJO_WEB_COOKIES_ALWAYS) ? 0 : 1);
+      CefString err;
+      if (rc->SetPreference("profile.cookie_controls_mode", val, err)) {
+        wa_native_tp = true;
+      }
+    }
+    if (rc->CanSetPreference("browser.enable_spellchecking")) {
+      CefRefPtr<CefValue> val = CefValue::Create();
+      val->SetBool(true);
+      CefString err;
+      rc->SetPreference("browser.enable_spellchecking", val, err);
+    }
+  }
+  tab_client_->SetHttpsOnly(wa_https_only);
+  tab_client_->SetCookiePolicy(wa_cookie_policy);
+  tab_client_->SetNativeThirdPartyCookieControls(wa_native_tp);
   content_view_ = CefBrowserView::CreateBrowserView(
       tab_client_, initial_url_, content_bs, nullptr, rc, bv_delegate_);
 
@@ -296,22 +341,9 @@ void KajoWebAppWindow::OnWindowCreated(CefRefPtr<CefWindow> window) {
   ctxmenu_ctrl_ = window_->AddOverlayView(ctxmenu_host_, CEF_DOCKING_MODE_CUSTOM, true);
   if (ctxmenu_ctrl_) ctxmenu_ctrl_->SetVisible(false);
 
-  window_->SetAccelerator(WA_ACCEL_RELOAD, 'R', false, true, false, false);
-  window_->SetAccelerator(WA_ACCEL_RELOAD, 0x74 /*F5*/, false, false, false, false);
-  window_->SetAccelerator(WA_ACCEL_HARD_RELOAD, 'R', true, true, false, false);
   window_->SetAccelerator(WA_ACCEL_CLOSE, 'W', false, true, false, false);
   window_->SetAccelerator(WA_ACCEL_FULLSCREEN, 0x7A /*F11*/, false, false, false, false);
   window_->SetAccelerator(WA_ACCEL_DEVTOOLS, 0x7B /*F12*/, false, false, false, false);
-  window_->SetAccelerator(WA_ACCEL_BACK, 0x25 /*VK_LEFT*/, false, false, true, false);
-  window_->SetAccelerator(WA_ACCEL_FORWARD, 0x27 /*VK_RIGHT*/, false, false, true, false);
-  window_->SetAccelerator(WA_ACCEL_ZOOM_IN, 0xBB /*VK_OEM_PLUS*/, false, true, false, false);
-  window_->SetAccelerator(WA_ACCEL_ZOOM_IN, 0xBB /*VK_OEM_PLUS*/, true, true, false, false);
-  window_->SetAccelerator(WA_ACCEL_ZOOM_IN, 0x6B /*VK_ADD*/, false, true, false, false);
-  window_->SetAccelerator(WA_ACCEL_ZOOM_OUT, 0xBD /*VK_OEM_MINUS*/, false, true, false, false);
-  window_->SetAccelerator(WA_ACCEL_ZOOM_OUT, 0xBD /*VK_OEM_MINUS*/, true, true, false, false);
-  window_->SetAccelerator(WA_ACCEL_ZOOM_OUT, 0x6D /*VK_SUBTRACT*/, false, true, false, false);
-  window_->SetAccelerator(WA_ACCEL_ZOOM_RESET, '0', false, true, false, false);
-  window_->SetAccelerator(WA_ACCEL_ZOOM_RESET, 0x60 /*VK_NUMPAD0*/, false, true, false, false);
 
   window_->Show();
   if (content_view_) content_view_->RequestFocus();
@@ -424,6 +456,19 @@ bool KajoWebAppWindow::HandleShortcut(const CefKeyEvent& event) {
     return true;
   }
 
+  if (ctrl && !alt && !shift && vk == 'W') return OnAccelerator(window_, WA_ACCEL_CLOSE);
+  if (!ctrl && !alt && !shift && vk == 0x7A) return OnAccelerator(window_, WA_ACCEL_FULLSCREEN);
+  if (!ctrl && !alt && !shift && vk == 0x7B) return OnAccelerator(window_, WA_ACCEL_DEVTOOLS);
+  return false;
+}
+
+bool KajoWebAppWindow::HandlePostKeyShortcut(const CefKeyEvent& event) {
+  if (event.type != KEYEVENT_RAWKEYDOWN) return false;
+  const bool ctrl = (event.modifiers & EVENTFLAG_CONTROL_DOWN) != 0;
+  const bool shift = (event.modifiers & EVENTFLAG_SHIFT_DOWN) != 0;
+  const bool alt = (event.modifiers & EVENTFLAG_ALT_DOWN) != 0;
+  const int vk = event.windows_key_code;
+
   if (ctrl && !alt) {
     if (const ZoomShortcutAction zact = ClassifyZoomShortcutKey(
             vk, static_cast<int>(event.character), static_cast<int>(event.unmodified_character));
@@ -431,14 +476,18 @@ bool KajoWebAppWindow::HandleShortcut(const CefKeyEvent& event) {
       ApplyZoomDelta(zact);
       return true;
     }
+    if (vk == 'R') return OnAccelerator(window_, shift ? WA_ACCEL_HARD_RELOAD : WA_ACCEL_RELOAD);
+    if (vk == 0x74 && !shift) return OnAccelerator(window_, WA_ACCEL_HARD_RELOAD);
+    if (vk == 'P' && !shift) {
+      if (content_browser_ && content_browser_->GetHost()) {
+        content_browser_->GetHost()->Print();
+      }
+      return true;
+    }
   }
-  if (ctrl && vk == 'W') return OnAccelerator(window_, WA_ACCEL_CLOSE);
-  if (ctrl && shift && vk == 'R') return OnAccelerator(window_, WA_ACCEL_HARD_RELOAD);
-  if ((ctrl && vk == 'R') || vk == 0x74) return OnAccelerator(window_, WA_ACCEL_RELOAD);
-  if (vk == 0x7A) return OnAccelerator(window_, WA_ACCEL_FULLSCREEN);
-  if (vk == 0x7B) return OnAccelerator(window_, WA_ACCEL_DEVTOOLS);
-  if (alt && vk == 0x25) return OnAccelerator(window_, WA_ACCEL_BACK);
-  if (alt && vk == 0x27) return OnAccelerator(window_, WA_ACCEL_FORWARD);
+  if (!ctrl && !alt && !shift && vk == 0x74) return OnAccelerator(window_, WA_ACCEL_RELOAD);
+  if (alt && !ctrl && !shift && vk == 0x25) return OnAccelerator(window_, WA_ACCEL_BACK);
+  if (alt && !ctrl && !shift && vk == 0x27) return OnAccelerator(window_, WA_ACCEL_FORWARD);
   return false;
 }
 
@@ -968,6 +1017,10 @@ bool KajoWebAppWindow::OnTabShortcut(uint64_t /*tab_id*/, const CefKeyEvent& eve
   return HandleShortcut(event);
 }
 
+bool KajoWebAppWindow::OnTabPostKeyShortcut(uint64_t /*tab_id*/, const CefKeyEvent& event) {
+  return HandlePostKeyShortcut(event);
+}
+
 void KajoWebAppWindow::OnInfobarGotFocus() {
   if (ctxmenu_open_) DismissContextMenu(false);
 }
@@ -1172,6 +1225,12 @@ bool KajoWebAppWindow::OnTabContextCommand(uint64_t /*tab_id*/,
     case KAJO_CTX_VIEW_SOURCE:
       if (!target_url.empty() && target_url.rfind("view-source:", 0) != 0 && coord_) {
         coord_->OpenBrowserUrls({"view-source:" + target_url});
+        return true;
+      }
+      return false;
+    case KAJO_CTX_PRINT:
+      if (content_browser_ && content_browser_->GetHost()) {
+        content_browser_->GetHost()->Print();
         return true;
       }
       return false;

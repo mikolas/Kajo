@@ -231,6 +231,59 @@ inline ZoomShortcutAction ClassifyZoomShortcutKey(int vk, int ch, int unmod_ch) 
   return ZoomShortcutAction::kNone;
 }
 
+enum class ShortcutDispatchPhase {
+  kNone = 0,
+  kPreKeyReserved,
+  kPostKeyFallback,
+};
+
+/* Classifies browser shortcuts into Chrome-parity dispatch phases:
+ * - kPreKeyReserved: handled in OnPreKeyEvent before the renderer (tab/window
+ *   lifecycle shortcuts that sites cannot override).
+ * - kPostKeyFallback: offered to the page first (with is_keyboard_shortcut=true)
+ *   and handled in OnKeyEvent only if the page does not consume them (e.g.
+ *   Ctrl+B bold, Ctrl+U underline, Ctrl+K insert-link, Ctrl+Shift+V paste plain
+ *   text, Ctrl+F in-editor find, Ctrl+M meet mute, Ctrl+P print). */
+inline ShortcutDispatchPhase ClassifyTabShortcutPhase(int vk,
+                                                      bool ctrl,
+                                                      bool shift,
+                                                      bool alt,
+                                                      int ch = 0,
+                                                      int unmod_ch = 0) {
+  if (ctrl && !alt) {
+    if (vk == 'T' || (vk == 'W' && !shift) || (vk == 'L' && !shift) ||
+        (vk == 'N' && shift) || (vk == 'U' && shift) ||
+        (vk == 0xBC /*VK_OEM_COMMA*/ && !shift) || vk == 0x09 /*VK_TAB*/) {
+      return ShortcutDispatchPhase::kPreKeyReserved;
+    }
+    if ((vk == 'K' && !shift) || (vk == 'F' && !shift) || vk == 'R' ||
+        (vk == 0x74 /*Ctrl+F5*/ && !shift) || (vk == 'B' && !shift) ||
+        (vk == 'U' && !shift) || (vk == 'D' && !shift) || vk == 'M' ||
+        (vk == 'J' && !shift) || (vk == 'V' && shift) ||
+        (vk == 'P' && !shift) ||
+        ClassifyZoomShortcutKey(vk, ch, unmod_ch) != ZoomShortcutAction::kNone) {
+      return ShortcutDispatchPhase::kPostKeyFallback;
+    }
+  }
+  if (alt && !ctrl && !shift) {
+    if (vk == 'D' || (vk >= '1' && vk <= '9')) {
+      return ShortcutDispatchPhase::kPreKeyReserved;
+    }
+    if (vk == 0x25 /*LEFT*/ || vk == 0x27 /*RIGHT*/) {
+      return ShortcutDispatchPhase::kPostKeyFallback;
+    }
+  }
+  if (!ctrl && !alt && !shift) {
+    if (vk == 0x7A /*F11*/ || vk == 0x7B /*F12*/) {
+      return ShortcutDispatchPhase::kPreKeyReserved;
+    }
+    if (vk == 0x74 /*F5*/) {
+      return ShortcutDispatchPhase::kPostKeyFallback;
+    }
+  }
+  return ShortcutDispatchPhase::kNone;
+}
+
 inline double ZoomPercentToCefLevel(int zoom_pct) {
   if (zoom_pct <= 0 || zoom_pct == 100) return 0.0;
   return std::log(static_cast<double>(zoom_pct) / 100.0) / std::log(1.2);
@@ -348,6 +401,89 @@ inline ContextMenuDimensions EstimateContextMenuDimensions(size_t item_count,
   const int h = std::max(32, 8 + back_h + static_cast<int>(item_count) * row_h +
                                  static_cast<int>(sep_count) * sep_h);
   return {w, h};
+}
+
+inline bool IsSafeExternalProtocolScheme(const std::string& url,
+                                         std::string* out_scheme = nullptr) {
+  const size_t colon = url.find(':');
+  if (colon == std::string::npos || colon == 0 || colon > 32) return false;
+  std::string scheme;
+  scheme.reserve(colon);
+  for (size_t i = 0; i < colon; ++i) {
+    unsigned char c = static_cast<unsigned char>(url[i]);
+    if (i == 0) {
+      if (!std::isalpha(c)) return false;
+    } else if (!std::isalnum(c) && c != '+' && c != '-' && c != '.') {
+      return false;
+    }
+    scheme.push_back(static_cast<char>(std::tolower(c)));
+  }
+  static const char* const kAllowedSchemes[] = {
+      "mailto",   "tel",      "sms",       "webcal",    "zoommtg",
+      "zoomus",   "slack",    "msteams",   "teams",     "vscode",
+      "vscode-insiders",      "magnet",    "steam",     "spotify",
+      "discord",  "tg",       "sgnl",      "element",   "obsidian",
+      "irc",      "ircs",     "matrix",    "ssh",       "sftp",
+      "vnc",      "rdp",      "itms",      "itms-apps", "geo",
+      "callto",   "facetime", "feed",      "news",      "xmpp",
+      "sip",      "sips",
+  };
+  for (const char* allowed : kAllowedSchemes) {
+    if (scheme == allowed) {
+      if (out_scheme) *out_scheme = scheme;
+      return true;
+    }
+  }
+  return false;
+}
+
+inline std::string FormatCertErrorLabel(int error_code) {
+  switch (error_code) {
+    case -200: return "Certificate Common Name Mismatch (ERR_CERT_COMMON_NAME_INVALID)";
+    case -201: return "Certificate Expired or Not Yet Valid (ERR_CERT_DATE_INVALID)";
+    case -202: return "Untrusted Certificate Authority (ERR_CERT_AUTHORITY_INVALID)";
+    case -203: return "Certificate Contains Errors (ERR_CERT_CONTAINS_ERRORS)";
+    case -204: return "No Revocation Mechanism (ERR_CERT_NO_REVOCATION_MECHANISM)";
+    case -205: return "Unable to Check Revocation (ERR_CERT_UNABLE_TO_CHECK_REVOCATION)";
+    case -206: return "Certificate Revoked (ERR_CERT_REVOKED)";
+    case -207: return "Invalid Certificate (ERR_CERT_INVALID)";
+    case -208: return "Weak Signature Algorithm (ERR_CERT_WEAK_SIGNATURE_ALGORITHM)";
+    case -210: return "Non-Unique Certificate Name (ERR_CERT_NON_UNIQUE_NAME)";
+    case -211: return "Weak Certificate Key (ERR_CERT_WEAK_KEY)";
+    case -212: return "Name Constraint Violation (ERR_CERT_NAME_CONSTRAINT_VIOLATION)";
+    case -213: return "Certificate Validity Too Long (ERR_CERT_VALIDITY_TOO_LONG)";
+    case -214: return "Certificate Transparency Required (ERR_CERTIFICATE_TRANSPARENCY_REQUIRED)";
+    case -215: return "Symantec Legacy Certificate (ERR_CERT_SYMANTEC_LEGACY)";
+    case -217: return "Known Interception Certificate (ERR_CERT_KNOWN_INTERCEPTION_BLOCKED)";
+    default: return "SSL Certificate Error (" + std::to_string(error_code) + ")";
+  }
+}
+
+inline std::string SanitizePdfFilename(const std::string& raw_title) {
+  std::string src = raw_title;
+  while (!src.empty() && std::isspace(static_cast<unsigned char>(src.back()))) src.pop_back();
+  if (src.size() >= 4 && ToLowerAsciiCopy(src.substr(src.size() - 4)) == ".pdf") {
+    src.resize(src.size() - 4);
+  }
+  std::string out;
+  out.reserve(std::min<size_t>(src.size(), 80) + 4);
+  bool prev_space = true;
+  for (unsigned char c : src) {
+    if (out.size() >= 80) break;
+    if (std::isalnum(c) || c == '-' || c == '_') {
+      out.push_back(static_cast<char>(c));
+      prev_space = false;
+    } else if ((c == ' ' || c == '.') && !prev_space) {
+      out.push_back('_');
+      prev_space = true;
+    }
+  }
+  while (!out.empty() && (out.back() == '_' || out.back() == '.' || out.back() == '-')) {
+    out.pop_back();
+  }
+  if (out.empty()) out = "page";
+  out += ".pdf";
+  return out;
 }
 
 }  // namespace kajo_web

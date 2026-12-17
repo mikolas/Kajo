@@ -19,6 +19,7 @@
 #include "include/cef_life_span_handler.h"
 #include "include/cef_load_handler.h"
 #include "include/cef_permission_handler.h"
+#include "include/cef_print_handler.h"
 #include "include/cef_request_handler.h"
 #include "include/cef_resource_request_handler.h"
 #include "web_cef/cef_adblock.h"
@@ -41,6 +42,7 @@ enum KajoContextCommand {
   KAJO_CTX_COPY_MEDIA_URL = 10,
   KAJO_CTX_PLAY_IN_PLAYER = 11,
   KAJO_CTX_VIEW_SOURCE = 12,
+  KAJO_CTX_PRINT = 13,
 };
 
 struct TabMediaCapture {
@@ -84,6 +86,9 @@ public:
   virtual void OnTabBlockedChanged(uint64_t tab_id) = 0;
   virtual void OnTabFindResult(uint64_t tab_id, int count, int active_ordinal, bool final_update) = 0;
   virtual bool OnTabShortcut(uint64_t tab_id, const CefKeyEvent& event) = 0;
+  virtual bool OnTabPostKeyShortcut(uint64_t /*tab_id*/, const CefKeyEvent& /*event*/) {
+    return false;
+  }
   virtual void OnTabGotFocus(uint64_t tab_id) = 0;
   virtual std::string GetSuggestedDownloadPath(const std::string& suggested_name, bool* out_ask) = 0;
   virtual void OnTabDownloadUpdated(uint64_t tab_id,
@@ -166,6 +171,26 @@ public:
     return false;
   }
   virtual void OnTabRenderResponsive(uint64_t /*tab_id*/) {}
+  virtual bool OnTabAuthRequired(uint64_t /*tab_id*/,
+                                 bool /*is_proxy*/,
+                                 const std::string& /*origin_url*/,
+                                 const std::string& /*host*/,
+                                 int /*port*/,
+                                 const std::string& /*realm*/,
+                                 const std::string& /*scheme*/,
+                                 CefRefPtr<CefAuthCallback> /*callback*/) {
+    return false;
+  }
+  virtual bool OnTabCertificateError(uint64_t /*tab_id*/,
+                                     int /*error_code*/,
+                                     const std::string& /*request_url*/,
+                                     CefRefPtr<CefCallback> /*callback*/) {
+    return false;
+  }
+  virtual void OnTabExternalProtocol(uint64_t /*tab_id*/,
+                                     const std::string& /*scheme*/,
+                                     const std::string& /*url*/) {}
+  virtual void OnTabPrintPdfSaved(uint64_t /*tab_id*/, const std::string& /*pdf_path*/) {}
 };
 
 /* Per-tab CefClient handling blocking, media sniffing, popups, downloads, and events. */
@@ -182,7 +207,8 @@ class CefTabClient : public CefClient,
                      public CefKeyboardHandler,
                      public CefContextMenuHandler,
                      public CefFocusHandler,
-                     public CefJSDialogHandler {
+                     public CefJSDialogHandler,
+                     public CefPrintHandler {
 public:
   CefTabClient(uint64_t tab_id,
                std::shared_ptr<CefAdblockEngine> adblock,
@@ -191,7 +217,9 @@ public:
   void DetachCallbacks();
   void SetHttpsOnly(bool https_only);
   void SetCookiePolicy(int cookie_policy);
+  void SetNativeThirdPartyCookieControls(bool enabled);
   void SetDevToolsEnabled(bool enabled);
+  void SetDownloadDir(const std::string& dir);
   void SetPopupPolicy(PopupPolicySnapshot policy);
   void SetUserScripts(bool enabled, std::shared_ptr<const LoadedUserScripts> scripts);
   void RefreshCosmeticInjection(CefRefPtr<CefBrowser> browser, CefRefPtr<CefFrame> frame);
@@ -208,6 +236,7 @@ public:
   CefRefPtr<CefContextMenuHandler> GetContextMenuHandler() override { return this; }
   CefRefPtr<CefFocusHandler> GetFocusHandler() override { return this; }
   CefRefPtr<CefJSDialogHandler> GetJSDialogHandler() override { return this; }
+  CefRefPtr<CefPrintHandler> GetPrintHandler() override { return this; }
   bool OnProcessMessageReceived(CefRefPtr<CefBrowser> browser,
                                 CefRefPtr<CefFrame> frame,
                                 CefProcessId source_process,
@@ -278,6 +307,19 @@ public:
       bool is_download,
       const CefString& request_initiator,
       bool& disable_default_handling) override;
+  bool GetAuthCredentials(CefRefPtr<CefBrowser> browser,
+                          const CefString& origin_url,
+                          bool isProxy,
+                          const CefString& host,
+                          int port,
+                          const CefString& realm,
+                          const CefString& scheme,
+                          CefRefPtr<CefAuthCallback> callback) override;
+  bool OnCertificateError(CefRefPtr<CefBrowser> browser,
+                          cef_errorcode_t cert_error,
+                          const CefString& request_url,
+                          CefRefPtr<CefSSLInfo> ssl_info,
+                          CefRefPtr<CefCallback> callback) override;
   bool OnRenderProcessUnresponsive(
       CefRefPtr<CefBrowser> browser,
       CefRefPtr<CefUnresponsiveProcessCallback> callback) override;
@@ -311,6 +353,10 @@ public:
                               CefRefPtr<CefResponse> response,
                               URLRequestStatus status,
                               int64_t received_content_length) override;
+  void OnProtocolExecution(CefRefPtr<CefBrowser> browser,
+                           CefRefPtr<CefFrame> frame,
+                           CefRefPtr<CefRequest> request,
+                           bool& allow_os_execution) override;
 
   /* CefCookieAccessFilter (TID_IO) */
   bool CanSendCookie(CefRefPtr<CefBrowser> browser,
@@ -360,6 +406,9 @@ public:
                      const CefKeyEvent& event,
                      CefEventHandle os_event,
                      bool* is_keyboard_shortcut) override;
+  bool OnKeyEvent(CefRefPtr<CefBrowser> browser,
+                  const CefKeyEvent& event,
+                  CefEventHandle os_event) override;
 
   /* CefContextMenuHandler */
   void OnBeforeContextMenu(CefRefPtr<CefBrowser> browser,
@@ -396,6 +445,22 @@ public:
                             CefRefPtr<CefJSDialogCallback> callback) override;
   void OnResetDialogState(CefRefPtr<CefBrowser> browser) override;
 
+  /* CefPrintHandler (TID_UI) */
+  void OnPrintStart(CefRefPtr<CefBrowser> browser) override;
+  void OnPrintSettings(CefRefPtr<CefBrowser> browser,
+                       CefRefPtr<CefPrintSettings> settings,
+                       bool get_defaults) override;
+  bool OnPrintDialog(CefRefPtr<CefBrowser> browser,
+                     bool has_selection,
+                     CefRefPtr<CefPrintDialogCallback> callback) override;
+  bool OnPrintJob(CefRefPtr<CefBrowser> browser,
+                  const CefString& document_name,
+                  const CefString& pdf_file_path,
+                  CefRefPtr<CefPrintJobCallback> callback) override;
+  void OnPrintReset(CefRefPtr<CefBrowser> browser) override;
+  CefSize GetPdfPaperSize(CefRefPtr<CefBrowser> browser,
+                          int device_units_per_inch) override;
+
 private:
   TabCallbacks* GetCallbacks();
   void PushNotifyPermissionSync(CefRefPtr<CefBrowser> browser, const std::string& url);
@@ -411,11 +476,13 @@ private:
   std::atomic<bool> detached_{false};
   std::atomic<bool> https_only_{false};
   std::atomic<int> cookie_policy_{0};
+  std::atomic<bool> native_tp_cookie_controls_{false};
   std::atomic<bool> devtools_enabled_{true};
   std::atomic<bool> page_has_manifest_{false};
   bool user_scripts_enabled_ = false;
   std::shared_ptr<const LoadedUserScripts> user_scripts_;
   std::string last_top_url_;
+  std::string download_dir_;
 
   struct CapturedReqHeaders {
     int64_t ts_us = 0;

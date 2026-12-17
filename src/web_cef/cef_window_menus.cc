@@ -4,6 +4,7 @@
 #include <glib.h>
 #include <glib/gstdio.h>
 #include <json-glib/json-glib.h>
+#include <strings.h>
 
 #include <algorithm>
 #include <cctype>
@@ -318,6 +319,9 @@ bool KajoBrowserWindow::OnTabContextCommand(uint64_t tab_id,
       if (target_url.empty() || target_url.rfind("view-source:", 0) == 0) return false;
       OpenNewTabAfter(tab_id, "view-source:" + target_url, true, grp);
       return true;
+    case KAJO_CTX_PRINT:
+      PrintActiveTab();
+      return true;
     default:
       return false;
   }
@@ -328,7 +332,7 @@ void KajoBrowserWindow::OnTabCrashed(uint64_t tab_id,
                                      int error_code,
                                      const std::string& error_string) {
   if (closing_ || !model_) return;
-  CancelJsDialogsForTab(tab_id, false);
+  CancelTabModalsForTab(tab_id, false);
   ClearUnresponsiveForTab(tab_id);
   KajoWebTabMeta* t = web_model_find_tab(model_, tab_id);
   if (!t || t->suspended) {
@@ -795,6 +799,10 @@ bool KajoBrowserWindow::HasInfobarContent() const {
   return false;
 }
 
+bool KajoBrowserWindow::IsModalOverlayMode(const std::string& mode) {
+  return mode == "jsdialog" || mode == "auth" || mode == "certerror" || mode == "ext_proto";
+}
+
 const KajoBrowserWindow::PendingJsDialog* KajoBrowserWindow::ActiveTabJsDialog() const {
   if (!model_ || !model_->active_id) return nullptr;
   for (const auto& dlg : pending_js_dialogs_) {
@@ -803,19 +811,53 @@ const KajoBrowserWindow::PendingJsDialog* KajoBrowserWindow::ActiveTabJsDialog()
   return nullptr;
 }
 
+const KajoBrowserWindow::PendingAuthReq* KajoBrowserWindow::ActiveTabAuthReq() const {
+  if (!model_ || !model_->active_id) return nullptr;
+  for (const auto& req : pending_auth_reqs_) {
+    if (req.tab_id == model_->active_id) return &req;
+  }
+  return nullptr;
+}
+
+const KajoBrowserWindow::PendingCertError* KajoBrowserWindow::ActiveTabCertError() const {
+  if (!model_ || !model_->active_id) return nullptr;
+  for (const auto& ce : pending_cert_errors_) {
+    if (ce.tab_id == model_->active_id) return &ce;
+  }
+  return nullptr;
+}
+
+const KajoBrowserWindow::PendingExtProtocol* KajoBrowserWindow::ActiveTabExtProtocol() const {
+  if (!model_ || !model_->active_id) return nullptr;
+  for (const auto& ep : pending_ext_protos_) {
+    if (ep.tab_id == model_->active_id) return &ep;
+  }
+  return nullptr;
+}
+
 void KajoBrowserWindow::SyncJsDialogOverlay() {
   if (closing_) return;
-  const PendingJsDialog* active_dlg = ActiveTabJsDialog();
-  if (active_dlg) {
+  std::string desired_modal;
+  if (ActiveTabJsDialog()) {
+    desired_modal = "jsdialog";
+  } else if (ActiveTabAuthReq()) {
+    desired_modal = "auth";
+  } else if (ActiveTabCertError()) {
+    desired_modal = "certerror";
+  } else if (ActiveTabExtProtocol()) {
+    desired_modal = "ext_proto";
+  }
+
+  if (!desired_modal.empty()) {
     HideAutocomplete();
     if (ctxmenu_open_) DismissContextMenu(false);
-    overlay_mode_ = "jsdialog";
+    overlay_mode_ = desired_modal;
     UpdateOverlayBounds();
     PushStateImmediate();
     if (overlay_ready_ && overlay_view_) {
       overlay_view_->RequestFocus();
     }
-  } else if (overlay_mode_ == "jsdialog") {
+  } else if (IsModalOverlayMode(overlay_mode_)) {
     overlay_mode_.clear();
     if (overlay_ctrl_) overlay_ctrl_->SetVisible(false);
     if (overlay_view_) ScheduleOverlayReap(ROLE_OVERLAY);
@@ -844,6 +886,91 @@ void KajoBrowserWindow::RespondJsDialog(uint64_t req_id, bool accept, const std:
   }
 }
 
+void KajoBrowserWindow::RespondAuthReq(uint64_t req_id,
+                                       bool accept,
+                                       const std::string& user,
+                                       std::string pass) {
+  PendingAuthReq found;
+  bool matched = false;
+  for (auto it = pending_auth_reqs_.begin(); it != pending_auth_reqs_.end(); ++it) {
+    if ((req_id != 0 && it->req_id == req_id) ||
+        (req_id == 0 && model_ && it->tab_id == model_->active_id)) {
+      found = std::move(*it);
+      pending_auth_reqs_.erase(it);
+      matched = true;
+      break;
+    }
+  }
+  SyncJsDialogOverlay();
+  if (matched && found.cb) {
+    if (accept) {
+      found.cb->Continue(user, pass);
+    } else {
+      found.cb->Cancel();
+    }
+  }
+  if (!pass.empty()) {
+    explicit_bzero(pass.data(), pass.size());
+  }
+}
+
+void KajoBrowserWindow::RespondCertError(uint64_t req_id, bool proceed) {
+  PendingCertError found;
+  bool matched = false;
+  for (auto it = pending_cert_errors_.begin(); it != pending_cert_errors_.end(); ++it) {
+    if ((req_id != 0 && it->req_id == req_id) ||
+        (req_id == 0 && model_ && it->tab_id == model_->active_id)) {
+      found = std::move(*it);
+      pending_cert_errors_.erase(it);
+      matched = true;
+      break;
+    }
+  }
+  std::vector<CefRefPtr<CefCallback>> extra_continue;
+  if (matched && proceed && !found.host.empty()) {
+    allowed_cert_hosts_.insert(found.host);
+    /* Also allow any queued subresource cert errors for the same host. */
+    for (auto it = pending_cert_errors_.begin(); it != pending_cert_errors_.end();) {
+      if (it->host == found.host) {
+        if (it->cb) extra_continue.push_back(std::move(it->cb));
+        it = pending_cert_errors_.erase(it);
+      } else {
+        ++it;
+      }
+    }
+  }
+  SyncJsDialogOverlay();
+  if (matched && found.cb) {
+    if (proceed) found.cb->Continue();
+    else found.cb->Cancel();
+  }
+  for (auto& cb : extra_continue) {
+    if (cb) cb->Continue();
+  }
+}
+
+void KajoBrowserWindow::RespondExtProtocol(uint64_t req_id, bool allow) {
+  PendingExtProtocol found;
+  bool matched = false;
+  for (auto it = pending_ext_protos_.begin(); it != pending_ext_protos_.end(); ++it) {
+    if ((req_id != 0 && it->req_id == req_id) ||
+        (req_id == 0 && model_ && it->tab_id == model_->active_id)) {
+      found = std::move(*it);
+      pending_ext_protos_.erase(it);
+      matched = true;
+      break;
+    }
+  }
+  SyncJsDialogOverlay();
+  if (matched && allow && IsSafeExternalProtocolScheme(found.url)) {
+    g_autoptr(GError) err = nullptr;
+    if (!g_app_info_launch_default_for_uri(found.url.c_str(), nullptr, &err)) {
+      const char* argv[] = {"xdg-open", found.url.c_str(), nullptr};
+      kajo_spawn_detached_argv(nullptr, argv, nullptr, nullptr);
+    }
+  }
+}
+
 void KajoBrowserWindow::CancelJsDialogsForTab(uint64_t tab_id, bool invoke_callbacks) {
   std::vector<PendingJsDialog> removed;
   for (auto it = pending_js_dialogs_.begin(); it != pending_js_dialogs_.end();) {
@@ -860,6 +987,46 @@ void KajoBrowserWindow::CancelJsDialogsForTab(uint64_t tab_id, bool invoke_callb
       for (auto& dlg : removed) {
         if (dlg.cb) dlg.cb->Continue(dlg.kind == "beforeunload", "");
       }
+    }
+  }
+}
+
+void KajoBrowserWindow::CancelTabModalsForTab(uint64_t tab_id, bool invoke_callbacks) {
+  CancelJsDialogsForTab(tab_id, invoke_callbacks);
+  std::vector<PendingAuthReq> removed_auth;
+  for (auto it = pending_auth_reqs_.begin(); it != pending_auth_reqs_.end();) {
+    if (it->tab_id == tab_id) {
+      removed_auth.push_back(std::move(*it));
+      it = pending_auth_reqs_.erase(it);
+    } else {
+      ++it;
+    }
+  }
+  std::vector<PendingCertError> removed_cert;
+  for (auto it = pending_cert_errors_.begin(); it != pending_cert_errors_.end();) {
+    if (it->tab_id == tab_id) {
+      removed_cert.push_back(std::move(*it));
+      it = pending_cert_errors_.erase(it);
+    } else {
+      ++it;
+    }
+  }
+  bool removed_ext = false;
+  for (auto it = pending_ext_protos_.begin(); it != pending_ext_protos_.end();) {
+    if (it->tab_id == tab_id) {
+      it = pending_ext_protos_.erase(it);
+      removed_ext = true;
+    } else {
+      ++it;
+    }
+  }
+  if (!removed_auth.empty() || !removed_cert.empty() || removed_ext) {
+    SyncJsDialogOverlay();
+    for (auto& a : removed_auth) {
+      if (a.cb) a.cb->Cancel();
+    }
+    for (auto& c : removed_cert) {
+      if (c.cb) c.cb->Cancel();
     }
   }
 }
@@ -969,6 +1136,157 @@ bool KajoBrowserWindow::OnTabRenderUnresponsive(
 
 void KajoBrowserWindow::OnTabRenderResponsive(uint64_t tab_id) {
   ClearUnresponsiveForTab(tab_id);
+}
+
+bool KajoBrowserWindow::OnTabAuthRequired(uint64_t tab_id,
+                                          bool is_proxy,
+                                          const std::string& origin_url,
+                                          const std::string& host,
+                                          int port,
+                                          const std::string& realm,
+                                          const std::string& scheme,
+                                          CefRefPtr<CefAuthCallback> callback) {
+  if (closing_ || !callback || !FindEntry(tab_id)) return false;
+  PendingAuthReq req;
+  req.req_id = next_auth_req_id_++;
+  req.tab_id = tab_id;
+  req.is_proxy = is_proxy;
+  req.origin_url = origin_url;
+  req.host = host;
+  req.port = port;
+  req.realm = realm;
+  req.scheme = scheme;
+  req.cb = std::move(callback);
+  pending_auth_reqs_.push_back(std::move(req));
+  SyncJsDialogOverlay();
+  return true;
+}
+
+bool KajoBrowserWindow::OnTabCertificateError(uint64_t tab_id,
+                                              int error_code,
+                                              const std::string& request_url,
+                                              CefRefPtr<CefCallback> callback) {
+  if (closing_ || !callback || !FindEntry(tab_id)) return false;
+  std::string host = CefAdblockEngine::ExtractHost(request_url);
+  if (!host.empty() && allowed_cert_hosts_.count(host) > 0) {
+    callback->Continue();
+    return true;
+  }
+  PendingCertError ce;
+  ce.req_id = next_cert_err_req_id_++;
+  ce.tab_id = tab_id;
+  ce.error_code = error_code;
+  ce.error_label = FormatCertErrorLabel(error_code);
+  ce.host = host;
+  ce.url = request_url;
+  ce.cb = std::move(callback);
+  pending_cert_errors_.push_back(std::move(ce));
+  SyncJsDialogOverlay();
+  return true;
+}
+
+void KajoBrowserWindow::OnTabExternalProtocol(uint64_t tab_id,
+                                              const std::string& scheme,
+                                              const std::string& url) {
+  if (closing_ || !FindEntry(tab_id) || !IsSafeExternalProtocolScheme(url)) return;
+  for (const auto& existing : pending_ext_protos_) {
+    if (existing.tab_id == tab_id && existing.url == url) return;
+  }
+  PendingExtProtocol ep;
+  ep.req_id = next_ext_proto_req_id_++;
+  ep.tab_id = tab_id;
+  ep.scheme = scheme;
+  ep.url = url;
+  pending_ext_protos_.push_back(std::move(ep));
+  SyncJsDialogOverlay();
+}
+
+void KajoBrowserWindow::RecordPrintedPdfDownload(const std::string& pdf_path) {
+  if (pdf_path.empty()) return;
+  std::error_code ec;
+  const int64_t sz = std::filesystem::exists(pdf_path, ec)
+                         ? static_cast<int64_t>(std::filesystem::file_size(pdf_path, ec))
+                         : 0;
+  const std::string fn = std::filesystem::path(pdf_path).filename().string();
+  ChromeDownloadView dv;
+  dv.id = 0;
+  dv.url = "file://" + pdf_path;
+  dv.filename = fn;
+  dv.full_path = pdf_path;
+  dv.percent = 100;
+  dv.received_bytes = sz;
+  dv.total_bytes = sz;
+  dv.updated_at_ms = g_get_real_time() / 1000;
+  dv.complete = true;
+  if (!cfg_.private_mode && storage_) {
+    dv.db_id = web_storage_record_download(
+        storage_, dv.url.c_str(), dv.filename.c_str(), dv.full_path.c_str(),
+        dv.received_bytes, dv.total_bytes, "complete");
+  }
+  downloads_.insert(downloads_.begin(), dv);
+  if (downloads_.size() > 150) downloads_.resize(150);
+  downloads_unseen_complete_ = true;
+  ShowTopbarToast("Saved PDF: " + fn);
+  PushStateImmediate();
+}
+
+void KajoBrowserWindow::OnTabPrintPdfSaved(uint64_t /*tab_id*/, const std::string& pdf_path) {
+  if (closing_) return;
+  RecordPrintedPdfDownload(pdf_path);
+}
+
+void KajoBrowserWindow::PrintActiveTab() {
+  if (closing_) return;
+  TabEntry* e = ActiveEntry();
+  if (!e || !e->browser || !e->browser->GetHost()) return;
+  std::string title = "page";
+  if (KajoWebTabMeta* t = web_model_find_tab(model_, e->id)) {
+    if (t->title && t->title[0] != '\0') title = t->title;
+  }
+  std::string dir = download_dir_;
+  if (dir.empty()) {
+    const char* dl = g_get_user_special_dir(G_USER_DIRECTORY_DOWNLOAD);
+    dir = dl ? std::string(dl) : (std::string(g_get_home_dir()) + "/Downloads");
+  }
+  g_mkdir_with_parents(dir.c_str(), 0755);
+  std::filesystem::path dest = std::filesystem::path(dir) / SanitizePdfFilename(title);
+  std::error_code ec;
+  if (std::filesystem::exists(dest, ec)) {
+    const std::string stem = dest.stem().string();
+    for (int i = 1; i <= 999; ++i) {
+      std::filesystem::path cand =
+          std::filesystem::path(dir) / (stem + "-" + std::to_string(i) + ".pdf");
+      if (!std::filesystem::exists(cand, ec)) {
+        dest = cand;
+        break;
+      }
+    }
+  }
+
+  class PdfSaveCallback : public CefPdfPrintCallback {
+  public:
+    explicit PdfSaveCallback(std::shared_ptr<WindowCallbackGate> gate) : gate_(std::move(gate)) {}
+    void OnPdfPrintFinished(const CefString& path, bool ok) override {
+      CEF_REQUIRE_UI_THREAD();
+      if (!gate_) return;
+      if (KajoBrowserWindow* win = gate_->GetIfAlive()) {
+        if (ok) win->RecordPrintedPdfDownload(path.ToString());
+        else win->ShowTopbarToast("PDF print failed");
+      }
+    }
+
+  private:
+    std::shared_ptr<WindowCallbackGate> gate_;
+    IMPLEMENT_REFCOUNTING(PdfSaveCallback);
+  };
+
+  CefPdfPrintSettings settings;
+  settings.print_background = 1;
+  settings.prefer_css_page_size = 1;
+  settings.paper_width = 8.27;
+  settings.paper_height = 11.69;
+  ShowTopbarToast("Printing to PDF...");
+  e->browser->GetHost()->PrintToPDF(dest.string(), settings, new PdfSaveCallback(callback_gate_));
 }
 
 }  // namespace kajo_web

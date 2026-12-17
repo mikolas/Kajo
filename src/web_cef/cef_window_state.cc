@@ -250,6 +250,26 @@ void KajoBrowserWindow::PushStateImmediate(bool force_overlays) {
     s.active_js_dialog.default_prompt = dlg->default_prompt;
     s.active_js_dialog.is_reload = dlg->is_reload;
   }
+  if (const PendingAuthReq* auth = ActiveTabAuthReq()) {
+    s.active_auth_dialog.req_id = auth->req_id;
+    s.active_auth_dialog.is_proxy = auth->is_proxy;
+    s.active_auth_dialog.host = auth->host;
+    s.active_auth_dialog.port = auth->port;
+    s.active_auth_dialog.realm = auth->realm;
+    s.active_auth_dialog.scheme = auth->scheme;
+  }
+  if (const PendingCertError* ce = ActiveTabCertError()) {
+    s.active_cert_error.req_id = ce->req_id;
+    s.active_cert_error.error_code = ce->error_code;
+    s.active_cert_error.error_label = ce->error_label;
+    s.active_cert_error.host = ce->host;
+    s.active_cert_error.url = ce->url;
+  }
+  if (const PendingExtProtocol* ep = ActiveTabExtProtocol()) {
+    s.active_ext_proto.req_id = ep->req_id;
+    s.active_ext_proto.scheme = ep->scheme;
+    s.active_ext_proto.url = ep->url;
+  }
   if (act && unresponsive_tabs_.count(act->id) > 0) {
     s.active_unresponsive.tab_id = act->id;
     s.active_unresponsive.title = act->title ? act->title : "";
@@ -507,7 +527,7 @@ bool KajoBrowserWindow::OnQuery(CefRefPtr<CefBrowser> browser,
     if (TabEntry* e = ActiveEntry()) {
       if (e->browser) {
         if (e->browser->IsLoading()) e->browser->StopLoad();
-        else e->browser->Reload();
+        else ReloadActiveTab(false);
       }
     }
   } else if (cmd == "navigate") {
@@ -729,6 +749,16 @@ bool KajoBrowserWindow::OnQuery(CefRefPtr<CefBrowser> browser,
     RespondActivePermission(static_cast<uint64_t>(get_int("req_id")), get_str("decision"));
   } else if (cmd == "jsdialog_respond") {
     RespondJsDialog(static_cast<uint64_t>(get_int("req_id")), get_bool("accept"), get_str("input"));
+  } else if (cmd == "auth_respond") {
+    std::string pass = get_str("password");
+    RespondAuthReq(static_cast<uint64_t>(get_int("req_id")),
+                   get_bool("accept"),
+                   get_str("username"),
+                   std::move(pass));
+  } else if (cmd == "certerror_respond") {
+    RespondCertError(static_cast<uint64_t>(get_int("req_id")), get_bool("proceed"));
+  } else if (cmd == "ext_proto_respond") {
+    RespondExtProtocol(static_cast<uint64_t>(get_int("req_id")), get_bool("allow"));
   } else if (cmd == "unresponsive_respond") {
     RespondUnresponsiveTab(static_cast<uint64_t>(get_int("tab_id")), get_str("action"));
   } else if (cmd == "toggle_overlay") {
@@ -897,6 +927,8 @@ bool KajoBrowserWindow::OnQuery(CefRefPtr<CefBrowser> browser,
       ToggleOverlay("find");
     } else if (act == "view_source") {
       OnAccelerator(window_, ACCEL_VIEW_SOURCE);
+    } else if (act == "print_active_tab") {
+      OnAccelerator(window_, ACCEL_PRINT);
     } else if (act == "open_downloads_overlay") {
       ToggleOverlay("downloads");
     } else if (act == "open_media_overlay") {

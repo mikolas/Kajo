@@ -54,10 +54,10 @@ bool KajoBrowserWindow::OnAccelerator(CefRefPtr<CefWindow> window, int command_i
       ToggleOverlay("find");
       return true;
     case ACCEL_RELOAD:
-      if (TabEntry* e = ActiveEntry()) { if (e->browser) e->browser->Reload(); }
+      ReloadActiveTab(false);
       return true;
     case ACCEL_HARD_RELOAD:
-      if (TabEntry* e = ActiveEntry()) { if (e->browser) e->browser->ReloadIgnoreCache(); }
+      ReloadActiveTab(true);
       return true;
     case ACCEL_TOGGLE_RAIL:
       if (rail_mode_ == KAJO_WEB_RAIL_PINNED) {
@@ -147,32 +147,27 @@ bool KajoBrowserWindow::OnAccelerator(CefRefPtr<CefWindow> window, int command_i
         }
       }
       return true;
+    case ACCEL_PRINT:
+      PrintActiveTab();
+      return true;
     default:
       return false;
   }
 }
 
-bool KajoBrowserWindow::OnTabShortcut(uint64_t tab_id, const CefKeyEvent& event) {
+bool KajoBrowserWindow::OnTabShortcut(uint64_t /*tab_id*/, const CefKeyEvent& event) {
   if (event.type != KEYEVENT_RAWKEYDOWN) return false;
   const bool ctrl = (event.modifiers & EVENTFLAG_CONTROL_DOWN) != 0;
   const bool shift = (event.modifiers & EVENTFLAG_SHIFT_DOWN) != 0;
   const bool alt = (event.modifiers & EVENTFLAG_ALT_DOWN) != 0;
   const int vk = event.windows_key_code;
 
+  /* Pre-key browser-reserved shortcuts (match ClassifyTabShortcutPhase::kPreKeyReserved). */
   if (ctrl && !alt) {
     if (vk == 'T') return OnAccelerator(window_, shift ? ACCEL_REOPEN_TAB : ACCEL_NEW_TAB);
     if (vk == 'W' && !shift) return OnAccelerator(window_, ACCEL_CLOSE_TAB);
     if (vk == 'L' && !shift) return OnAccelerator(window_, ACCEL_FOCUS_OMNIBAR);
-    if (vk == 'K' && !shift) return OnAccelerator(window_, ACCEL_PALETTE);
-    if (vk == 'F' && !shift) return OnAccelerator(window_, ACCEL_FIND);
-    if (vk == 'R') return OnAccelerator(window_, shift ? ACCEL_HARD_RELOAD : ACCEL_RELOAD);
-    if (vk == 0x74 /*Ctrl+F5*/ && !shift) return OnAccelerator(window_, ACCEL_HARD_RELOAD);
-    if (vk == 'B' && !shift) return OnAccelerator(window_, ACCEL_TOGGLE_RAIL);
-    if (vk == 'U') return OnAccelerator(window_, shift ? ACCEL_TOGGLE_TOPBAR : ACCEL_VIEW_SOURCE);
-    if (vk == 'D' && !shift) return OnAccelerator(window_, ACCEL_BOOKMARK);
-    if (vk == 'M') return OnAccelerator(window_, shift ? ACCEL_PROFILES : ACCEL_MUTE_TAB);
-    if (vk == 'J' && !shift) return OnAccelerator(window_, ACCEL_DOWNLOADS);
-    if (vk == 'V' && shift) return OnAccelerator(window_, ACCEL_MEDIA);
+    if (vk == 'U' && shift) return OnAccelerator(window_, ACCEL_TOGGLE_TOPBAR);
     if (vk == 'N' && shift) return OnAccelerator(window_, ACCEL_PRIVATE_WINDOW);
     if (vk == 0xBC /*VK_OEM_COMMA*/ && !shift) return OnAccelerator(window_, ACCEL_SETTINGS);
     if (vk == 0x09 /*VK_TAB*/) {
@@ -181,21 +176,6 @@ bool KajoBrowserWindow::OnTabShortcut(uint64_t tab_id, const CefKeyEvent& event)
         if (next_id) {
           ActivateTab(next_id);
           PeekRailTemporarily(1200);
-        }
-      }
-      return true;
-    }
-    if (const ZoomShortcutAction zact = ClassifyZoomShortcutKey(
-            vk, static_cast<int>(event.character), static_cast<int>(event.unmodified_character));
-        zact != ZoomShortcutAction::kNone) {
-      if (TabEntry* e = ActiveEntry()) {
-        if (e->browser && e->browser->GetHost()) {
-          double cur = e->browser->GetHost()->GetZoomLevel();
-          if (zact == ZoomShortcutAction::kZoomReset) cur = DefaultZoomLevel();
-          else if (zact == ZoomShortcutAction::kZoomIn) cur = std::min(5.0, cur + 0.5);
-          else cur = std::max(-5.0, cur - 0.5);
-          e->browser->GetHost()->SetZoomLevel(cur);
-          PushStateImmediate();
         }
       }
       return true;
@@ -214,18 +194,8 @@ bool KajoBrowserWindow::OnTabShortcut(uint64_t tab_id, const CefKeyEvent& event)
       }
       return true;
     }
-    if (vk == 0x25 /*LEFT*/ || vk == 0x27 /*RIGHT*/) {
-      if (TabEntry* e = ActiveEntry()) {
-        if (e->browser) {
-          if (vk == 0x25) e->browser->GoBack();
-          else e->browser->GoForward();
-        }
-      }
-      return true;
-    }
   }
   if (!ctrl && !alt && !shift) {
-    if (vk == 0x74 /*F5*/) return OnAccelerator(window_, ACCEL_RELOAD);
     if (vk == 0x7A /*F11*/) return OnAccelerator(window_, ACCEL_FULLSCREEN);
     if (vk == 0x7B /*F12*/) return OnAccelerator(window_, ACCEL_DEVTOOLS);
   }
@@ -273,6 +243,59 @@ bool KajoBrowserWindow::OnTabShortcut(uint64_t tab_id, const CefKeyEvent& event)
   return false;
 }
 
+bool KajoBrowserWindow::OnTabPostKeyShortcut(uint64_t /*tab_id*/, const CefKeyEvent& event) {
+  if (event.type != KEYEVENT_RAWKEYDOWN) return false;
+  const bool ctrl = (event.modifiers & EVENTFLAG_CONTROL_DOWN) != 0;
+  const bool shift = (event.modifiers & EVENTFLAG_SHIFT_DOWN) != 0;
+  const bool alt = (event.modifiers & EVENTFLAG_ALT_DOWN) != 0;
+  const int vk = event.windows_key_code;
+
+  /* Post-key fallback shortcuts (page gets first crack via preventDefault). */
+  if (ctrl && !alt) {
+    if (vk == 'K' && !shift) return OnAccelerator(window_, ACCEL_PALETTE);
+    if (vk == 'F' && !shift) return OnAccelerator(window_, ACCEL_FIND);
+    if (vk == 'R') return OnAccelerator(window_, shift ? ACCEL_HARD_RELOAD : ACCEL_RELOAD);
+    if (vk == 0x74 /*Ctrl+F5*/ && !shift) return OnAccelerator(window_, ACCEL_HARD_RELOAD);
+    if (vk == 'B' && !shift) return OnAccelerator(window_, ACCEL_TOGGLE_RAIL);
+    if (vk == 'U' && !shift) return OnAccelerator(window_, ACCEL_VIEW_SOURCE);
+    if (vk == 'D' && !shift) return OnAccelerator(window_, ACCEL_BOOKMARK);
+    if (vk == 'M') return OnAccelerator(window_, shift ? ACCEL_PROFILES : ACCEL_MUTE_TAB);
+    if (vk == 'J' && !shift) return OnAccelerator(window_, ACCEL_DOWNLOADS);
+    if (vk == 'V' && shift) return OnAccelerator(window_, ACCEL_MEDIA);
+    if (vk == 'P' && !shift) return OnAccelerator(window_, ACCEL_PRINT);
+    if (const ZoomShortcutAction zact = ClassifyZoomShortcutKey(
+            vk, static_cast<int>(event.character), static_cast<int>(event.unmodified_character));
+        zact != ZoomShortcutAction::kNone) {
+      if (TabEntry* e = ActiveEntry()) {
+        if (e->browser && e->browser->GetHost()) {
+          double cur = e->browser->GetHost()->GetZoomLevel();
+          if (zact == ZoomShortcutAction::kZoomReset) cur = DefaultZoomLevel();
+          else if (zact == ZoomShortcutAction::kZoomIn) cur = std::min(5.0, cur + 0.5);
+          else cur = std::max(-5.0, cur - 0.5);
+          e->browser->GetHost()->SetZoomLevel(cur);
+          PushStateImmediate();
+        }
+      }
+      return true;
+    }
+  }
+  if (alt && !ctrl && !shift) {
+    if (vk == 0x25 /*LEFT*/ || vk == 0x27 /*RIGHT*/) {
+      if (TabEntry* e = ActiveEntry()) {
+        if (e->browser) {
+          if (vk == 0x25) e->browser->GoBack();
+          else e->browser->GoForward();
+        }
+      }
+      return true;
+    }
+  }
+  if (!ctrl && !alt && !shift && vk == 0x74 /*F5*/) {
+    return OnAccelerator(window_, ACCEL_RELOAD);
+  }
+  return false;
+}
+
 void KajoBrowserWindow::OnTabGotFocus(uint64_t tab_id) {
   window_active_ = true;
   if (KajoWebTabMeta* t = web_model_find_tab(model_, tab_id)) {
@@ -280,7 +303,7 @@ void KajoBrowserWindow::OnTabGotFocus(uint64_t tab_id) {
   }
   if (ctxmenu_open_) DismissContextMenu(false);
   HideAutocomplete();
-  if (!overlay_mode_.empty() && overlay_mode_ != "find" && overlay_mode_ != "jsdialog") {
+  if (!overlay_mode_.empty() && overlay_mode_ != "find" && !IsModalOverlayMode(overlay_mode_)) {
     CloseOverlay();
   }
   if (rail_hover_open_ && rail_hold_count_ == 0 &&
@@ -329,9 +352,30 @@ void KajoBrowserWindow::OnTabBrowserClosing(uint64_t tab_id) {
   if (TabEntry* e = FindEntry(tab_id)) e->browser = nullptr;
 }
 
+void KajoBrowserWindow::ReloadActiveTab(bool ignore_cache) {
+  TabEntry* e = ActiveEntry();
+  if (!e || !e->browser) return;
+  if (CefRefPtr<CefFrame> mf = e->browser->GetMainFrame()) {
+    const std::string frame_url = mf->GetURL().ToString();
+    if (frame_url.rfind("kajo://error", 0) == 0 ||
+        frame_url.rfind("kajo://crashed", 0) == 0) {
+      KajoWebTabMeta* t = web_model_find_tab(model_, e->id);
+      const std::string target =
+          (t && t->uri && strncmp(t->uri, "kajo://error", 12) != 0 &&
+           strncmp(t->uri, "kajo://crashed", 14) != 0)
+              ? t->uri
+              : DefaultNewTabUrl();
+      mf->LoadURL(target);
+      return;
+    }
+  }
+  if (ignore_cache) e->browser->ReloadIgnoreCache();
+  else e->browser->Reload();
+}
+
 void KajoBrowserWindow::OnTabAddressChanged(uint64_t tab_id, const std::string& url) {
   if (!model_) return;
-  if (url.rfind("kajo://crashed", 0) == 0) return;
+  if (url.rfind("kajo://crashed", 0) == 0 || url.rfind("kajo://error", 0) == 0) return;
   if (url.rfind("kajo://downloads", 0) == 0) {
     downloads_unseen_complete_ = false;
   }
@@ -672,7 +716,7 @@ bool KajoBrowserWindow::OnTabBeforeBrowseAction(uint64_t tab_id,
         }));
       }
     }
-  } else if (base == "kajo://crashed") {
+  } else if (base == "kajo://crashed" || base == "kajo://error") {
     if (act == "close") {
       CefRefPtr<KajoBrowserWindow> self(this);
       CefPostTask(TID_UI, new UiTask([self, tab_id]() {
@@ -682,9 +726,11 @@ bool KajoBrowserWindow::OnTabBeforeBrowseAction(uint64_t tab_id,
     }
     if (act == "reload") {
       KajoWebTabMeta* t = web_model_find_tab(model_, tab_id);
-      std::string target = (t && t->uri && strncmp(t->uri, "kajo://crashed", 14) != 0)
-                               ? t->uri
-                               : DefaultNewTabUrl();
+      std::string target =
+          (t && t->uri && strncmp(t->uri, "kajo://crashed", 14) != 0 &&
+           strncmp(t->uri, "kajo://error", 12) != 0)
+              ? t->uri
+              : DefaultNewTabUrl();
       CefRefPtr<KajoBrowserWindow> self(this);
       CefPostTask(TID_UI, new UiTask([self, tab_id, target]() {
         if (self->closing_) return;
