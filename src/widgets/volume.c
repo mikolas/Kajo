@@ -15,6 +15,7 @@ typedef struct {
     ShellWidget base;
     ShellCompositor *compositor;
     GtkWidget *button;          /* GtkMenuButton */
+    GtkEventController *scroll_ctrl;
     GtkWidget *button_box;      /* icon + label inside button */
     GtkWidget *icon;
     GtkWidget *label;
@@ -728,11 +729,11 @@ static ShellWidget *volume_create(ShellCompositor *compositor)
     gtk_menu_button_set_popover(GTK_MENU_BUTTON(vol->button), vol->popover);
 
     /* Scroll controller on button for volume adjustment */
-    GtkEventController *scroll = gtk_event_controller_scroll_new(
+    vol->scroll_ctrl = gtk_event_controller_scroll_new(
         GTK_EVENT_CONTROLLER_SCROLL_VERTICAL |
         GTK_EVENT_CONTROLLER_SCROLL_DISCRETE);
-    g_signal_connect(scroll, "scroll", G_CALLBACK(volume_scroll_cb), vol);
-    gtk_widget_add_controller(vol->button, scroll);
+    g_signal_connect(vol->scroll_ctrl, "scroll", G_CALLBACK(volume_scroll_cb), vol);
+    gtk_widget_add_controller(vol->button, vol->scroll_ctrl);
 
     /* Connect to PulseAudio */
     shell_pa_conn_open(&vol->pa, "shell-volume-widget", volume_context_state_cb,
@@ -747,6 +748,12 @@ static void volume_destroy(ShellWidget *widget)
 
     vol->sink_query_seq++;
 
+    if (vol->scroll_ctrl) {
+        g_signal_handlers_disconnect_by_data(vol->scroll_ctrl, vol);
+        if (vol->button && gtk_event_controller_get_widget(vol->scroll_ctrl) == vol->button)
+            gtk_widget_remove_controller(vol->button, vol->scroll_ctrl);
+        vol->scroll_ctrl = NULL;
+    }
     if (vol->popover)
         g_signal_handlers_disconnect_by_data(vol->popover, vol);
     if (vol->master_scale)

@@ -145,15 +145,44 @@ update_notification_badge(NotificationsWidget *nw)
 }
 
 static void
+notifications_clear_container(GtkWidget *container, NotificationsWidget *nw)
+{
+    if (!container)
+        return;
+
+    GtkWidget *child;
+    while ((child = gtk_widget_get_first_child(container)) != NULL) {
+        if (nw) {
+            g_signal_handlers_disconnect_by_data(child, nw);
+            GListModel *controllers = gtk_widget_observe_controllers(child);
+            if (controllers) {
+                guint n = g_list_model_get_n_items(controllers);
+                for (guint i = 0; i < n; i++) {
+                    GtkEventController *ctrl = g_list_model_get_item(controllers, i);
+                    if (ctrl) {
+                        g_signal_handlers_disconnect_by_data(ctrl, nw);
+                        g_object_unref(ctrl);
+                    }
+                }
+                g_object_unref(controllers);
+            }
+            for (GtkWidget *sub = gtk_widget_get_first_child(child);
+                 sub != NULL;
+                 sub = gtk_widget_get_next_sibling(sub)) {
+                g_signal_handlers_disconnect_by_data(sub, nw);
+            }
+        }
+        gtk_box_remove(GTK_BOX(container), child);
+    }
+}
+
+static void
 rebuild_notification_cards(NotificationsWidget *nw)
 {
     if (!nw || !nw->list_vbox || !nw->base.app) return;
 
     /* Clear existing rows */
-    GtkWidget *child;
-    while ((child = gtk_widget_get_first_child(nw->list_vbox)) != NULL) {
-        gtk_box_remove(GTK_BOX(nw->list_vbox), child);
-    }
+    notifications_clear_container(nw->list_vbox, nw);
 
     ShellNotificationDaemon *daemon = shell_app_get_notification_daemon(nw->base.app);
     const GPtrArray *history = daemon ? shell_notification_daemon_get_history(daemon) : NULL;
@@ -217,15 +246,14 @@ rebuild_notification_cards(NotificationsWidget *nw)
         gtk_widget_set_halign(sum_lbl, GTK_ALIGN_START);
         gtk_label_set_wrap(GTK_LABEL(sum_lbl), TRUE);
 
-        /* Body */
-        GtkWidget *body_lbl = gtk_label_new(item->body ? item->body : "");
-        gtk_widget_add_css_class(body_lbl, "row-subtitle");
-        gtk_widget_set_halign(body_lbl, GTK_ALIGN_START);
-        gtk_label_set_wrap(GTK_LABEL(body_lbl), TRUE);
-
         gtk_box_append(GTK_BOX(vbox), hdr_box);
         gtk_box_append(GTK_BOX(vbox), sum_lbl);
         if (item->body && *item->body) {
+            /* Body */
+            GtkWidget *body_lbl = gtk_label_new(item->body);
+            gtk_widget_add_css_class(body_lbl, "row-subtitle");
+            gtk_widget_set_halign(body_lbl, GTK_ALIGN_START);
+            gtk_label_set_wrap(GTK_LABEL(body_lbl), TRUE);
             gtk_box_append(GTK_BOX(vbox), body_lbl);
         }
 
@@ -368,6 +396,8 @@ notifications_widget_destroy(ShellWidget *widget)
 {
     NotificationsWidget *nw = (NotificationsWidget *)widget;
     if (nw) {
+        if (nw->list_vbox)
+            notifications_clear_container(nw->list_vbox, nw);
         if (nw->popover)
             g_signal_handlers_disconnect_by_data(nw->popover, nw);
         if (nw->clear_btn)
@@ -412,6 +442,14 @@ notifications_widget_disable(ShellWidget *widget)
         shell_notification_daemon_remove_callbacks(
             shell_app_get_notification_daemon(nw->base.app), nw);
     }
+}
+
+void
+notifications_widget_test_rebuild_cards(ShellWidget *widget)
+{
+    NotificationsWidget *nw = (NotificationsWidget *)widget;
+    if (nw)
+        rebuild_notification_cards(nw);
 }
 
 const ShellWidgetClass notifications_widget_class = {

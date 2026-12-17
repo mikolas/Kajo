@@ -10,6 +10,7 @@
 typedef struct {
     ShellWidget base;
     GtkWidget *box;           /* main horizontal container */
+    GtkEventController *scroll_ctrl;
     ShellCompositor *compositor;
     gchar *last_fingerprint;
 } WorkspacesWidget;
@@ -392,11 +393,11 @@ workspaces_create(ShellCompositor *compositor)
     gtk_widget_add_css_class(ws->box, "shell-widget-workspaces");
 
     /* Scroll controller for workspace cycling */
-    GtkEventController *scroll_ctrl = gtk_event_controller_scroll_new(
+    ws->scroll_ctrl = gtk_event_controller_scroll_new(
         GTK_EVENT_CONTROLLER_SCROLL_VERTICAL |
         GTK_EVENT_CONTROLLER_SCROLL_DISCRETE);
-    g_signal_connect(scroll_ctrl, "scroll", G_CALLBACK(on_scroll), ws);
-    gtk_widget_add_controller(ws->box, scroll_ctrl);
+    g_signal_connect(ws->scroll_ctrl, "scroll", G_CALLBACK(on_scroll), ws);
+    gtk_widget_add_controller(ws->box, ws->scroll_ctrl);
 
     /* Show placeholder until enabled */
     GtkWidget *label = gtk_label_new("\xe2\x80\x94");
@@ -410,6 +411,12 @@ workspaces_destroy(ShellWidget *widget)
 {
     WorkspacesWidget *ws = (WorkspacesWidget *)widget;
     if (ws) {
+        if (ws->scroll_ctrl) {
+            g_signal_handlers_disconnect_by_data(ws->scroll_ctrl, ws);
+            if (ws->box && gtk_event_controller_get_widget(ws->scroll_ctrl) == ws->box)
+                gtk_widget_remove_controller(ws->box, ws->scroll_ctrl);
+            ws->scroll_ctrl = NULL;
+        }
         if (ws->box)
             clear_box_children(ws->box);
         if (ws->compositor) {

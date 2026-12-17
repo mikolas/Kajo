@@ -22,6 +22,7 @@ extern guint cpu_mem_widget_get_timer_id(const ShellWidget *widget);
 extern guint custom_script_widget_get_timer_id(const ShellWidget *widget);
 extern const gchar *custom_script_widget_get_label_text(const ShellWidget *widget);
 extern guint battery_widget_get_timer_id(const ShellWidget *widget);
+extern void notifications_widget_test_rebuild_cards(ShellWidget *widget);
 
 typedef struct {
     const char *path;
@@ -123,10 +124,12 @@ shell_autohide_unlock(ShellAutohide *self G_GNUC_UNUSED)
 {
 }
 
+static GPtrArray *g_test_notification_history = NULL;
+
 ShellNotificationDaemon *
-shell_app_get_notification_daemon(ShellApp *self G_GNUC_UNUSED)
+shell_app_get_notification_daemon(ShellApp *self)
 {
-    return NULL;
+    return self ? self->notifications : NULL;
 }
 
 void
@@ -174,9 +177,9 @@ shell_notification_daemon_remove_callbacks(ShellNotificationDaemon *daemon G_GNU
 }
 
 const GPtrArray *
-shell_notification_daemon_get_history(ShellNotificationDaemon *daemon G_GNUC_UNUSED)
+shell_notification_daemon_get_history(ShellNotificationDaemon *daemon)
 {
-    return NULL;
+    return daemon ? g_test_notification_history : NULL;
 }
 
 void
@@ -540,6 +543,67 @@ test_teardown_order_contract(void)
     g_ptr_array_unref(events);
 }
 
+static GtkEventController *
+find_controller_by_type(GtkWidget *widget, GType ctrl_type)
+{
+    if (!widget)
+        return NULL;
+
+    GListModel *controllers = gtk_widget_observe_controllers(widget);
+    if (!controllers)
+        return NULL;
+
+    GtkEventController *found = NULL;
+    guint n = g_list_model_get_n_items(controllers);
+    for (guint i = 0; i < n; i++) {
+        GtkEventController *ctrl = g_list_model_get_item(controllers, i);
+        if (ctrl) {
+            if (!found && G_TYPE_CHECK_INSTANCE_TYPE(ctrl, ctrl_type)) {
+                found = ctrl; /* transfer ref */
+            } else {
+                g_object_unref(ctrl);
+            }
+        }
+    }
+    g_object_unref(controllers);
+    return found;
+}
+
+static void
+collect_widgets_by_css_class(GtkWidget *root, const char *css_class, GPtrArray *out)
+{
+    if (!root || !css_class || !out)
+        return;
+
+    if (gtk_widget_has_css_class(root, css_class))
+        g_ptr_array_add(out, g_object_ref(root));
+
+    for (GtkWidget *child = gtk_widget_get_first_child(root);
+         child != NULL;
+         child = gtk_widget_get_next_sibling(child)) {
+        collect_widgets_by_css_class(child, css_class, out);
+    }
+}
+
+static GtkWidget *
+find_first_widget_by_css_class(GtkWidget *root, const char *css_class)
+{
+    if (!root || !css_class)
+        return NULL;
+
+    if (gtk_widget_has_css_class(root, css_class))
+        return root;
+
+    for (GtkWidget *child = gtk_widget_get_first_child(root);
+         child != NULL;
+         child = gtk_widget_get_next_sibling(child)) {
+        GtkWidget *found = find_first_widget_by_css_class(child, css_class);
+        if (found)
+            return found;
+    }
+    return NULL;
+}
+
 static void
 test_reload_widget_removal_teardown(void)
 {
@@ -551,18 +615,58 @@ test_reload_widget_removal_teardown(void)
     /*
      * Regression test for shell_app_apply_shell_config():
      * Attach every built-in panel widget to a GtkBox (sinking their floating
-     * refs just like shell_panel_add_widget), hold temporary refs while
-     * detaching, reattach a kept widget ("clock"), and tear down all removed
-     * widgets (including bluetooth, control-center, power, and volume) via
-     * shell_widgets_teardown(). Must complete with zero ASan/UBSan
-     * use-after-free faults.
+     * refs just like shell_panel_add_widget), populate notification cards
+     * (including an empty-body item), hold temporary refs while detaching,
+     * reattach a kept widget ("clock"), and tear down all removed widgets via
+     * shell_widgets_teardown(). While held_gtk_widgets keeps the removed GTK4
+     * subtrees alive, verify that scroll controllers on volume, backlight, and
+     * workspaces, plus notification card gestures and dismiss buttons, retain
+     * zero handlers bound to freed widget structs and do not UAF on emission.
      */
     ShellWidgetRegistry *reg = shell_widget_registry_new();
     GtkWidget *panel_box = g_object_ref_sink(gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0));
 
+    /* Provide a mock notification history so notifications builds live cards */
+    ShellNotificationItem item_with_body = {
+        .id = 1,
+        .urgency = 1,
+        .app_name = (gchar *)"TestApp",
+        .desktop_entry = (gchar *)"test.desktop",
+        .summary = (gchar *)"Alert with body",
+        .body = (gchar *)"Notification details",
+        .app_icon = (gchar *)"preferences-system-notifications-symbolic",
+        .timestamp = (gchar *)"12:00",
+    };
+    ShellNotificationItem item_empty_body = {
+        .id = 2,
+        .urgency = 2,
+        .app_name = (gchar *)"EmptyBodyApp",
+        .desktop_entry = (gchar *)"empty.desktop",
+        .summary = (gchar *)"Empty body alert",
+        .body = (gchar *)"",
+        .app_icon = (gchar *)"preferences-system-notifications-symbolic",
+        .timestamp = (gchar *)"12:01",
+    };
+    GPtrArray *history = g_ptr_array_new();
+    g_ptr_array_add(history, &item_with_body);
+    g_ptr_array_add(history, &item_empty_body);
+    g_test_notification_history = history;
+
+    ShellApp notif_app = {0};
+    notif_app.panel_visible = TRUE;
+    notif_app.notifications = (ShellNotificationDaemon *)(gpointer)0x1;
+
     GPtrArray *active = g_ptr_array_new();
     ShellWidget *kept = NULL;
     GtkWidget *kept_gtk = NULL;
+    gpointer vol_ptr = NULL;
+    GtkWidget *vol_gtk = NULL;
+    gpointer bl_ptr = NULL;
+    GtkWidget *bl_gtk = NULL;
+    gpointer ws_ptr = NULL;
+    GtkWidget *ws_gtk = NULL;
+    gpointer nw_ptr = NULL;
+    GtkWidget *nw_gtk = NULL;
     guint removed_checked = 0;
 
     for (guint i = 0; i < reg->classes->len; i++) {
@@ -572,6 +676,9 @@ test_reload_widget_removal_teardown(void)
         g_assert_nonnull(w);
         w->klass = cls;
         w->mode  = WIDGET_MODE_FULL;
+        if (g_strcmp0(cls->id, "notifications") == 0) {
+            w->app = &notif_app;
+        }
         cls->enable(w);
         GtkWidget *gw = cls->get_widget(w);
         g_assert_nonnull(gw);
@@ -583,11 +690,73 @@ test_reload_widget_removal_teardown(void)
             kept_gtk = gw;
         } else {
             removed_checked++;
+            if (g_strcmp0(cls->id, "volume") == 0) {
+                vol_ptr = w;
+                vol_gtk = gw;
+            } else if (g_strcmp0(cls->id, "backlight") == 0) {
+                bl_ptr = w;
+                bl_gtk = gw;
+            } else if (g_strcmp0(cls->id, "workspaces") == 0) {
+                ws_ptr = w;
+                ws_gtk = gw;
+            } else if (g_strcmp0(cls->id, "notifications") == 0) {
+                nw_ptr = w;
+                nw_gtk = gw;
+            }
         }
     }
     g_assert_nonnull(kept);
     g_assert_nonnull(kept_gtk);
+    g_assert_nonnull(vol_ptr);
+    g_assert_nonnull(bl_ptr);
+    g_assert_nonnull(ws_ptr);
+    g_assert_nonnull(nw_ptr);
     g_assert_cmpuint(removed_checked, >=, 20);
+
+    /* Populate notification cards directly (works identically on headless Xvfb and Wayland) */
+    GtkPopover *nw_popover = gtk_menu_button_get_popover(GTK_MENU_BUTTON(nw_gtk));
+    g_assert_nonnull(nw_popover);
+    notifications_widget_test_rebuild_cards((ShellWidget *)nw_ptr);
+
+    GPtrArray *notif_cards = g_ptr_array_new_with_free_func(g_object_unref);
+    collect_widgets_by_css_class(GTK_WIDGET(nw_popover), "shell-notification-card", notif_cards);
+    g_assert_cmpuint(notif_cards->len, ==, 2);
+
+    /* Verify empty-body card did not attach a row-subtitle label while non-empty card did */
+    GtkWidget *card0 = g_ptr_array_index(notif_cards, 0);
+    GtkWidget *card1 = g_ptr_array_index(notif_cards, 1);
+    g_assert_nonnull(find_first_widget_by_css_class(card0, "row-subtitle"));
+    g_assert_null(find_first_widget_by_css_class(card1, "row-subtitle"));
+
+    GtkWidget *nw_list_vbox = gtk_widget_get_parent(card0);
+    g_assert_nonnull(nw_list_vbox);
+    g_object_ref(nw_list_vbox);
+
+    /* Capture refs to scroll controllers, card gestures, and dismiss buttons before teardown */
+    GtkEventController *vol_scroll = find_controller_by_type(vol_gtk, GTK_TYPE_EVENT_CONTROLLER_SCROLL);
+    GtkEventController *bl_scroll  = find_controller_by_type(bl_gtk,  GTK_TYPE_EVENT_CONTROLLER_SCROLL);
+    GtkEventController *ws_scroll  = find_controller_by_type(ws_gtk,  GTK_TYPE_EVENT_CONTROLLER_SCROLL);
+    g_assert_nonnull(vol_scroll);
+    g_assert_nonnull(bl_scroll);
+    g_assert_nonnull(ws_scroll);
+    g_assert_cmpuint(g_signal_handler_find(vol_scroll, G_SIGNAL_MATCH_DATA, 0, 0, NULL, NULL, vol_ptr), !=, 0);
+    g_assert_cmpuint(g_signal_handler_find(bl_scroll,  G_SIGNAL_MATCH_DATA, 0, 0, NULL, NULL, bl_ptr),  !=, 0);
+    g_assert_cmpuint(g_signal_handler_find(ws_scroll,  G_SIGNAL_MATCH_DATA, 0, 0, NULL, NULL, ws_ptr),  !=, 0);
+
+    GPtrArray *card_gestures = g_ptr_array_new_with_free_func(g_object_unref);
+    GPtrArray *card_dismiss_btns = g_ptr_array_new_with_free_func(g_object_unref);
+    for (guint i = 0; i < notif_cards->len; i++) {
+        GtkWidget *card = g_ptr_array_index(notif_cards, i);
+        GtkEventController *gesture = find_controller_by_type(card, GTK_TYPE_GESTURE_CLICK);
+        g_assert_nonnull(gesture);
+        g_assert_cmpuint(g_signal_handler_find(gesture, G_SIGNAL_MATCH_DATA, 0, 0, NULL, NULL, nw_ptr), !=, 0);
+        g_ptr_array_add(card_gestures, gesture);
+
+        GtkWidget *dismiss_btn = find_first_widget_by_css_class(card, "popover-dismiss-btn");
+        g_assert_nonnull(dismiss_btn);
+        g_assert_cmpuint(g_signal_handler_find(dismiss_btn, G_SIGNAL_MATCH_DATA, 0, 0, NULL, NULL, nw_ptr), !=, 0);
+        g_ptr_array_add(card_dismiss_btns, g_object_ref(dismiss_btn));
+    }
 
     /* Detach all widgets from panel_box while holding temporary refs */
     GPtrArray *held_gtk_widgets = g_ptr_array_new_with_free_func(g_object_unref);
@@ -610,9 +779,59 @@ test_reload_widget_removal_teardown(void)
     gtk_box_append(GTK_BOX(panel_box), kept_gtk);
     g_ptr_array_add(new_active, kept);
 
-    /* Canonical reload teardown: disable + destroy before unreffing held GTK trees */
-    shell_widgets_teardown(old_widgets, held_gtk_widgets);
+    /*
+     * Run disable() + destroy() on all removed widgets while held_gtk_widgets
+     * still keeps every removed GTK4 subtree alive.
+     */
+    shell_widgets_teardown(old_widgets, NULL);
     g_ptr_array_free(old_widgets, TRUE);
+
+    /*
+     * During the held_gtk_widgets window (widget structs already freed):
+     * 1. Scroll controllers must be disconnected and detached from host widgets.
+     */
+    g_assert_cmpuint(g_signal_handler_find(vol_scroll, G_SIGNAL_MATCH_DATA, 0, 0, NULL, NULL, vol_ptr), ==, 0);
+    g_assert_cmpuint(g_signal_handler_find(bl_scroll,  G_SIGNAL_MATCH_DATA, 0, 0, NULL, NULL, bl_ptr),  ==, 0);
+    g_assert_cmpuint(g_signal_handler_find(ws_scroll,  G_SIGNAL_MATCH_DATA, 0, 0, NULL, NULL, ws_ptr),  ==, 0);
+    g_assert_null(gtk_event_controller_get_widget(vol_scroll));
+    g_assert_null(gtk_event_controller_get_widget(bl_scroll));
+    g_assert_null(gtk_event_controller_get_widget(ws_scroll));
+
+    gboolean handled = FALSE;
+    g_signal_emit_by_name(vol_scroll, "scroll", 0.0, 1.0, &handled);
+    g_signal_emit_by_name(bl_scroll,  "scroll", 0.0, 1.0, &handled);
+    g_signal_emit_by_name(ws_scroll,  "scroll", 0.0, 1.0, &handled);
+
+    /*
+     * 2. Notification list_vbox must be cleared and held card gestures / dismiss
+     *    buttons must have zero handlers bound to the freed NotificationsWidget.
+     */
+    g_assert_null(gtk_widget_get_first_child(nw_list_vbox));
+    for (guint i = 0; i < notif_cards->len; i++) {
+        GtkWidget *card = g_ptr_array_index(notif_cards, i);
+        GtkEventController *gesture = g_ptr_array_index(card_gestures, i);
+        GtkWidget *dismiss_btn = g_ptr_array_index(card_dismiss_btns, i);
+
+        g_assert_cmpuint(g_signal_handler_find(card,        G_SIGNAL_MATCH_DATA, 0, 0, NULL, NULL, nw_ptr), ==, 0);
+        g_assert_cmpuint(g_signal_handler_find(gesture,     G_SIGNAL_MATCH_DATA, 0, 0, NULL, NULL, nw_ptr), ==, 0);
+        g_assert_cmpuint(g_signal_handler_find(dismiss_btn, G_SIGNAL_MATCH_DATA, 0, 0, NULL, NULL, nw_ptr), ==, 0);
+
+        g_signal_emit_by_name(gesture, "pressed", 1, 1.0, 1.0);
+        g_signal_emit_by_name(dismiss_btn, "clicked");
+    }
+
+    /* Now release held GTK4 subtrees and test refs */
+    shell_widgets_teardown(NULL, held_gtk_widgets);
+    g_ptr_array_unref(card_dismiss_btns);
+    g_ptr_array_unref(card_gestures);
+    g_ptr_array_unref(notif_cards);
+    g_object_unref(nw_list_vbox);
+    g_object_unref(vol_scroll);
+    g_object_unref(bl_scroll);
+    g_object_unref(ws_scroll);
+
+    g_test_notification_history = NULL;
+    g_ptr_array_free(history, TRUE);
 
     /* Kept widget must still be alive and parented in panel_box */
     g_assert_true(GTK_IS_WIDGET(kept_gtk));

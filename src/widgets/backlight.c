@@ -10,6 +10,7 @@
 typedef struct {
     ShellWidget  base;
     GtkWidget   *button;
+    GtkEventController *scroll_ctrl;
     GtkWidget   *popover;
     GtkWidget   *panel_box;
     GtkWidget   *panel_image;
@@ -457,9 +458,9 @@ backlight_create(ShellCompositor *compositor G_GNUC_UNUSED)
     gtk_widget_add_css_class(bl->button, "shell-widget");
     gtk_widget_add_css_class(bl->button, "shell-widget-backlight");
 
-    GtkEventController *scroll_ctrl = gtk_event_controller_scroll_new(GTK_EVENT_CONTROLLER_SCROLL_VERTICAL);
-    g_signal_connect(scroll_ctrl, "scroll", G_CALLBACK(on_panel_button_scroll), bl);
-    gtk_widget_add_controller(bl->button, scroll_ctrl);
+    bl->scroll_ctrl = gtk_event_controller_scroll_new(GTK_EVENT_CONTROLLER_SCROLL_VERTICAL);
+    g_signal_connect(bl->scroll_ctrl, "scroll", G_CALLBACK(on_panel_button_scroll), bl);
+    gtk_widget_add_controller(bl->button, bl->scroll_ctrl);
 
     bl->popover = backlight_build_popover(bl);
     gtk_menu_button_set_popover(GTK_MENU_BUTTON(bl->button), bl->popover);
@@ -475,6 +476,12 @@ backlight_destroy(ShellWidget *widget)
         return;
 
     bl->updating_ui = TRUE;
+    if (bl->scroll_ctrl) {
+        g_signal_handlers_disconnect_by_data(bl->scroll_ctrl, bl);
+        if (bl->button && gtk_event_controller_get_widget(bl->scroll_ctrl) == bl->button)
+            gtk_widget_remove_controller(bl->button, bl->scroll_ctrl);
+        bl->scroll_ctrl = NULL;
+    }
     if (bl->scale_display)
         g_signal_handlers_disconnect_by_data(bl->scale_display, bl);
     if (bl->btn_kbd_wake)
