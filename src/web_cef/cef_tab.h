@@ -89,6 +89,9 @@ public:
   virtual bool OnTabPostKeyShortcut(uint64_t /*tab_id*/, const CefKeyEvent& /*event*/) {
     return false;
   }
+  virtual bool OnTabSetFocus(uint64_t /*tab_id*/, CefFocusHandler::FocusSource /*source*/) {
+    return false;
+  }
   virtual void OnTabGotFocus(uint64_t tab_id) = 0;
   virtual std::string GetSuggestedDownloadPath(const std::string& suggested_name, bool* out_ask) = 0;
   virtual void OnTabDownloadUpdated(uint64_t tab_id,
@@ -429,6 +432,7 @@ public:
                               CefRefPtr<CefFrame> frame) override;
 
   /* CefFocusHandler */
+  bool OnSetFocus(CefRefPtr<CefBrowser> browser, FocusSource source) override;
   void OnGotFocus(CefRefPtr<CefBrowser> browser) override;
 
   /* CefJSDialogHandler */

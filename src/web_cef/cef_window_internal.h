@@ -245,6 +245,12 @@ public:
     if (owner_) owner_->OnChromeContextMenuDismissed(role_);
   }
 
+  bool OnSetFocus(CefRefPtr<CefBrowser> /*browser*/, FocusSource source) override {
+    if (role_ == ROLE_AC) return true;
+    if (source == FOCUS_SOURCE_NAVIGATION) return true;
+    return false;
+  }
+
   void OnGotFocus(CefRefPtr<CefBrowser> /*browser*/) override {
     if (owner_ && role_ != ROLE_CTXMENU) {
       owner_->OnChromeViewGotFocus(role_);

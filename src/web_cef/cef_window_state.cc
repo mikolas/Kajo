@@ -322,8 +322,8 @@ void KajoBrowserWindow::PushStateImmediate(bool force_overlays) {
 
   store_->Update(s);
 
-  const bool inf_vis = HasInfobarContent() && !IsFullscreen();
-  const bool ov_vis = !overlay_mode_.empty() && !IsFullscreen();
+  const bool inf_vis = HasInfobarContent();
+  const bool ov_vis = !overlay_mode_.empty() && (!IsFullscreen() || IsModalOverlayMode(overlay_mode_));
   const bool ac_vis = ac_visible_ && !IsFullscreen();
 
   auto push_js = [](CefRefPtr<CefBrowser> b, const std::string& js) {
@@ -701,7 +701,6 @@ bool KajoBrowserWindow::OnQuery(CefRefPtr<CefBrowser> browser,
   } else if (cmd == "topbar_focus") {
     topbar_focused_ = get_bool("focused");
     if (topbar_focused_) {
-      EnsureAcView();
       if (topbar_mode_ == KAJO_WEB_TOPBAR_AUTOHIDE) {
         topbar_hover_open_ = true;
         ++topbar_hover_gen_;
@@ -768,13 +767,25 @@ bool KajoBrowserWindow::OnQuery(CefRefPtr<CefBrowser> browser,
   } else if (cmd == "close_overlay_if_mode") {
     if (overlay_mode_ == get_str("mode")) CloseOverlay();
   } else if (cmd == "focus_content") {
-    if (TabEntry* e = ActiveEntry()) { if (e->view) e->view->RequestFocus(); }
+    if (TabEntry* e = ActiveEntry()) {
+      if (e->view) FocusBrowserView(e->view, e->browser);
+    }
   } else if (cmd == "ac_query") {
     BuildAutocomplete(get_str("query"));
   } else if (cmd == "ac_step") {
-    int idx = static_cast<int>(get_int("index"));
     if (!ac_results_.empty()) {
-      ac_selected_idx_ = std::clamp(idx, -1, static_cast<int>(ac_results_.size()) - 1);
+      const int n = static_cast<int>(ac_results_.size());
+      const int delta = static_cast<int>(get_int("delta"));
+      if (delta != 0) {
+        if (ac_selected_idx_ < 0) {
+          ac_selected_idx_ = (delta > 0) ? 0 : (n - 1);
+        } else {
+          ac_selected_idx_ = (ac_selected_idx_ + delta + n) % n;
+        }
+      } else {
+        int idx = static_cast<int>(get_int("index"));
+        ac_selected_idx_ = std::clamp(idx, -1, n - 1);
+      }
       PushStateImmediate();
     }
   } else if (cmd == "ac_accept") {
@@ -792,7 +803,7 @@ bool KajoBrowserWindow::OnQuery(CefRefPtr<CefBrowser> browser,
     if (role == "perm") {
       if (!infobar_browser_ && infobar_view_) infobar_browser_ = browser;
       infobar_ready_ = true;
-      if (HasInfobarContent() && !IsFullscreen()) {
+      if (HasInfobarContent()) {
         PushStateImmediate();
         UpdateOverlayBounds();
       } else if (infobar_view_) {
@@ -812,11 +823,11 @@ bool KajoBrowserWindow::OnQuery(CefRefPtr<CefBrowser> browser,
     } else if (role == "overlay") {
       if (!overlay_browser_ && overlay_view_) overlay_browser_ = browser;
       overlay_ready_ = true;
-      if (!overlay_mode_.empty() && !IsFullscreen()) {
+      if (!overlay_mode_.empty() && (!IsFullscreen() || IsModalOverlayMode(overlay_mode_))) {
         PushStateImmediate();
         UpdateOverlayBounds();
         if (overlay_view_ && overlay_browser_) {
-          overlay_view_->RequestFocus();
+          FocusBrowserView(overlay_view_, overlay_browser_);
           if (auto f = overlay_browser_->GetMainFrame()) {
             f->ExecuteJavaScript(
                 "window.__kajoOverlayFocus && window.__kajoOverlayFocus();", f->GetURL(), 0);
@@ -837,7 +848,7 @@ bool KajoBrowserWindow::OnQuery(CefRefPtr<CefBrowser> browser,
       pending_ctxmenu_payload_.clear();
       pending_ctxmenu_seq_ = 0;
       UpdateContextMenuBounds(ctxmenu_w_, ctxmenu_h_);
-      if (ctxmenu_view_) ctxmenu_view_->RequestFocus();
+      if (ctxmenu_view_) FocusBrowserView(ctxmenu_view_, ctxmenu_browser_);
       CefRefPtr<CefFrame> mf = ctxmenu_browser_->GetMainFrame();
       const std::string js =
           "window.__kajoOpenCtxMenu && window.__kajoOpenCtxMenu(" + payload + ");";

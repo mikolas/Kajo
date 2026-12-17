@@ -827,6 +827,7 @@ bool KajoBrowserWindow::EnsureAcView() {
     ac_client_ = nullptr;
     return false;
   }
+  ac_view_->SetFocusable(false);
   ac_host_->AddChildView(ac_view_);
   ac_host_->Layout();
   return true;
@@ -890,7 +891,7 @@ void KajoBrowserWindow::ReapOverlay(int role) {
   CefRefPtr<CefClient> client;
 
   if (role == ROLE_INFOBAR) {
-    if (HasInfobarContent() && !IsFullscreen()) return;
+    if (HasInfobarContent()) return;
     if (!infobar_view_) return;
     host = infobar_host_;
     view = std::move(infobar_view_);
@@ -908,7 +909,7 @@ void KajoBrowserWindow::ReapOverlay(int role) {
     ac_ready_ = false;
     if (ac_ctrl_) ac_ctrl_->SetVisible(false);
   } else if (role == ROLE_OVERLAY) {
-    if (!overlay_mode_.empty() && !IsFullscreen()) return;
+    if (!overlay_mode_.empty() && (!IsFullscreen() || IsModalOverlayMode(overlay_mode_))) return;
     if (!overlay_view_) return;
     host = overlay_host_;
     view = std::move(overlay_view_);
@@ -1298,6 +1299,30 @@ void KajoBrowserWindow::ApplyDraggableRegions() {
 void KajoBrowserWindow::OnChromeDraggableRegions(const std::vector<CefDraggableRegion>& regions) {
   cached_topbar_drag_regions_ = regions;
   ApplyDraggableRegions();
+}
+
+void KajoBrowserWindow::FocusBrowserView(CefRefPtr<CefBrowserView> target_view,
+                                         CefRefPtr<CefBrowser> target_browser) {
+  if (closing_ || !target_view) return;
+  CefRefPtr<CefBrowser> tb = target_browser ? target_browser : target_view->GetBrowser();
+  auto unfocus_other = [&](CefRefPtr<CefBrowser> other) {
+    if (!other || !other->GetHost()) return;
+    if (tb && other->IsSame(tb)) return;
+    other->GetHost()->SetFocus(false);
+  };
+  unfocus_other(topbar_browser_);
+  unfocus_other(rail_browser_);
+  unfocus_other(overlay_browser_);
+  unfocus_other(ctxmenu_browser_);
+  unfocus_other(infobar_browser_);
+  unfocus_other(ac_browser_);
+  if (TabEntry* e = ActiveEntry()) {
+    unfocus_other(e->browser ? e->browser : (e->view ? e->view->GetBrowser() : nullptr));
+  }
+  target_view->RequestFocus();
+  if (tb && tb->GetHost()) {
+    tb->GetHost()->SetFocus(true);
+  }
 }
 
 bool KajoBrowserWindow::OnChromeShortcut(const CefKeyEvent& event) {

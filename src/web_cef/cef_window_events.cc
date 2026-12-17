@@ -296,7 +296,20 @@ bool KajoBrowserWindow::OnTabPostKeyShortcut(uint64_t /*tab_id*/, const CefKeyEv
   return false;
 }
 
+bool KajoBrowserWindow::OnTabSetFocus(uint64_t tab_id, CefFocusHandler::FocusSource source) {
+  if (closing_) return true;
+  if (model_ && tab_id != model_->active_id) {
+    return true;
+  }
+  if (source == FOCUS_SOURCE_NAVIGATION &&
+      (topbar_focused_ || ac_visible_ || !overlay_mode_.empty() || ctxmenu_open_)) {
+    return true;
+  }
+  return false;
+}
+
 void KajoBrowserWindow::OnTabGotFocus(uint64_t tab_id) {
+  if (model_ && tab_id != model_->active_id) return;
   window_active_ = true;
   if (KajoWebTabMeta* t = web_model_find_tab(model_, tab_id)) {
     t->last_active_us = g_get_monotonic_time();
@@ -312,6 +325,13 @@ void KajoBrowserWindow::OnTabGotFocus(uint64_t tab_id) {
     ++rail_hover_gen_;
     ApplyRailSizing();
     PushStateImmediate();
+  }
+  if (topbar_focused_) {
+    topbar_focused_ = false;
+    if (topbar_browser_ && topbar_browser_->GetMainFrame()) {
+      topbar_browser_->GetMainFrame()->ExecuteJavaScript(
+          "window.__kajoBlurOmnibar && window.__kajoBlurOmnibar();", "", 0);
+    }
   }
   if (topbar_hover_open_ && topbar_mode_ == KAJO_WEB_TOPBAR_AUTOHIDE) {
     topbar_hover_open_ = false;
@@ -342,7 +362,7 @@ void KajoBrowserWindow::OnTabBrowserCreated(uint64_t tab_id, CefRefPtr<CefBrowse
       }
       if (is_active && e->view && window_active_ &&
           overlay_mode_.empty() && !ctxmenu_open_ && !topbar_focused_) {
-        e->view->RequestFocus();
+        FocusBrowserView(e->view, browser);
       }
     }
   }

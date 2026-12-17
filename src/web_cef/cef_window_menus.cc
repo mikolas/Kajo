@@ -53,6 +53,22 @@ void KajoBrowserWindow::OnChromeViewGotFocus(int role) {
   if (role != ROLE_CTXMENU && ctxmenu_open_) {
     DismissContextMenu(false);
   }
+  if (role == ROLE_AC) {
+    if (topbar_focused_ && topbar_view_) {
+      FocusBrowserView(topbar_view_, topbar_browser_);
+    }
+    return;
+  }
+  if (role == ROLE_RAIL || role == ROLE_OVERLAY) {
+    if (ac_visible_) HideAutocomplete();
+    if (topbar_focused_) {
+      topbar_focused_ = false;
+      if (topbar_browser_ && topbar_browser_->GetMainFrame()) {
+        topbar_browser_->GetMainFrame()->ExecuteJavaScript(
+            "window.__kajoBlurOmnibar && window.__kajoBlurOmnibar();", "", 0);
+      }
+    }
+  }
 }
 
 bool KajoBrowserWindow::OpenContextMenuCommon(
@@ -96,7 +112,7 @@ bool KajoBrowserWindow::OpenContextMenuCommon(
     pending_ctxmenu_payload_.clear();
     pending_ctxmenu_seq_ = 0;
     UpdateContextMenuBounds(sz.width, sz.height);
-    if (ctxmenu_view_) ctxmenu_view_->RequestFocus();
+    if (ctxmenu_view_) FocusBrowserView(ctxmenu_view_, ctxmenu_browser_);
     CefRefPtr<CefFrame> mf = ctxmenu_browser_->GetMainFrame();
     const std::string js = "window.__kajoOpenCtxMenu && window.__kajoOpenCtxMenu(" + payload + ");";
     mf->ExecuteJavaScript(js, mf->GetURL(), 0);
@@ -111,21 +127,21 @@ bool KajoBrowserWindow::OpenContextMenuCommon(
 void KajoBrowserWindow::RestoreContextMenuFocus(uint64_t tab_id, int source_role) {
   if (closing_ || !window_) return;
   if (source_role != 0) {
-    if (source_role == ROLE_TOPBAR && topbar_view_) topbar_view_->RequestFocus();
-    else if (source_role == ROLE_RAIL && rail_view_) rail_view_->RequestFocus();
-    else if (source_role == ROLE_OVERLAY && overlay_view_) overlay_view_->RequestFocus();
-    else if (source_role == ROLE_INFOBAR && infobar_view_) infobar_view_->RequestFocus();
-    else if (source_role == ROLE_AC && ac_view_) ac_view_->RequestFocus();
+    if (source_role == ROLE_TOPBAR && topbar_view_) FocusBrowserView(topbar_view_, topbar_browser_);
+    else if (source_role == ROLE_RAIL && rail_view_) FocusBrowserView(rail_view_, rail_browser_);
+    else if (source_role == ROLE_OVERLAY && overlay_view_) FocusBrowserView(overlay_view_, overlay_browser_);
+    else if (source_role == ROLE_INFOBAR && infobar_view_) FocusBrowserView(infobar_view_, infobar_browser_);
+    else if (source_role == ROLE_AC && ac_view_) FocusBrowserView(ac_view_, ac_browser_);
     return;
   }
   if (tab_id != 0) {
     if (TabEntry* e = FindEntry(tab_id)) {
-      if (e->view && e->view->IsVisible()) e->view->RequestFocus();
+      if (e->view && e->view->IsVisible()) FocusBrowserView(e->view, e->browser);
       return;
     }
   }
   if (TabEntry* e = ActiveEntry()) {
-    if (e->view) e->view->RequestFocus();
+    if (e->view) FocusBrowserView(e->view, e->browser);
   }
 }
 
@@ -153,6 +169,12 @@ void KajoBrowserWindow::DismissContextMenu(bool restore_focus) {
   if (was_open && restore_focus) {
     RestoreContextMenuFocus(tab_id, source_role);
   }
+  if (was_open && source_role == ROLE_TOPBAR && topbar_browser_ && topbar_browser_->GetMainFrame()) {
+    const std::string js = restore_focus
+        ? "window.__kajoOmniCtxState && window.__kajoOmniCtxState(false, true);"
+        : "window.__kajoOmniCtxState && window.__kajoOmniCtxState(false, false);";
+    topbar_browser_->GetMainFrame()->ExecuteJavaScript(js, "", 0);
+  }
   if (cb) cb->Cancel();
 }
 
@@ -177,6 +199,10 @@ void KajoBrowserWindow::CompleteContextMenu(int command_id, cef_event_flags_t ev
   if (ctxmenu_ctrl_) ctxmenu_ctrl_->SetVisible(false);
   if (ctxmenu_view_) ScheduleOverlayReap(ROLE_CTXMENU);
   RestoreContextMenuFocus(tab_id, source_role);
+  if (source_role == ROLE_TOPBAR && topbar_browser_ && topbar_browser_->GetMainFrame()) {
+    topbar_browser_->GetMainFrame()->ExecuteJavaScript(
+        "window.__kajoOmniCtxState && window.__kajoOmniCtxState(false, true);", "", 0);
+  }
   if (cb) cb->Continue(command_id, event_flags);
 }
 
@@ -213,6 +239,10 @@ void KajoBrowserWindow::OnChromeContextMenuDismissed(int role) {
   }
   if (ctxmenu_ctrl_) ctxmenu_ctrl_->SetVisible(false);
   if (ctxmenu_view_) ScheduleOverlayReap(ROLE_CTXMENU);
+  if (role == ROLE_TOPBAR && topbar_browser_ && topbar_browser_->GetMainFrame()) {
+    topbar_browser_->GetMainFrame()->ExecuteJavaScript(
+        "window.__kajoOmniCtxState && window.__kajoOmniCtxState(false, false);", "", 0);
+  }
 }
 
 bool KajoBrowserWindow::OnTabRunContextMenu(
@@ -855,14 +885,14 @@ void KajoBrowserWindow::SyncJsDialogOverlay() {
     UpdateOverlayBounds();
     PushStateImmediate();
     if (overlay_ready_ && overlay_view_) {
-      overlay_view_->RequestFocus();
+      FocusBrowserView(overlay_view_, overlay_browser_);
     }
   } else if (IsModalOverlayMode(overlay_mode_)) {
     overlay_mode_.clear();
     if (overlay_ctrl_) overlay_ctrl_->SetVisible(false);
     if (overlay_view_) ScheduleOverlayReap(ROLE_OVERLAY);
     if (TabEntry* e = ActiveEntry()) {
-      if (e->view && e->view->IsVisible()) e->view->RequestFocus();
+      if (e->view && e->view->IsVisible()) FocusBrowserView(e->view, e->browser);
     }
     PushStateImmediate();
   }

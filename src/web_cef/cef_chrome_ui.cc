@@ -353,7 +353,7 @@ std::string ChromeStateStore::SnapshotJson(ChromeJsonScope scope) const {
     << ",\"already_installed\":" << (s.install_draft.already_installed ? "true" : "false");
 
   if (scope == ChromeJsonScope::TOPBAR) {
-    o << "},\"media_streams\":[";
+    o << "},\"ac_count\":" << s.autocomplete.size() << ",\"media_streams\":[";
     for (size_t i = 0; i < s.media_streams.size(); ++i) {
       if (i) o << ",";
       o << "{}";

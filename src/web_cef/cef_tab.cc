@@ -1418,6 +1418,13 @@ bool CefTabClient::OnContextMenuCommand(CefRefPtr<CefBrowser> browser,
   }
 }
 
+bool CefTabClient::OnSetFocus(CefRefPtr<CefBrowser> /*browser*/, FocusSource source) {
+  if (TabCallbacks* cb = GetCallbacks()) {
+    return cb->OnTabSetFocus(tab_id_, source);
+  }
+  return false;
+}
+
 void CefTabClient::OnGotFocus(CefRefPtr<CefBrowser> browser) {
   if (TabCallbacks* cb = GetCallbacks()) cb->OnTabGotFocus(tab_id_);
 }

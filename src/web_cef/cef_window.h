@@ -148,6 +148,7 @@ public:
   void OnTabFindResult(uint64_t tab_id, int count, int active_ordinal, bool final_update) override;
   bool OnTabShortcut(uint64_t tab_id, const CefKeyEvent& event) override;
   bool OnTabPostKeyShortcut(uint64_t tab_id, const CefKeyEvent& event) override;
+  bool OnTabSetFocus(uint64_t tab_id, CefFocusHandler::FocusSource source) override;
   void OnTabGotFocus(uint64_t tab_id) override;
   std::string GetSuggestedDownloadPath(const std::string& suggested_name, bool* out_ask) override;
   void OnTabDownloadUpdated(uint64_t tab_id,
@@ -359,6 +360,8 @@ private:
   bool HasPressureEligibleBackgroundTab();
   std::optional<uint64_t> PickPressureEvictionVictim();
   void PeekRailTemporarily(int duration_ms);
+  void FocusBrowserView(CefRefPtr<CefBrowserView> target_view,
+                        CefRefPtr<CefBrowser> target_browser = nullptr);
   void FocusOmnibar();
   void OpenBookmarkPopover();
   void RespondActivePermission(uint64_t req_id, const std::string& decision);
