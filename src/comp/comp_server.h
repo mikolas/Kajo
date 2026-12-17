@@ -429,6 +429,9 @@ struct wlr_buffer *comp_text_render_badge(const char *text, double scale,
                                           const float fg_rgba[4], const float bg_rgba[4],
                                           const float border_rgba[4], int pad_x, int pad_y,
                                           int *out_logical_w, int *out_logical_h);
+/* Locks buf for the scene node's lifetime (unlocking on replacement or node
+ * destroy); callers must still call wlr_buffer_drop(buf) to release their
+ * producer reference. */
 void               comp_scene_buffer_set_owned_buffer(struct wlr_scene_buffer *sbuf, struct wlr_buffer *buf);
 /* comp_switcher.c */
 void comp_switcher_init(CompServer *server);
