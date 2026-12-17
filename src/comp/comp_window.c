@@ -603,6 +603,17 @@ comp_window_get_surface(const struct CompWindow *w)
     return NULL;
 }
 
+static void
+destroy_capture_source(CompWindow *w)
+{
+    if (!w)
+        return;
+    if (w->capture_anchor && w->server && w->server->scene)
+        wlr_scene_node_destroy(&w->capture_anchor->node);
+    w->capture_anchor = NULL;
+    w->capture_source = NULL;
+}
+
 void
 comp_window_accept_capture_request(
     CompServer *s,
@@ -614,8 +625,24 @@ comp_window_accept_capture_request(
     if (!w->mapped || !w->scene_tree)
         return;
     if (!w->capture_source) {
+        if (!w->capture_anchor) {
+            static const float k_transparent[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+            int32_t cap_w = (w->last_outer_w > 0) ? w->last_outer_w : w->last_rw;
+            int32_t cap_h = (w->last_outer_h > 0) ? w->last_outer_h : w->last_rh;
+            if (cap_w < 0) cap_w = 0;
+            if (cap_h < 0) cap_h = 0;
+            w->capture_anchor = wlr_scene_rect_create(
+                w->scene_tree, cap_w, cap_h, k_transparent);
+            if (!w->capture_anchor)
+                return;
+            wlr_scene_node_set_enabled(&w->capture_anchor->node, false);
+        }
         w->capture_source = wlr_ext_image_capture_source_v1_create_with_scene_node(
-            &w->scene_tree->node, s->loop, s->allocator, s->renderer);
+            &w->capture_anchor->node, s->loop, s->allocator, s->renderer);
+        if (!w->capture_source) {
+            destroy_capture_source(w);
+            return;
+        }
     }
     if (w->capture_source) {
         wlr_ext_foreign_toplevel_image_capture_source_manager_v1_request_accept(
@@ -630,10 +657,7 @@ comp_window_destroy_capture_sources(CompServer *s)
         return;
     CompWindow *w;
     wl_list_for_each(w, &s->windows, link) {
-        if (w->capture_source && w->scene_tree) {
-            wl_signal_emit_mutable(&w->scene_tree->node.events.destroy, NULL);
-            w->capture_source = NULL;
-        }
+        destroy_capture_source(w);
     }
 }
 
@@ -853,6 +877,7 @@ window_destructor(CompWindow *w)
 {
     CompServer *s = w->server;
     destroy_foreign_handles(w);
+    destroy_capture_source(w);
     if (w->mapped) {
         if (w->has_last_g && w->scene_tree && w->scene_tree->node.parent) {
             struct wlr_box close_box = {
@@ -1189,6 +1214,7 @@ handle_toplevel_unmap(void *owner, void *data)
         comp_window_end_grab(s);
 
     destroy_foreign_handles(w);
+    destroy_capture_source(w);
     CompWinId old_id = w->id;
     comp_layout_remove_window(s->layout, w->id);
     comp_win_free_id(s, w->id);
