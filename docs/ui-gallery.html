@@ -874,9 +874,24 @@
       display: flex;
       align-items: center;
       justify-content: space-between;
+      gap: 10px;
       font-family: var(--font-mono);
       font-size: 11px;
       color: #999999;
+    }
+
+    .files-op-progress-bar {
+      width: 100%;
+      height: 5px;
+      background-color: #262626;
+      border-radius: 0px;
+      overflow: hidden;
+    }
+
+    .files-op-progress-fill {
+      height: 100%;
+      background-color: var(--metro-accent);
+      border-radius: 0px;
     }
 
     /* ==========================================================================
@@ -2868,6 +2883,7 @@
               <span class="gtk-class-tag" data-copy=".files-drop-target-hover">.files-drop-target-hover</span>
               <span class="gtk-class-tag" data-copy=".files-dnd-badge">.files-dnd-badge</span>
               <span class="gtk-class-tag" data-copy=".files-status-bar">.files-status-bar</span>
+              <span class="gtk-class-tag" data-copy=".files-op-progress-bar">.files-op-progress-bar</span>
             </div>
           </div>
 
@@ -2937,6 +2953,16 @@
                 <div class="sidebar-row"><span>⬇  Downloads</span></div>
                 <div class="sidebar-row"><span>🗑  Trash</span><span class="shell-popover-badge">3</span></div>
 
+                <div class="sidebar-cat-pad" style="margin-top:6px;"><span class="sidebar-category-header">PINNED FOLDERS</span></div>
+                <div class="sidebar-row">
+                  <span>📌  Kajo</span>
+                  <button class="kajo-btn files-nav-btn" style="padding:1px 6px; min-height:20px; font-size:10px;" title="Unpin Folder">✕</button>
+                </div>
+                <div class="sidebar-row">
+                  <span>📌  AmigaDemos</span>
+                  <button class="kajo-btn files-nav-btn" style="padding:1px 6px; min-height:20px; font-size:10px;" title="Unpin Folder">✕</button>
+                </div>
+
                 <div class="sidebar-cat-pad" style="margin-top:6px;"><span class="sidebar-category-header">DRIVES &amp; MOUNTS</span></div>
                 <div class="sidebar-drive-box">
                   <div style="display:flex; align-items:center; justify-content:space-between;">
@@ -2992,18 +3018,21 @@
                   </div>
                 </div>
                 <div class="specimen-note" style="margin-top:12px;">
-                  Selected sidebar items and list rows always render a crisp <code>3px solid #ffffff</code> left indicator bar against <code>@metro-accent</code>. Rubber-band multi-selection is preserved by URI across live directory refreshes. During Wayland Drag-and-Drop, valid drop targets (views, folders, breadcrumbs, Places/Drives, Trash) highlight via <code>.files-drop-target-hover</code> (<code>alpha(@metro-accent, 0.22)</code> + <code>1px solid @metro-accent</code>) and outbound drags show a monospace <code>.files-dnd-badge</code>. Native portal dialogs (<code>kajo-files --portal</code>) reuse this exact chrome inside <code>window.shell-files-chooser</code> (<code>880×580</code>).
+                  Selected sidebar items and list rows always render a crisp <code>3px solid #ffffff</code> left indicator bar against <code>@metro-accent</code>. The <code>PINNED FOLDERS</code> sidebar category appears only when at least one folder is pinned via a folder's context menu (never shown for files) and supports Drag-and-Drop plus one-click <code>✕</code> unpinning. Rubber-band multi-selection is preserved by URI across live directory refreshes. During Wayland Drag-and-Drop, valid drop targets (views, folders, breadcrumbs, Places/Pinned/Drives, Trash) highlight via <code>.files-drop-target-hover</code> (<code>alpha(@metro-accent, 0.22)</code> + <code>1px solid @metro-accent</code>) and outbound drags show a monospace <code>.files-dnd-badge</code>. Native portal dialogs (<code>kajo-files --portal</code>) reuse this exact chrome inside <code>window.shell-files-chooser</code> (<code>880×580</code>).
                 </div>
               </div>
             </div>
 
-            <!-- Bottom Status Bar (.files-status-bar) -->
+            <!-- Bottom Status Bar (.files-status-bar) with full-width responsive progress bar (.files-op-progress-bar) -->
+            <div class="files-op-progress-bar" title="Active transfer progress (scales 100% with window width)">
+              <div class="files-op-progress-fill" style="width:34%;"></div>
+            </div>
             <div class="files-status-bar">
-              <div style="display:flex; align-items:center; gap:10px;">
-                <span>4 ITEMS (2 FOLDERS, 2 FILES)  |  SELECTED: 2 ITEMS (4.2 KB)</span>
+              <span style="min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">MOVING 3/12 — archive_backup.tar.zst</span>
+              <div style="display:flex; align-items:center; gap:10px; flex-shrink:0;">
+                <span>412.0 MB / 1.20 GB • 34%</span>
                 <button class="kajo-btn files-nav-btn action-btn-danger" style="min-height:20px; padding:1px 7px; font-size:10px;" title="Cancel Active File Operation (Esc)">✕ CANCEL</button>
               </div>
-              <span>FREE: 588.4 GB / 1.00 TB</span>
             </div>
           </div>
         </div>

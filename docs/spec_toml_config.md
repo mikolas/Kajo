@@ -194,6 +194,7 @@ Shipped default files live in `data/defaults/{theme,shell,ide,files,mod,web}.tom
 | `(top level)` | `sort_folders_first` | bool | `true` | |
 | `(top level)` | `show_hidden` | bool | `false` | |
 | `(top level)` | `show_inspector` | bool | `true` | |
+| `[pinned]` | `folders` | string[] | `[]` | Ordered list of pinned folder URIs shown in the `PINNED FOLDERS` sidebar category (hidden when empty) |
 
 #### `mod.toml`
 
