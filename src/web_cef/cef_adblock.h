@@ -1,6 +1,7 @@
 #ifndef KAJO_CEF_ADBLOCK_H
 #define KAJO_CEF_ADBLOCK_H
 
+#include <atomic>
 #include <cstdint>
 #include <iosfwd>
 #include <memory>
@@ -66,6 +67,11 @@ struct KeyedIdx {
   uint32_t idx = 0;
 };
 
+struct KeyedGram4Idx {
+  uint32_t gram = 0;
+  uint32_t idx = 0;
+};
+
 struct FilterSnapshot {
   std::string arena;
   std::vector<StrSpan> domain_pool;
@@ -85,8 +91,16 @@ struct FilterSnapshot {
 
   std::vector<CompactNetRule> generic_rules;
   std::vector<KeyedIdx> generic_token_index;
+  std::vector<uint64_t> generic_token_bits;
+  std::vector<KeyedGram4Idx> generic_gram4_index;
+  std::vector<uint64_t> generic_gram4_bits;
   std::vector<uint32_t> generic_fallback;
+
   std::vector<CompactNetRule> exc_rules;
+  std::vector<KeyedIdx> exc_token_index;
+  std::vector<KeyedGram4Idx> exc_gram4_index;
+  std::vector<uint64_t> exc_gram4_bits;
+  std::vector<uint32_t> exc_fallback;
 
   std::vector<CompactCosmeticRule> global_cosmetic;
   std::vector<CompactCosmeticRule> domain_cosmetic_storage;
@@ -170,10 +184,11 @@ private:
   std::shared_ptr<const FilterSnapshot> GetSnapshot() const;
 
   mutable std::mutex cfg_mu_;
-  bool enabled_ = true;
+  std::atomic<bool> enabled_{true};
+  std::atomic<bool> has_paused_hosts_{false};
   std::string cache_dir_;
   std::string data_dir_;
-  std::unordered_set<std::string> paused_hosts_;
+  std::vector<std::string> paused_hosts_;
 
   mutable std::mutex snap_mu_;
   std::shared_ptr<const FilterSnapshot> snapshot_;
