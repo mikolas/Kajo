@@ -29,6 +29,10 @@ struct _KajoModWindow {
     guint             tick_id;
     gboolean          updating_seek;
     gboolean          solo_ch[4];
+    GCancellable     *scan_cancellable;
+    guint             active_scans;
+    GCancellable     *activate_cancellable;
+    guint64           activate_generation;
 
     /* Header & Telemetry */
     GtkWidget *btn_float;
@@ -136,12 +140,15 @@ GtkWidget *mod_window_create_nav_button(const char *label, GCallback cb, gpointe
 GtkWidget *mod_window_create_badge_label(const char *text, const char *extra_css);
 void       mod_window_reset_ui_to_idle(KajoModWindow *self);
 void       mod_window_activate_playlist_index(KajoModWindow *self, int idx);
+void       mod_window_cancel_pending_scans(KajoModWindow *self);
+void       mod_window_cancel_pending_activation(KajoModWindow *self);
 
 /* Inspector, SID $D400 / sample / STIL & playlist pane (defined in mod_inspector.c) */
 void       mod_inspector_populate_rows(KajoModWindow *self, const KajoModSampleRow *rows, int n_rows);
 void       mod_inspector_update_live_rows(KajoModWindow *self, const KajoModTelemetry *tel);
 void       mod_inspector_apply_responsive_reflow(KajoModWindow *self, int width);
 void       mod_inspector_rebuild_playlist_rows(KajoModWindow *self);
+void       mod_inspector_append_playlist_rows(KajoModWindow *self, guint start_index);
 GtkWidget *mod_inspector_build_paned(KajoModWindow *self);
 
 G_END_DECLS
