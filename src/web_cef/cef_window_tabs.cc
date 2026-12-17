@@ -55,7 +55,9 @@ void KajoBrowserWindow::AttachTabView(uint64_t tab_id,
   entry.client = new CefTabClient(tab_id, adblock_, this);
   entry.client->SetHttpsOnly(https_only_);
   entry.client->SetCookiePolicy(cookie_policy_);
+  entry.client->SetNativeThirdPartyCookieControls(native_tp_cookie_controls_);
   entry.client->SetDevToolsEnabled(developer_extras_);
+  entry.client->SetDownloadDir(download_dir_);
   entry.client->SetUserScripts(user_scripts_enabled_, user_scripts_);
   tabs_[tab_id] = entry;
 
@@ -316,6 +318,14 @@ void KajoBrowserWindow::ActivateTab(uint64_t tab_id) {
   if (!model_ || !web_model_activate(model_, tab_id, g_get_monotonic_time())) return;
   if (prev_active != tab_id) {
     if (ctxmenu_open_) DismissContextMenu(false);
+    if (ac_visible_) HideAutocomplete();
+    if (topbar_focused_) {
+      topbar_focused_ = false;
+      if (topbar_browser_ && topbar_browser_->GetMainFrame()) {
+        topbar_browser_->GetMainFrame()->ExecuteJavaScript(
+            "window.__kajoBlurOmnibar && window.__kajoBlurOmnibar();", "", 0);
+      }
+    }
     child_chain_parent_id_ = 0;
     child_chain_last_id_ = 0;
   }
@@ -331,7 +341,7 @@ void KajoBrowserWindow::ActivateTab(uint64_t tab_id) {
     if (kv.second.view) kv.second.view->SetVisible(is_act);
     if (is_act && kv.second.view && kv.second.browser && kv.second.browser->GetHost() &&
         overlay_mode_.empty() && !ctxmenu_open_ && !topbar_focused_) {
-      kv.second.view->RequestFocus();
+      FocusBrowserView(kv.second.view, kv.second.browser);
     }
   }
   if (target_meta) target_meta->suspended = FALSE;
@@ -364,7 +374,7 @@ void KajoBrowserWindow::CloseTab(uint64_t tab_id) {
     DismissContextMenu(false);
   }
   CancelPermissionsForTab(tab_id);
-  CancelJsDialogsForTab(tab_id, true);
+  CancelTabModalsForTab(tab_id, true);
   ClearUnresponsiveForTab(tab_id);
   reload_after_terminate_tabs_.erase(tab_id);
   if (adblock_) adblock_->RemoveTabBlockedCount(static_cast<int>(tab_id));
@@ -465,7 +475,7 @@ bool KajoBrowserWindow::SuspendTab(uint64_t tab_id, bool manual, bool under_pres
     }
   }
   CancelPermissionsForTab(tab_id);
-  CancelJsDialogsForTab(tab_id, true);
+  CancelTabModalsForTab(tab_id, true);
   ClearUnresponsiveForTab(tab_id);
   reload_after_terminate_tabs_.erase(tab_id);
   if (auto it = tabs_.find(tab_id); it != tabs_.end()) {
@@ -675,18 +685,24 @@ void KajoBrowserWindow::PeekRailTemporarily(int duration_ms) {
 }
 
 void KajoBrowserWindow::FocusOmnibar() {
+  if (ctxmenu_open_) DismissContextMenu(false);
   if (topbar_mode_ == KAJO_WEB_TOPBAR_AUTOHIDE && !topbar_hover_open_) {
     topbar_hover_open_ = true;
     ++topbar_hover_gen_;
   }
   topbar_focused_ = true;
-  EnsureAcView();
   ApplyTopbarSizing();
   PushStateImmediate();
   if (topbar_view_ && topbar_browser_ && topbar_browser_->GetMainFrame()) {
-    topbar_view_->RequestFocus();
+    FocusBrowserView(topbar_view_, topbar_browser_);
+    std::string active_url;
+    if (KajoWebTabMeta* act = web_model_get_active(model_)) {
+      if (act->uri) active_url = act->uri;
+    }
     topbar_browser_->GetMainFrame()->ExecuteJavaScript(
-        "window.__kajoFocusOmnibar && window.__kajoFocusOmnibar();", "", 0);
+        "window.__kajoFocusOmnibar && window.__kajoFocusOmnibar(\"" +
+            JsonEscape(active_url) + "\");",
+        "", 0);
   }
 }
 
@@ -802,7 +818,7 @@ void KajoBrowserWindow::NavigateActive(const std::string& raw_input) {
   if (TabEntry* e = ActiveEntry()) {
     if (e->browser && e->browser->GetMainFrame()) {
       e->browser->GetMainFrame()->LoadURL(target);
-      if (e->view) e->view->RequestFocus();
+      if (e->view) FocusBrowserView(e->view, e->browser);
     }
   }
 }
@@ -838,7 +854,7 @@ void KajoBrowserWindow::ToggleOverlay(const std::string& mode) {
   UpdateOverlayBounds();
   PushStateImmediate();
   if (overlay_ready_ && overlay_view_ && overlay_browser_) {
-    overlay_view_->RequestFocus();
+    FocusBrowserView(overlay_view_, overlay_browser_);
     if (auto f = overlay_browser_->GetMainFrame()) {
       f->ExecuteJavaScript("window.__kajoOverlayFocus && window.__kajoOverlayFocus();", f->GetURL(), 0);
     }
@@ -848,9 +864,23 @@ void KajoBrowserWindow::ToggleOverlay(const std::string& mode) {
 void KajoBrowserWindow::CloseOverlay() {
   if (overlay_mode_.empty()) return;
   if (overlay_mode_ == "jsdialog") {
-    const PendingJsDialog* active_dlg = ActiveTabJsDialog();
-    if (active_dlg) {
+    if (const PendingJsDialog* active_dlg = ActiveTabJsDialog()) {
       RespondJsDialog(active_dlg->req_id, active_dlg->kind == "alert", "");
+      return;
+    }
+  } else if (overlay_mode_ == "auth") {
+    if (const PendingAuthReq* active_auth = ActiveTabAuthReq()) {
+      RespondAuthReq(active_auth->req_id, false, "", "");
+      return;
+    }
+  } else if (overlay_mode_ == "certerror") {
+    if (const PendingCertError* active_ce = ActiveTabCertError()) {
+      RespondCertError(active_ce->req_id, false);
+      return;
+    }
+  } else if (overlay_mode_ == "ext_proto") {
+    if (const PendingExtProtocol* active_ep = ActiveTabExtProtocol()) {
+      RespondExtProtocol(active_ep->req_id, false);
       return;
     }
   }
@@ -865,7 +895,7 @@ void KajoBrowserWindow::CloseOverlay() {
   if (overlay_ctrl_) overlay_ctrl_->SetVisible(false);
   if (overlay_view_) ScheduleOverlayReap(ROLE_OVERLAY);
   if (TabEntry* e = ActiveEntry()) {
-    if (e->view) e->view->RequestFocus();
+    if (e->view) FocusBrowserView(e->view, e->browser);
   }
   PushStateToChrome();
 }
@@ -968,6 +998,7 @@ void KajoBrowserWindow::BuildPalette(const std::string& query) {
       {"Bookmark Page", "Ctrl+D", "open_bookmark_popover", ""},
       {"Cycle Active Tab Theme (Auto / Light / Dark)", "prefers-color-scheme", "cycle_tab_theme", ""},
       {"Find in Page", "Ctrl+F", "open_find", ""},
+      {"Print / Save as PDF", "Ctrl+P", "print_active_tab", ""},
       {"View Page Source", "Ctrl+U", "view_source", ""},
       {"Open Downloads Overlay", "Ctrl+J", "open_downloads_overlay", ""},
       {"Open Video & Media Downloader", "Ctrl+Shift+V", "open_media_overlay", ""},

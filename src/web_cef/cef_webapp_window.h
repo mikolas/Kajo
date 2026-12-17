@@ -52,6 +52,7 @@ public:
   void OnCtxMenuBrowserCreated(CefRefPtr<CefBrowser> browser);
   void OnInfobarGotFocus();
   bool HandleShortcut(const CefKeyEvent& event);
+  bool HandlePostKeyShortcut(const CefKeyEvent& event);
   CefSize GetPreferredInfobarSize() const;
   CefMessageRouterBrowserSide* Router() { return router_.get(); }
 
@@ -100,6 +101,7 @@ public:
   void OnTabBlockedChanged(uint64_t tab_id) override {}
   void OnTabFindResult(uint64_t tab_id, int count, int active_ordinal, bool final_update) override {}
   bool OnTabShortcut(uint64_t tab_id, const CefKeyEvent& event) override;
+  bool OnTabPostKeyShortcut(uint64_t tab_id, const CefKeyEvent& event) override;
   void OnTabGotFocus(uint64_t tab_id) override;
   std::string GetSuggestedDownloadPath(const std::string& suggested_name, bool* out_ask) override;
   void OnTabDownloadUpdated(uint64_t tab_id,

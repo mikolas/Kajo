@@ -66,6 +66,15 @@ KajoBrowserWindow::~KajoBrowserWindow() {
     if (dlg.cb) dlg.cb->Continue(dlg.kind == "beforeunload", "");
   }
   pending_js_dialogs_.clear();
+  for (auto& req : pending_auth_reqs_) {
+    if (req.cb) req.cb->Cancel();
+  }
+  pending_auth_reqs_.clear();
+  for (auto& ce : pending_cert_errors_) {
+    if (ce.cb) ce.cb->Cancel();
+  }
+  pending_cert_errors_.clear();
+  pending_ext_protos_.clear();
   unresponsive_tabs_.clear();
   reload_after_terminate_tabs_.clear();
   if (callback_gate_) {
@@ -114,6 +123,8 @@ void KajoBrowserWindow::InitBackend() {
   ReloadThemeAndConfig();
   ApplyColorSchemeToContext();
   ApplyWebRtcPolicyToContext();
+  ApplyCookiePolicyToContext();
+  ApplySpellcheckToContext();
   ReloadUserScripts();
   if (adblock_ && !adblock_custom_rules_path_.empty()) {
     adblock_->ReloadFromDisk(adblock_custom_rules_path_);
@@ -155,6 +166,8 @@ void KajoBrowserWindow::OnConfigStoreChanged() {
   ReloadThemeAndConfig();
   ApplyColorSchemeToContext();
   ApplyWebRtcPolicyToContext();
+  ApplyCookiePolicyToContext();
+  ApplySpellcheckToContext();
   UpdateWindowBorderColor();
   if (user_scripts_enabled_ != prev_us_enabled || (user_scripts_enabled_ && !user_scripts_)) {
     ReloadUserScripts();
@@ -178,7 +191,9 @@ void KajoBrowserWindow::OnConfigStoreChanged() {
     if (kv.second.client) {
       kv.second.client->SetHttpsOnly(https_only_);
       kv.second.client->SetCookiePolicy(cookie_policy_);
+      kv.second.client->SetNativeThirdPartyCookieControls(native_tp_cookie_controls_);
       kv.second.client->SetDevToolsEnabled(developer_extras_);
+      kv.second.client->SetDownloadDir(download_dir_);
       kv.second.client->SetUserScripts(user_scripts_enabled_, user_scripts_);
     }
   }
@@ -390,6 +405,40 @@ void KajoBrowserWindow::ApplyWebRtcPolicyToContext() {
   }
 }
 
+void KajoBrowserWindow::ApplyCookiePolicyToContext() {
+  native_tp_cookie_controls_ = false;
+  if (!request_context_) return;
+  /* Chromium content_settings::CookieControlsMode:
+   *   0 = kOff (allow all), 1 = kBlockThirdParty (uses real PSL, CHIPS,
+   *   Storage Access API, and Related Website Sets). */
+  const int mode = (cookie_policy_ == KAJO_WEB_COOKIES_ALWAYS) ? 0 : 1;
+  if (request_context_->CanSetPreference("profile.cookie_controls_mode")) {
+    CefRefPtr<CefValue> val = CefValue::Create();
+    val->SetInt(mode);
+    CefString err;
+    if (request_context_->SetPreference("profile.cookie_controls_mode", val, err)) {
+      native_tp_cookie_controls_ = true;
+      g_debug("kajo-web: native profile.cookie_controls_mode=%d active", mode);
+    } else {
+      g_warning("kajo-web: failed to set profile.cookie_controls_mode: %s",
+                err.ToString().c_str());
+    }
+  }
+}
+
+void KajoBrowserWindow::ApplySpellcheckToContext() {
+  if (!request_context_) return;
+  if (request_context_->CanSetPreference("browser.enable_spellchecking")) {
+    CefRefPtr<CefValue> val = CefValue::Create();
+    val->SetBool(true);
+    CefString err;
+    if (!request_context_->SetPreference("browser.enable_spellchecking", val, err)) {
+      g_debug("kajo-web: failed to set browser.enable_spellchecking: %s",
+              err.ToString().c_str());
+    }
+  }
+}
+
 void KajoBrowserWindow::ReloadUserScripts() {
   if (!user_scripts_enabled_) {
     user_scripts_.reset();
@@ -501,26 +550,18 @@ void KajoBrowserWindow::OnWindowCreated(CefRefPtr<CefWindow> window) {
   ctxmenu_ctrl_ = window_->AddOverlayView(ctxmenu_host_, CEF_DOCKING_MODE_CUSTOM, true);
   if (ctxmenu_ctrl_) ctxmenu_ctrl_->SetVisible(false);
 
-  /* Register top-level window accelerators for chrome & content focus independence */
+  /* Register ONLY browser-reserved shortcuts as top-level window accelerators.
+   * Web-app-overridable shortcuts (Ctrl+B, Ctrl+K, Ctrl+U, Ctrl+F, Ctrl+D,
+   * Ctrl+R, Ctrl+M, Ctrl+J, Ctrl+Shift+V, Ctrl+P, zoom, Alt+Left/Right, F5)
+   * are dispatched in OnKeyEvent after the page has had a chance to handle them. */
   window_->SetAccelerator(ACCEL_NEW_TAB, 'T', false, true, false, false);
   window_->SetAccelerator(ACCEL_REOPEN_TAB, 'T', true, true, false, false);
   window_->SetAccelerator(ACCEL_CLOSE_TAB, 'W', false, true, false, false);
   window_->SetAccelerator(ACCEL_FOCUS_OMNIBAR, 'L', false, true, false, false);
   window_->SetAccelerator(ACCEL_FOCUS_OMNIBAR, 'D', false, false, true, false);
-  window_->SetAccelerator(ACCEL_PALETTE, 'K', false, true, false, false);
-  window_->SetAccelerator(ACCEL_FIND, 'F', false, true, false, false);
-  window_->SetAccelerator(ACCEL_RELOAD, 'R', false, true, false, false);
-  window_->SetAccelerator(ACCEL_HARD_RELOAD, 'R', true, true, false, false);
-  window_->SetAccelerator(ACCEL_TOGGLE_RAIL, 'B', false, true, false, false);
   window_->SetAccelerator(ACCEL_TOGGLE_TOPBAR, 'U', true, true, false, false);
-  window_->SetAccelerator(ACCEL_BOOKMARK, 'D', false, true, false, false);
-  window_->SetAccelerator(ACCEL_MUTE_TAB, 'M', false, true, false, false);
-  window_->SetAccelerator(ACCEL_DOWNLOADS, 'J', false, true, false, false);
   window_->SetAccelerator(ACCEL_PRIVATE_WINDOW, 'N', true, true, false, false);
-  window_->SetAccelerator(ACCEL_PROFILES, 'M', true, true, false, false);
   window_->SetAccelerator(ACCEL_SETTINGS, 0xBC /*VK_OEM_COMMA*/, false, true, false, false);
-  window_->SetAccelerator(ACCEL_VIEW_SOURCE, 'U', false, true, false, false);
-  window_->SetAccelerator(ACCEL_MEDIA, 'V', true, true, false, false);
   window_->SetAccelerator(ACCEL_FULLSCREEN, 0x7A /*F11*/, false, false, false, false);
   window_->SetAccelerator(ACCEL_DEVTOOLS, 0x7B /*F12*/, false, false, false, false);
 
@@ -786,6 +827,7 @@ bool KajoBrowserWindow::EnsureAcView() {
     ac_client_ = nullptr;
     return false;
   }
+  ac_view_->SetFocusable(false);
   ac_host_->AddChildView(ac_view_);
   ac_host_->Layout();
   return true;
@@ -849,7 +891,7 @@ void KajoBrowserWindow::ReapOverlay(int role) {
   CefRefPtr<CefClient> client;
 
   if (role == ROLE_INFOBAR) {
-    if (HasInfobarContent() && !IsFullscreen()) return;
+    if (HasInfobarContent()) return;
     if (!infobar_view_) return;
     host = infobar_host_;
     view = std::move(infobar_view_);
@@ -867,7 +909,7 @@ void KajoBrowserWindow::ReapOverlay(int role) {
     ac_ready_ = false;
     if (ac_ctrl_) ac_ctrl_->SetVisible(false);
   } else if (role == ROLE_OVERLAY) {
-    if (!overlay_mode_.empty() && !IsFullscreen()) return;
+    if (!overlay_mode_.empty() && (!IsFullscreen() || IsModalOverlayMode(overlay_mode_))) return;
     if (!overlay_view_) return;
     host = overlay_host_;
     view = std::move(overlay_view_);
@@ -925,7 +967,7 @@ void KajoBrowserWindow::UpdateOverlayBounds() {
   }
 
   if (infobar_ctrl_) {
-    if (!HasInfobarContent() || IsFullscreen()) {
+    if (!HasInfobarContent()) {
       infobar_ctrl_->SetVisible(false);
       if (infobar_view_) ScheduleOverlayReap(ROLE_INFOBAR);
     } else if (EnsureInfobarView()) {
@@ -955,7 +997,7 @@ void KajoBrowserWindow::UpdateOverlayBounds() {
   }
 
   if (overlay_ctrl_) {
-    if (overlay_mode_.empty() || IsFullscreen()) {
+    if (overlay_mode_.empty() || (IsFullscreen() && !IsModalOverlayMode(overlay_mode_))) {
       overlay_ctrl_->SetVisible(false);
       if (overlay_view_) ScheduleOverlayReap(ROLE_OVERLAY);
     } else if (EnsureOverlayView()) {
@@ -974,6 +1016,18 @@ void KajoBrowserWindow::UpdateOverlayBounds() {
       } else if (overlay_mode_ == "jsdialog") {
         int w = std::min(460, wb.width - 24);
         int h = std::min(240, wb.height - 80);
+        ob = CefRect((wb.width - w) / 2, b + top_h + 64, w, h);
+      } else if (overlay_mode_ == "auth") {
+        int w = std::min(440, wb.width - 24);
+        int h = std::min(290, wb.height - 80);
+        ob = CefRect((wb.width - w) / 2, b + top_h + 64, w, h);
+      } else if (overlay_mode_ == "certerror") {
+        int w = std::min(500, wb.width - 24);
+        int h = std::min(250, wb.height - 80);
+        ob = CefRect((wb.width - w) / 2, b + top_h + 64, w, h);
+      } else if (overlay_mode_ == "ext_proto") {
+        int w = std::min(460, wb.width - 24);
+        int h = std::min(220, wb.height - 80);
         ob = CefRect((wb.width - w) / 2, b + top_h + 64, w, h);
       } else if (overlay_mode_ == "install_app") {
         int w = std::min(460, wb.width - 24);
@@ -1046,6 +1100,15 @@ void KajoBrowserWindow::OnWindowClosing(CefRefPtr<CefWindow> window) {
     if (dlg.cb) dlg.cb->Continue(dlg.kind == "beforeunload", "");
   }
   pending_js_dialogs_.clear();
+  for (auto& req : pending_auth_reqs_) {
+    if (req.cb) req.cb->Cancel();
+  }
+  pending_auth_reqs_.clear();
+  for (auto& ce : pending_cert_errors_) {
+    if (ce.cb) ce.cb->Cancel();
+  }
+  pending_cert_errors_.clear();
+  pending_ext_protos_.clear();
   unresponsive_tabs_.clear();
   reload_after_terminate_tabs_.clear();
   if (config_sub_id_) {
@@ -1238,12 +1301,40 @@ void KajoBrowserWindow::OnChromeDraggableRegions(const std::vector<CefDraggableR
   ApplyDraggableRegions();
 }
 
+void KajoBrowserWindow::FocusBrowserView(CefRefPtr<CefBrowserView> target_view,
+                                         CefRefPtr<CefBrowser> target_browser) {
+  if (closing_ || !target_view) return;
+  CefRefPtr<CefBrowser> tb = target_browser ? target_browser : target_view->GetBrowser();
+  auto unfocus_other = [&](CefRefPtr<CefBrowser> other) {
+    if (!other || !other->GetHost()) return;
+    if (tb && other->IsSame(tb)) return;
+    other->GetHost()->SetFocus(false);
+  };
+  unfocus_other(topbar_browser_);
+  unfocus_other(rail_browser_);
+  unfocus_other(overlay_browser_);
+  unfocus_other(ctxmenu_browser_);
+  unfocus_other(infobar_browser_);
+  unfocus_other(ac_browser_);
+  if (TabEntry* e = ActiveEntry()) {
+    unfocus_other(e->browser ? e->browser : (e->view ? e->view->GetBrowser() : nullptr));
+  }
+  target_view->RequestFocus();
+  if (tb && tb->GetHost()) {
+    tb->GetHost()->SetFocus(true);
+  }
+}
+
 bool KajoBrowserWindow::OnChromeShortcut(const CefKeyEvent& event) {
   if (ctxmenu_open_ && event.type == KEYEVENT_RAWKEYDOWN && event.windows_key_code == 0x1B) {
     DismissContextMenu(true);
     return true;
   }
   return OnTabShortcut(model_ ? model_->active_id : 0, event);
+}
+
+bool KajoBrowserWindow::OnChromePostKeyShortcut(const CefKeyEvent& event) {
+  return OnTabPostKeyShortcut(model_ ? model_->active_id : 0, event);
 }
 
 }  // namespace kajo_web

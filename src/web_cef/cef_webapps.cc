@@ -792,8 +792,10 @@ PopupPolicySnapshot PopupPolicySnapshot::ForWebApp(const WebAppEntry& app) {
 
 bool ShouldAllowNativePopup(const PopupPolicySnapshot& policy,
                             const std::string& url,
-                            bool is_new_popup_disposition) {
+                            bool is_new_popup_disposition,
+                            bool user_gesture) {
   if (url.empty() || url == "about:blank") return true;
+  if (is_new_popup_disposition && user_gesture) return true;
   if (is_new_popup_disposition && IsLikelyAuthFlowUrl(url)) return true;
   if (policy.allow_new_popup_disposition && is_new_popup_disposition) return true;
   if (policy.allow_auth_flow_urls && IsLikelyAuthFlowUrl(url)) return true;
@@ -821,9 +823,10 @@ std::shared_ptr<const PopupPolicySnapshot> PopupPolicyStore::Snapshot() const {
 }
 
 bool PopupPolicyStore::ShouldAllowNativePopup(const std::string& url,
-                                              bool is_new_popup_disposition) const {
+                                              bool is_new_popup_disposition,
+                                              bool user_gesture) const {
   const auto snap = Snapshot();
-  return kajo_web::ShouldAllowNativePopup(*snap, url, is_new_popup_disposition);
+  return kajo_web::ShouldAllowNativePopup(*snap, url, is_new_popup_disposition, user_gesture);
 }
 
 }  // namespace kajo_web

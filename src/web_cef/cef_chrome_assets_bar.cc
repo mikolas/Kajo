@@ -183,6 +183,10 @@ const char* const kTopbarHtml = R"KAJO(<!doctype html>
     color: transparent;
     caret-color: transparent;
   }
+  .omnibar-wrap:not(.focused) #omnibar::selection {
+    background: transparent;
+    color: transparent;
+  }
   .omnibar-wrap:not(.focused) #omnibar::placeholder { color: transparent; }
   .pill {
     height: calc(var(--metro-ctrl-h) - 2px);
@@ -373,8 +377,13 @@ const profileLabel = document.getElementById('profileLabel');
 const loadBar = document.getElementById('loadBar');
 
 let lastState = null;
+let lastTabId = 0;
 let acSelectedIdx = -1;
 let toastTimer = null;
+let omniDirty = false;
+let pointerDownInOmni = false;
+let selectAllOnMouseUp = false;
+let ctxMenuOpenOnOmni = false;
 
 window.__kajoToast = (msg) => {
   if (!toastPill) return;
@@ -436,10 +445,48 @@ function updateOmniDisplay(url) {
   omniHost.textContent = url;
 }
 
-window.__kajoFocusOmnibar = () => {
+function resetOmniVisual(blurInput) {
+  omniDirty = false;
+  ctxMenuOpenOnOmni = false;
+  selectAllOnMouseUp = false;
+  pointerDownInOmni = false;
+  omniWrap.classList.remove('focused');
+  try { omni.setSelectionRange(0, 0); } catch (_) {}
+  omni.scrollLeft = 0;
+  if (lastState) {
+    omni.value = lastState.active_url || '';
+    updateOmniDisplay(omni.value);
+  }
+  if (blurInput && document.activeElement === omni) {
+    omni.blur();
+  }
+}
+
+window.__kajoFocusOmnibar = (url) => {
+  ctxMenuOpenOnOmni = false;
+  selectAllOnMouseUp = false;
+  pointerDownInOmni = false;
+  const targetUrl = (typeof url === 'string' && url.length > 0)
+    ? url
+    : ((lastState && lastState.active_url) || '');
+  if (!omniDirty) {
+    omni.value = targetUrl;
+  }
   omniWrap.classList.add('focused');
-  omni.focus();
+  omni.focus({ preventScroll: true });
   omni.select();
+};
+
+window.__kajoBlurOmnibar = () => {
+  acSelectedIdx = -1;
+  resetOmniVisual(true);
+};
+
+window.__kajoOmniCtxState = (open, keepFocus) => {
+  ctxMenuOpenOnOmni = !!open;
+  if (!ctxMenuOpenOnOmni && !keepFocus && (!document.hasFocus() || document.activeElement !== omni)) {
+    resetOmniVisual(true);
+  }
 };
 
 barWrap.addEventListener('mouseenter', () => {
@@ -492,10 +539,28 @@ window.__kajoApply = (s) => {
   loadBar.classList.toggle('active', !!s.is_loading);
   btnRail.classList.toggle('active', s.rail_mode === 2);
 
-  if (document.activeElement !== omni) {
+  const tabChanged = !!(s.active_tab_id && s.active_tab_id !== lastTabId);
+  lastTabId = s.active_tab_id || 0;
+  const isActivelyEditing = (document.activeElement === omni && document.hasFocus());
+  const nextUrl = s.active_url || '';
+  if (tabChanged) {
+    resetOmniVisual(true);
+    omni.value = nextUrl;
+    updateOmniDisplay(nextUrl);
+  } else if (!isActivelyEditing && !ctxMenuOpenOnOmni) {
+    omniDirty = false;
     omniWrap.classList.remove('focused');
-    omni.value = s.active_url || '';
-    updateOmniDisplay(s.active_url || '');
+    try { omni.setSelectionRange(0, 0); } catch (_) {}
+    omni.scrollLeft = 0;
+    omni.value = nextUrl;
+    updateOmniDisplay(nextUrl);
+  } else {
+    updateOmniDisplay(nextUrl);
+    if (!omniDirty && omni.value !== nextUrl) {
+      const wasAllSelected = (omni.selectionStart === 0 && omni.selectionEnd === omni.value.length);
+      omni.value = nextUrl;
+      if (wasAllSelected && isActivelyEditing) omni.select();
+    }
   }
 
   const url = s.active_url || '';
@@ -597,59 +662,107 @@ window.__kajoApply = (s) => {
   profileLabel.textContent = s.private_mode ? 'PRIVATE' : (s.profile_name || 'DEFAULT');
 };
 
+omni.addEventListener('mousedown', (e) => {
+  if (e.button === 2) {
+    ctxMenuOpenOnOmni = true;
+    omniWrap.classList.add('focused');
+    return;
+  }
+  if (e.button === 0) {
+    pointerDownInOmni = true;
+    if (!omniWrap.classList.contains('focused')) {
+      selectAllOnMouseUp = true;
+    }
+  }
+});
+omni.addEventListener('mouseup', (e) => {
+  pointerDownInOmni = false;
+  if (selectAllOnMouseUp && e.button === 0) {
+    selectAllOnMouseUp = false;
+    if (document.activeElement === omni && omni.selectionStart === omni.selectionEnd) {
+      omni.select();
+    }
+  }
+});
 omni.addEventListener('focus', () => {
   omniWrap.classList.add('focused');
+  if (!omniDirty && lastState) {
+    omni.value = lastState.active_url || '';
+  }
   send('topbar_focus', { focused: true });
-  setTimeout(() => {
-    if (document.activeElement === omni) omni.select();
-  }, 0);
+  if (ctxMenuOpenOnOmni) {
+    ctxMenuOpenOnOmni = false;
+    return;
+  }
+  if (!pointerDownInOmni && !selectAllOnMouseUp) {
+    omni.select();
+  }
 });
 omni.addEventListener('blur', () => {
-  omniWrap.classList.remove('focused');
-  if (lastState) updateOmniDisplay(lastState.active_url || '');
+  pointerDownInOmni = false;
+  selectAllOnMouseUp = false;
+  if (ctxMenuOpenOnOmni) {
+    return;
+  }
+  resetOmniVisual(false);
   acSelectedIdx = -1;
   send('topbar_focus', { focused: false });
   setTimeout(() => {
-    if (document.activeElement !== omni) {
+    if (document.activeElement !== omni || !document.hasFocus()) {
       send('ac_close');
     }
   }, 150);
 });
+window.addEventListener('blur', () => {
+  pointerDownInOmni = false;
+  selectAllOnMouseUp = false;
+  if (ctxMenuOpenOnOmni) {
+    return;
+  }
+  if (omniWrap.classList.contains('focused') || document.activeElement === omni) {
+    resetOmniVisual(true);
+    acSelectedIdx = -1;
+    send('topbar_focus', { focused: false });
+    setTimeout(() => {
+      if (document.activeElement !== omni || !document.hasFocus()) {
+        send('ac_close');
+      }
+    }, 150);
+  }
+});
 omni.addEventListener('input', () => {
+  omniDirty = true;
   acSelectedIdx = -1;
   send('ac_query', { query: omni.value });
 });
 omni.addEventListener('keydown', (e) => {
   if (e.key === 'Enter') {
     e.preventDefault();
+    const val = omni.value;
     if (acSelectedIdx >= 0) {
       send('ac_accept', { index: acSelectedIdx });
     } else {
-      send('navigate', { input: omni.value });
+      send('navigate', { input: val });
     }
     acSelectedIdx = -1;
-    omniWrap.classList.remove('focused');
-    omni.blur();
+    resetOmniVisual(true);
     send('topbar_focus', { focused: false });
   } else if (e.key === 'Escape') {
     e.preventDefault();
     acSelectedIdx = -1;
-    if (lastState) {
-      omni.value = lastState.active_url || '';
-      updateOmniDisplay(omni.value);
-    }
-    omniWrap.classList.remove('focused');
-    omni.blur();
+    resetOmniVisual(true);
     send('topbar_focus', { focused: false });
     send('ac_close');
     send('focus_content');
   } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    const count = (lastState && typeof lastState.ac_count === 'number') ? lastState.ac_count : 0;
+    if (!count || !(lastState && lastState.ac_visible)) return;
     e.preventDefault();
-    const list = (lastState && lastState.autocomplete) ? lastState.autocomplete : [];
-    if (!list.length) return;
-    if (e.key === 'ArrowDown') acSelectedIdx = (acSelectedIdx + 1) % list.length;
-    else acSelectedIdx = (acSelectedIdx <= 0) ? (list.length - 1) : (acSelectedIdx - 1);
-    send('ac_step', { index: acSelectedIdx });
+    const delta = (e.key === 'ArrowDown') ? 1 : -1;
+    acSelectedIdx = (acSelectedIdx < 0)
+      ? (delta > 0 ? 0 : (count - 1))
+      : ((acSelectedIdx + delta + count) % count);
+    send('ac_step', { delta });
   }
 });
 
@@ -772,6 +885,7 @@ const send = (cmd, extra = {}) => {
 };
 
 const root = document.getElementById('root');
+let renderedInfobarKey = '';
 
 window.__kajoApply = (s) => {
   if (!s) return;
@@ -788,8 +902,21 @@ window.__kajoApply = (s) => {
   if (s.control_height_px) ds.setProperty('--metro-ctrl-h', s.control_height_px + 'px');
   if (s.icon_size_px) ds.setProperty('--metro-icon-size', s.icon_size_px + 'px');
 
-  root.innerHTML = '';
   const unresp = s.active_unresponsive || {};
+  const dlg = s.active_js_dialog || {};
+  const ap = s.active_permission || {};
+  let nextKey = '';
+  if (unresp.tab_id) {
+    nextKey = 'unresp:' + unresp.tab_id + ':' + (unresp.title || unresp.url || '');
+  } else if (dlg.req_id && s.overlay_mode !== 'jsdialog') {
+    nextKey = 'dlg:' + dlg.req_id;
+  } else if (ap.req_id) {
+    nextKey = 'perm:' + ap.req_id;
+  }
+  if (nextKey === renderedInfobarKey && root.children.length > 0) return;
+  renderedInfobarKey = nextKey;
+
+  root.innerHTML = '';
   if (unresp.tab_id) {
     const bar = document.createElement('div');
     bar.className = 'perm-bar';
@@ -820,7 +947,6 @@ window.__kajoApply = (s) => {
     return;
   }
 
-  const dlg = s.active_js_dialog || {};
   if (dlg.req_id && s.overlay_mode !== 'jsdialog') {
     const bar = document.createElement('div');
     bar.className = 'perm-bar';
@@ -887,7 +1013,6 @@ window.__kajoApply = (s) => {
     return;
   }
 
-  const ap = s.active_permission || {};
   if (!ap.req_id) return;
   const bar = document.createElement('div');
   bar.className = 'perm-bar';
@@ -1055,6 +1180,7 @@ function ensureChrome() {
   const x = document.createElement('button');
   x.className = 'xbtn';
   x.textContent = 'ESC';
+  x.onmousedown = (e) => { e.preventDefault(); send('ac_close'); };
   x.onclick = () => send('ac_close');
   hdr.append(t, x);
   root.appendChild(hdr);
