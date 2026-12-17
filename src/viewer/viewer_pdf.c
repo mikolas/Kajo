@@ -584,7 +584,7 @@ pdf_render_worker(GTask        *task,
 {
     PdfRenderJob *job = task_data;
     if (g_cancellable_is_cancelled(cancellable)) {
-        g_task_return_boolean(task, FALSE);
+        g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_CANCELLED, "Cancelled");
         return;
     }
 
@@ -595,6 +595,12 @@ pdf_render_worker(GTask        *task,
 
     GdkTexture *tex = kajo_pdf_render_page_scaled(
         job->doc, job->page_index, job->render_scale, job->rotation_deg, job->tone, rects, n_rects);
+    if (g_cancellable_is_cancelled(cancellable)) {
+        g_clear_object(&tex);
+        g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_CANCELLED, "Cancelled");
+        return;
+    }
+
     if (tex)
         g_task_return_pointer(task, tex, g_object_unref);
     else
@@ -619,14 +625,22 @@ on_pdf_render_done(GObject      *source G_GNUC_UNUSED,
         return;
     }
 
-    view->render_in_flight = FALSE;
     g_autoptr(GError) err = NULL;
     g_autoptr(GdkTexture) tex = g_task_propagate_pointer(G_TASK(res), &err);
 
+    if (job->doc_gen != view->doc_gen) {
+        g_object_unref(scroll);
+        return;
+    }
+
+    view->render_in_flight = FALSE;
+    if (err) {
+        g_object_unref(scroll);
+        return;
+    }
+
     gboolean keep_scheduling = TRUE;
-    if (!err &&
-        job->doc_gen == view->doc_gen &&
-        tex != NULL &&
+    if (tex != NULL &&
         job->page_index >= 0 &&
         job->page_index < (int)view->slots->len) {
         int scale_factor = MAX(1, gtk_widget_get_scale_factor(view->root_scroll));
