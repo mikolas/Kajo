@@ -272,6 +272,27 @@ static void test_adblock_compact_footprint_and_cosmetic_cap(void) {
   g_assert_cmpuint(line_count, >=, 200);
 }
 
+static void test_adblock_cosmetic_exceptions(void) {
+  CefAdblockEngine engine;
+  engine.SetEnabled(true);
+  engine.LoadAdditionalRulesText(
+      "###cookie-modal\n"
+      "example.com##.promo-banner\n"
+      "example.com#@##cookie-modal\n"
+      "app.example.com#@#.promo-banner\n");
+
+  const std::string other_css = engine.GetCosmeticCssForHost("other.org");
+  g_assert_nonnull(strstr(other_css.c_str(), "#cookie-modal{display:none!important;}"));
+
+  const std::string root_css = engine.GetCosmeticCssForHost("example.com");
+  g_assert_null(strstr(root_css.c_str(), "#cookie-modal{display:none!important;}"));
+  g_assert_nonnull(strstr(root_css.c_str(), ".promo-banner{display:none!important;}"));
+
+  const std::string sub_css = engine.GetCosmeticCssForHost("app.example.com");
+  g_assert_null(strstr(sub_css.c_str(), "#cookie-modal{display:none!important;}"));
+  g_assert_null(strstr(sub_css.c_str(), ".promo-banner{display:none!important;}"));
+}
+
 int main(int argc, char** argv) {
   g_test_init(&argc, &argv, nullptr);
   g_test_add_func("/web_cef/adblock/rules_and_blocking", test_adblock_rules_and_blocking);
@@ -280,5 +301,6 @@ int main(int argc, char** argv) {
   g_test_add_func("/web_cef/adblock/token_index_and_exceptions", test_adblock_token_index_and_exceptions);
   g_test_add_func("/web_cef/adblock/compact_footprint_and_cosmetic_cap",
                   test_adblock_compact_footprint_and_cosmetic_cap);
+  g_test_add_func("/web_cef/adblock/cosmetic_exceptions", test_adblock_cosmetic_exceptions);
   return g_test_run();
 }
