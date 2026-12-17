@@ -875,6 +875,7 @@ mod_window_activate_playlist_index(KajoModWindow *self, int idx)
     }
 
     if (kajo_mod_playlist_item_is_archive(it)) {
+        self->audio_gen = 0;
         self->activate_cancellable = g_cancellable_new();
         gtk_label_set_text(GTK_LABEL(self->lbl_status_engine), "EXTRACTING ARCHIVE...");
 
