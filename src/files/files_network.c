@@ -681,11 +681,12 @@ discover_avahi_services_sync(GPtrArray    *items,
         );
         if (!start_res) {
             g_dbus_connection_signal_unsubscribe(bus, sub_id);
-            g_dbus_connection_call_sync(
+            g_autoptr(GVariant) free_res = g_dbus_connection_call_sync(
                 bus, "org.freedesktop.Avahi", obj_path,
                 "org.freedesktop.Avahi.ServiceBrowser", "Free",
                 NULL, NULL, G_DBUS_CALL_FLAGS_NONE, 500, NULL, NULL
             );
+            (void)free_res;
             continue;
         }
 
@@ -715,11 +716,12 @@ discover_avahi_services_sync(GPtrArray    *items,
         g_dbus_connection_signal_unsubscribe(bus, sub_ids[i]);
     for (guint i = 0; i < browser_paths->len; i++) {
         const char *obj_path = g_ptr_array_index(browser_paths, i);
-        g_dbus_connection_call_sync(
+        g_autoptr(GVariant) free_res = g_dbus_connection_call_sync(
             bus, "org.freedesktop.Avahi", obj_path,
             "org.freedesktop.Avahi.ServiceBrowser", "Free",
             NULL, NULL, G_DBUS_CALL_FLAGS_NONE, 500, NULL, NULL
         );
+        (void)free_res;
     }
 
     g_main_context_pop_thread_default(ctx);

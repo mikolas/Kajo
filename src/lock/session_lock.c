@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "session_lock.h"
+#include "auth_ui_helpers.h"
 #include "pam_auth.h"
 #include "screensaver.h"
 #include "../shell.h"
@@ -192,10 +193,7 @@ set_surfaces_auth_state(ShellSessionLock *self,
             continue;
 
         if (surf->password_entry) {
-            gtk_password_entry_set_show_peek_icon(GTK_PASSWORD_ENTRY(surf->password_entry), FALSE);
-            gtk_password_entry_set_show_peek_icon(GTK_PASSWORD_ENTRY(surf->password_entry), TRUE);
-            if (clear_entries)
-                gtk_editable_set_text(GTK_EDITABLE(surf->password_entry), "");
+            kajo_auth_reset_password_entry(surf->password_entry, clear_entries);
             gtk_widget_set_sensitive(surf->password_entry, !busy);
         }
 
@@ -301,30 +299,12 @@ on_submit_btn_clicked(GtkButton *btn G_GNUC_UNUSED, gpointer user_data)
     submit_password_from_surface(surf);
 }
 
-static gboolean
-password_entry_has_focus(LockMonitorSurface *surf)
-{
-    if (!surf || !surf->window || !surf->password_entry)
-        return FALSE;
-
-    if (gtk_widget_get_focus_child(surf->password_entry) != NULL)
-        return TRUE;
-
-    GtkWidget *focus = gtk_window_get_focus(GTK_WINDOW(surf->window));
-    return (focus && (focus == surf->password_entry ||
-                      gtk_widget_is_ancestor(focus, surf->password_entry)));
-}
-
 static void
 focus_password_entry_preserve_cursor(LockMonitorSurface *surf)
 {
-    if (!surf || !surf->password_entry)
+    if (!surf)
         return;
-
-    if (!password_entry_has_focus(surf)) {
-        gtk_widget_grab_focus(surf->password_entry);
-        gtk_editable_set_position(GTK_EDITABLE(surf->password_entry), -1);
-    }
+    kajo_auth_focus_password_entry(surf->window, surf->password_entry);
 }
 
 static gboolean
@@ -371,19 +351,7 @@ on_lock_suspend_clicked(GtkButton *btn G_GNUC_UNUSED, gpointer user_data)
     if (!self || !self->system_bus)
         return;
 
-    g_dbus_connection_call(
-        self->system_bus,
-        "org.freedesktop.login1",
-        "/org/freedesktop/login1",
-        "org.freedesktop.login1.Manager",
-        "Suspend",
-        g_variant_new("(b)", TRUE),
-        NULL,
-        G_DBUS_CALL_FLAGS_NONE,
-        -1,
-        NULL,
-        NULL,
-        NULL);
+    kajo_auth_call_logind_power(self->system_bus, "Suspend");
 }
 
 static void
@@ -426,21 +394,8 @@ on_lock_monitor(GtkSessionLockInstance *instance,
     gtk_widget_set_valign(center_box, GTK_ALIGN_CENTER);
 
     /* Hero Clock & Date */
-    GtkWidget *clock_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
-    gtk_widget_set_halign(clock_box, GTK_ALIGN_CENTER);
-    gtk_widget_set_margin_bottom(clock_box, 12);
-
-    surf->clock_label = gtk_label_new("00 : 00");
-    gtk_widget_add_css_class(surf->clock_label, "lock-clock-label");
-    gtk_widget_set_halign(surf->clock_label, GTK_ALIGN_CENTER);
-
-    surf->date_label = gtk_label_new("");
-    gtk_widget_add_css_class(surf->date_label, "lock-date-label");
-    gtk_widget_set_halign(surf->date_label, GTK_ALIGN_CENTER);
-
-    gtk_box_append(GTK_BOX(clock_box), surf->clock_label);
-    gtk_box_append(GTK_BOX(clock_box), surf->date_label);
-    gtk_box_append(GTK_BOX(center_box), clock_box);
+    gtk_box_append(GTK_BOX(center_box),
+                   kajo_auth_build_hero_clock(12, &surf->clock_label, &surf->date_label));
 
     /* Metro Lock Card */
     GtkWidget *card = gtk_box_new(GTK_ORIENTATION_VERTICAL, 14);
@@ -449,18 +404,7 @@ on_lock_monitor(GtkSessionLockInstance *instance,
     gtk_widget_set_halign(card, GTK_ALIGN_CENTER);
 
     /* User Avatar Badge */
-    GtkWidget *avatar_wrap = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
-    gtk_widget_add_css_class(avatar_wrap, "lock-avatar-ring");
-    gtk_widget_set_halign(avatar_wrap, GTK_ALIGN_CENTER);
-
-    GtkWidget *user_icon = gtk_image_new_from_icon_name("tb-user-symbolic");
-    gtk_image_set_pixel_size(GTK_IMAGE(user_icon), 32);
-    gtk_widget_set_halign(user_icon, GTK_ALIGN_CENTER);
-    gtk_widget_set_valign(user_icon, GTK_ALIGN_CENTER);
-    gtk_widget_set_hexpand(user_icon, TRUE);
-    gtk_widget_set_vexpand(user_icon, TRUE);
-    gtk_box_append(GTK_BOX(avatar_wrap), user_icon);
-    gtk_box_append(GTK_BOX(card), avatar_wrap);
+    gtk_box_append(GTK_BOX(card), kajo_auth_build_avatar_badge());
 
     /* Username & Status Badge */
     const gchar *username = g_get_user_name();

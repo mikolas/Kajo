@@ -98,12 +98,52 @@ apply_comp_table_to_state(toml_datum_t       tab,
     }
 }
 
+typedef void (*CompTomlTableVisitor)(toml_datum_t tab, gpointer user_data);
+typedef gboolean (*CompTomlBlockPred)(const char *block_str, size_t block_len, gpointer user_data);
+
+static gchar *
+comp_ensure_config_dir(const char *config_dir, GError **error)
+{
+    gchar *dir = (config_dir && *config_dir)
+        ? g_strdup(config_dir)
+        : kajo_config_resolve_user_dir();
+    if (g_mkdir_with_parents(dir, 0755) != 0) {
+        g_set_error(error, G_FILE_ERROR, G_FILE_ERROR_FAILED,
+                    "Failed to create config directory '%s'", dir);
+        g_free(dir);
+        return NULL;
+    }
+    return dir;
+}
+
+static GString *
+comp_load_doc_with_default(const char *dir,
+                           const char *filename,
+                           const char *fallback_header,
+                           gchar     **out_path)
+{
+    gchar *path = g_build_filename(dir, filename, NULL);
+    g_autofree gchar *existing = NULL;
+    if (!g_file_get_contents(path, &existing, NULL, NULL)) {
+        g_autofree gchar *def_path = kajo_config_find_default_file(filename);
+        if (def_path)
+            (void)g_file_get_contents(def_path, &existing, NULL, NULL);
+    }
+    if (out_path)
+        *out_path = path;
+    else
+        g_free(path);
+    return g_string_new(existing ? existing : (fallback_header ? fallback_header : ""));
+}
+
+static gint
+cmp_str_ptrs(gconstpointer a, gconstpointer b)
+{
+    return g_strcmp0(*(const gchar *const *)a, *(const gchar *const *)b);
+}
+
 static void
-apply_comp_file_if_exists(const char        *path,
-                          int               *inout_gap_px,
-                          const char *const *ns_ids,
-                          int               *inout_ns_opacity_pct,
-                          size_t             n_ns)
+comp_visit_toml_file(const char *path, CompTomlTableVisitor visitor, gpointer user_data)
 {
     if (!path || !g_file_test(path, G_FILE_TEST_EXISTS))
         return;
@@ -114,25 +154,14 @@ apply_comp_file_if_exists(const char        *path,
 
     toml_result_t r = toml_parse(contents, (int)len);
     if (r.ok) {
-        apply_comp_table_to_state(r.toptab, inout_gap_px, ns_ids, inout_ns_opacity_pct, n_ns);
-        apply_comp_table_to_state(toml_get(r.toptab, COMP_SEC_COMP),
-                                  inout_gap_px, ns_ids, inout_ns_opacity_pct, n_ns);
+        visitor(r.toptab, user_data);
+        visitor(toml_get(r.toptab, COMP_SEC_COMP), user_data);
     }
     toml_free(r);
 }
 
-static gint
-cmp_str_ptrs(gconstpointer a, gconstpointer b)
-{
-    return g_strcmp0(*(const gchar *const *)a, *(const gchar *const *)b);
-}
-
-gboolean
-kajo_config_comp_read_layout_and_layers(const char        *config_dir,
-                                        int               *out_gap_px,
-                                        const char *const *ns_ids,
-                                        int               *inout_ns_opacity_pct,
-                                        size_t             n_ns)
+static void
+comp_foreach_config_table(const char *config_dir, CompTomlTableVisitor visitor, gpointer user_data)
 {
     g_autofree gchar *dir = (config_dir && *config_dir)
         ? g_strdup(config_dir)
@@ -140,13 +169,13 @@ kajo_config_comp_read_layout_and_layers(const char        *config_dir,
 
     g_autofree gchar *def_comp  = kajo_config_find_default_file(COMP_CFG_FILE_COMP);
     g_autofree gchar *def_rules = kajo_config_find_default_file(COMP_CFG_FILE_RULES);
-    apply_comp_file_if_exists(def_comp,  out_gap_px, ns_ids, inout_ns_opacity_pct, n_ns);
-    apply_comp_file_if_exists(def_rules, out_gap_px, ns_ids, inout_ns_opacity_pct, n_ns);
+    comp_visit_toml_file(def_comp,  visitor, user_data);
+    comp_visit_toml_file(def_rules, visitor, user_data);
 
     g_autofree gchar *usr_comp  = g_build_filename(dir, COMP_CFG_FILE_COMP, NULL);
     g_autofree gchar *usr_rules = g_build_filename(dir, COMP_CFG_FILE_RULES, NULL);
-    apply_comp_file_if_exists(usr_comp,  out_gap_px, ns_ids, inout_ns_opacity_pct, n_ns);
-    apply_comp_file_if_exists(usr_rules, out_gap_px, ns_ids, inout_ns_opacity_pct, n_ns);
+    comp_visit_toml_file(usr_comp,  visitor, user_data);
+    comp_visit_toml_file(usr_rules, visitor, user_data);
 
     g_autofree gchar *confd_dir = g_build_filename(dir, COMP_CFG_DIR_CONFD, NULL);
     GDir *d = g_dir_open(confd_dir, 0, NULL);
@@ -162,35 +191,23 @@ kajo_config_comp_read_layout_and_layers(const char        *config_dir,
         for (guint i = 0; i < names->len; i++) {
             const gchar *fn = (const gchar *)g_ptr_array_index(names, i);
             g_autofree gchar *p = g_build_filename(confd_dir, fn, NULL);
-            apply_comp_file_if_exists(p, out_gap_px, ns_ids, inout_ns_opacity_pct, n_ns);
+            comp_visit_toml_file(p, visitor, user_data);
         }
         g_ptr_array_free(names, TRUE);
     }
-    return TRUE;
-}
-
-static gboolean
-block_is_managed_layer_rule(const char *block_str, size_t block_len,
-                            const char *const *ns_ids, size_t n_ns)
-{
-    g_autofree gchar *tmp = g_strndup(block_str, block_len);
-    toml_result_t r = toml_parse(tmp, (int)block_len);
-    gboolean managed = FALSE;
-    if (r.ok) {
-        toml_datum_t arr = toml_get(r.toptab, COMP_SEC_LAYER_RULE);
-        if (arr.type == TOML_ARRAY && arr.u.arr.size == 1)
-            managed = layer_table_matches_any_ns(arr.u.arr.elem[0], ns_ids, n_ns);
-    }
-    toml_free(r);
-    return managed;
 }
 
 static GString *
-strip_managed_layer_rules_from_doc(const char *doc, const char *const *ns_ids, size_t n_ns)
+comp_strip_toml_blocks(const char       *doc,
+                       const char       *empty_header,
+                       gboolean          restore_if_empty,
+                       CompTomlBlockPred should_strip,
+                       gpointer          user_data)
 {
     GString *out = g_string_new(NULL);
     if (!doc || !*doc) {
-        g_string_append(out, "# rules.toml — Kajo Compositor Window & Layer Rules\n");
+        g_string_append(out, empty_header);
+        g_string_append_c(out, '\n');
         return out;
     }
 
@@ -210,7 +227,7 @@ strip_managed_layer_rules_from_doc(const char *doc, const char *const *ns_ids, s
 
         if ((is_hdr && pos > block_start) || pos == len) {
             size_t blen = pos - block_start;
-            if (blen > 0 && !block_is_managed_layer_rule(doc + block_start, blen, ns_ids, n_ns))
+            if (blen > 0 && !should_strip(doc + block_start, blen, user_data))
                 g_string_append_len(out, doc + block_start, (gssize)blen);
             block_start = pos;
         }
@@ -219,8 +236,71 @@ strip_managed_layer_rules_from_doc(const char *doc, const char *const *ns_ids, s
 
     while (out->len > 0 && (out->str[out->len - 1] == '\n' || out->str[out->len - 1] == '\r'))
         g_string_truncate(out, out->len - 1);
+    if (restore_if_empty && out->len == 0)
+        g_string_append(out, empty_header);
     g_string_append_c(out, '\n');
     return out;
+}
+
+typedef struct {
+    int               *inout_gap_px;
+    const char *const *ns_ids;
+    int               *inout_ns_opacity_pct;
+    size_t             n_ns;
+} LayoutLayerReadCtx;
+
+static void
+visit_layout_and_layers_table(toml_datum_t tab, gpointer user_data)
+{
+    LayoutLayerReadCtx *ctx = user_data;
+    apply_comp_table_to_state(tab, ctx->inout_gap_px, ctx->ns_ids,
+                              ctx->inout_ns_opacity_pct, ctx->n_ns);
+}
+
+gboolean
+kajo_config_comp_read_layout_and_layers(const char        *config_dir,
+                                        int               *out_gap_px,
+                                        const char *const *ns_ids,
+                                        int               *inout_ns_opacity_pct,
+                                        size_t             n_ns)
+{
+    LayoutLayerReadCtx ctx = {
+        .inout_gap_px         = out_gap_px,
+        .ns_ids               = ns_ids,
+        .inout_ns_opacity_pct = inout_ns_opacity_pct,
+        .n_ns                 = n_ns,
+    };
+    comp_foreach_config_table(config_dir, visit_layout_and_layers_table, &ctx);
+    return TRUE;
+}
+
+typedef struct {
+    const char *const *ns_ids;
+    size_t             n_ns;
+} ManagedLayerFilterCtx;
+
+static gboolean
+block_is_managed_layer_rule_pred(const char *block_str, size_t block_len, gpointer user_data)
+{
+    const ManagedLayerFilterCtx *ctx = user_data;
+    g_autofree gchar *tmp = g_strndup(block_str, block_len);
+    toml_result_t r = toml_parse(tmp, (int)block_len);
+    gboolean managed = FALSE;
+    if (r.ok) {
+        toml_datum_t arr = toml_get(r.toptab, COMP_SEC_LAYER_RULE);
+        if (arr.type == TOML_ARRAY && arr.u.arr.size == 1)
+            managed = layer_table_matches_any_ns(arr.u.arr.elem[0], ctx->ns_ids, ctx->n_ns);
+    }
+    toml_free(r);
+    return managed;
+}
+
+static GString *
+strip_managed_layer_rules_from_doc(const char *doc, const char *const *ns_ids, size_t n_ns)
+{
+    ManagedLayerFilterCtx ctx = { .ns_ids = ns_ids, .n_ns = n_ns };
+    return comp_strip_toml_blocks(doc, "# rules.toml — Kajo Compositor Window & Layer Rules",
+                                  FALSE, block_is_managed_layer_rule_pred, &ctx);
 }
 
 typedef struct {
@@ -349,6 +429,45 @@ append_managed_layer_rules(GString                 *rules_doc,
     }
 }
 
+static gboolean
+comp_save_managed_layer_rules(const char        *dir,
+                              const char *const *ns_ids,
+                              const int         *ns_opacity_pct,
+                              const gboolean    *ns_xray,
+                              size_t             n_ns,
+                              GError           **error)
+{
+    g_autofree gchar *rules_path = g_build_filename(dir, COMP_CFG_FILE_RULES, NULL);
+    g_autofree gchar *def_rules_path = kajo_config_find_default_file(COMP_CFG_FILE_RULES);
+    g_autofree gchar *def_rules_str = NULL;
+    if (def_rules_path)
+        (void)g_file_get_contents(def_rules_path, &def_rules_str, NULL, NULL);
+
+    g_autofree gchar *rules_existing = NULL;
+    if (!g_file_get_contents(rules_path, &rules_existing, NULL, NULL) && def_rules_str)
+        rules_existing = g_strdup(def_rules_str);
+
+    g_autofree ManagedLayerProps *props = g_new0(ManagedLayerProps, n_ns);
+    for (size_t i = 0; i < n_ns; i++)
+        init_default_managed_layer_props(ns_ids[i], &props[i]);
+    apply_layer_rules_doc_to_props(def_rules_str, ns_ids, props, n_ns);
+    apply_layer_rules_doc_to_props(rules_existing, ns_ids, props, n_ns);
+    for (size_t i = 0; i < n_ns; i++) {
+        if (ns_opacity_pct)
+            props[i].opacity_pct = CLAMP(ns_opacity_pct[i], 0, 100);
+        if (ns_xray) {
+            props[i].has_xray = TRUE;
+            props[i].xray     = ns_xray[i] ? TRUE : FALSE;
+        }
+    }
+
+    GString *rules_doc = strip_managed_layer_rules_from_doc(rules_existing, ns_ids, n_ns);
+    append_managed_layer_rules(rules_doc, ns_ids, props, n_ns);
+    gboolean ok = g_file_set_contents(rules_path, rules_doc->str, (gssize)rules_doc->len, error);
+    g_string_free(rules_doc, TRUE);
+    return ok;
+}
+
 gboolean
 kajo_config_comp_save_layout_and_layers(const char        *config_dir,
                                         int                gap_px,
@@ -357,25 +476,14 @@ kajo_config_comp_save_layout_and_layers(const char        *config_dir,
                                         size_t             n_ns,
                                         GError           **error)
 {
-    g_autofree gchar *dir = (config_dir && *config_dir)
-        ? g_strdup(config_dir)
-        : kajo_config_resolve_user_dir();
-    if (g_mkdir_with_parents(dir, 0755) != 0) {
-        g_set_error(error, G_FILE_ERROR, G_FILE_ERROR_FAILED,
-                    "Failed to create config directory '%s'", dir);
+    g_autofree gchar *dir = comp_ensure_config_dir(config_dir, error);
+    if (!dir)
         return FALSE;
-    }
 
     /* 1. Patch [layout].gap_px in comp.toml in place (seeded from defaults/comp.toml if new) */
-    g_autofree gchar *comp_path = g_build_filename(dir, COMP_CFG_FILE_COMP, NULL);
-    g_autofree gchar *comp_existing = NULL;
-    if (!g_file_get_contents(comp_path, &comp_existing, NULL, NULL)) {
-        g_autofree gchar *def_comp = kajo_config_find_default_file(COMP_CFG_FILE_COMP);
-        if (def_comp)
-            (void)g_file_get_contents(def_comp, &comp_existing, NULL, NULL);
-    }
-    GString *comp_doc = g_string_new(comp_existing ? comp_existing :
-                                     "# comp.toml — Kajo Compositor Configuration\n");
+    g_autofree gchar *comp_path = NULL;
+    GString *comp_doc = comp_load_doc_with_default(
+        dir, COMP_CFG_FILE_COMP, "# comp.toml — Kajo Compositor Configuration\n", &comp_path);
     g_autofree gchar *gap_rhs = g_strdup_printf("%d", CLAMP(gap_px, 0, 200));
     kajo_toml_patch_or_insert_scalar(comp_doc, COMP_SEC_LAYOUT, COMP_KEY_GAP_PX, gap_rhs);
     gboolean ok_comp = g_file_set_contents(comp_path, comp_doc->str, (gssize)comp_doc->len, error);
@@ -385,29 +493,7 @@ kajo_config_comp_save_layout_and_layers(const char        *config_dir,
 
     /* 2. Update [[layer_rule]] blocks in rules.toml while preserving [[rule]] blocks and blur/xray flags */
     if (ns_ids && ns_opacity_pct && n_ns > 0) {
-        g_autofree gchar *rules_path = g_build_filename(dir, COMP_CFG_FILE_RULES, NULL);
-        g_autofree gchar *def_rules_path = kajo_config_find_default_file(COMP_CFG_FILE_RULES);
-        g_autofree gchar *def_rules_str = NULL;
-        if (def_rules_path)
-            (void)g_file_get_contents(def_rules_path, &def_rules_str, NULL, NULL);
-
-        g_autofree gchar *rules_existing = NULL;
-        if (!g_file_get_contents(rules_path, &rules_existing, NULL, NULL) && def_rules_str)
-            rules_existing = g_strdup(def_rules_str);
-
-        g_autofree ManagedLayerProps *props = g_new0(ManagedLayerProps, n_ns);
-        for (size_t i = 0; i < n_ns; i++)
-            init_default_managed_layer_props(ns_ids[i], &props[i]);
-        apply_layer_rules_doc_to_props(def_rules_str, ns_ids, props, n_ns);
-        apply_layer_rules_doc_to_props(rules_existing, ns_ids, props, n_ns);
-        for (size_t i = 0; i < n_ns; i++)
-            props[i].opacity_pct = CLAMP(ns_opacity_pct[i], 0, 100);
-
-        GString *rules_doc = strip_managed_layer_rules_from_doc(rules_existing, ns_ids, n_ns);
-        append_managed_layer_rules(rules_doc, ns_ids, props, n_ns);
-        gboolean ok_rules = g_file_set_contents(rules_path, rules_doc->str, (gssize)rules_doc->len, error);
-        g_string_free(rules_doc, TRUE);
-        if (!ok_rules)
+        if (!comp_save_managed_layer_rules(dir, ns_ids, ns_opacity_pct, NULL, n_ns, error))
             return FALSE;
     }
 
@@ -673,27 +759,19 @@ apply_effects_table_to_state(toml_datum_t        tab,
     }
 }
 
-static void
-apply_effects_file_if_exists(const char         *path,
-                             KajoCompEffectsCfg *inout_fx,
-                             const char *const  *ns_ids,
-                             gboolean           *inout_ns_xray,
-                             size_t              n_ns)
-{
-    if (!path || !g_file_test(path, G_FILE_TEST_EXISTS))
-        return;
-    g_autofree gchar *contents = NULL;
-    gsize len = 0;
-    if (!g_file_get_contents(path, &contents, &len, NULL) || !contents)
-        return;
+typedef struct {
+    KajoCompEffectsCfg *inout_fx;
+    const char *const  *ns_ids;
+    gboolean           *inout_ns_xray;
+    size_t              n_ns;
+} EffectsReadCtx;
 
-    toml_result_t r = toml_parse(contents, (int)len);
-    if (r.ok) {
-        apply_effects_table_to_state(r.toptab, inout_fx, ns_ids, inout_ns_xray, n_ns);
-        apply_effects_table_to_state(toml_get(r.toptab, COMP_SEC_COMP),
-                                     inout_fx, ns_ids, inout_ns_xray, n_ns);
-    }
-    toml_free(r);
+static void
+visit_effects_table(toml_datum_t tab, gpointer user_data)
+{
+    EffectsReadCtx *ctx = user_data;
+    apply_effects_table_to_state(tab, ctx->inout_fx, ctx->ns_ids,
+                                 ctx->inout_ns_xray, ctx->n_ns);
 }
 
 gboolean
@@ -749,38 +827,13 @@ kajo_config_comp_read_effects(const char         *config_dir,
             inout_ns_xray[i] = (g_strcmp0(ns_ids[i], "kajo") == 0);
     }
 
-    g_autofree gchar *dir = (config_dir && *config_dir)
-        ? g_strdup(config_dir)
-        : kajo_config_resolve_user_dir();
-
-    g_autofree gchar *def_comp  = kajo_config_find_default_file(COMP_CFG_FILE_COMP);
-    g_autofree gchar *def_rules = kajo_config_find_default_file(COMP_CFG_FILE_RULES);
-    apply_effects_file_if_exists(def_comp,  out_fx, ns_ids, inout_ns_xray, n_ns);
-    apply_effects_file_if_exists(def_rules, out_fx, ns_ids, inout_ns_xray, n_ns);
-
-    g_autofree gchar *usr_comp  = g_build_filename(dir, COMP_CFG_FILE_COMP, NULL);
-    g_autofree gchar *usr_rules = g_build_filename(dir, COMP_CFG_FILE_RULES, NULL);
-    apply_effects_file_if_exists(usr_comp,  out_fx, ns_ids, inout_ns_xray, n_ns);
-    apply_effects_file_if_exists(usr_rules, out_fx, ns_ids, inout_ns_xray, n_ns);
-
-    g_autofree gchar *confd_dir = g_build_filename(dir, COMP_CFG_DIR_CONFD, NULL);
-    GDir *d = g_dir_open(confd_dir, 0, NULL);
-    if (d) {
-        GPtrArray *names = g_ptr_array_new_with_free_func(g_free);
-        const gchar *name = NULL;
-        while ((name = g_dir_read_name(d)) != NULL) {
-            if (name[0] != '.' && g_str_has_suffix(name, COMP_CFG_EXT_TOML))
-                g_ptr_array_add(names, g_strdup(name));
-        }
-        g_dir_close(d);
-        g_ptr_array_sort(names, cmp_str_ptrs);
-        for (guint i = 0; i < names->len; i++) {
-            const gchar *fn = (const gchar *)g_ptr_array_index(names, i);
-            g_autofree gchar *p = g_build_filename(confd_dir, fn, NULL);
-            apply_effects_file_if_exists(p, out_fx, ns_ids, inout_ns_xray, n_ns);
-        }
-        g_ptr_array_free(names, TRUE);
-    }
+    EffectsReadCtx ctx = {
+        .inout_fx      = out_fx,
+        .ns_ids        = ns_ids,
+        .inout_ns_xray = inout_ns_xray,
+        .n_ns          = n_ns,
+    };
+    comp_foreach_config_table(config_dir, visit_effects_table, &ctx);
     return TRUE;
 }
 
@@ -792,25 +845,14 @@ kajo_config_comp_save_effects(const char               *config_dir,
                               size_t                    n_ns,
                               GError                  **error)
 {
-    g_autofree gchar *dir = (config_dir && *config_dir)
-        ? g_strdup(config_dir)
-        : kajo_config_resolve_user_dir();
-    if (g_mkdir_with_parents(dir, 0755) != 0) {
-        g_set_error(error, G_FILE_ERROR, G_FILE_ERROR_FAILED,
-                    "Failed to create config directory '%s'", dir);
+    g_autofree gchar *dir = comp_ensure_config_dir(config_dir, error);
+    if (!dir)
         return FALSE;
-    }
 
     if (fx) {
-        g_autofree gchar *comp_path = g_build_filename(dir, COMP_CFG_FILE_COMP, NULL);
-        g_autofree gchar *comp_existing = NULL;
-        if (!g_file_get_contents(comp_path, &comp_existing, NULL, NULL)) {
-            g_autofree gchar *def_comp = kajo_config_find_default_file(COMP_CFG_FILE_COMP);
-            if (def_comp)
-                (void)g_file_get_contents(def_comp, &comp_existing, NULL, NULL);
-        }
-        GString *comp_doc = g_string_new(comp_existing ? comp_existing :
-                                         "# comp.toml — Kajo Compositor Configuration\n");
+        g_autofree gchar *comp_path = NULL;
+        GString *comp_doc = comp_load_doc_with_default(
+            dir, COMP_CFG_FILE_COMP, "# comp.toml — Kajo Compositor Configuration\n", &comp_path);
 
         g_autofree gchar *bpx_rhs = g_strdup_printf("%d", CLAMP(fx->border_px, 0, 32));
         kajo_toml_patch_or_insert_scalar(comp_doc, COMP_SEC_LAYOUT, COMP_KEY_BORDER_PX, bpx_rhs);
@@ -945,35 +987,37 @@ kajo_config_comp_save_effects(const char               *config_dir,
     }
 
     if (ns_ids && ns_xray && n_ns > 0) {
-        g_autofree gchar *rules_path = g_build_filename(dir, COMP_CFG_FILE_RULES, NULL);
-        g_autofree gchar *def_rules_path = kajo_config_find_default_file(COMP_CFG_FILE_RULES);
-        g_autofree gchar *def_rules_str = NULL;
-        if (def_rules_path)
-            (void)g_file_get_contents(def_rules_path, &def_rules_str, NULL, NULL);
-
-        g_autofree gchar *rules_existing = NULL;
-        if (!g_file_get_contents(rules_path, &rules_existing, NULL, NULL) && def_rules_str)
-            rules_existing = g_strdup(def_rules_str);
-
-        g_autofree ManagedLayerProps *props = g_new0(ManagedLayerProps, n_ns);
-        for (size_t i = 0; i < n_ns; i++)
-            init_default_managed_layer_props(ns_ids[i], &props[i]);
-        apply_layer_rules_doc_to_props(def_rules_str, ns_ids, props, n_ns);
-        apply_layer_rules_doc_to_props(rules_existing, ns_ids, props, n_ns);
-        for (size_t i = 0; i < n_ns; i++) {
-            props[i].has_xray = TRUE;
-            props[i].xray     = ns_xray[i] ? TRUE : FALSE;
-        }
-
-        GString *rules_doc = strip_managed_layer_rules_from_doc(rules_existing, ns_ids, n_ns);
-        append_managed_layer_rules(rules_doc, ns_ids, props, n_ns);
-        gboolean ok_rules = g_file_set_contents(rules_path, rules_doc->str, (gssize)rules_doc->len, error);
-        g_string_free(rules_doc, TRUE);
-        if (!ok_rules)
+        if (!comp_save_managed_layer_rules(dir, ns_ids, NULL, ns_xray, n_ns, error))
             return FALSE;
     }
 
     return TRUE;
+}
+
+static gboolean
+comp_save_comp_hex_scalar(const char *config_dir,
+                          const char *section,
+                          const char *key,
+                          const char *hex_color,
+                          GError    **error)
+{
+    if (!hex_color || !kajo_config_is_valid_hex_color(hex_color))
+        return FALSE;
+
+    g_autofree gchar *dir = comp_ensure_config_dir(config_dir, error);
+    if (!dir)
+        return FALSE;
+
+    g_autofree gchar *comp_path = NULL;
+    GString *comp_doc = comp_load_doc_with_default(dir, COMP_CFG_FILE_COMP, "", &comp_path);
+    GString *rhs = g_string_new(NULL);
+    kajo_toml_append_quoted_string(rhs, hex_color);
+    kajo_toml_patch_or_insert_scalar(comp_doc, section, key, rhs->str);
+    g_string_free(rhs, TRUE);
+
+    gboolean ok = g_file_set_contents(comp_path, comp_doc->str, (gssize)comp_doc->len, error);
+    g_string_free(comp_doc, TRUE);
+    return ok;
 }
 
 gboolean
@@ -981,36 +1025,8 @@ kajo_config_comp_save_inactive_border_color(const char *config_dir,
                                             const char *hex_color,
                                             GError    **error)
 {
-    if (!hex_color || !kajo_config_is_valid_hex_color(hex_color))
-        return FALSE;
-
-    g_autofree gchar *dir = (config_dir && *config_dir)
-        ? g_strdup(config_dir)
-        : kajo_config_resolve_user_dir();
-    if (g_mkdir_with_parents(dir, 0755) != 0) {
-        g_set_error(error, G_FILE_ERROR, G_FILE_ERROR_FAILED,
-                    "Failed to create config directory '%s'", dir);
-        return FALSE;
-    }
-
-    g_autofree gchar *comp_path = g_build_filename(dir, COMP_CFG_FILE_COMP, NULL);
-    g_autofree gchar *comp_existing = NULL;
-    if (!g_file_get_contents(comp_path, &comp_existing, NULL, NULL)) {
-        g_autofree gchar *def_comp = kajo_config_find_default_file(COMP_CFG_FILE_COMP);
-        if (def_comp)
-            (void)g_file_get_contents(def_comp, &comp_existing, NULL, NULL);
-    }
-
-    GString *comp_doc = g_string_new(comp_existing ? comp_existing : "");
-    GString *rhs = g_string_new(NULL);
-    kajo_toml_append_quoted_string(rhs, hex_color);
-    kajo_toml_patch_or_insert_scalar(comp_doc, COMP_SEC_LAYOUT,
-                                     COMP_KEY_INACTIVE_BORDER_COLOR, rhs->str);
-    g_string_free(rhs, TRUE);
-
-    gboolean ok = g_file_set_contents(comp_path, comp_doc->str, (gssize)comp_doc->len, error);
-    g_string_free(comp_doc, TRUE);
-    return ok;
+    return comp_save_comp_hex_scalar(config_dir, COMP_SEC_LAYOUT,
+                                     COMP_KEY_INACTIVE_BORDER_COLOR, hex_color, error);
 }
 
 gboolean
@@ -1018,36 +1034,8 @@ kajo_config_comp_save_glass_tint(const char *config_dir,
                                  const char *hex_color,
                                  GError    **error)
 {
-    if (!hex_color || !kajo_config_is_valid_hex_color(hex_color))
-        return FALSE;
-
-    g_autofree gchar *dir = (config_dir && *config_dir)
-        ? g_strdup(config_dir)
-        : kajo_config_resolve_user_dir();
-    if (g_mkdir_with_parents(dir, 0755) != 0) {
-        g_set_error(error, G_FILE_ERROR, G_FILE_ERROR_FAILED,
-                    "Failed to create config directory '%s'", dir);
-        return FALSE;
-    }
-
-    g_autofree gchar *comp_path = g_build_filename(dir, COMP_CFG_FILE_COMP, NULL);
-    g_autofree gchar *comp_existing = NULL;
-    if (!g_file_get_contents(comp_path, &comp_existing, NULL, NULL)) {
-        g_autofree gchar *def_comp = kajo_config_find_default_file(COMP_CFG_FILE_COMP);
-        if (def_comp)
-            (void)g_file_get_contents(def_comp, &comp_existing, NULL, NULL);
-    }
-
-    const char *sec_glass = COMP_SEC_EFFECTS "." COMP_SEC_FX_GLASS;
-    GString *comp_doc = g_string_new(comp_existing ? comp_existing : "");
-    GString *rhs = g_string_new(NULL);
-    kajo_toml_append_quoted_string(rhs, hex_color);
-    kajo_toml_patch_or_insert_scalar(comp_doc, sec_glass, COMP_KEY_TINT, rhs->str);
-    g_string_free(rhs, TRUE);
-
-    gboolean ok = g_file_set_contents(comp_path, comp_doc->str, (gssize)comp_doc->len, error);
-    g_string_free(comp_doc, TRUE);
-    return ok;
+    return comp_save_comp_hex_scalar(config_dir, COMP_SEC_EFFECTS "." COMP_SEC_FX_GLASS,
+                                     COMP_KEY_TINT, hex_color, error);
 }
 
 static gboolean
@@ -1070,10 +1058,15 @@ append_output_kv_quoted(GString *out, const char *key, const char *val)
     g_string_append_c(out, '\n');
 }
 
+typedef struct {
+    const char *out_name;
+    const char *make_model;
+} OutputRuleFilterCtx;
+
 static gboolean
-block_is_matching_output_rule(const char *block_str, size_t block_len,
-                              const char *out_name, const char *make_model)
+block_is_matching_output_rule_pred(const char *block_str, size_t block_len, gpointer user_data)
 {
+    const OutputRuleFilterCtx *ctx = user_data;
     g_autofree gchar *tmp = g_strndup(block_str, block_len);
     toml_result_t r = toml_parse(tmp, (int)block_len);
     gboolean matched = FALSE;
@@ -1082,7 +1075,7 @@ block_is_matching_output_rule(const char *block_str, size_t block_len,
         if (arr.type == TOML_ARRAY && arr.u.arr.size == 1 && arr.u.arr.elem[0].type == TOML_TABLE) {
             toml_datum_t mv = toml_get(arr.u.arr.elem[0], COMP_KEY_MATCH);
             const char *m_str = (mv.type == TOML_STRING && mv.u.s) ? mv.u.s : "";
-            matched = (!*m_str || output_rule_match_equals(m_str, out_name, make_model));
+            matched = (!*m_str || output_rule_match_equals(m_str, ctx->out_name, ctx->make_model));
         }
     }
     toml_free(r);
@@ -1092,41 +1085,10 @@ block_is_matching_output_rule(const char *block_str, size_t block_len,
 static GString *
 strip_matching_output_rules_from_doc(const char *doc, const char *out_name, const char *make_model)
 {
-    GString *out = g_string_new(NULL);
-    if (!doc || !*doc) {
-        g_string_append(out, "# Managed by kajo-settings — unattached host outputs preserved\n");
-        return out;
-    }
-
-    size_t len = strlen(doc);
-    size_t block_start = 0;
-    size_t pos = 0;
-
-    while (pos <= len) {
-        const char *nl = (pos < len) ? memchr(doc + pos, '\n', len - pos) : NULL;
-        size_t line_end = nl ? (size_t)(nl - doc) : len;
-        size_t next_pos = nl ? (line_end + 1) : (len + 1);
-
-        size_t i = pos;
-        while (i < line_end && (doc[i] == ' ' || doc[i] == '\t'))
-            i++;
-        gboolean is_hdr = (i < line_end && doc[i] == '[');
-
-        if ((is_hdr && pos > block_start) || pos == len) {
-            size_t blen = pos - block_start;
-            if (blen > 0 && !block_is_matching_output_rule(doc + block_start, blen, out_name, make_model))
-                g_string_append_len(out, doc + block_start, (gssize)blen);
-            block_start = pos;
-        }
-        pos = next_pos;
-    }
-
-    while (out->len > 0 && (out->str[out->len - 1] == '\n' || out->str[out->len - 1] == '\r'))
-        g_string_truncate(out, out->len - 1);
-    if (out->len == 0)
-        g_string_append(out, "# Managed by kajo-settings — unattached host outputs preserved");
-    g_string_append_c(out, '\n');
-    return out;
+    OutputRuleFilterCtx ctx = { .out_name = out_name, .make_model = make_model };
+    return comp_strip_toml_blocks(
+        doc, "# Managed by kajo-settings — unattached host outputs preserved",
+        TRUE, block_is_matching_output_rule_pred, &ctx);
 }
 
 gboolean
@@ -1141,14 +1103,9 @@ kajo_config_comp_save_output_rule(const char *config_dir,
                                   int         hdr_peak_nits,
                                   GError    **error)
 {
-    g_autofree gchar *dir = (config_dir && *config_dir)
-        ? g_strdup(config_dir)
-        : kajo_config_resolve_user_dir();
-    if (g_mkdir_with_parents(dir, 0755) != 0) {
-        g_set_error(error, G_FILE_ERROR, G_FILE_ERROR_FAILED,
-                    "Failed to create config directory '%s'", dir);
+    g_autofree gchar *dir = comp_ensure_config_dir(config_dir, error);
+    if (!dir)
         return FALSE;
-    }
 
     g_autofree gchar *outputs_path = g_build_filename(dir, COMP_CFG_FILE_OUTPUTS, NULL);
     g_autofree gchar *existing = NULL;
@@ -1182,29 +1139,23 @@ kajo_config_comp_read_sdr_white_nits(const char *config_dir)
     g_autofree gchar *dir = (config_dir && *config_dir)
         ? g_strdup(config_dir)
         : kajo_config_resolve_user_dir();
-    g_autofree gchar *comp_path = g_build_filename(dir, COMP_CFG_FILE_COMP, NULL);
-    g_autofree gchar *comp_text = NULL;
-    if (!g_file_get_contents(comp_path, &comp_text, NULL, NULL)) {
-        g_autofree gchar *def_comp = kajo_config_find_default_file(COMP_CFG_FILE_COMP);
-        if (def_comp)
-            (void)g_file_get_contents(def_comp, &comp_text, NULL, NULL);
-    }
+    GString *comp_doc = comp_load_doc_with_default(dir, COMP_CFG_FILE_COMP, "", NULL);
 
     int result = 203;
-    if (!comp_text || !*comp_text)
-        return result;
-
-    toml_result_t r = toml_parse(comp_text, (int)strlen(comp_text));
-    if (r.ok) {
-        toml_datum_t fx = toml_get(r.toptab, COMP_SEC_EFFECTS);
-        double dv = 0.0;
-        if (fx.type == TOML_TABLE &&
-            toml_datum_as_double(toml_get(fx, COMP_KEY_SDR_WHITE_NITS), &dv) &&
-            dv >= 80.0 && dv <= 1000.0) {
-            result = (int)(dv + 0.5);
+    if (comp_doc->len > 0) {
+        toml_result_t r = toml_parse(comp_doc->str, (int)comp_doc->len);
+        if (r.ok) {
+            toml_datum_t fx = toml_get(r.toptab, COMP_SEC_EFFECTS);
+            double dv = 0.0;
+            if (fx.type == TOML_TABLE &&
+                toml_datum_as_double(toml_get(fx, COMP_KEY_SDR_WHITE_NITS), &dv) &&
+                dv >= 80.0 && dv <= 1000.0) {
+                result = (int)(dv + 0.5);
+            }
         }
+        toml_free(r);
     }
-    toml_free(r);
+    g_string_free(comp_doc, TRUE);
     return result;
 }
 
@@ -1219,24 +1170,12 @@ kajo_config_comp_save_sdr_white_nits(const char *config_dir,
         return FALSE;
     }
 
-    g_autofree gchar *dir = (config_dir && *config_dir)
-        ? g_strdup(config_dir)
-        : kajo_config_resolve_user_dir();
-    if (g_mkdir_with_parents(dir, 0755) != 0) {
-        g_set_error(error, G_FILE_ERROR, G_FILE_ERROR_FAILED,
-                    "Failed to create config directory '%s'", dir);
+    g_autofree gchar *dir = comp_ensure_config_dir(config_dir, error);
+    if (!dir)
         return FALSE;
-    }
 
-    g_autofree gchar *comp_path = g_build_filename(dir, COMP_CFG_FILE_COMP, NULL);
-    g_autofree gchar *comp_existing = NULL;
-    if (!g_file_get_contents(comp_path, &comp_existing, NULL, NULL)) {
-        g_autofree gchar *def_comp = kajo_config_find_default_file(COMP_CFG_FILE_COMP);
-        if (def_comp)
-            (void)g_file_get_contents(def_comp, &comp_existing, NULL, NULL);
-    }
-
-    GString *comp_doc = g_string_new(comp_existing ? comp_existing : "");
+    g_autofree gchar *comp_path = NULL;
+    GString *comp_doc = comp_load_doc_with_default(dir, COMP_CFG_FILE_COMP, "", &comp_path);
     char val_buf[32];
     snprintf(val_buf, sizeof(val_buf), "%d.0", sdr_white_nits);
     kajo_toml_patch_or_insert_scalar(comp_doc, COMP_SEC_EFFECTS, COMP_KEY_SDR_WHITE_NITS, val_buf);

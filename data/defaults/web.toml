@@ -18,7 +18,7 @@ enable_webgl              = true
 gpu_process_webgl         = false
 smooth_scrolling          = true
 suspend_idle_min          = 30
-memory_limit_mb           = 2048
+memory_limit_mb           = 0
 
 # === Privacy, Content Blocking & Media ===
 adblock_enabled           = true

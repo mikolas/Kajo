@@ -89,6 +89,14 @@ normalize_suspend_idle(gint val, gint def_val G_GNUC_UNUSED)
     return CLAMP(val, 5, 240);
 }
 
+static gint
+normalize_memory_limit(gint val, gint def_val G_GNUC_UNUSED)
+{
+    if (val <= 0)
+        return 0;
+    return CLAMP(val, 512, 16384);
+}
+
 const gchar *
 kajo_web_rail_mode_to_string(KajoWebRailMode mode)
 {
@@ -142,7 +150,7 @@ static const KajoFieldSpec k_web_fields[] = {
     { NULL, KAJO_CFG_KEY_WEB_GPU_PROC_WEBGL,   KAJO_FIELD_BOOL,   offsetof(KajoWebCfg, gpu_process_webgl),         .def.b = FALSE },
     { NULL, KAJO_CFG_KEY_WEB_SMOOTH_SCROLL,    KAJO_FIELD_BOOL,   offsetof(KajoWebCfg, smooth_scrolling),          .def.b = TRUE },
     { NULL, KAJO_CFG_KEY_WEB_SUSPEND_IDLE_MIN, KAJO_FIELD_INT,    offsetof(KajoWebCfg, suspend_idle_min),          .def.i = 30,   .normalize_int = normalize_suspend_idle },
-    { NULL, KAJO_CFG_KEY_WEB_MEMORY_LIMIT_MB,  KAJO_FIELD_INT,    offsetof(KajoWebCfg, memory_limit_mb),           .def.i = 2048, .min_int = 512, .max_int = 16384 },
+    { NULL, KAJO_CFG_KEY_WEB_MEMORY_LIMIT_MB,  KAJO_FIELD_INT,    offsetof(KajoWebCfg, memory_limit_mb),           .def.i = 0,    .normalize_int = normalize_memory_limit },
 
     { NULL, KAJO_CFG_KEY_WEB_ADBLOCK_ENABLED,  KAJO_FIELD_BOOL,   offsetof(KajoWebCfg, adblock_enabled),           .def.b = TRUE },
     { NULL, KAJO_CFG_KEY_WEB_ADBLOCK_SYNC,     KAJO_FIELD_BOOL,   offsetof(KajoWebCfg, adblock_auto_sync),         .def.b = TRUE },

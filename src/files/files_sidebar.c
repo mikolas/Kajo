@@ -107,6 +107,8 @@ on_auth_submit_clicked(GtkButton *btn G_GNUC_UNUSED, gpointer user_data)
     }
 
     gtk_editable_set_text(GTK_EDITABLE(self->auth_pass_entry), "");
+    gtk_password_entry_set_show_peek_icon(GTK_PASSWORD_ENTRY(self->auth_pass_entry), FALSE);
+    gtk_password_entry_set_show_peek_icon(GTK_PASSWORD_ENTRY(self->auth_pass_entry), TRUE);
     gtk_revealer_set_reveal_child(GTK_REVEALER(self->auth_revealer), FALSE);
 
     g_mount_operation_reply(self->active_mount_op, G_MOUNT_OPERATION_HANDLED);
@@ -117,6 +119,8 @@ on_auth_cancel_clicked(GtkButton *btn G_GNUC_UNUSED, gpointer user_data)
 {
     KajoFilesSidebar *self = user_data;
     gtk_editable_set_text(GTK_EDITABLE(self->auth_pass_entry), "");
+    gtk_password_entry_set_show_peek_icon(GTK_PASSWORD_ENTRY(self->auth_pass_entry), FALSE);
+    gtk_password_entry_set_show_peek_icon(GTK_PASSWORD_ENTRY(self->auth_pass_entry), TRUE);
     gtk_revealer_set_reveal_child(GTK_REVEALER(self->auth_revealer), FALSE);
 
     if (self->active_mount_op)

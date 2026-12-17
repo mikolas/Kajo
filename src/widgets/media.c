@@ -1,4 +1,5 @@
 #include "widget.h"
+#include "../common/alive_token.h"
 #include "../audio/pa_conn.h"
 #include <gio/gio.h>
 #include <gdk-pixbuf/gdk-pixbuf.h>
@@ -64,6 +65,10 @@ typedef struct {
     float             agc_peak_amplitude;
     gboolean          has_live_pcm;
 
+    KajoAliveToken  *alive;
+    GCancellable    *cancellable;
+    gboolean         bus_connecting;
+    guint            refresh_gen;
     GDBusConnection *session_bus;
     guint            name_owner_sub_id;
     guint            props_sub_id;
@@ -95,20 +100,7 @@ static GVariant *
 get_mpris_property(GDBusProxy *proxy, const char *prop_name)
 {
     if (!proxy) return NULL;
-    GVariant *val = g_dbus_proxy_get_cached_property(proxy, prop_name);
-    if (val != NULL) return val;
-
-    GVariant *res = g_dbus_proxy_call_sync(
-        proxy, "org.freedesktop.DBus.Properties.Get",
-        g_variant_new("(ss)", MPRIS_PLAYER_INTERFACE, prop_name),
-        G_DBUS_CALL_FLAGS_NONE, 500, NULL, NULL);
-    if (res != NULL) {
-        GVariant *inner = NULL;
-        g_variant_get(res, "(v)", &inner);
-        g_variant_unref(res);
-        return inner;
-    }
-    return NULL;
+    return g_dbus_proxy_get_cached_property(proxy, prop_name);
 }
 
 static gboolean
@@ -335,125 +327,277 @@ on_any_mpris_props_changed(GDBusConnection *connection G_GNUC_UNUSED,
         refresh_media_state(media);
 }
 
+typedef struct {
+    KajoAliveToken *tok;
+    guint gen;
+} MediaGenCtx;
+
 static void
-refresh_media_state(MediaWidget *media)
+media_gen_ctx_free(MediaGenCtx *ctx)
 {
-    if (!media)
+    if (!ctx) return;
+    g_clear_pointer(&ctx->tok, kajo_alive_token_unref);
+    g_free(ctx);
+}
+
+static void
+on_mpris_proxy_ready(GObject *source G_GNUC_UNUSED, GAsyncResult *res, gpointer user_data)
+{
+    MediaGenCtx *ctx = user_data;
+    g_autoptr(GError) err = NULL;
+    g_autoptr(GDBusProxy) proxy = g_dbus_proxy_new_finish(res, &err);
+
+    MediaWidget *media = kajo_alive_token_get(ctx->tok);
+    if (!media || g_error_matches(err, G_IO_ERROR, G_IO_ERROR_CANCELLED) ||
+        ctx->gen != media->refresh_gen) {
+        media_gen_ctx_free(ctx);
         return;
-
-    if (!media->session_bus) {
-        media->session_bus = g_bus_get_sync(G_BUS_TYPE_SESSION, NULL, NULL);
-        if (media->session_bus && media->name_owner_sub_id == 0) {
-            media->name_owner_sub_id = g_dbus_connection_signal_subscribe(
-                media->session_bus,
-                "org.freedesktop.DBus",
-                "org.freedesktop.DBus",
-                "NameOwnerChanged",
-                "/org/freedesktop/DBus",
-                NULL,
-                G_DBUS_SIGNAL_FLAGS_NONE,
-                on_mpris_name_owner_changed,
-                media,
-                NULL);
-            media->props_sub_id = g_dbus_connection_signal_subscribe(
-                media->session_bus,
-                NULL,
-                "org.freedesktop.DBus.Properties",
-                "PropertiesChanged",
-                "/org/mpris/MediaPlayer2",
-                MPRIS_PLAYER_INTERFACE,
-                G_DBUS_SIGNAL_FLAGS_NONE,
-                on_any_mpris_props_changed,
-                media,
-                NULL);
-        }
     }
 
-    GDBusConnection *conn = media->session_bus;
-    gchar *best_playing_bus = NULL;
-    gchar *first_found_bus = NULL;
-
-    if (conn != NULL) {
-        GVariant *res = g_dbus_connection_call_sync(
-            conn, "org.freedesktop.DBus", "/org/freedesktop/DBus",
-            "org.freedesktop.DBus", "ListNames", NULL,
-            G_VARIANT_TYPE("(as)"), G_DBUS_CALL_FLAGS_NONE, 500, NULL, NULL);
-
-        if (res != NULL) {
-            GVariantIter *iter;
-            gchar *name;
-            g_variant_get(res, "(as)", &iter);
-            while (g_variant_iter_loop(iter, "s", &name)) {
-                if (g_str_has_prefix(name, MPRIS_BUS_PREFIX)) {
-                    if (!first_found_bus) first_found_bus = g_strdup(name);
-
-                    if (media->mpris_proxy && g_strcmp0(media->active_player_bus, name) == 0) {
-                        GVariant *status_var = get_mpris_property(media->mpris_proxy, "PlaybackStatus");
-                        if (status_var) {
-                            const gchar *status_str = g_variant_get_string(status_var, NULL);
-                            if (g_strcmp0(status_str, "Playing") == 0) {
-                                best_playing_bus = g_strdup(name);
-                            }
-                            g_variant_unref(status_var);
-                        }
-                    } else {
-                        GDBusProxy *temp_proxy = g_dbus_proxy_new_for_bus_sync(
-                            G_BUS_TYPE_SESSION, G_DBUS_PROXY_FLAGS_DO_NOT_CONNECT_SIGNALS, NULL,
-                            name, "/org/mpris/MediaPlayer2",
-                            MPRIS_PLAYER_INTERFACE, NULL, NULL);
-                        if (temp_proxy) {
-                            g_dbus_proxy_set_default_timeout(temp_proxy, 500);
-                            GVariant *status_var = get_mpris_property(temp_proxy, "PlaybackStatus");
-                            if (status_var) {
-                                const gchar *status_str = g_variant_get_string(status_var, NULL);
-                                if (g_strcmp0(status_str, "Playing") == 0) {
-                                    best_playing_bus = g_strdup(name);
-                                }
-                                g_variant_unref(status_var);
-                            }
-                            g_object_unref(temp_proxy);
-                        }
-                    }
-                    if (best_playing_bus) break;
-                }
-            }
-            g_variant_iter_free(iter);
-            g_variant_unref(res);
-        }
+    if (err) {
+        g_warning("media: failed to connect to player %s: %s",
+                  media->active_player_bus ? media->active_player_bus : "?", err->message);
     }
 
-    gchar *target_bus = best_playing_bus ? best_playing_bus : first_found_bus;
+    if (media->mpris_proxy) {
+        g_signal_handlers_disconnect_by_data(media->mpris_proxy, media);
+        g_clear_object(&media->mpris_proxy);
+    }
+
+    if (proxy) {
+        media->mpris_proxy = g_steal_pointer(&proxy);
+        g_dbus_proxy_set_default_timeout(media->mpris_proxy, 500);
+        g_signal_connect(media->mpris_proxy, "g-properties-changed",
+                         G_CALLBACK(on_mpris_properties_changed), media);
+    }
+
+    read_active_mpris_metadata(media);
+    media_gen_ctx_free(ctx);
+}
+
+static void
+media_select_target_bus(MediaWidget *media, const gchar *target_bus, guint gen)
+{
+    if (!media || gen != media->refresh_gen)
+        return;
 
     if (g_strcmp0(media->active_player_bus, target_bus) != 0) {
         if (media->mpris_proxy) {
             g_signal_handlers_disconnect_by_data(media->mpris_proxy, media);
-            g_object_unref(media->mpris_proxy);
-            media->mpris_proxy = NULL;
+            g_clear_object(&media->mpris_proxy);
         }
         g_free(media->active_player_bus);
         media->active_player_bus = g_strdup(target_bus);
 
-        if (media->active_player_bus) {
-            GError *proxy_err = NULL;
-            media->mpris_proxy = g_dbus_proxy_new_for_bus_sync(
-                G_BUS_TYPE_SESSION, G_DBUS_PROXY_FLAGS_NONE, NULL,
+        if (media->active_player_bus && media->session_bus && media->alive) {
+            MediaGenCtx *ctx = g_new0(MediaGenCtx, 1);
+            ctx->tok = kajo_alive_token_ref(media->alive);
+            ctx->gen = gen;
+            g_dbus_proxy_new(
+                media->session_bus, G_DBUS_PROXY_FLAGS_NONE, NULL,
                 media->active_player_bus, "/org/mpris/MediaPlayer2",
-                MPRIS_PLAYER_INTERFACE, NULL, &proxy_err);
-            if (media->mpris_proxy) {
-                g_dbus_proxy_set_default_timeout(media->mpris_proxy, 500);
-                g_signal_connect(media->mpris_proxy, "g-properties-changed",
-                                 G_CALLBACK(on_mpris_properties_changed), media);
-            }
-            if (proxy_err) {
-                g_warning("media: failed to connect to player %s: %s", media->active_player_bus, proxy_err->message);
-                g_clear_error(&proxy_err);
-            }
+                MPRIS_PLAYER_INTERFACE, media->cancellable,
+                on_mpris_proxy_ready, ctx);
+            return;
         }
     }
-    g_free(best_playing_bus);
-    g_free(first_found_bus);
 
     read_active_mpris_metadata(media);
+}
+
+typedef struct {
+    KajoAliveToken *tok;
+    guint gen;
+    gchar *first_found_bus;
+    gchar *best_playing_bus;
+    guint pending;
+} MediaScanCtx;
+
+static void
+media_scan_ctx_free(MediaScanCtx *scan)
+{
+    if (!scan) return;
+    g_clear_pointer(&scan->tok, kajo_alive_token_unref);
+    g_free(scan->first_found_bus);
+    g_free(scan->best_playing_bus);
+    g_free(scan);
+}
+
+static void
+media_scan_maybe_finish(MediaScanCtx *scan)
+{
+    if (scan->pending != 0)
+        return;
+
+    MediaWidget *media = kajo_alive_token_get(scan->tok);
+    if (media && scan->gen == media->refresh_gen) {
+        const gchar *target = scan->best_playing_bus ? scan->best_playing_bus : scan->first_found_bus;
+        media_select_target_bus(media, target, scan->gen);
+    }
+    media_scan_ctx_free(scan);
+}
+
+typedef struct {
+    MediaScanCtx *scan;
+    gchar *bus_name;
+} MediaProbeItem;
+
+static void
+on_mpris_probe_status_ready(GObject *source, GAsyncResult *res, gpointer user_data)
+{
+    MediaProbeItem *item = user_data;
+    MediaScanCtx *scan = item->scan;
+    g_autoptr(GError) err = NULL;
+    g_autoptr(GVariant) reply = g_dbus_connection_call_finish(G_DBUS_CONNECTION(source), res, &err);
+
+    if (reply && !scan->best_playing_bus) {
+        g_autoptr(GVariant) inner = NULL;
+        g_variant_get(reply, "(v)", &inner);
+        if (inner && g_variant_is_of_type(inner, G_VARIANT_TYPE_STRING)) {
+            const gchar *status_str = g_variant_get_string(inner, NULL);
+            if (g_strcmp0(status_str, "Playing") == 0)
+                scan->best_playing_bus = g_strdup(item->bus_name);
+        }
+    }
+
+    g_free(item->bus_name);
+    g_free(item);
+    scan->pending--;
+    media_scan_maybe_finish(scan);
+}
+
+static void
+on_mpris_list_names_ready(GObject *source, GAsyncResult *res, gpointer user_data)
+{
+    MediaGenCtx *ctx = user_data;
+    GDBusConnection *conn = G_DBUS_CONNECTION(source);
+    g_autoptr(GError) err = NULL;
+    g_autoptr(GVariant) reply = g_dbus_connection_call_finish(conn, res, &err);
+
+    MediaWidget *media = kajo_alive_token_get(ctx->tok);
+    guint gen = ctx->gen;
+    media_gen_ctx_free(ctx);
+
+    if (!media || g_error_matches(err, G_IO_ERROR, G_IO_ERROR_CANCELLED) ||
+        gen != media->refresh_gen) {
+        return;
+    }
+
+    if (!reply) {
+        media_select_target_bus(media, NULL, gen);
+        return;
+    }
+
+    MediaScanCtx *scan = g_new0(MediaScanCtx, 1);
+    scan->tok = kajo_alive_token_ref(media->alive);
+    scan->gen = gen;
+    scan->pending = 1;
+
+    GVariantIter *iter = NULL;
+    const gchar *name = NULL;
+    g_variant_get(reply, "(as)", &iter);
+    while (g_variant_iter_loop(iter, "&s", &name)) {
+        if (!g_str_has_prefix(name, MPRIS_BUS_PREFIX))
+            continue;
+        if (!scan->first_found_bus)
+            scan->first_found_bus = g_strdup(name);
+
+        if (media->mpris_proxy && g_strcmp0(media->active_player_bus, name) == 0) {
+            g_autoptr(GVariant) status_var = get_mpris_property(media->mpris_proxy, "PlaybackStatus");
+            if (status_var && g_strcmp0(g_variant_get_string(status_var, NULL), "Playing") == 0 &&
+                !scan->best_playing_bus) {
+                scan->best_playing_bus = g_strdup(name);
+            }
+        } else {
+            MediaProbeItem *item = g_new0(MediaProbeItem, 1);
+            item->scan = scan;
+            item->bus_name = g_strdup(name);
+            scan->pending++;
+            g_dbus_connection_call(
+                conn, name, "/org/mpris/MediaPlayer2",
+                "org.freedesktop.DBus.Properties", "Get",
+                g_variant_new("(ss)", MPRIS_PLAYER_INTERFACE, "PlaybackStatus"),
+                G_VARIANT_TYPE("(v)"), G_DBUS_CALL_FLAGS_NONE, 500,
+                media->cancellable, on_mpris_probe_status_ready, item);
+        }
+    }
+    g_variant_iter_free(iter);
+
+    scan->pending--;
+    media_scan_maybe_finish(scan);
+}
+
+static void
+on_media_session_bus_ready(GObject *source G_GNUC_UNUSED, GAsyncResult *res, gpointer user_data)
+{
+    g_autoptr(KajoAliveToken) tok = user_data;
+    g_autoptr(GError) err = NULL;
+    g_autoptr(GDBusConnection) bus = g_bus_get_finish(res, &err);
+
+    MediaWidget *media = kajo_alive_token_get(tok);
+    if (!media)
+        return;
+    media->bus_connecting = FALSE;
+
+    if (!bus || g_error_matches(err, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
+        read_active_mpris_metadata(media);
+        return;
+    }
+
+    media->session_bus = g_steal_pointer(&bus);
+    if (media->name_owner_sub_id == 0) {
+        media->name_owner_sub_id = g_dbus_connection_signal_subscribe(
+            media->session_bus,
+            "org.freedesktop.DBus",
+            "org.freedesktop.DBus",
+            "NameOwnerChanged",
+            "/org/freedesktop/DBus",
+            NULL,
+            G_DBUS_SIGNAL_FLAGS_NONE,
+            on_mpris_name_owner_changed,
+            media,
+            NULL);
+        media->props_sub_id = g_dbus_connection_signal_subscribe(
+            media->session_bus,
+            NULL,
+            "org.freedesktop.DBus.Properties",
+            "PropertiesChanged",
+            "/org/mpris/MediaPlayer2",
+            MPRIS_PLAYER_INTERFACE,
+            G_DBUS_SIGNAL_FLAGS_NONE,
+            on_any_mpris_props_changed,
+            media,
+            NULL);
+    }
+
+    refresh_media_state(media);
+}
+
+static void
+refresh_media_state(MediaWidget *media)
+{
+    if (!media || !media->alive)
+        return;
+
+    if (!media->session_bus) {
+        if (!media->bus_connecting) {
+            media->bus_connecting = TRUE;
+            g_bus_get(G_BUS_TYPE_SESSION, media->cancellable,
+                      on_media_session_bus_ready, kajo_alive_token_ref(media->alive));
+        }
+        return;
+    }
+
+    media->refresh_gen++;
+    MediaGenCtx *ctx = g_new0(MediaGenCtx, 1);
+    ctx->tok = kajo_alive_token_ref(media->alive);
+    ctx->gen = media->refresh_gen;
+
+    g_dbus_connection_call(
+        media->session_bus, "org.freedesktop.DBus", "/org/freedesktop/DBus",
+        "org.freedesktop.DBus", "ListNames", NULL,
+        G_VARIANT_TYPE("(as)"), G_DBUS_CALL_FLAGS_NONE, 500,
+        media->cancellable, on_mpris_list_names_ready, ctx);
 }
 
 static void
@@ -854,6 +998,7 @@ typedef struct _ShellMediaPopover {
     GtkWidget *spectrum_bar_13;
     GtkWidget *spectrum_bar_14;
     GtkWidget *spectrum_bar_15;
+    gboolean   template_disposed;
 } ShellMediaPopover;
 
 typedef struct _ShellMediaPopoverClass {
@@ -865,7 +1010,11 @@ G_DEFINE_TYPE(ShellMediaPopover, shell_media_popover, GTK_TYPE_POPOVER)
 static void
 shell_media_popover_dispose(GObject *object)
 {
-    gtk_widget_dispose_template(GTK_WIDGET(object), shell_media_popover_get_type());
+    ShellMediaPopover *self = (ShellMediaPopover *)object;
+    if (!self->template_disposed) {
+        self->template_disposed = TRUE;
+        gtk_widget_dispose_template(GTK_WIDGET(self), shell_media_popover_get_type());
+    }
     G_OBJECT_CLASS(shell_media_popover_parent_class)->dispose(object);
 }
 
@@ -1075,6 +1224,8 @@ media_widget_create(ShellCompositor *compositor)
     /* Connect Live PulseAudio Monitor Stream for Real Spectrum Analysis */
     init_media_pulseaudio_stream(media);
 
+    media->alive = kajo_alive_token_new(media);
+    media->cancellable = g_cancellable_new();
     refresh_media_state(media);
     media->timer_id = 0;
     media->vu_timer_id = 0; /* 30 FPS timer starts ONLY when popover is mapped open */
@@ -1088,6 +1239,13 @@ media_widget_destroy(ShellWidget *widget)
     MediaWidget *media = (MediaWidget *)widget;
     if (media == NULL)
         return;
+
+    kajo_alive_token_invalidate(media->alive);
+    g_clear_pointer(&media->alive, kajo_alive_token_unref);
+    if (media->cancellable) {
+        g_cancellable_cancel(media->cancellable);
+        g_clear_object(&media->cancellable);
+    }
 
     if (media->timer_id != 0) {
         g_source_remove(media->timer_id);

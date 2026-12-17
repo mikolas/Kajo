@@ -133,6 +133,7 @@ private:
 
   MediaFetchStreamFn fetch_fn_;
   int listen_fd_ = -1;
+  int wake_pipe_[2] = {-1, -1};
   uint16_t port_ = 0;
   std::string token_;
   std::atomic<bool> stopped_{false};

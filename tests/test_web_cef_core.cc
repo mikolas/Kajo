@@ -1334,6 +1334,63 @@ static void test_mem_budget_and_demand_timer(void) {
   auto v2 = SelectPressureVictim(pinned_only);
   g_assert_true(v2.has_value());
   g_assert_cmpuint(*v2, ==, 4);
+
+  /* 7. Pressure eviction minimum idle grace period (kRssEvictMinIdleUs = 60s) */
+  const int64_t t_now = 1000LL * 1000000LL;
+  std::vector<PressureTabCandidate> all_recent = {
+      {10, t_now - 10LL * 1000000LL, false},
+      {11, t_now - 59LL * 1000000LL, false},
+  };
+  g_assert_false(SelectPressureVictim(all_recent, t_now, kRssEvictMinIdleUs).has_value());
+
+  std::vector<PressureTabCandidate> mixed_age = {
+      {10, t_now - 10LL * 1000000LL, false},  /* recent unpinned -> protected by grace */
+      {11, t_now - 120LL * 1000000LL, true},  /* old pinned -> eligible */
+      {12, t_now - 70LL * 1000000LL, false},  /* old unpinned -> preferred over pinned */
+  };
+  auto v3 = SelectPressureVictim(mixed_age, t_now, kRssEvictMinIdleUs);
+  g_assert_true(v3.has_value());
+  g_assert_cmpuint(*v3, ==, 12);
+
+  std::vector<PressureTabCandidate> recent_unpinned_old_pinned = {
+      {10, t_now - 10LL * 1000000LL, false},  /* recent unpinned -> protected */
+      {11, t_now - 120LL * 1000000LL, true},  /* old pinned -> picked */
+  };
+  auto v4 = SelectPressureVictim(recent_unpinned_old_pinned, t_now, kRssEvictMinIdleUs);
+  g_assert_true(v4.has_value());
+  g_assert_cmpuint(*v4, ==, 11);
+}
+
+static void test_loopback_proxy_start_stop_stress(void) {
+  MediaFetchStreamFn dummy_fetch =
+      [](const std::string&,
+         const std::string&,
+         const std::map<std::string, std::string>&,
+         const std::atomic<bool>*,
+         std::function<void(int, const std::map<std::string, std::string>&)>,
+         std::function<bool(const char*, size_t)>,
+         std::function<void(bool, const std::string&)> done_cb) {
+        if (done_cb) done_cb(false, "dummy");
+      };
+
+  const gint64 t0 = g_get_monotonic_time();
+  std::string prev_token;
+  for (int i = 0; i < 16; ++i) {
+    MediaLoopbackProxy proxy(dummy_fetch);
+    g_assert_true(proxy.Start());
+    g_assert_cmpuint(proxy.port(), >, 0);
+    const std::string tok = proxy.token();
+    g_assert_cmpuint(tok.size(), ==, 32);
+    g_assert_cmpstr(tok.c_str(), !=, prev_token.c_str());
+    prev_token = tok;
+    if ((i % 4) == 1) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    proxy.Stop();
+    proxy.Stop(); /* idempotent */
+  }
+  /* With wake_pipe_, 16 Start/Stop cycles complete far faster than 16 * 100ms poll timeout. */
+  g_assert_cmpint(g_get_monotonic_time() - t0, <, 800000LL);
 }
 
 int main(int argc, char** argv) {
@@ -1357,5 +1414,6 @@ int main(int argc, char** argv) {
   g_test_add_func("/web_cef/core/callback_gate_teardown", test_callback_gate_teardown);
   g_test_add_func("/web_cef/core/media_dl_cancel_race", test_media_dl_cancel_race_and_cancellable);
   g_test_add_func("/web_cef/core/notify_bridge_stress", test_notify_bridge_start_stop_stress);
+  g_test_add_func("/web_cef/core/loopback_proxy_stress", test_loopback_proxy_start_stop_stress);
   return g_test_run();
 }

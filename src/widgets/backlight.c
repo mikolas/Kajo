@@ -64,6 +64,7 @@ typedef struct _ShellBacklightPopover {
     GtkWidget *lbl_posture_status;
     GtkWidget *sw_autorotate;
     GtkWidget *settings_btn;
+    gboolean   template_disposed;
 } ShellBacklightPopover;
 
 typedef struct _ShellBacklightPopoverClass {
@@ -75,7 +76,11 @@ G_DEFINE_TYPE(ShellBacklightPopover, shell_backlight_popover, GTK_TYPE_POPOVER)
 static void
 shell_backlight_popover_dispose(GObject *object)
 {
-    gtk_widget_dispose_template(GTK_WIDGET(object), shell_backlight_popover_get_type());
+    ShellBacklightPopover *self = (ShellBacklightPopover *)object;
+    if (!self->template_disposed) {
+        self->template_disposed = TRUE;
+        gtk_widget_dispose_template(GTK_WIDGET(self), shell_backlight_popover_get_type());
+    }
     G_OBJECT_CLASS(shell_backlight_popover_parent_class)->dispose(object);
 }
 

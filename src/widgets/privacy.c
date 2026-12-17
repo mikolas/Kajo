@@ -815,6 +815,7 @@ typedef struct _ShellPrivacyPopover {
     GtkWidget *mic_status_label;
     GtkWidget *cam_status_label;
     GtkWidget *settings_btn;
+    gboolean   template_disposed;
 } ShellPrivacyPopover;
 
 typedef struct _ShellPrivacyPopoverClass {
@@ -826,7 +827,11 @@ G_DEFINE_TYPE(ShellPrivacyPopover, shell_privacy_popover, GTK_TYPE_POPOVER)
 static void
 shell_privacy_popover_dispose(GObject *object)
 {
-    gtk_widget_dispose_template(GTK_WIDGET(object), shell_privacy_popover_get_type());
+    ShellPrivacyPopover *self = (ShellPrivacyPopover *)object;
+    if (!self->template_disposed) {
+        self->template_disposed = TRUE;
+        gtk_widget_dispose_template(GTK_WIDGET(self), shell_privacy_popover_get_type());
+    }
     G_OBJECT_CLASS(shell_privacy_popover_parent_class)->dispose(object);
 }
 

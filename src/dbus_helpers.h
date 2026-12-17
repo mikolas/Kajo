@@ -38,52 +38,46 @@ void shell_access_point_free(ShellAccessPoint *ap);
 /* Result callback for shell_dbus_nm_connect_ap_async(). `error_message` is NULL on success. */
 typedef void (*ShellNmConnectDone)(const char *error_message, gpointer user_data);
 
-/* TRUE if NetworkManager already has a saved Wi-Fi profile for `ssid`. */
-gboolean shell_dbus_nm_has_saved_connection(const char *ssid);
+/* BlueZ Async Helpers (non-blocking) */
+void shell_dbus_bluez_set_powered_async(gboolean powered);
+void shell_dbus_bluez_get_powered_async(GCancellable *cancellable,
+                                        GAsyncReadyCallback callback,
+                                        gpointer user_data);
+gboolean shell_dbus_bluez_get_powered_finish(GAsyncResult *res, GError **error);
+void shell_dbus_bluez_device_action_async(const char *dev_path,
+                                          const char *action,
+                                          GCancellable *cancellable,
+                                          GAsyncReadyCallback callback,
+                                          gpointer user_data);
 
-/* Connects to an access point: activates the saved profile for `ssid` when one
- * exists, otherwise creates one (open network, or WPA-PSK/SAE with
- * `passphrase`) via AddAndActivateConnection. The final D-Bus call is
- * asynchronous; `done` is always invoked exactly once (possibly synchronously
- * with an error). */
+/* NetworkManager Async Helpers (non-blocking) */
+void shell_dbus_nm_set_wireless_enabled_async(gboolean enabled);
+void shell_dbus_nm_get_wireless_enabled_async(GCancellable *cancellable,
+                                              GAsyncReadyCallback callback,
+                                              gpointer user_data);
+gboolean shell_dbus_nm_get_wireless_enabled_finish(GAsyncResult *res, GError **error);
+
+void shell_dbus_nm_has_saved_connection_async(const char *ssid,
+                                              GCancellable *cancellable,
+                                              GAsyncReadyCallback callback,
+                                              gpointer user_data);
+gboolean shell_dbus_nm_has_saved_connection_finish(GAsyncResult *res, GError **error);
+
+void shell_dbus_nm_get_access_points_async(GCancellable *cancellable,
+                                           GAsyncReadyCallback callback,
+                                           gpointer user_data);
+GPtrArray *shell_dbus_nm_get_access_points_finish(GAsyncResult *res, GError **error);
+
+/* Connects to an access point asynchronously: activates the saved profile for
+ * `ssid` when one exists, otherwise creates one (open network, or WPA-PSK/SAE
+ * with `passphrase`) via AddAndActivateConnection. `done` is always invoked
+ * exactly once. */
 void shell_dbus_nm_connect_ap_async(const char *ap_path,
                                     const char *ssid,
                                     ShellApSecurity security,
                                     const char *passphrase,
                                     ShellNmConnectDone done,
                                     gpointer user_data);
-
-/* Set a property synchronously on system or session D-Bus */
-gboolean shell_dbus_set_property_sync(GBusType bus_type,
-                                      const char *bus_name,
-                                      const char *object_path,
-                                      const char *interface_name,
-                                      const char *property_name,
-                                      GVariant *value);
-
-/* Call a method synchronously on system or session D-Bus */
-GVariant *shell_dbus_call_method_sync(GBusType bus_type,
-                                      const char *bus_name,
-                                      const char *object_path,
-                                      const char *interface_name,
-                                      const char *method_name,
-                                      GVariant *parameters);
-
-/* BlueZ Helpers */
-void shell_dbus_bluez_set_powered(gboolean powered);
-gboolean shell_dbus_bluez_get_powered(void);
-gboolean shell_dbus_bluez_device_action(const char *dev_path, const char *action);
-void shell_dbus_bluez_device_action_async(const char *dev_path,
-                                          const char *action,
-                                          GCancellable *cancellable,
-                                          GAsyncReadyCallback callback,
-                                          gpointer user_data);
-GPtrArray *shell_dbus_bluez_get_devices(void);
-
-/* NetworkManager Helpers */
-void shell_dbus_nm_set_wireless_enabled(gboolean enabled);
-gboolean shell_dbus_nm_get_wireless_enabled(void);
-GPtrArray *shell_dbus_nm_get_access_points(void);
 
 G_END_DECLS
 

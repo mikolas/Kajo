@@ -1,4 +1,5 @@
 #include "widget.h"
+#include "../common/alive_token.h"
 #include <gio/gio.h>
 #include <gtk/gtk.h>
 #include <stdio.h>
@@ -66,6 +67,10 @@ typedef struct {
     guint refresh_generation;
     guint row_alloc_count;
 
+    KajoAliveToken *alive;
+    GCancellable *cancellable;
+    gboolean bus_connecting;
+    gboolean om_connecting;
     GDBusObjectManager *object_manager;
     GDBusProxy *adapter_proxy;
     GDBusConnection *bus;
@@ -168,6 +173,18 @@ static const GDBusInterfaceVTable agent_vtable = {
 };
 
 static void
+on_bluez_agent_call_done(GObject *source, GAsyncResult *res, gpointer user_data)
+{
+    const char *method = user_data;
+    g_autoptr(GError) err = NULL;
+    g_autoptr(GVariant) reply = g_dbus_connection_call_finish(G_DBUS_CONNECTION(source), res, &err);
+    (void)reply;
+    if (err && !g_error_matches(err, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
+        g_debug("bluetooth: AgentManager1.%s failed: %s", method ? method : "?", err->message);
+    }
+}
+
+static void
 register_agent(BluetoothWidget *bt)
 {
     if (bt->bus == NULL) return;
@@ -192,30 +209,22 @@ register_agent(BluetoothWidget *bt)
         return;
     }
 
-    GDBusProxy *agent_mgr = g_dbus_proxy_new_sync(
-        bt->bus,
-        G_DBUS_PROXY_FLAGS_NONE,
-        NULL,
-        BLUEZ_SERVICE,
-        "/org/bluez",
-        BLUEZ_AGENT_MGR_IFACE,
-        NULL, NULL);
-
-    if (agent_mgr) {
-        g_dbus_proxy_call(agent_mgr, "RegisterAgent",
-                          g_variant_new("(os)", AGENT_PATH, "KeyboardDisplay"),
-                          G_DBUS_CALL_FLAGS_NONE, -1, NULL, NULL, NULL);
-        g_dbus_proxy_call(agent_mgr, "RequestDefaultAgent",
-                          g_variant_new("(o)", AGENT_PATH),
-                          G_DBUS_CALL_FLAGS_NONE, -1, NULL, NULL, NULL);
-        g_object_unref(agent_mgr);
-    }
+    g_dbus_connection_call(
+        bt->bus, BLUEZ_SERVICE, "/org/bluez", BLUEZ_AGENT_MGR_IFACE,
+        "RegisterAgent", g_variant_new("(os)", AGENT_PATH, "KeyboardDisplay"),
+        NULL, G_DBUS_CALL_FLAGS_NONE, 5000, bt->cancellable,
+        on_bluez_agent_call_done, (gpointer)"RegisterAgent");
+    g_dbus_connection_call(
+        bt->bus, BLUEZ_SERVICE, "/org/bluez", BLUEZ_AGENT_MGR_IFACE,
+        "RequestDefaultAgent", g_variant_new("(o)", AGENT_PATH),
+        NULL, G_DBUS_CALL_FLAGS_NONE, 5000, bt->cancellable,
+        on_bluez_agent_call_done, (gpointer)"RequestDefaultAgent");
 }
 
 static gboolean
 on_power_switch_toggled(GtkSwitch *sw G_GNUC_UNUSED, gboolean state, gpointer user_data G_GNUC_UNUSED)
 {
-    shell_dbus_bluez_set_powered(state);
+    shell_dbus_bluez_set_powered_async(state);
     return FALSE;
 }
 
@@ -249,6 +258,18 @@ on_scan_clicked(GtkButton *btn, gpointer user_data)
 }
 
 static void
+on_bluez_device_action_done(GObject *source, GAsyncResult *res, gpointer user_data)
+{
+    const char *method = user_data;
+    g_autoptr(GError) err = NULL;
+    g_autoptr(GVariant) reply = g_dbus_connection_call_finish(G_DBUS_CONNECTION(source), res, &err);
+    (void)reply;
+    if (err && !g_error_matches(err, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
+        g_debug("bluetooth: Device1.%s failed: %s", method ? method : "?", err->message);
+    }
+}
+
+static void
 on_connect_clicked(GtkButton *btn, gpointer user_data G_GNUC_UNUSED)
 {
     const char *path = g_object_get_data(G_OBJECT(btn), "dev-path");
@@ -256,7 +277,8 @@ on_connect_clicked(GtkButton *btn, gpointer user_data G_GNUC_UNUSED)
     if (path && bt && bt->bus) {
         g_dbus_connection_call(bt->bus, BLUEZ_SERVICE, path,
                                BLUEZ_DEVICE_INTERFACE, "Connect",
-                               NULL, NULL, G_DBUS_CALL_FLAGS_NONE, -1, NULL, NULL, NULL);
+                               NULL, NULL, G_DBUS_CALL_FLAGS_NONE, 30000, NULL,
+                               on_bluez_device_action_done, (gpointer)"Connect");
     }
 }
 
@@ -268,7 +290,8 @@ on_disconnect_clicked(GtkButton *btn, gpointer user_data G_GNUC_UNUSED)
     if (path && bt && bt->bus) {
         g_dbus_connection_call(bt->bus, BLUEZ_SERVICE, path,
                                BLUEZ_DEVICE_INTERFACE, "Disconnect",
-                               NULL, NULL, G_DBUS_CALL_FLAGS_NONE, -1, NULL, NULL, NULL);
+                               NULL, NULL, G_DBUS_CALL_FLAGS_NONE, 15000, NULL,
+                               on_bluez_device_action_done, (gpointer)"Disconnect");
     }
 }
 
@@ -280,7 +303,8 @@ on_pair_clicked(GtkButton *btn, gpointer user_data G_GNUC_UNUSED)
     if (path && bt && bt->bus) {
         g_dbus_connection_call(bt->bus, BLUEZ_SERVICE, path,
                                BLUEZ_DEVICE_INTERFACE, "Pair",
-                               NULL, NULL, G_DBUS_CALL_FLAGS_NONE, -1, NULL, NULL, NULL);
+                               NULL, NULL, G_DBUS_CALL_FLAGS_NONE, 30000, NULL,
+                               on_bluez_device_action_done, (gpointer)"Pair");
     }
 }
 
@@ -798,6 +822,55 @@ on_popover_visibility_changed(GObject *gobject, GParamSpec *pspec, gpointer user
 }
 
 static void
+on_bt_om_ready(GObject *source G_GNUC_UNUSED, GAsyncResult *res, gpointer user_data)
+{
+    g_autoptr(KajoAliveToken) tok = user_data;
+    g_autoptr(GError) err = NULL;
+    g_autoptr(GDBusObjectManager) om = g_dbus_object_manager_client_new_finish(res, &err);
+
+    BluetoothWidget *bt = kajo_alive_token_get(tok);
+    if (!bt)
+        return;
+    bt->om_connecting = FALSE;
+
+    if (!om || g_error_matches(err, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
+        bt->is_powered = FALSE;
+        update_bluetooth_ui(bt);
+        return;
+    }
+
+    bt->object_manager = g_steal_pointer(&om);
+    g_signal_connect(bt->object_manager, "object-added", G_CALLBACK(on_object_added), bt);
+    g_signal_connect(bt->object_manager, "object-removed", G_CALLBACK(on_object_removed), bt);
+    g_signal_connect(bt->object_manager, "interface-proxy-properties-changed",
+                     G_CALLBACK(on_interface_proxy_properties_changed), bt);
+    refresh_bluetooth_state(bt);
+}
+
+static void
+on_bt_bus_ready(GObject *source G_GNUC_UNUSED, GAsyncResult *res, gpointer user_data)
+{
+    g_autoptr(KajoAliveToken) tok = user_data;
+    g_autoptr(GError) err = NULL;
+    g_autoptr(GDBusConnection) bus = g_bus_get_finish(res, &err);
+
+    BluetoothWidget *bt = kajo_alive_token_get(tok);
+    if (!bt)
+        return;
+    bt->bus_connecting = FALSE;
+
+    if (!bus || g_error_matches(err, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
+        bt->is_powered = FALSE;
+        update_bluetooth_ui(bt);
+        return;
+    }
+
+    bt->bus = g_steal_pointer(&bus);
+    register_agent(bt);
+    refresh_bluetooth_state(bt);
+}
+
+static void
 refresh_bluetooth_state(BluetoothWidget *bt)
 {
     if (bt->refresh_timer_id != 0) {
@@ -806,48 +879,38 @@ refresh_bluetooth_state(BluetoothWidget *bt)
     }
 
     if (bt->bus == NULL) {
-        GError *error = NULL;
-        bt->bus = g_bus_get_sync(G_BUS_TYPE_SYSTEM, NULL, &error);
-        if (error) {
-            g_clear_error(&error);
-            bt->is_powered = FALSE;
-            update_bluetooth_ui(bt);
-            return;
+        if (!bt->bus_connecting && bt->alive) {
+            bt->bus_connecting = TRUE;
+            g_bus_get(G_BUS_TYPE_SYSTEM, bt->cancellable, on_bt_bus_ready,
+                      kajo_alive_token_ref(bt->alive));
         }
-        register_agent(bt);
+        return;
     }
 
     if (bt->object_manager == NULL) {
-        GError *error = NULL;
-        bt->object_manager = g_dbus_object_manager_client_new_sync(
-            bt->bus, G_DBUS_OBJECT_MANAGER_CLIENT_FLAGS_NONE,
-            BLUEZ_SERVICE, "/", NULL, NULL, NULL, NULL, &error);
-        if (bt->object_manager) {
-            g_signal_connect(bt->object_manager, "object-added", G_CALLBACK(on_object_added), bt);
-            g_signal_connect(bt->object_manager, "object-removed", G_CALLBACK(on_object_removed), bt);
-            g_signal_connect(bt->object_manager, "interface-proxy-properties-changed", G_CALLBACK(on_interface_proxy_properties_changed), bt);
-        } else if (error) {
-            g_clear_error(&error);
+        if (!bt->om_connecting && bt->alive) {
+            bt->om_connecting = TRUE;
+            g_dbus_object_manager_client_new(
+                bt->bus, G_DBUS_OBJECT_MANAGER_CLIENT_FLAGS_NONE,
+                BLUEZ_SERVICE, "/", NULL, NULL, NULL,
+                bt->cancellable, on_bt_om_ready, kajo_alive_token_ref(bt->alive));
         }
+        return;
     }
 
     if (bt->adapter_proxy == NULL) {
-        gchar *adapter_path = NULL;
-        if (bt->object_manager) {
-            GList *objects = g_dbus_object_manager_get_objects(bt->object_manager);
-            for (GList *l = objects; l != NULL; l = l->next) {
-                GDBusObject *obj = G_DBUS_OBJECT(l->data);
-                GDBusInterface *iface = g_dbus_object_get_interface(obj, BLUEZ_ADAPTER_INTERFACE);
-                if (iface) {
-                    adapter_path = g_strdup(g_dbus_object_get_object_path(obj));
-                    g_object_unref(iface);
-                    break;
-                }
+        GList *objects = g_dbus_object_manager_get_objects(bt->object_manager);
+        for (GList *l = objects; l != NULL; l = l->next) {
+            GDBusObject *obj = G_DBUS_OBJECT(l->data);
+            GDBusInterface *iface = g_dbus_object_get_interface(obj, BLUEZ_ADAPTER_INTERFACE);
+            if (iface) {
+                bt->adapter_proxy = G_DBUS_PROXY(iface);
+                break;
             }
-            g_list_free_full(objects, g_object_unref);
         }
+        g_list_free_full(objects, g_object_unref);
 
-        if (!adapter_path) {
+        if (!bt->adapter_proxy) {
             bt->is_powered = FALSE;
             bt->is_discovering = FALSE;
             if (is_popover_open(bt)) {
@@ -855,19 +918,6 @@ refresh_bluetooth_state(BluetoothWidget *bt)
             } else {
                 update_connected_devices_summary(bt);
             }
-            update_bluetooth_ui(bt);
-            return;
-        }
-
-        GError *error = NULL;
-        bt->adapter_proxy = g_dbus_proxy_new_sync(
-            bt->bus, G_DBUS_PROXY_FLAGS_NONE, NULL,
-            BLUEZ_SERVICE, adapter_path, BLUEZ_ADAPTER_INTERFACE, NULL, &error);
-        g_free(adapter_path);
-
-        if (error) {
-            g_clear_error(&error);
-            bt->is_powered = FALSE;
             update_bluetooth_ui(bt);
             return;
         }
@@ -965,6 +1015,7 @@ typedef struct _ShellBluetoothPopover {
     GtkWidget *discovered_list_box;
     GtkWidget *scan_btn;
     GtkWidget *settings_btn;
+    gboolean   template_disposed;
 } ShellBluetoothPopover;
 
 typedef struct _ShellBluetoothPopoverClass {
@@ -976,7 +1027,11 @@ G_DEFINE_TYPE(ShellBluetoothPopover, shell_bluetooth_popover, GTK_TYPE_POPOVER)
 static void
 shell_bluetooth_popover_dispose(GObject *object)
 {
-    gtk_widget_dispose_template(GTK_WIDGET(object), shell_bluetooth_popover_get_type());
+    ShellBluetoothPopover *self = (ShellBluetoothPopover *)object;
+    if (!self->template_disposed) {
+        self->template_disposed = TRUE;
+        gtk_widget_dispose_template(GTK_WIDGET(self), shell_bluetooth_popover_get_type());
+    }
     G_OBJECT_CLASS(shell_bluetooth_popover_parent_class)->dispose(object);
 }
 
@@ -1069,6 +1124,8 @@ bluetooth_widget_create(ShellCompositor *compositor)
     bt->popover = build_bluetooth_popover(bt);
     gtk_menu_button_set_popover(GTK_MENU_BUTTON(bt->button), bt->popover);
 
+    bt->alive = kajo_alive_token_new(bt);
+    bt->cancellable = g_cancellable_new();
     refresh_bluetooth_state(bt);
 
     return (ShellWidget *)bt;
@@ -1079,6 +1136,13 @@ bluetooth_widget_destroy(ShellWidget *widget)
 {
     BluetoothWidget *bt = (BluetoothWidget *)widget;
     if (bt == NULL) return;
+
+    kajo_alive_token_invalidate(bt->alive);
+    g_clear_pointer(&bt->alive, kajo_alive_token_unref);
+    if (bt->cancellable) {
+        g_cancellable_cancel(bt->cancellable);
+        g_clear_object(&bt->cancellable);
+    }
 
     if (bt->refresh_timer_id != 0) {
         g_source_remove(bt->refresh_timer_id);
@@ -1140,7 +1204,11 @@ bluetooth_widget_enable(ShellWidget *widget)
 static void
 bluetooth_widget_disable(ShellWidget *widget)
 {
-    (void)widget;
+    BluetoothWidget *bt = (BluetoothWidget *)widget;
+    if (bt && bt->refresh_timer_id != 0) {
+        g_source_remove(bt->refresh_timer_id);
+        bt->refresh_timer_id = 0;
+    }
 }
 
 const ShellWidgetClass bluetooth_widget_class = {

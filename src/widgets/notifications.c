@@ -279,6 +279,7 @@ typedef struct _ShellNotificationsPopover {
     GtkWidget *list_vbox;
     GtkWidget *clear_btn;
     GtkWidget *settings_btn;
+    gboolean   template_disposed;
 } ShellNotificationsPopover;
 
 typedef struct _ShellNotificationsPopoverClass {
@@ -290,7 +291,11 @@ G_DEFINE_TYPE(ShellNotificationsPopover, shell_notifications_popover, GTK_TYPE_P
 static void
 shell_notifications_popover_dispose(GObject *object)
 {
-    gtk_widget_dispose_template(GTK_WIDGET(object), shell_notifications_popover_get_type());
+    ShellNotificationsPopover *self = (ShellNotificationsPopover *)object;
+    if (!self->template_disposed) {
+        self->template_disposed = TRUE;
+        gtk_widget_dispose_template(GTK_WIDGET(self), shell_notifications_popover_get_type());
+    }
     G_OBJECT_CLASS(shell_notifications_popover_parent_class)->dispose(object);
 }
 

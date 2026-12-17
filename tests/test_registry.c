@@ -20,6 +20,7 @@ extern int privacy_widget_get_inotify_fd(const ShellWidget *widget);
 extern guint clock_widget_get_timer_id(const ShellWidget *widget);
 extern guint cpu_mem_widget_get_timer_id(const ShellWidget *widget);
 extern guint custom_script_widget_get_timer_id(const ShellWidget *widget);
+extern const gchar *custom_script_widget_get_label_text(const ShellWidget *widget);
 extern guint battery_widget_get_timer_id(const ShellWidget *widget);
 
 typedef struct {
@@ -1216,6 +1217,64 @@ test_widget_idle_timer_gating(void)
     shell_widget_registry_destroy(reg);
 }
 
+static void
+test_custom_script_async_nonblocking_and_cancel(void)
+{
+    if (!gtk_init_check() || !gdk_display_get_default()) {
+        g_test_skip("No display available for GTK4 custom-script async test");
+        return;
+    }
+
+    ShellWidgetRegistry *reg = shell_widget_registry_new();
+    const ShellWidgetClass *cls = shell_widget_registry_find(reg, "custom-script");
+    g_assert_nonnull(cls);
+
+    ShellApp app = {0};
+    app.panel_visible = TRUE;
+
+    ShellWidget *w = cls->create(NULL);
+    g_assert_nonnull(w);
+    w->klass = cls;
+    w->app = &app;
+    w->mode = WIDGET_MODE_FULL;
+    GtkWidget *btn = g_object_ref_sink(cls->get_widget(w));
+
+    /* 1. Fast command updates label asynchronously */
+    ShellWidgetConfig wc_fast = {0};
+    wc_fast.exec_cmd = (gchar *)"/bin/sh -c 'echo hello-async'";
+    wc_fast.interval_sec = 60;
+    custom_script_widget_configure(w, &wc_fast);
+    cls->enable(w);
+
+    gint64 deadline = g_get_monotonic_time() + 2 * G_TIME_SPAN_SECOND;
+    while (g_strcmp0(custom_script_widget_get_label_text(w), "hello-async") != 0 &&
+           g_get_monotonic_time() < deadline) {
+        g_main_context_iteration(NULL, FALSE);
+        g_usleep(5000);
+    }
+    g_assert_cmpstr(custom_script_widget_get_label_text(w), ==, "hello-async");
+
+    /* 2. Long-running command must NOT block the GTK main thread and cancels cleanly on destroy */
+    ShellWidgetConfig wc_slow = {0};
+    wc_slow.exec_cmd = (gchar *)"/bin/sleep 5";
+    wc_slow.interval_sec = 60;
+    gint64 t0 = g_get_monotonic_time();
+    custom_script_widget_configure(w, &wc_slow);
+    gint64 elapsed_us = g_get_monotonic_time() - t0;
+    g_assert_cmpint(elapsed_us, <, 500000);
+
+    /* Teardown while sleep subprocess is in flight: must cancel & terminate cleanly */
+    cls->disable(w);
+    cls->destroy(w);
+    g_object_unref(btn);
+
+    g_usleep(30000);
+    while (g_main_context_iteration(NULL, FALSE)) {
+    }
+
+    shell_widget_registry_destroy(reg);
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -1238,6 +1297,8 @@ main(int argc, char *argv[])
     g_test_add_func("/registry/bluetooth-property-change-filtering", test_bluetooth_property_change_filtering);
     g_test_add_func("/registry/bluetooth-row-reconciliation-and-churn", test_bluetooth_row_reconciliation_and_churn);
     g_test_add_func("/registry/widget-idle-timer-gating", test_widget_idle_timer_gating);
+    g_test_add_func("/registry/custom-script-async-nonblocking-and-cancel",
+                    test_custom_script_async_nonblocking_and_cancel);
 
     return g_test_run();
 }
