@@ -444,6 +444,8 @@ kajo_player_queue_detach(KajoPlayerQueue *self)
         self->list_box = NULL;
     }
     self->count_badge_lbl = NULL;
+    self->select_cb = NULL;
+    self->user_data = NULL;
 }
 
 void
