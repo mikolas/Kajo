@@ -41,9 +41,19 @@ create_ctx_action_button(const char *icon_name,
     }
 
     gtk_button_set_child(GTK_BUTTON(btn), hbox);
+    g_object_set_data(G_OBJECT(btn), "ctx-label", lbl);
     if (callback)
         g_signal_connect(btn, "clicked", callback, user_data);
     return btn;
+}
+
+static void
+set_ctx_action_button_label(GtkWidget *btn, const char *text)
+{
+    if (!btn || !text) return;
+    GtkWidget *lbl = g_object_get_data(G_OBJECT(btn), "ctx-label");
+    if (GTK_IS_LABEL(lbl))
+        gtk_label_set_text(GTK_LABEL(lbl), text);
 }
 
 static void
@@ -121,6 +131,69 @@ on_ctx_item_newwin_clicked(GtkButton *btn G_GNUC_UNUSED, gpointer user_data)
     }
     GtkWidget *new_win = kajo_files_window_new(app, uri);
     gtk_window_present(GTK_WINDOW(new_win));
+}
+
+static void
+on_ctx_item_pin_clicked(GtkButton *btn G_GNUC_UNUSED, gpointer user_data)
+{
+    KajoFilesWindow *self = user_data;
+    close_context_menu(self);
+    if (!self->selected_item || !kajo_file_item_is_dir(self->selected_item))
+        return;
+
+    const char *uri = kajo_file_item_get_uri(self->selected_item);
+    const char *name = kajo_file_item_get_display_name(self->selected_item);
+    if (!uri || uri[0] == '\0')
+        return;
+
+    if (kajo_files_pinned_contains_uri(uri)) {
+        if (kajo_files_pinned_remove_uri(uri)) {
+            g_autofree char *msg = g_strdup_printf("Unpinned folder: %s", name ? name : uri);
+            files_window_set_status_message(self, msg, FALSE);
+        }
+    } else {
+        if (kajo_files_pinned_add_uri(uri)) {
+            g_autofree char *msg = g_strdup_printf("Pinned folder to sidebar: %s", name ? name : uri);
+            files_window_set_status_message(self, msg, FALSE);
+        }
+    }
+    if (self->sidebar)
+        kajo_files_sidebar_refresh(self->sidebar);
+}
+
+static void
+on_ctx_bg_pin_clicked(GtkButton *btn G_GNUC_UNUSED, gpointer user_data)
+{
+    KajoFilesWindow *self = user_data;
+    close_context_menu(self);
+    if (!self->current_dir ||
+        files_window_is_read_only_archive(self) ||
+        files_window_is_virtual_network(self))
+        return;
+
+    g_autofree char *scheme = g_file_get_uri_scheme(self->current_dir);
+    if (g_strcmp0(scheme, "trash") == 0)
+        return;
+
+    g_autofree char *uri = g_file_get_uri(self->current_dir);
+    g_autofree char *base = g_file_get_basename(self->current_dir);
+    const char *name = (base && base[0] != '\0') ? base : uri;
+    if (!uri)
+        return;
+
+    if (kajo_files_pinned_contains_uri(uri)) {
+        if (kajo_files_pinned_remove_uri(uri)) {
+            g_autofree char *msg = g_strdup_printf("Unpinned folder: %s", name ? name : uri);
+            files_window_set_status_message(self, msg, FALSE);
+        }
+    } else {
+        if (kajo_files_pinned_add_uri(uri)) {
+            g_autofree char *msg = g_strdup_printf("Pinned folder to sidebar: %s", name ? name : uri);
+            files_window_set_status_message(self, msg, FALSE);
+        }
+    }
+    if (self->sidebar)
+        kajo_files_sidebar_refresh(self->sidebar);
 }
 
 static void
@@ -523,6 +596,10 @@ files_window_build_context_menu_popover(KajoFilesWindow *self)
         "window-new-symbolic", "Open in New Window", "Ctrl+N", FALSE, G_CALLBACK(on_ctx_item_newwin_clicked), self);
     gtk_box_append(GTK_BOX(self->ctx_item_box), self->ctx_btn_item_newwin);
 
+    self->ctx_btn_pin = create_ctx_action_button(
+        "view-pin-symbolic", "Pin to Sidebar", "", FALSE, G_CALLBACK(on_ctx_item_pin_clicked), self);
+    gtk_box_append(GTK_BOX(self->ctx_item_box), self->ctx_btn_pin);
+
     self->ctx_btn_restore_trash = create_ctx_action_button(
         "edit-undo-symbolic", "Restore from Trash", "", FALSE, G_CALLBACK(on_ctx_restore_trash_clicked), self);
     gtk_box_append(GTK_BOX(self->ctx_item_box), self->ctx_btn_restore_trash);
@@ -579,6 +656,10 @@ files_window_build_context_menu_popover(KajoFilesWindow *self)
         create_ctx_action_button("utilities-terminal-symbolic", "Open Terminal Here", "Ctrl+Shift+T", FALSE, G_CALLBACK(on_ctx_bg_terminal_clicked), self));
     gtk_box_append(GTK_BOX(self->ctx_bg_box),
         create_ctx_action_button("window-new-symbolic", "Open in New Window", "Ctrl+N", FALSE, G_CALLBACK(on_ctx_bg_newwin_clicked), self));
+
+    self->ctx_btn_bg_pin = create_ctx_action_button(
+        "view-pin-symbolic", "Pin Folder to Sidebar", "", FALSE, G_CALLBACK(on_ctx_bg_pin_clicked), self);
+    gtk_box_append(GTK_BOX(self->ctx_bg_box), self->ctx_btn_bg_pin);
 
     gtk_box_append(GTK_BOX(self->ctx_bg_box), gtk_separator_new(GTK_ORIENTATION_HORIZONTAL));
 
@@ -689,6 +770,12 @@ open_context_menu_at(KajoFilesWindow *self, KajoFileItem *item, int x, int y)
         gtk_widget_set_visible(self->ctx_btn_compress, !is_trash && !is_archive && !is_virtual_remote);
         gtk_widget_set_visible(self->ctx_btn_item_terminal, !multi && is_dir && !is_archive && !is_virtual_remote);
         gtk_widget_set_visible(self->ctx_btn_item_newwin, !multi && (is_dir || is_mountable));
+        gboolean can_pin = (!multi && is_dir && !is_archive && !is_trash && !is_virtual_remote);
+        gtk_widget_set_visible(self->ctx_btn_pin, can_pin);
+        if (can_pin) {
+            gboolean pinned = kajo_files_pinned_contains_uri(kajo_file_item_get_uri(item));
+            set_ctx_action_button_label(self->ctx_btn_pin, pinned ? "Unpin from Sidebar" : "Pin to Sidebar");
+        }
         gtk_widget_set_visible(self->ctx_btn_restore_trash, is_trash);
         gtk_widget_set_sensitive(self->ctx_btn_cut, !is_archive && !is_trash && !is_virtual_remote);
         gtk_widget_set_visible(self->ctx_btn_rename, !multi && !is_archive && !is_trash && !is_virtual_remote);
@@ -722,6 +809,14 @@ open_context_menu_at(KajoFilesWindow *self, KajoFileItem *item, int x, int y)
         gtk_widget_set_sensitive(self->ctx_btn_bg_mkdir, !is_archive && !is_trash && !is_network);
         gtk_widget_set_sensitive(self->ctx_btn_bg_new_file, !is_archive && !is_trash && !is_network);
         gtk_widget_set_sensitive(self->ctx_btn_bg_paste, !is_archive && !is_trash && !is_network && kajo_files_clipboard_has_files());
+        gboolean can_pin_cur = (!is_archive && !is_trash && !is_network && self->current_dir != NULL);
+        gtk_widget_set_visible(self->ctx_btn_bg_pin, can_pin_cur);
+        if (can_pin_cur) {
+            g_autofree char *cur_uri = g_file_get_uri(self->current_dir);
+            gboolean pinned = kajo_files_pinned_contains_uri(cur_uri);
+            set_ctx_action_button_label(self->ctx_btn_bg_pin,
+                pinned ? "Unpin Folder from Sidebar" : "Pin Folder to Sidebar");
+        }
     }
 
     GdkRectangle rect = { MAX(1, x), MAX(1, y), 1, 1 };

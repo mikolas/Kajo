@@ -184,14 +184,35 @@ test_domain_ide_files_mod(void)
 
     /* Files */
     KajoFilesCfg *files = kajo_files_cfg_new_default();
+    g_assert_nonnull(files->pinned_folders);
+    g_assert_cmpuint(files->pinned_folders->len, ==, 0);
     files->view_mode = KAJO_FILES_VIEW_LIST;
     files->show_hidden = TRUE;
     files->sort_field = KAJO_FILES_SORT_MODIFIED;
     files->sort_ascending = FALSE;
+    g_ptr_array_add(files->pinned_folders, g_strdup("file:///home/user/Projects"));
+    g_ptr_array_add(files->pinned_folders, g_strdup("file:///mnt/nas/Media"));
     g_autofree gchar *files_str = kajo_cfg_domain_serialize_toml(s_files, files);
+    g_assert_nonnull(strstr(files_str, "[pinned]"));
     KajoFilesCfg *files2 = kajo_files_cfg_new_default();
     g_assert_true(kajo_cfg_domain_parse_toml_str(s_files, files2, files_str, -1, FALSE, "files.toml"));
     g_assert_true(kajo_cfg_domain_equal(s_files, files, files2));
+    g_assert_cmpuint(files2->pinned_folders->len, ==, 2);
+    g_assert_cmpstr(g_ptr_array_index(files2->pinned_folders, 0), ==, "file:///home/user/Projects");
+    g_assert_cmpstr(g_ptr_array_index(files2->pinned_folders, 1), ==, "file:///mnt/nas/Media");
+    /* Deduplication & clearing pinned folders via in-place TOML patch */
+    g_assert_true(kajo_cfg_domain_parse_toml_str(
+        s_files, files2,
+        "[pinned]\nfolders = [\"file:///tmp/a\", \"file:///tmp/a\", \"\", \"file:///tmp/b\"]\n",
+        -1, FALSE, "files.toml"));
+    g_assert_cmpuint(files2->pinned_folders->len, ==, 2);
+    KajoFilesCfg *files_empty = kajo_files_cfg_new_default();
+    g_autofree gchar *patched_clear = kajo_cfg_domain_patch_toml(s_files, files, files_empty, files_str);
+    KajoFilesCfg *files3 = kajo_files_cfg_new_default();
+    g_assert_true(kajo_cfg_domain_parse_toml_str(s_files, files3, patched_clear, -1, FALSE, "files.toml"));
+    g_assert_cmpuint(files3->pinned_folders->len, ==, 0);
+    kajo_files_cfg_free(files3);
+    kajo_files_cfg_free(files_empty);
     kajo_files_cfg_free(files2);
     kajo_files_cfg_free(files);
 
