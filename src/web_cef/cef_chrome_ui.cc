@@ -533,6 +533,19 @@ std::string ChromeStateStore::SnapshotJson(ChromeJsonScope scope) const {
     << ",\"label\":\"" << JsonEscape(s.active_permission.label) << "\""
     << ",\"perm_key\":\"" << JsonEscape(s.active_permission.perm_key) << "\"},";
 
+  o << "\"active_js_dialog\":{"
+    << "\"req_id\":" << s.active_js_dialog.req_id
+    << ",\"kind\":\"" << JsonEscape(s.active_js_dialog.kind) << "\""
+    << ",\"origin\":\"" << JsonEscape(s.active_js_dialog.origin) << "\""
+    << ",\"message\":\"" << JsonEscape(s.active_js_dialog.message) << "\""
+    << ",\"default_prompt\":\"" << JsonEscape(s.active_js_dialog.default_prompt) << "\""
+    << ",\"is_reload\":" << (s.active_js_dialog.is_reload ? "true" : "false") << "},";
+
+  o << "\"active_unresponsive\":{"
+    << "\"tab_id\":" << s.active_unresponsive.tab_id
+    << ",\"title\":\"" << JsonEscape(s.active_unresponsive.title) << "\""
+    << ",\"url\":\"" << JsonEscape(s.active_unresponsive.url) << "\"},";
+
   o << "\"saved_permissions\":[";
   for (size_t i = 0; i < s.saved_permissions.size(); ++i) {
     const auto& sp = s.saved_permissions[i];

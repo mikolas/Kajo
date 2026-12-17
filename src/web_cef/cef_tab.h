@@ -14,6 +14,7 @@
 #include "include/cef_download_handler.h"
 #include "include/cef_find_handler.h"
 #include "include/cef_focus_handler.h"
+#include "include/cef_jsdialog_handler.h"
 #include "include/cef_keyboard_handler.h"
 #include "include/cef_life_span_handler.h"
 #include "include/cef_load_handler.h"
@@ -144,6 +145,27 @@ public:
   virtual void OnTabMediaCaptured(uint64_t /*tab_id*/, const TabMediaCapture& /*cap*/) {}
   virtual void OnTabMainNavigation(uint64_t /*tab_id*/, const std::string& /*url*/) {}
   virtual void OnTabFormDirtyChanged(uint64_t /*tab_id*/, bool /*dirty*/) {}
+  virtual bool OnTabJsDialog(uint64_t /*tab_id*/,
+                             const std::string& /*origin_url*/,
+                             CefJSDialogHandler::JSDialogType /*dialog_type*/,
+                             const std::string& /*message_text*/,
+                             const std::string& /*default_prompt_text*/,
+                             CefRefPtr<CefJSDialogCallback> /*callback*/,
+                             bool* /*suppress_message*/) {
+    return false;
+  }
+  virtual bool OnTabBeforeUnloadDialog(uint64_t /*tab_id*/,
+                                       const std::string& /*message_text*/,
+                                       bool /*is_reload*/,
+                                       CefRefPtr<CefJSDialogCallback> /*callback*/) {
+    return false;
+  }
+  virtual void OnTabResetJsDialogs(uint64_t /*tab_id*/) {}
+  virtual bool OnTabRenderUnresponsive(uint64_t /*tab_id*/,
+                                       CefRefPtr<CefUnresponsiveProcessCallback> /*callback*/) {
+    return false;
+  }
+  virtual void OnTabRenderResponsive(uint64_t /*tab_id*/) {}
 };
 
 /* Per-tab CefClient handling blocking, media sniffing, popups, downloads, and events. */
@@ -159,7 +181,8 @@ class CefTabClient : public CefClient,
                      public CefFindHandler,
                      public CefKeyboardHandler,
                      public CefContextMenuHandler,
-                     public CefFocusHandler {
+                     public CefFocusHandler,
+                     public CefJSDialogHandler {
 public:
   CefTabClient(uint64_t tab_id,
                std::shared_ptr<CefAdblockEngine> adblock,
@@ -184,6 +207,7 @@ public:
   CefRefPtr<CefKeyboardHandler> GetKeyboardHandler() override { return this; }
   CefRefPtr<CefContextMenuHandler> GetContextMenuHandler() override { return this; }
   CefRefPtr<CefFocusHandler> GetFocusHandler() override { return this; }
+  CefRefPtr<CefJSDialogHandler> GetJSDialogHandler() override { return this; }
   bool OnProcessMessageReceived(CefRefPtr<CefBrowser> browser,
                                 CefRefPtr<CefFrame> frame,
                                 CefProcessId source_process,
@@ -254,6 +278,10 @@ public:
       bool is_download,
       const CefString& request_initiator,
       bool& disable_default_handling) override;
+  bool OnRenderProcessUnresponsive(
+      CefRefPtr<CefBrowser> browser,
+      CefRefPtr<CefUnresponsiveProcessCallback> callback) override;
+  void OnRenderProcessResponsive(CefRefPtr<CefBrowser> browser) override;
   void OnRenderProcessTerminated(CefRefPtr<CefBrowser> browser,
                                  TerminationStatus status,
                                  int error_code,
@@ -353,6 +381,20 @@ public:
 
   /* CefFocusHandler */
   void OnGotFocus(CefRefPtr<CefBrowser> browser) override;
+
+  /* CefJSDialogHandler */
+  bool OnJSDialog(CefRefPtr<CefBrowser> browser,
+                  const CefString& origin_url,
+                  JSDialogType dialog_type,
+                  const CefString& message_text,
+                  const CefString& default_prompt_text,
+                  CefRefPtr<CefJSDialogCallback> callback,
+                  bool& suppress_message) override;
+  bool OnBeforeUnloadDialog(CefRefPtr<CefBrowser> browser,
+                            const CefString& message_text,
+                            bool is_reload,
+                            CefRefPtr<CefJSDialogCallback> callback) override;
+  void OnResetDialogState(CefRefPtr<CefBrowser> browser) override;
 
 private:
   TabCallbacks* GetCallbacks();

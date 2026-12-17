@@ -130,6 +130,21 @@ struct ChromePermissionView {
   std::string perm_key;
 };
 
+struct ChromeJsDialogView {
+  uint64_t req_id = 0;
+  std::string kind; /* "alert", "confirm", "prompt", "beforeunload" */
+  std::string origin;
+  std::string message;
+  std::string default_prompt;
+  bool is_reload = false;
+};
+
+struct ChromeUnresponsiveView {
+  uint64_t tab_id = 0;
+  std::string title;
+  std::string url;
+};
+
 struct ChromeSavedPermissionView {
   std::string origin;
   std::string perm_key;
@@ -245,6 +260,8 @@ struct ChromeStateSnapshot {
   ChromeBookmarkView active_bookmark;
   std::vector<std::string> bookmark_folders;
   ChromePermissionView active_permission;
+  ChromeJsDialogView active_js_dialog;
+  ChromeUnresponsiveView active_unresponsive;
   std::vector<ChromeSavedPermissionView> saved_permissions;
   ChromeInstallAppDraft install_draft;
   std::vector<ChromeWebAppView> webapps;

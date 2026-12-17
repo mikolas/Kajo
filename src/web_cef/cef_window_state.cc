@@ -242,6 +242,19 @@ void KajoBrowserWindow::PushStateImmediate(bool force_overlays) {
     const auto& p = pending_permissions_.front();
     s.active_permission = {p.req_id, p.origin, p.label, p.perm_key};
   }
+  if (const PendingJsDialog* dlg = ActiveTabJsDialog()) {
+    s.active_js_dialog.req_id = dlg->req_id;
+    s.active_js_dialog.kind = dlg->kind;
+    s.active_js_dialog.origin = dlg->origin;
+    s.active_js_dialog.message = dlg->message;
+    s.active_js_dialog.default_prompt = dlg->default_prompt;
+    s.active_js_dialog.is_reload = dlg->is_reload;
+  }
+  if (act && unresponsive_tabs_.count(act->id) > 0) {
+    s.active_unresponsive.tab_id = act->id;
+    s.active_unresponsive.title = act->title ? act->title : "";
+    s.active_unresponsive.url = act->uri ? act->uri : "";
+  }
   s.recent_history = cached_recent_history_;
   if (storage_ && !history_query_.empty()) {
     s.history_search_query = history_query_;
@@ -289,7 +302,7 @@ void KajoBrowserWindow::PushStateImmediate(bool force_overlays) {
 
   store_->Update(s);
 
-  const bool inf_vis = !pending_permissions_.empty() && !IsFullscreen();
+  const bool inf_vis = HasInfobarContent() && !IsFullscreen();
   const bool ov_vis = !overlay_mode_.empty() && !IsFullscreen();
   const bool ac_vis = ac_visible_ && !IsFullscreen();
 
@@ -714,6 +727,10 @@ bool KajoBrowserWindow::OnQuery(CefRefPtr<CefBrowser> browser,
     CloseOverlay();
   } else if (cmd == "perm_respond") {
     RespondActivePermission(static_cast<uint64_t>(get_int("req_id")), get_str("decision"));
+  } else if (cmd == "jsdialog_respond") {
+    RespondJsDialog(static_cast<uint64_t>(get_int("req_id")), get_bool("accept"), get_str("input"));
+  } else if (cmd == "unresponsive_respond") {
+    RespondUnresponsiveTab(static_cast<uint64_t>(get_int("tab_id")), get_str("action"));
   } else if (cmd == "toggle_overlay") {
     ToggleOverlay(get_str("mode"));
   } else if (cmd == "close_overlay") {
@@ -745,7 +762,7 @@ bool KajoBrowserWindow::OnQuery(CefRefPtr<CefBrowser> browser,
     if (role == "perm") {
       if (!infobar_browser_ && infobar_view_) infobar_browser_ = browser;
       infobar_ready_ = true;
-      if (!pending_permissions_.empty() && !IsFullscreen()) {
+      if (HasInfobarContent() && !IsFullscreen()) {
         PushStateImmediate();
         UpdateOverlayBounds();
       } else if (infobar_view_) {

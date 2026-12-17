@@ -163,6 +163,8 @@ KajoWebAppWindow::~KajoWebAppWindow() {
   overlay_reaper_.CancelAll();
   DismissContextMenu(false);
   ClearPermissionCallbacks();
+  CancelAllJsDialogs(true);
+  unresponsive_cb_ = nullptr;
   if (tab_client_) {
     tab_client_->DetachCallbacks();
     tab_client_ = nullptr;
@@ -289,7 +291,7 @@ void KajoWebAppWindow::OnWindowCreated(CefRefPtr<CefWindow> window) {
   window_->AddChildView(content_view_);
   vlayout->SetFlexForView(content_view_, 1);
 
-  infobar_ctrl_ = window_->AddOverlayView(infobar_host_, CEF_DOCKING_MODE_CUSTOM, false);
+  infobar_ctrl_ = window_->AddOverlayView(infobar_host_, CEF_DOCKING_MODE_CUSTOM, true);
   if (infobar_ctrl_) infobar_ctrl_->SetVisible(false);
   ctxmenu_ctrl_ = window_->AddOverlayView(ctxmenu_host_, CEF_DOCKING_MODE_CUSTOM, true);
   if (ctxmenu_ctrl_) ctxmenu_ctrl_->SetVisible(false);
@@ -325,6 +327,8 @@ void KajoWebAppWindow::OnWindowClosing(CefRefPtr<CefWindow> /*window*/) {
   overlay_reaper_.CancelAll();
   DismissContextMenu(false);
   ClearPermissionCallbacks();
+  CancelAllJsDialogs(true);
+  unresponsive_cb_ = nullptr;
   if (infobar_client_) {
     static_cast<WebAppInfobarClient*>(infobar_client_.get())->Detach();
   }
@@ -575,7 +579,7 @@ void KajoWebAppWindow::ReapOverlay(int slot) {
   CefRefPtr<CefClient> client;
 
   if (slot == WA_OVERLAY_INFOBAR) {
-    if (!pending_permissions_.empty() && !fullscreen_) return;
+    if (HasInfobarContent() && !fullscreen_) return;
     if (!infobar_view_) return;
     host = infobar_host_;
     view = std::move(infobar_view_);
@@ -622,7 +626,7 @@ void KajoWebAppWindow::UpdateInfobarOverlayBounds() {
     }
   }
   if (!infobar_ctrl_) return;
-  if (pending_permissions_.empty() || fullscreen_) {
+  if (!HasInfobarContent() || fullscreen_) {
     infobar_ctrl_->SetVisible(false);
     if (infobar_view_) ScheduleOverlayReap(WA_OVERLAY_INFOBAR);
     return;
@@ -662,6 +666,20 @@ void KajoWebAppWindow::PushInfobarState() {
     snap.active_permission.origin = p.origin;
     snap.active_permission.label = p.label;
     snap.active_permission.perm_key = p.perm_key;
+  }
+  if (!pending_js_dialogs_.empty()) {
+    const auto& d = pending_js_dialogs_.front();
+    snap.active_js_dialog.req_id = d.req_id;
+    snap.active_js_dialog.kind = d.kind;
+    snap.active_js_dialog.origin = d.origin;
+    snap.active_js_dialog.message = d.message;
+    snap.active_js_dialog.default_prompt = d.default_prompt;
+    snap.active_js_dialog.is_reload = d.is_reload;
+  }
+  if (unresponsive_cb_) {
+    snap.active_unresponsive.tab_id = 1;
+    snap.active_unresponsive.title = !current_title_.empty() ? current_title_ : app_.name;
+    snap.active_unresponsive.url = app_.start_url;
   }
   if (infobar_store_) {
     infobar_store_->Update(snap);
@@ -726,7 +744,7 @@ bool KajoWebAppWindow::OnQuery(CefRefPtr<CefBrowser> browser,
     if (role_c && std::string(role_c) == "perm") {
       if (!infobar_browser_ && infobar_view_) infobar_browser_ = browser;
       infobar_ready_ = true;
-      if (!pending_permissions_.empty() && !fullscreen_) {
+      if (HasInfobarContent() && !fullscreen_) {
         PushInfobarState();
         UpdateInfobarOverlayBounds();
       } else if (infobar_view_) {
@@ -819,6 +837,27 @@ bool KajoWebAppWindow::OnQuery(CefRefPtr<CefBrowser> browser,
     const bool allow = (dec == "once" || dec == "always");
     const bool remember = (dec == "always" || dec == "deny");
     RespondToPermission(rid, allow, remember);
+    callback->Success("{\"ok\":true}");
+    return true;
+  }
+  if (cmd == "jsdialog_respond") {
+    uint64_t rid = json_object_has_member(obj, "req_id")
+                       ? static_cast<uint64_t>(json_object_get_int_member(obj, "req_id"))
+                       : 0;
+    bool accept = json_object_has_member(obj, "accept") &&
+                  json_object_get_boolean_member(obj, "accept");
+    const char* inp_c = json_object_has_member(obj, "input")
+                            ? json_object_get_string_member(obj, "input")
+                            : nullptr;
+    RespondJsDialog(rid, accept, inp_c ? std::string(inp_c) : "");
+    callback->Success("{\"ok\":true}");
+    return true;
+  }
+  if (cmd == "unresponsive_respond") {
+    const char* act_c = json_object_has_member(obj, "action")
+                            ? json_object_get_string_member(obj, "action")
+                            : nullptr;
+    RespondUnresponsive(act_c ? std::string(act_c) : "wait");
     callback->Success("{\"ok\":true}");
     return true;
   }
@@ -1145,6 +1184,10 @@ void KajoWebAppWindow::OnTabCrashed(uint64_t /*tab_id*/,
                                     int /*status*/,
                                     int /*error_code*/,
                                     const std::string& /*error_string*/) {
+  CancelAllJsDialogs(false);
+  unresponsive_cb_ = nullptr;
+  UpdateInfobarOverlayBounds();
+  PushInfobarState();
   if (content_browser_) content_browser_->Reload();
 }
 
@@ -1326,6 +1369,134 @@ std::string KajoWebAppWindow::QueryTabWebNotifyPermission(uint64_t /*tab_id*/,
   if (d == 1) return "granted";
   if (d == -1) return "denied";
   return "default";
+}
+
+bool KajoWebAppWindow::HasInfobarContent() const {
+  return !pending_permissions_.empty() || !pending_js_dialogs_.empty() ||
+         unresponsive_cb_ != nullptr;
+}
+
+void KajoWebAppWindow::RespondJsDialog(uint64_t req_id, bool accept, const std::string& input) {
+  PendingJsDialog found;
+  bool matched = false;
+  for (auto it = pending_js_dialogs_.begin(); it != pending_js_dialogs_.end(); ++it) {
+    if (req_id == 0 || it->req_id == req_id) {
+      found = std::move(*it);
+      pending_js_dialogs_.erase(it);
+      matched = true;
+      break;
+    }
+  }
+  UpdateInfobarOverlayBounds();
+  PushInfobarState();
+  if (content_view_) content_view_->RequestFocus();
+  if (matched && found.cb) {
+    found.cb->Continue(accept, input);
+  }
+}
+
+void KajoWebAppWindow::CancelAllJsDialogs(bool invoke_callbacks) {
+  std::vector<PendingJsDialog> removed;
+  removed.swap(pending_js_dialogs_);
+  if (!closing_) {
+    UpdateInfobarOverlayBounds();
+    PushInfobarState();
+  }
+  if (invoke_callbacks) {
+    for (auto& dlg : removed) {
+      if (dlg.cb) dlg.cb->Continue(dlg.kind == "beforeunload", "");
+    }
+  }
+}
+
+void KajoWebAppWindow::RespondUnresponsive(const std::string& action) {
+  CefRefPtr<CefUnresponsiveProcessCallback> cb = std::move(unresponsive_cb_);
+  unresponsive_cb_ = nullptr;
+  UpdateInfobarOverlayBounds();
+  PushInfobarState();
+  if (action == "close") {
+    if (cb) cb->Terminate();
+    CloseWindow();
+    return;
+  }
+  if (action == "reload") {
+    if (cb) cb->Terminate();
+    else if (content_browser_) content_browser_->ReloadIgnoreCache();
+    return;
+  }
+  if (cb) cb->Wait();
+}
+
+bool KajoWebAppWindow::OnTabJsDialog(uint64_t /*tab_id*/,
+                                     const std::string& origin_url,
+                                     CefJSDialogHandler::JSDialogType dialog_type,
+                                     const std::string& message_text,
+                                     const std::string& default_prompt_text,
+                                     CefRefPtr<CefJSDialogCallback> callback,
+                                     bool* suppress_message) {
+  if (closing_ || !callback) {
+    if (suppress_message) *suppress_message = true;
+    return false;
+  }
+  PendingJsDialog dlg;
+  dlg.req_id = next_js_dialog_req_id_++;
+  if (dialog_type == JSDIALOGTYPE_CONFIRM) dlg.kind = "confirm";
+  else if (dialog_type == JSDIALOGTYPE_PROMPT) dlg.kind = "prompt";
+  else dlg.kind = "alert";
+  dlg.origin = NormalizeOrigin(origin_url);
+  dlg.message = message_text;
+  dlg.default_prompt = default_prompt_text;
+  dlg.cb = std::move(callback);
+  pending_js_dialogs_.push_back(std::move(dlg));
+  UpdateInfobarOverlayBounds();
+  PushInfobarState();
+  return true;
+}
+
+bool KajoWebAppWindow::OnTabBeforeUnloadDialog(uint64_t /*tab_id*/,
+                                               const std::string& message_text,
+                                               bool is_reload,
+                                               CefRefPtr<CefJSDialogCallback> callback) {
+  if (closing_ || !callback) {
+    if (callback) callback->Continue(true, "");
+    return true;
+  }
+  PendingJsDialog dlg;
+  dlg.req_id = next_js_dialog_req_id_++;
+  dlg.kind = "beforeunload";
+  dlg.origin = !app_.name.empty() ? app_.name : NormalizeOrigin(app_.start_url);
+  dlg.message = message_text;
+  dlg.is_reload = is_reload;
+  dlg.cb = std::move(callback);
+  pending_js_dialogs_.push_back(std::move(dlg));
+  UpdateInfobarOverlayBounds();
+  PushInfobarState();
+  return true;
+}
+
+void KajoWebAppWindow::OnTabResetJsDialogs(uint64_t /*tab_id*/) {
+  CancelAllJsDialogs(false);
+}
+
+bool KajoWebAppWindow::OnTabRenderUnresponsive(
+    uint64_t /*tab_id*/,
+    CefRefPtr<CefUnresponsiveProcessCallback> callback) {
+  if (closing_) {
+    if (callback) callback->Terminate();
+    return true;
+  }
+  unresponsive_cb_ = std::move(callback);
+  UpdateInfobarOverlayBounds();
+  PushInfobarState();
+  return true;
+}
+
+void KajoWebAppWindow::OnTabRenderResponsive(uint64_t /*tab_id*/) {
+  if (unresponsive_cb_) {
+    unresponsive_cb_ = nullptr;
+    UpdateInfobarOverlayBounds();
+    PushInfobarState();
+  }
 }
 
 }  // namespace kajo_web

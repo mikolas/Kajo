@@ -280,7 +280,7 @@ void KajoBrowserWindow::OnTabGotFocus(uint64_t tab_id) {
   }
   if (ctxmenu_open_) DismissContextMenu(false);
   HideAutocomplete();
-  if (!overlay_mode_.empty() && overlay_mode_ != "find") {
+  if (!overlay_mode_.empty() && overlay_mode_ != "find" && overlay_mode_ != "jsdialog") {
     CloseOverlay();
   }
   if (rail_hover_open_ && rail_hold_count_ == 0 &&
@@ -302,6 +302,11 @@ void KajoBrowserWindow::OnTabGotFocus(uint64_t tab_id) {
 void KajoBrowserWindow::OnTabBrowserCreated(uint64_t tab_id, CefRefPtr<CefBrowser> browser) {
   if (TabEntry* e = FindEntry(tab_id)) {
     e->browser = browser;
+    const bool is_active = (model_ && model_->active_id == tab_id);
+    if (e->view) {
+      e->view->SetVisible(is_active);
+    }
+    if (content_panel_) content_panel_->Layout();
     if (browser && browser->GetHost()) {
       if (default_zoom_pct_ != 100) {
         browser->GetHost()->SetZoomLevel(DefaultZoomLevel());
@@ -311,6 +316,10 @@ void KajoBrowserWindow::OnTabBrowserCreated(uint64_t tab_id, CefRefPtr<CefBrowse
       }
       if (e->color_scheme_override != TabColorSchemeOverride::AUTO) {
         ApplyTabColorScheme(tab_id, false);
+      }
+      if (is_active && e->view && window_active_ &&
+          overlay_mode_.empty() && !ctxmenu_open_ && !topbar_focused_) {
+        e->view->RequestFocus();
       }
     }
   }

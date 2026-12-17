@@ -1393,12 +1393,43 @@ static void test_loopback_proxy_start_stop_stress(void) {
   g_assert_cmpint(g_get_monotonic_time() - t0, <, 800000LL);
 }
 
+static void test_cookie_policy_main_frame_and_third_party(void) {
+  /* Cross-site main-frame navigation / SSO redirect must never strip first-party cookies
+   * even when first_party_url is empty and fallback_top_url still holds the previous origin. */
+  g_assert_true(ShouldAllowCookieForPolicy(
+      KAJO_WEB_COOKIES_NO_THIRD_PARTY, true,
+      "https://mail.google.com/mail/u/0/", "", "https://example.org/"));
+  g_assert_true(ShouldAllowCookieForPolicy(
+      KAJO_WEB_COOKIES_NO_THIRD_PARTY, true,
+      "https://admin.google.com/", "https://idp.corp.invalid/", "https://idp.corp.invalid/"));
+
+  /* Subresources under NO_THIRD_PARTY keep same-site cookies and block third-party cookies. */
+  g_assert_true(ShouldAllowCookieForPolicy(
+      KAJO_WEB_COOKIES_NO_THIRD_PARTY, false,
+      "https://accounts.google.com/ListAccounts", "https://mail.google.com/", ""));
+  g_assert_false(ShouldAllowCookieForPolicy(
+      KAJO_WEB_COOKIES_NO_THIRD_PARTY, false,
+      "https://tracker.other.invalid/pixel", "https://mail.google.com/", ""));
+  g_assert_false(ShouldAllowCookieForPolicy(
+      KAJO_WEB_COOKIES_NO_THIRD_PARTY, false,
+      "https://tracker.other.invalid/pixel", "", "https://mail.google.com/"));
+
+  /* NEVER blocks everything; ALWAYS allows everything. */
+  g_assert_false(ShouldAllowCookieForPolicy(
+      KAJO_WEB_COOKIES_NEVER, true,
+      "https://mail.google.com/", "https://mail.google.com/", ""));
+  g_assert_true(ShouldAllowCookieForPolicy(
+      KAJO_WEB_COOKIES_ALWAYS, false,
+      "https://tracker.other.invalid/pixel", "https://mail.google.com/", ""));
+}
+
 int main(int argc, char** argv) {
   /* Never contact the user's live desktop notification daemon during unit tests. */
   g_setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent-kajo-test-dbus", TRUE);
   g_test_init(&argc, &argv, nullptr);
   g_test_add_func("/web_cef/core/log_severity", test_log_severity_parsing);
   g_test_add_func("/web_cef/core/same_site", test_same_site_cookie_matching);
+  g_test_add_func("/web_cef/core/cookie_policy", test_cookie_policy_main_frame_and_third_party);
   g_test_add_func("/web_cef/core/user_scripts", test_user_scripts_loader);
   g_test_add_func("/web_cef/core/permissions", test_permission_store_and_labels);
   g_test_add_func("/web_cef/core/slug_and_color", test_profile_slug_and_hex_color);

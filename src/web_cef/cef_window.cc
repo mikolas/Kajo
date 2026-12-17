@@ -62,6 +62,12 @@ KajoBrowserWindow::~KajoBrowserWindow() {
     ResolvePermissionReq(req, false, false);
   }
   pending_permissions_.clear();
+  for (auto& dlg : pending_js_dialogs_) {
+    if (dlg.cb) dlg.cb->Continue(dlg.kind == "beforeunload", "");
+  }
+  pending_js_dialogs_.clear();
+  unresponsive_tabs_.clear();
+  reload_after_terminate_tabs_.clear();
   if (callback_gate_) {
     callback_gate_->Detach();
   }
@@ -843,7 +849,7 @@ void KajoBrowserWindow::ReapOverlay(int role) {
   CefRefPtr<CefClient> client;
 
   if (role == ROLE_INFOBAR) {
-    if (!pending_permissions_.empty() && !IsFullscreen()) return;
+    if (HasInfobarContent() && !IsFullscreen()) return;
     if (!infobar_view_) return;
     host = infobar_host_;
     view = std::move(infobar_view_);
@@ -919,7 +925,7 @@ void KajoBrowserWindow::UpdateOverlayBounds() {
   }
 
   if (infobar_ctrl_) {
-    if (pending_permissions_.empty() || IsFullscreen()) {
+    if (!HasInfobarContent() || IsFullscreen()) {
       infobar_ctrl_->SetVisible(false);
       if (infobar_view_) ScheduleOverlayReap(ROLE_INFOBAR);
     } else if (EnsureInfobarView()) {
@@ -965,6 +971,10 @@ void KajoBrowserWindow::UpdateOverlayBounds() {
       } else if (overlay_mode_ == "new_group") {
         int w = std::min(360, wb.width - 24);
         ob = CefRect((wb.width - w) / 2, b + top_h + 64, w, 170);
+      } else if (overlay_mode_ == "jsdialog") {
+        int w = std::min(460, wb.width - 24);
+        int h = std::min(240, wb.height - 80);
+        ob = CefRect((wb.width - w) / 2, b + top_h + 64, w, h);
       } else if (overlay_mode_ == "install_app") {
         int w = std::min(460, wb.width - 24);
         int h = std::min(420, wb.height - 60);
@@ -1032,6 +1042,12 @@ void KajoBrowserWindow::OnWindowClosing(CefRefPtr<CefWindow> window) {
     ResolvePermissionReq(req, false, false);
   }
   pending_permissions_.clear();
+  for (auto& dlg : pending_js_dialogs_) {
+    if (dlg.cb) dlg.cb->Continue(dlg.kind == "beforeunload", "");
+  }
+  pending_js_dialogs_.clear();
+  unresponsive_tabs_.clear();
+  reload_after_terminate_tabs_.clear();
   if (config_sub_id_) {
     if (auto* cs = kajo_config_store_get_default()) {
       kajo_config_store_unsubscribe(cs, config_sub_id_);
@@ -1138,6 +1154,9 @@ void KajoBrowserWindow::OnWindowDestroyed(CefRefPtr<CefWindow> window) {
   active_filter_reqs_.clear();
   download_callbacks_.clear();
   pending_permissions_.clear();
+  pending_js_dialogs_.clear();
+  unresponsive_tabs_.clear();
+  reload_after_terminate_tabs_.clear();
   tabs_.clear();
   router_ = nullptr;
   request_context_ = nullptr;
