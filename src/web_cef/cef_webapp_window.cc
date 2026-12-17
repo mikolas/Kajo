@@ -689,7 +689,8 @@ void KajoWebAppWindow::UpdateInfobarOverlayBounds() {
 }
 
 void KajoWebAppWindow::PushInfobarState() {
-  ChromeStateSnapshot snap;
+  auto sp = std::make_shared<ChromeStateSnapshot>();
+  ChromeStateSnapshot& snap = *sp;
   snap.profile_id = app_.profile_id;
   snap.profile_name = app_.name;
   snap.accent_color = SanitizeHexColor(app_.theme_color, "#0078d4");
@@ -731,11 +732,11 @@ void KajoWebAppWindow::PushInfobarState() {
     snap.active_unresponsive.url = app_.start_url;
   }
   if (infobar_store_) {
-    infobar_store_->Update(snap);
+    infobar_store_->Update(std::move(sp));
   }
   if (infobar_browser_ && infobar_browser_->GetMainFrame() && infobar_store_) {
     const std::string js = "window.__kajoApply && window.__kajoApply(" +
-                           infobar_store_->SnapshotJson() + ");";
+                           infobar_store_->SnapshotJson(ChromeJsonScope::INFOBAR) + ");";
     infobar_browser_->GetMainFrame()->ExecuteJavaScript(js, "kajo-chrome://ui/", 0);
   }
 }
