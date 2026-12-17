@@ -85,6 +85,10 @@ struct FilterSnapshot {
   std::vector<CompactCosmeticRule> domain_cosmetic_storage;
   std::vector<KeyedIdx> domain_cosmetic_index;
 
+  std::vector<CompactCosmeticRule> global_cosmetic_exc;
+  std::vector<CompactCosmeticRule> domain_cosmetic_exc_storage;
+  std::vector<KeyedIdx> domain_cosmetic_exc_index;
+
   std::unordered_map<std::string, size_t> list_rule_counts;
   size_t baseline_rules = 0;
   size_t total_rules = 0;

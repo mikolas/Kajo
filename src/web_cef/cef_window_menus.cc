@@ -328,13 +328,34 @@ void KajoBrowserWindow::OnTabCrashed(uint64_t tab_id,
                                      int error_code,
                                      const std::string& error_string) {
   if (closing_ || !model_) return;
+  CancelJsDialogsForTab(tab_id, false);
+  ClearUnresponsiveForTab(tab_id);
   KajoWebTabMeta* t = web_model_find_tab(model_, tab_id);
-  if (!t || t->suspended) return;
+  if (!t || t->suspended) {
+    reload_after_terminate_tabs_.erase(tab_id);
+    return;
+  }
   t->loading = FALSE;
   t->audible = FALSE;
   t->form_dirty = FALSE;
   t->capture_active = FALSE;
   ScheduleIdleSuspendTimer();
+
+  if (reload_after_terminate_tabs_.erase(tab_id) > 0) {
+    const std::string target =
+        (t->uri && strncmp(t->uri, "kajo://crashed", 14) != 0) ? t->uri : DefaultNewTabUrl();
+    CefRefPtr<KajoBrowserWindow> self(this);
+    CefPostTask(TID_UI, new UiTask([self, tab_id, target]() {
+      if (self->closing_) return;
+      if (TabEntry* e = self->FindEntry(tab_id)) {
+        if (e->browser && e->browser->GetMainFrame()) {
+          e->browser->GetMainFrame()->LoadURL(target);
+        }
+      }
+      self->PushStateImmediate();
+    }));
+    return;
+  }
 
   const char* reason_base = (status == TS_PROCESS_CRASHED)
                                 ? "Renderer crashed"
@@ -764,6 +785,190 @@ void KajoBrowserWindow::StartWebAppInstall(std::string name,
     }
   }
   finish_install({}, "");
+}
+
+bool KajoBrowserWindow::HasInfobarContent() const {
+  if (!pending_permissions_.empty()) return true;
+  if (model_ && model_->active_id && unresponsive_tabs_.count(model_->active_id) > 0) {
+    return true;
+  }
+  return false;
+}
+
+const KajoBrowserWindow::PendingJsDialog* KajoBrowserWindow::ActiveTabJsDialog() const {
+  if (!model_ || !model_->active_id) return nullptr;
+  for (const auto& dlg : pending_js_dialogs_) {
+    if (dlg.tab_id == model_->active_id) return &dlg;
+  }
+  return nullptr;
+}
+
+void KajoBrowserWindow::SyncJsDialogOverlay() {
+  if (closing_) return;
+  const PendingJsDialog* active_dlg = ActiveTabJsDialog();
+  if (active_dlg) {
+    HideAutocomplete();
+    if (ctxmenu_open_) DismissContextMenu(false);
+    overlay_mode_ = "jsdialog";
+    UpdateOverlayBounds();
+    PushStateImmediate();
+    if (overlay_ready_ && overlay_view_) {
+      overlay_view_->RequestFocus();
+    }
+  } else if (overlay_mode_ == "jsdialog") {
+    overlay_mode_.clear();
+    if (overlay_ctrl_) overlay_ctrl_->SetVisible(false);
+    if (overlay_view_) ScheduleOverlayReap(ROLE_OVERLAY);
+    if (TabEntry* e = ActiveEntry()) {
+      if (e->view && e->view->IsVisible()) e->view->RequestFocus();
+    }
+    PushStateImmediate();
+  }
+}
+
+void KajoBrowserWindow::RespondJsDialog(uint64_t req_id, bool accept, const std::string& input) {
+  PendingJsDialog found;
+  bool matched = false;
+  for (auto it = pending_js_dialogs_.begin(); it != pending_js_dialogs_.end(); ++it) {
+    if ((req_id != 0 && it->req_id == req_id) ||
+        (req_id == 0 && model_ && it->tab_id == model_->active_id)) {
+      found = std::move(*it);
+      pending_js_dialogs_.erase(it);
+      matched = true;
+      break;
+    }
+  }
+  SyncJsDialogOverlay();
+  if (matched && found.cb) {
+    found.cb->Continue(accept, input);
+  }
+}
+
+void KajoBrowserWindow::CancelJsDialogsForTab(uint64_t tab_id, bool invoke_callbacks) {
+  std::vector<PendingJsDialog> removed;
+  for (auto it = pending_js_dialogs_.begin(); it != pending_js_dialogs_.end();) {
+    if (it->tab_id == tab_id) {
+      removed.push_back(std::move(*it));
+      it = pending_js_dialogs_.erase(it);
+    } else {
+      ++it;
+    }
+  }
+  if (!removed.empty()) {
+    SyncJsDialogOverlay();
+    if (invoke_callbacks) {
+      for (auto& dlg : removed) {
+        if (dlg.cb) dlg.cb->Continue(dlg.kind == "beforeunload", "");
+      }
+    }
+  }
+}
+
+void KajoBrowserWindow::ClearUnresponsiveForTab(uint64_t tab_id) {
+  if (unresponsive_tabs_.erase(tab_id) > 0) {
+    UpdateOverlayBounds();
+    PushStateImmediate();
+  }
+}
+
+void KajoBrowserWindow::RespondUnresponsiveTab(uint64_t tab_id, const std::string& action) {
+  if (closing_) return;
+  auto it = unresponsive_tabs_.find(tab_id);
+  CefRefPtr<CefUnresponsiveProcessCallback> cb;
+  if (it != unresponsive_tabs_.end()) {
+    cb = std::move(it->second);
+    unresponsive_tabs_.erase(it);
+  }
+  if (action == "close") {
+    if (cb) cb->Terminate();
+    CloseTab(tab_id);
+    return;
+  }
+  if (action == "reload") {
+    reload_after_terminate_tabs_.insert(tab_id);
+    UpdateOverlayBounds();
+    PushStateImmediate();
+    if (cb) {
+      cb->Terminate();
+    } else if (TabEntry* e = FindEntry(tab_id)) {
+      reload_after_terminate_tabs_.erase(tab_id);
+      if (e->browser) e->browser->ReloadIgnoreCache();
+    }
+    return;
+  }
+  if (cb) cb->Wait();
+  UpdateOverlayBounds();
+  PushStateImmediate();
+}
+
+bool KajoBrowserWindow::OnTabJsDialog(uint64_t tab_id,
+                                      const std::string& origin_url,
+                                      CefJSDialogHandler::JSDialogType dialog_type,
+                                      const std::string& message_text,
+                                      const std::string& default_prompt_text,
+                                      CefRefPtr<CefJSDialogCallback> callback,
+                                      bool* suppress_message) {
+  if (closing_ || !callback || !FindEntry(tab_id)) {
+    if (suppress_message) *suppress_message = true;
+    return false;
+  }
+  PendingJsDialog dlg;
+  dlg.req_id = next_js_dialog_req_id_++;
+  dlg.tab_id = tab_id;
+  if (dialog_type == JSDIALOGTYPE_CONFIRM) dlg.kind = "confirm";
+  else if (dialog_type == JSDIALOGTYPE_PROMPT) dlg.kind = "prompt";
+  else dlg.kind = "alert";
+  dlg.origin = NormalizeOrigin(origin_url);
+  dlg.message = message_text;
+  dlg.default_prompt = default_prompt_text;
+  dlg.cb = std::move(callback);
+  pending_js_dialogs_.push_back(std::move(dlg));
+  SyncJsDialogOverlay();
+  return true;
+}
+
+bool KajoBrowserWindow::OnTabBeforeUnloadDialog(uint64_t tab_id,
+                                                const std::string& message_text,
+                                                bool is_reload,
+                                                CefRefPtr<CefJSDialogCallback> callback) {
+  if (closing_ || !callback || !FindEntry(tab_id)) {
+    if (callback) callback->Continue(true, "");
+    return true;
+  }
+  PendingJsDialog dlg;
+  dlg.req_id = next_js_dialog_req_id_++;
+  dlg.tab_id = tab_id;
+  dlg.kind = "beforeunload";
+  if (KajoWebTabMeta* t = web_model_find_tab(model_, tab_id)) {
+    if (t->uri) dlg.origin = NormalizeOrigin(t->uri);
+  }
+  dlg.message = message_text;
+  dlg.is_reload = is_reload;
+  dlg.cb = std::move(callback);
+  pending_js_dialogs_.push_back(std::move(dlg));
+  SyncJsDialogOverlay();
+  return true;
+}
+
+void KajoBrowserWindow::OnTabResetJsDialogs(uint64_t tab_id) {
+  CancelJsDialogsForTab(tab_id, false);
+}
+
+bool KajoBrowserWindow::OnTabRenderUnresponsive(
+    uint64_t tab_id,
+    CefRefPtr<CefUnresponsiveProcessCallback> callback) {
+  if (closing_ || !FindEntry(tab_id)) {
+    if (callback) callback->Terminate();
+    return true;
+  }
+  unresponsive_tabs_[tab_id] = std::move(callback);
+  UpdateOverlayBounds();
+  PushStateImmediate();
+  return true;
+}
+
+void KajoBrowserWindow::OnTabRenderResponsive(uint64_t tab_id) {
+  ClearUnresponsiveForTab(tab_id);
 }
 
 }  // namespace kajo_web

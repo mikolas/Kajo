@@ -142,6 +142,8 @@
 #define KAJO_CFG_KEY_FILES_FOLDERS_FIRST  "sort_folders_first"
 #define KAJO_CFG_KEY_FILES_SHOW_HIDDEN    "show_hidden"
 #define KAJO_CFG_KEY_FILES_SHOW_INSPECTOR "show_inspector"
+#define KAJO_CFG_SEC_FILES_PINNED         "pinned"
+#define KAJO_CFG_KEY_FILES_PINNED_FOLDERS "folders"
 
 /* mod.toml */
 #define KAJO_CFG_KEY_MOD_FILTER_MODE      "filter_mode"

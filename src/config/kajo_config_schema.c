@@ -1060,7 +1060,9 @@ replace_or_append_custom_layout_in_doc(const KajoDomainSchema *schema,
                   g_str_has_prefix(hdr, "layout."))) ||
                 (schema->domain == KAJO_CONFIG_DOMAIN_IDE &&
                  (g_strcmp0(hdr, KAJO_CFG_SEC_IDE_KEYS) == 0 ||
-                  g_str_has_prefix(hdr, "keys.")));
+                  g_str_has_prefix(hdr, "keys."))) ||
+                (schema->domain == KAJO_CONFIG_DOMAIN_FILES &&
+                 g_strcmp0(hdr, KAJO_CFG_SEC_FILES_PINNED) == 0);
             if (is_custom && layout_start < 0) {
                 layout_start = (gssize)pos;
             } else if (!is_custom && layout_start >= 0) {

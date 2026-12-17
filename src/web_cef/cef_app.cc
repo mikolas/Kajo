@@ -157,6 +157,9 @@ void AppendCommaFeature(CefRefPtr<CefCommandLine> command_line,
     }
   }
   if (!cur.empty()) {
+#if CEF_API_ADDED(14100)
+    command_line->RemoveSwitch(switch_name);
+#endif
     command_line->AppendSwitchWithValue(switch_name, cur);
   }
 }
@@ -250,9 +253,6 @@ void KajoCefApp::OnBeforeCommandLineProcessing(const CefString& process_type,
     if (!command_line->HasSwitch("disable-component-update")) {
       command_line->AppendSwitch("disable-component-update");
     }
-    if (!command_line->HasSwitch("disable-background-networking")) {
-      command_line->AppendSwitch("disable-background-networking");
-    }
     if (!command_line->HasSwitch("disable-domain-reliability")) {
       command_line->AppendSwitch("disable-domain-reliability");
     }
@@ -265,35 +265,27 @@ void KajoCefApp::OnBeforeCommandLineProcessing(const CefString& process_type,
     AppendCommaFeature(
         command_line,
         "disable-features",
-        "BackForwardCache,SpareRendererForSitePerProcess,"
+        "SpareRendererForSitePerProcess,"
         "OptimizationHints,OptimizationGuideModelDownloading,OptimizationTargetPrediction,"
         "MediaRouter,Translate,AutofillServerCommunication,InterestFeedContentSuggestions");
   }
 
   if (hw_accel) {
+    /* Keep Chromium's Mesa/Intel GPU driver bug workarounds and blocklist active;
+     * disabling them or forcing zero-copy DMA-BUF raster causes blank canvases
+     * and GPU stalls on Wayland. Also avoid --use-vulkan=disabled since Ozone
+     * Wayland rejects any --use-vulkan switch; disable Vulkan via feature flag. */
     if (!command_line->HasSwitch("use-gl")) {
       command_line->AppendSwitchWithValue("use-gl", "angle");
     }
     if (!command_line->HasSwitch("use-angle")) {
       command_line->AppendSwitchWithValue("use-angle", "gl-egl");
     }
-    if (!command_line->HasSwitch("use-vulkan")) {
-      command_line->AppendSwitchWithValue("use-vulkan", "disabled");
-    }
-    if (!command_line->HasSwitch("ignore-gpu-blocklist")) {
-      command_line->AppendSwitch("ignore-gpu-blocklist");
-    }
-    if (!command_line->HasSwitch("enable-zero-copy")) {
-      command_line->AppendSwitch("enable-zero-copy");
-    }
-    if (!command_line->HasSwitch("disable-gpu-driver-bug-workaround")) {
-      command_line->AppendSwitch("disable-gpu-driver-bug-workaround");
-    }
     AppendCommaFeature(
         command_line,
         "enable-features",
         "AcceleratedVideoDecoder,AcceleratedVideoEncoder,"
-        "AcceleratedVideoDecodeLinuxGL,AcceleratedVideoDecodeLinuxZeroCopyGL,"
+        "AcceleratedVideoDecodeLinuxGL,"
         "VaapiIgnoreDriverChecks,WaylandUnscaledTouchpadScrolling");
     AppendCommaFeature(command_line, "disable-features", "Vulkan");
   } else {

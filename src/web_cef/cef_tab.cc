@@ -153,7 +153,8 @@ class CefPopupClient : public CefClient,
                        public CefLifeSpanHandler,
                        public CefRequestHandler,
                        public CefResourceRequestHandler,
-                       public CefCookieAccessFilter {
+                       public CefCookieAccessFilter,
+                       public CefJSDialogHandler {
 public:
   CefPopupClient(std::shared_ptr<CefAdblockEngine> adblock,
                  bool https_only,
@@ -166,6 +167,26 @@ public:
 
   CefRefPtr<CefLifeSpanHandler> GetLifeSpanHandler() override { return this; }
   CefRefPtr<CefRequestHandler> GetRequestHandler() override { return this; }
+  CefRefPtr<CefJSDialogHandler> GetJSDialogHandler() override { return this; }
+
+  bool OnJSDialog(CefRefPtr<CefBrowser> /*browser*/,
+                  const CefString& /*origin_url*/,
+                  JSDialogType /*dialog_type*/,
+                  const CefString& /*message_text*/,
+                  const CefString& /*default_prompt_text*/,
+                  CefRefPtr<CefJSDialogCallback> /*callback*/,
+                  bool& suppress_message) override {
+    suppress_message = true;
+    return false;
+  }
+
+  bool OnBeforeUnloadDialog(CefRefPtr<CefBrowser> /*browser*/,
+                            const CefString& /*message_text*/,
+                            bool /*is_reload*/,
+                            CefRefPtr<CefJSDialogCallback> callback) override {
+    if (callback) callback->Continue(true, "");
+    return true;
+  }
 
   bool DoClose(CefRefPtr<CefBrowser> browser) override { return false; }
 
@@ -194,16 +215,17 @@ public:
                      CefRefPtr<CefRequest> request,
                      const CefCookie& cookie) override {
     CEF_REQUIRE_IO_THREAD();
-    if (cookie_policy_ == KAJO_WEB_COOKIES_NEVER) return false;
-    if (cookie_policy_ == KAJO_WEB_COOKIES_ALWAYS || !request) return true;
-    const std::string req_url = request->GetURL().ToString();
-    if (req_url.rfind("http://", 0) != 0 && req_url.rfind("https://", 0) != 0) return true;
-    std::string fp = request->GetFirstPartyForCookies().ToString();
-    if (fp.empty() || fp == "about:blank") {
+    if (!request) return cookie_policy_ != KAJO_WEB_COOKIES_NEVER;
+    const cef_resource_type_t rt = request->GetResourceType();
+    const bool is_main = (rt == ::RT_MAIN_FRAME || rt == ::RT_NAVIGATION_PRELOAD_MAIN_FRAME);
+    std::string fallback_top;
+    {
       std::lock_guard<std::mutex> lock(mu_);
-      fp = top_url_;
+      fallback_top = top_url_;
     }
-    return IsSameSiteUrl(req_url, fp);
+    return ShouldAllowCookieForPolicy(
+        cookie_policy_, is_main, request->GetURL().ToString(),
+        request->GetFirstPartyForCookies().ToString(), fallback_top);
   }
 
   bool CanSaveCookie(CefRefPtr<CefBrowser> browser,
@@ -222,12 +244,19 @@ public:
     CEF_REQUIRE_IO_THREAD();
     if (!request) return RV_CONTINUE;
     const std::string url = request->GetURL().ToString();
+    const cef_resource_type_t req_rt = request->GetResourceType();
+    const bool is_main_nav =
+        (req_rt == ::RT_MAIN_FRAME || req_rt == ::RT_NAVIGATION_PRELOAD_MAIN_FRAME);
     if (https_only_ && url.rfind("http://", 0) == 0 &&
-        request->GetResourceType() == ::RT_MAIN_FRAME) {
+        req_rt == ::RT_MAIN_FRAME) {
       const std::string host = CefAdblockEngine::ExtractHost(url);
       if (!IsLocalOrPrivateHost(host)) {
         request->SetURL("https://" + url.substr(7));
       }
+    }
+    if (is_main_nav && (url.rfind("http://", 0) == 0 || url.rfind("https://", 0) == 0)) {
+      std::lock_guard<std::mutex> lock(mu_);
+      top_url_ = url;
     }
     if (adblock_) {
       std::string fp;
@@ -579,6 +608,27 @@ CefRefPtr<CefResourceRequestHandler> CefTabClient::GetResourceRequestHandler(
   return this;
 }
 
+bool CefTabClient::OnRenderProcessUnresponsive(
+    CefRefPtr<CefBrowser> /*browser*/,
+    CefRefPtr<CefUnresponsiveProcessCallback> callback) {
+  CEF_REQUIRE_UI_THREAD();
+  if (detached_.load(std::memory_order_acquire)) {
+    if (callback) callback->Terminate();
+    return true;
+  }
+  if (TabCallbacks* cb = GetCallbacks()) {
+    return cb->OnTabRenderUnresponsive(tab_id_, callback);
+  }
+  return false;
+}
+
+void CefTabClient::OnRenderProcessResponsive(CefRefPtr<CefBrowser> /*browser*/) {
+  CEF_REQUIRE_UI_THREAD();
+  if (TabCallbacks* cb = GetCallbacks()) {
+    cb->OnTabRenderResponsive(tab_id_);
+  }
+}
+
 void CefTabClient::OnRenderProcessTerminated(CefRefPtr<CefBrowser> browser,
                                              TerminationStatus status,
                                              int error_code,
@@ -607,16 +657,17 @@ bool CefTabClient::CanSendCookie(CefRefPtr<CefBrowser> browser,
   CEF_REQUIRE_IO_THREAD();
   if (detached_.load(std::memory_order_acquire)) return true;
   const int policy = cookie_policy_.load(std::memory_order_relaxed);
-  if (policy == KAJO_WEB_COOKIES_NEVER) return false;
-  if (policy == KAJO_WEB_COOKIES_ALWAYS || !request) return true;
-  const std::string req_url = request->GetURL().ToString();
-  if (req_url.rfind("http://", 0) != 0 && req_url.rfind("https://", 0) != 0) return true;
-  std::string fp = request->GetFirstPartyForCookies().ToString();
-  if (fp.empty() || fp == "about:blank") {
+  if (!request) return policy != KAJO_WEB_COOKIES_NEVER;
+  const cef_resource_type_t rt = request->GetResourceType();
+  const bool is_main = (rt == ::RT_MAIN_FRAME || rt == ::RT_NAVIGATION_PRELOAD_MAIN_FRAME);
+  std::string fallback_top;
+  {
     std::lock_guard<std::mutex> lock(url_mu_);
-    fp = last_top_url_;
+    fallback_top = last_top_url_;
   }
-  return IsSameSiteUrl(req_url, fp);
+  return ShouldAllowCookieForPolicy(
+      policy, is_main, request->GetURL().ToString(),
+      request->GetFirstPartyForCookies().ToString(), fallback_top);
 }
 
 bool CefTabClient::CanSaveCookie(CefRefPtr<CefBrowser> browser,
@@ -676,12 +727,19 @@ CefResourceRequestHandler::ReturnValue CefTabClient::OnBeforeResourceLoad(
 
   const std::string url = request->GetURL().ToString();
   const bool is_http = (url.rfind("http://", 0) == 0 || url.rfind("https://", 0) == 0);
+  const cef_resource_type_t req_rt = request->GetResourceType();
+  const bool is_main_nav =
+      (req_rt == ::RT_MAIN_FRAME || req_rt == ::RT_NAVIGATION_PRELOAD_MAIN_FRAME);
   if (https_only_.load(std::memory_order_relaxed) && url.rfind("http://", 0) == 0 &&
-      request->GetResourceType() == ::RT_MAIN_FRAME) {
+      req_rt == ::RT_MAIN_FRAME) {
     const std::string host = CefAdblockEngine::ExtractHost(url);
     if (!IsLocalOrPrivateHost(host)) {
       request->SetURL("https://" + url.substr(7));
     }
+  }
+  if (is_http && is_main_nav) {
+    std::lock_guard<std::mutex> lock(url_mu_);
+    last_top_url_ = url;
   }
 
   if (is_http && adblock_) {
@@ -1108,6 +1166,65 @@ bool CefTabClient::OnContextMenuCommand(CefRefPtr<CefBrowser> browser,
 
 void CefTabClient::OnGotFocus(CefRefPtr<CefBrowser> browser) {
   if (TabCallbacks* cb = GetCallbacks()) cb->OnTabGotFocus(tab_id_);
+}
+
+bool CefTabClient::OnJSDialog(CefRefPtr<CefBrowser> /*browser*/,
+                              const CefString& origin_url,
+                              JSDialogType dialog_type,
+                              const CefString& message_text,
+                              const CefString& default_prompt_text,
+                              CefRefPtr<CefJSDialogCallback> callback,
+                              bool& suppress_message) {
+  CEF_REQUIRE_UI_THREAD();
+  if (detached_.load(std::memory_order_acquire)) {
+    suppress_message = true;
+    return false;
+  }
+  if (TabCallbacks* cb = GetCallbacks()) {
+    bool suppress = false;
+    if (cb->OnTabJsDialog(tab_id_,
+                          origin_url.ToString(),
+                          dialog_type,
+                          message_text.ToString(),
+                          default_prompt_text.ToString(),
+                          callback,
+                          &suppress)) {
+      return true;
+    }
+    if (suppress) {
+      suppress_message = true;
+      return false;
+    }
+  }
+  /* Never fall through to CEF Alloy's broken Linux Wayland default modal,
+   * which deadlocks the tab permanently. */
+  suppress_message = true;
+  return false;
+}
+
+bool CefTabClient::OnBeforeUnloadDialog(CefRefPtr<CefBrowser> /*browser*/,
+                                        const CefString& message_text,
+                                        bool is_reload,
+                                        CefRefPtr<CefJSDialogCallback> callback) {
+  CEF_REQUIRE_UI_THREAD();
+  if (detached_.load(std::memory_order_acquire)) {
+    if (callback) callback->Continue(true, "");
+    return true;
+  }
+  if (TabCallbacks* cb = GetCallbacks()) {
+    if (cb->OnTabBeforeUnloadDialog(tab_id_, message_text.ToString(), is_reload, callback)) {
+      return true;
+    }
+  }
+  if (callback) callback->Continue(true, "");
+  return true;
+}
+
+void CefTabClient::OnResetDialogState(CefRefPtr<CefBrowser> /*browser*/) {
+  CEF_REQUIRE_UI_THREAD();
+  if (TabCallbacks* cb = GetCallbacks()) {
+    cb->OnTabResetJsDialogs(tab_id_);
+  }
 }
 
 void CefTabClient::PushNotifyPermissionSync(CefRefPtr<CefBrowser> browser, const std::string& url) {

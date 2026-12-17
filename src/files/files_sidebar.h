@@ -34,6 +34,11 @@ void kajo_files_sidebar_set_narrow(KajoFilesSidebar *self, gboolean narrow);
 /* Mounts an unmounted GVFS URI (smb://, sftp://, etc.) using the inline Auth Banner */
 void kajo_files_sidebar_mount_uri(KajoFilesSidebar *self, GFile *target_file);
 
+/* Pinned Folders (persisted in files.toml under [pinned] folders) */
+gboolean kajo_files_pinned_contains_uri(const char *uri);
+gboolean kajo_files_pinned_add_uri(const char *uri);
+gboolean kajo_files_pinned_remove_uri(const char *uri);
+
 G_END_DECLS
 
 #endif /* KAJO_FILES_SIDEBAR_H */

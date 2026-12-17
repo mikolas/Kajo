@@ -142,16 +142,18 @@ Never fake an on/off setting with a dropdown, and never ship a toggle that is no
 
 ### 4.5 File Explorer (`kajo-files`) Places Sidebar, Volumes & Inline Prompts
 - **Places & Volumes Sidebar (`.files-sidebar`, `230px` width):**
-  - Grouped by uppercase `.sidebar-category-header` (`PLACES`, `DEVICES & DRIVES`, `NETWORK`).
+  - Grouped by uppercase `.sidebar-category-header` (`PLACES`, `PINNED FOLDERS`, `DEVICES & DRIVES`, `NETWORK`).
+  - **Pinned Folders (`PINNED FOLDERS`):** Shown conditionally **only when at least one folder is pinned** (persisted in `files.toml` under `[pinned] folders = [...]`). Folders can be pinned/unpinned from their context menu (only exposed for folders, never regular files); each pinned sidebar row accepts Drag-and-Drop and provides a compact `✕` unpin button (`.files-eject-btn`).
   - **Mounted Volume Rows (`.files-drive-row`):** Two-line row showing volume icon, label, free/total GB readout, a `6px` `.files-drive-bar` capacity `levelbar` (`#10893e` normal, `#ff8c00` >75%, `#e81123` >90%), and a compact `⏏` eject/unmount button (`.files-eject-btn`).
 - **Hybrid Breadcrumb / Raw URI Bar (`.files-breadcrumb-bar`):**
   - Full root-to-leaf segment buttons (`.files-breadcrumb-btn`, with `⌂ <user>` badge on `$HOME` and `📦 <archive>` on `archive://` roots) separated by `▸` chevrons, auto-scrolled flush-right after layout so the leaf directory and immediate parents are always visible.
   - Mouse wheel scrolls the breadcrumb bar horizontally (`48px` per tick); `Ctrl+Click` or middle-click opens any ancestor segment in a new window; right-clicking any segment opens the **Breadcrumb Subfolder Jump Popover** (`SUBFOLDERS` badge, up to 50 sorted child directories with `… and N more subfolder(s)` overflow note, `🗔 Open in New Window`, and `🔗 Copy Path / URI`).
   - Clicking `✎` (`Ctrl+L`) switches inline to a full-width monospace URI entry (`file:///`, `archive:///`, `smb://`, `trash:///`, `sftp://`).
-- **Multi-Selection, Inspector & Operation Cancellation (`kajo-files`):**
+- **Multi-Selection, Inspector & Responsive Transfer Progress (`kajo-files`):**
   - Rubber-band and `Ctrl`/`Shift` multi-selection (`GtkMultiSelection`) preserves the full selected URI set across live directory refreshes.
   - Right-clicking when `> 1` items are selected opens the **Batch Context Menu** (`N ITEMS SELECTED` title, `BATCH` badge) exposing only true batch actions (`Compress to Archive...`, `Copy`, `Cut`, `Copy Path / URI`, `Restore from Trash`, `Move to Trash`, `Delete Permanently`).
-  - The right-hand Inspector pane (`.files-inspector-pane`) includes a **`☑ EXECUTABLE (+X)`** toggle button (`chmod +x/-x`) for local regular files, while the bottom `.files-status-bar` reveals a danger **`[ ✕ CANCEL ]`** button (`Esc`) whenever an async file operation is in flight.
+  - The right-hand Inspector pane (`.files-inspector-pane`) includes a **`☑ EXECUTABLE (+X)`** toggle button (`chmod +x/-x`) for local regular files.
+  - While an async file operation is active, the bottom status region reveals a full-width flush `5px` `0px`-radius `GtkProgressBar` (`.files-op-progress-bar`, `@metro-accent` fill over `#262626` trough) that scales `100%` with the window width, paired with live status text (`MOVING 3/12 — filename`), byte/percentage readout (compacting to `%` + `[ ✕ ]` at narrow widths `< 768px`), and the danger **`[ ✕ CANCEL ]`** button (`Esc`).
 - **Open With Built-in Rows (`.files-menu-row`):**
   - For disk images (`.iso`, `.img`, `.raw`) the Open With sub-view starts with **`💿 Mount Disk Image`** (UDisks2 loop-mount, then navigates into the mount) above the application list. It is not an application, so "Set as Default" does not apply to it. Plain **Open** browses an ISO as `archive://` and mounts `.img` / `.raw`.
 - **Contextual Inline Reveal Bars (`GtkRevealer`):**

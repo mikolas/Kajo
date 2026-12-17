@@ -789,6 +789,104 @@ window.__kajoApply = (s) => {
   if (s.icon_size_px) ds.setProperty('--metro-icon-size', s.icon_size_px + 'px');
 
   root.innerHTML = '';
+  const unresp = s.active_unresponsive || {};
+  if (unresp.tab_id) {
+    const bar = document.createElement('div');
+    bar.className = 'perm-bar';
+    bar.style.borderLeftColor = 'var(--metro-urgent)';
+    const msg = document.createElement('div');
+    msg.className = 'perm-msg';
+    const s1 = document.createElement('strong');
+    s1.textContent = unresp.title || unresp.url || 'Page';
+    msg.append('⚠ ', s1, document.createTextNode(' is not responding'));
+
+    const bWait = document.createElement('button');
+    bWait.className = 'btn';
+    bWait.textContent = 'Wait';
+    bWait.onclick = () => send('unresponsive_respond', { tab_id: unresp.tab_id, action: 'wait' });
+
+    const bReload = document.createElement('button');
+    bReload.className = 'btn primary';
+    bReload.textContent = 'Kill & Reload';
+    bReload.onclick = () => send('unresponsive_respond', { tab_id: unresp.tab_id, action: 'reload' });
+
+    const bClose = document.createElement('button');
+    bClose.className = 'btn bad';
+    bClose.textContent = 'Close Tab';
+    bClose.onclick = () => send('unresponsive_respond', { tab_id: unresp.tab_id, action: 'close' });
+
+    bar.append(msg, bWait, bReload, bClose);
+    root.appendChild(bar);
+    return;
+  }
+
+  const dlg = s.active_js_dialog || {};
+  if (dlg.req_id && s.overlay_mode !== 'jsdialog') {
+    const bar = document.createElement('div');
+    bar.className = 'perm-bar';
+    bar.style.borderLeftColor = 'var(--metro-accent)';
+    const msg = document.createElement('div');
+    msg.className = 'perm-msg';
+    const label = dlg.kind === 'beforeunload'
+      ? (dlg.is_reload ? 'Reload site? Unsaved changes may be lost.' : 'Leave site? Unsaved changes may be lost.')
+      : (dlg.message || 'Site dialog');
+    const s1 = document.createElement('strong');
+    s1.textContent = dlg.origin || 'Site';
+    msg.append('ℹ ', s1, document.createTextNode(': ' + label));
+
+    if (dlg.kind === 'prompt') {
+      const inp = document.createElement('input');
+      inp.value = dlg.default_prompt || '';
+      inp.style.cssText = 'width:180px;height:26px;padding:0 6px;background:#0d0d0d;border:1px solid var(--metro-border-strong);color:var(--metro-fg);';
+      const bOk = document.createElement('button');
+      bOk.className = 'btn primary';
+      bOk.textContent = 'OK';
+      bOk.onclick = () => send('jsdialog_respond', { req_id: dlg.req_id, accept: true, input: inp.value });
+      const bCancel = document.createElement('button');
+      bCancel.className = 'btn';
+      bCancel.textContent = 'Cancel';
+      bCancel.onclick = () => send('jsdialog_respond', { req_id: dlg.req_id, accept: false, input: '' });
+      inp.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') { e.preventDefault(); bOk.click(); }
+        else if (e.key === 'Escape') { e.preventDefault(); bCancel.click(); }
+      });
+      bar.append(msg, inp, bOk, bCancel);
+      root.appendChild(bar);
+      setTimeout(() => inp.focus(), 10);
+      return;
+    }
+
+    if (dlg.kind === 'alert') {
+      const bOk = document.createElement('button');
+      bOk.className = 'btn primary';
+      bOk.textContent = 'OK';
+      bOk.onclick = () => send('jsdialog_respond', { req_id: dlg.req_id, accept: true, input: '' });
+      bar.append(msg, bOk);
+    } else if (dlg.kind === 'beforeunload') {
+      const bStay = document.createElement('button');
+      bStay.className = 'btn primary';
+      bStay.textContent = 'Stay';
+      bStay.onclick = () => send('jsdialog_respond', { req_id: dlg.req_id, accept: false, input: '' });
+      const bLeave = document.createElement('button');
+      bLeave.className = 'btn bad';
+      bLeave.textContent = dlg.is_reload ? 'Reload' : 'Leave';
+      bLeave.onclick = () => send('jsdialog_respond', { req_id: dlg.req_id, accept: true, input: '' });
+      bar.append(msg, bStay, bLeave);
+    } else {
+      const bCancel = document.createElement('button');
+      bCancel.className = 'btn';
+      bCancel.textContent = 'Cancel';
+      bCancel.onclick = () => send('jsdialog_respond', { req_id: dlg.req_id, accept: false, input: '' });
+      const bOk = document.createElement('button');
+      bOk.className = 'btn primary';
+      bOk.textContent = 'OK';
+      bOk.onclick = () => send('jsdialog_respond', { req_id: dlg.req_id, accept: true, input: '' });
+      bar.append(msg, bCancel, bOk);
+    }
+    root.appendChild(bar);
+    return;
+  }
+
   const ap = s.active_permission || {};
   if (!ap.req_id) return;
   const bar = document.createElement('div');

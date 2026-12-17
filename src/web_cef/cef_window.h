@@ -191,6 +191,21 @@ public:
                               const std::string& icon_url,
                               const std::string& title,
                               const std::string& theme_color) override;
+  bool OnTabJsDialog(uint64_t tab_id,
+                     const std::string& origin_url,
+                     CefJSDialogHandler::JSDialogType dialog_type,
+                     const std::string& message_text,
+                     const std::string& default_prompt_text,
+                     CefRefPtr<CefJSDialogCallback> callback,
+                     bool* suppress_message) override;
+  bool OnTabBeforeUnloadDialog(uint64_t tab_id,
+                               const std::string& message_text,
+                               bool is_reload,
+                               CefRefPtr<CefJSDialogCallback> callback) override;
+  void OnTabResetJsDialogs(uint64_t tab_id) override;
+  bool OnTabRenderUnresponsive(uint64_t tab_id,
+                               CefRefPtr<CefUnresponsiveProcessCallback> callback) override;
+  void OnTabRenderResponsive(uint64_t tab_id) override;
 
   CefRefPtr<CefMessageRouterBrowserSide> router() const { return router_; }
 
@@ -207,6 +222,17 @@ private:
     CefRefPtr<CefPermissionPromptCallback> prompt_cb;
     int notify_js_req_id = -1;
     std::string notify_origin;
+  };
+
+  struct PendingJsDialog {
+    uint64_t req_id = 0;
+    uint64_t tab_id = 0;
+    std::string kind;
+    std::string origin;
+    std::string message;
+    std::string default_prompt;
+    bool is_reload = false;
+    CefRefPtr<CefJSDialogCallback> cb;
   };
 
   struct TabEntry {
@@ -262,7 +288,10 @@ private:
                                  const std::string& title,
                                  const std::string& fallback_referer);
   void StartYtDlpProbeForTab(uint64_t tab_id);
-  void AttachTabView(uint64_t tab_id, const std::string& target, bool foreground);
+  void AttachTabView(uint64_t tab_id,
+                     const std::string& target,
+                     bool foreground,
+                     bool from_activate = false);
   void ActivateTab(uint64_t tab_id);
   void CloseTab(uint64_t tab_id);
   void ReopenClosedTab();
@@ -286,6 +315,13 @@ private:
   void RespondActivePermission(uint64_t req_id, const std::string& decision);
   void ResolvePermissionReq(PendingPermissionReq& req, bool allow, bool persist);
   void CancelPermissionsForTab(uint64_t tab_id);
+  bool HasInfobarContent() const;
+  const PendingJsDialog* ActiveTabJsDialog() const;
+  void SyncJsDialogOverlay();
+  void RespondJsDialog(uint64_t req_id, bool accept, const std::string& input);
+  void CancelJsDialogsForTab(uint64_t tab_id, bool invoke_callbacks);
+  void ClearUnresponsiveForTab(uint64_t tab_id);
+  void RespondUnresponsiveTab(uint64_t tab_id, const std::string& action);
   void NavigateActive(const std::string& raw_input);
   void ToggleActiveBookmark();
   void ToggleOverlay(const std::string& mode);
@@ -402,6 +438,10 @@ private:
   std::vector<CefDraggableRegion> cached_topbar_drag_regions_;
   std::vector<PendingPermissionReq> pending_permissions_;
   uint64_t next_perm_req_id_ = 1;
+  std::vector<PendingJsDialog> pending_js_dialogs_;
+  uint64_t next_js_dialog_req_id_ = 1;
+  std::map<uint64_t, CefRefPtr<CefUnresponsiveProcessCallback>> unresponsive_tabs_;
+  std::unordered_set<uint64_t> reload_after_terminate_tabs_;
   ChromeInstallAppDraft install_draft_;
   std::shared_ptr<const LoadedUserScripts> user_scripts_;
   using WindowCallbackGate = CallbackGate<KajoBrowserWindow>;

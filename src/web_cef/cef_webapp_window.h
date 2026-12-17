@@ -144,6 +144,21 @@ public:
                                    int req_id) override;
   std::string QueryTabWebNotifyPermission(uint64_t tab_id,
                                           const std::string& origin) override;
+  bool OnTabJsDialog(uint64_t tab_id,
+                     const std::string& origin_url,
+                     CefJSDialogHandler::JSDialogType dialog_type,
+                     const std::string& message_text,
+                     const std::string& default_prompt_text,
+                     CefRefPtr<CefJSDialogCallback> callback,
+                     bool* suppress_message) override;
+  bool OnTabBeforeUnloadDialog(uint64_t tab_id,
+                               const std::string& message_text,
+                               bool is_reload,
+                               CefRefPtr<CefJSDialogCallback> callback) override;
+  void OnTabResetJsDialogs(uint64_t tab_id) override;
+  bool OnTabRenderUnresponsive(uint64_t tab_id,
+                               CefRefPtr<CefUnresponsiveProcessCallback> callback) override;
+  void OnTabRenderResponsive(uint64_t tab_id) override;
 
 private:
   struct PendingPermission {
@@ -158,6 +173,21 @@ private:
     int notify_js_req_id = -1;
     std::string notify_origin;
   };
+
+  struct PendingJsDialog {
+    uint64_t req_id = 0;
+    std::string kind;
+    std::string origin;
+    std::string message;
+    std::string default_prompt;
+    bool is_reload = false;
+    CefRefPtr<CefJSDialogCallback> cb;
+  };
+
+  bool HasInfobarContent() const;
+  void RespondJsDialog(uint64_t req_id, bool accept, const std::string& input);
+  void CancelAllJsDialogs(bool invoke_callbacks);
+  void RespondUnresponsive(const std::string& action);
 
   void UpdateWindowBorderAndTitle();
   void UpdateInfobarOverlayBounds();
@@ -214,6 +244,9 @@ private:
 
   std::vector<PendingPermission> pending_permissions_;
   uint64_t next_perm_req_id_ = 1;
+  std::vector<PendingJsDialog> pending_js_dialogs_;
+  uint64_t next_js_dialog_req_id_ = 1;
+  CefRefPtr<CefUnresponsiveProcessCallback> unresponsive_cb_;
   int default_zoom_pct_ = 100;
   bool force_ask_next_download_ = false;
   int64_t clipboard_auto_allow_until_us_ = 0;

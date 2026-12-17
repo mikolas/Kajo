@@ -963,13 +963,99 @@ window.__kajoApply = (s) => {
     });
     act.append(bPriv, inp, bAdd);
     root.appendChild(act);
+  } else if (mode === 'jsdialog') {
+    const dlg = s.active_js_dialog || {};
+    const kind = dlg.kind || 'alert';
+    const titleText = kind === 'beforeunload'
+      ? (dlg.is_reload ? '⚠ RELOAD SITE?' : '⚠ LEAVE SITE?')
+      : (kind === 'prompt' ? '✎ SITE PROMPT' : (kind === 'confirm' ? '? SITE CONFIRMATION' : 'ℹ SITE MESSAGE'));
+    root.appendChild(renderHeader(titleText));
+    const form = document.createElement('div');
+    form.className = 'form';
+    form.style.cssText = 'flex:1;overflow:auto;display:flex;flex-direction:column;gap:8px;';
+    if (dlg.origin) {
+      const orig = document.createElement('div');
+      orig.className = 'form-lbl';
+      orig.textContent = dlg.origin;
+      form.appendChild(orig);
+    }
+    const msgEl = document.createElement('div');
+    msgEl.style.cssText = 'white-space:pre-wrap;word-break:break-word;color:var(--metro-fg);font-size:var(--metro-font-size);line-height:1.45;user-select:text;';
+    if (kind === 'beforeunload') {
+      msgEl.textContent = dlg.message || 'Changes you made may not be saved.';
+    } else {
+      msgEl.textContent = dlg.message || '';
+    }
+    form.appendChild(msgEl);
+
+    let pInp = null;
+    if (kind === 'prompt') {
+      pInp = document.createElement('input');
+      pInp.className = 'form-inp';
+      pInp.value = dlg.default_prompt || '';
+      pInp.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          send('jsdialog_respond', { req_id: dlg.req_id || 0, accept: true, input: pInp.value });
+        } else if (e.key === 'Escape') {
+          e.preventDefault();
+          send('jsdialog_respond', { req_id: dlg.req_id || 0, accept: false, input: '' });
+        }
+      });
+      form.appendChild(pInp);
+    }
+    root.appendChild(form);
+
+    const act = document.createElement('div');
+    act.className = 'act-row';
+    act.style.justifyContent = 'flex-end';
+    if (kind === 'alert') {
+      const bOk = document.createElement('button');
+      bOk.className = 'btn primary';
+      bOk.textContent = 'OK';
+      bOk.onclick = () => send('jsdialog_respond', { req_id: dlg.req_id || 0, accept: true, input: '' });
+      act.appendChild(bOk);
+      setTimeout(() => bOk.focus(), 10);
+    } else if (kind === 'beforeunload') {
+      const bStay = document.createElement('button');
+      bStay.className = 'btn primary';
+      bStay.textContent = 'Stay';
+      bStay.onclick = () => send('jsdialog_respond', { req_id: dlg.req_id || 0, accept: false, input: '' });
+      const bLeave = document.createElement('button');
+      bLeave.className = 'btn bad';
+      bLeave.textContent = dlg.is_reload ? 'Reload' : 'Leave';
+      bLeave.onclick = () => send('jsdialog_respond', { req_id: dlg.req_id || 0, accept: true, input: '' });
+      act.append(bStay, bLeave);
+      setTimeout(() => bStay.focus(), 10);
+    } else {
+      const bCancel = document.createElement('button');
+      bCancel.className = 'btn';
+      bCancel.textContent = 'Cancel';
+      bCancel.onclick = () => send('jsdialog_respond', { req_id: dlg.req_id || 0, accept: false, input: '' });
+      const bOk = document.createElement('button');
+      bOk.className = 'btn primary';
+      bOk.textContent = 'OK';
+      bOk.onclick = () => send('jsdialog_respond', {
+        req_id: dlg.req_id || 0,
+        accept: true,
+        input: pInp ? pInp.value : ''
+      });
+      act.append(bCancel, bOk);
+      setTimeout(() => { if (pInp) { pInp.focus(); pInp.select(); } else bOk.focus(); }, 10);
+    }
+    root.appendChild(act);
   }
 };
 
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
     e.preventDefault();
-    send('close_overlay');
+    if (curState && curState.overlay_mode === 'jsdialog') {
+      const dlg = curState.active_js_dialog || {};
+      send('jsdialog_respond', { req_id: dlg.req_id || 0, accept: dlg.kind === 'alert', input: '' });
+    } else {
+      send('close_overlay');
+    }
   }
 });
 

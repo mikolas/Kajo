@@ -1172,7 +1172,15 @@ on_btn_paste_clicked(GtkButton *btn G_GNUC_UNUSED, gpointer user_data)
     }
     if (self->current_dir) {
         files_window_begin_op(self, "Pasting clipboard items...");
-        kajo_files_clipboard_paste_async(self->current_dir, self->ops_cancel, files_window_on_file_op_completed, files_window_op_weak_new(self));
+        kajo_files_clipboard_paste_with_progress_async(
+            self->current_dir,
+            self->ops_cancel,
+            files_window_on_file_op_progress,
+            files_window_op_weak_new(self),
+            files_window_op_weak_free,
+            files_window_on_file_op_completed,
+            files_window_op_weak_new(self)
+        );
     }
 }
 

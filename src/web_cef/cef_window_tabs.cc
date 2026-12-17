@@ -33,7 +33,10 @@
 
 namespace kajo_web {
 
-void KajoBrowserWindow::AttachTabView(uint64_t tab_id, const std::string& target, bool foreground) {
+void KajoBrowserWindow::AttachTabView(uint64_t tab_id,
+                                      const std::string& target,
+                                      bool foreground,
+                                      bool from_activate) {
   std::string preserved_favicon;
   TabColorSchemeOverride preserved_scheme = TabColorSchemeOverride::AUTO;
   if (auto it = tabs_.find(tab_id); it != tabs_.end()) {
@@ -67,10 +70,13 @@ void KajoBrowserWindow::AttachTabView(uint64_t tab_id, const std::string& target
     tabs_[tab_id].browser = view->GetBrowser();
   }
 
-  if (foreground || tabs_.size() == 1) {
-    ActivateTab(tab_id);
-  } else {
-    PushStateToChrome();
+  if (!from_activate) {
+    if (foreground || tabs_.size() == 1) {
+      ActivateTab(tab_id);
+    } else {
+      if (content_panel_) content_panel_->Layout();
+      PushStateToChrome();
+    }
   }
 }
 
@@ -317,18 +323,22 @@ void KajoBrowserWindow::ActivateTab(uint64_t tab_id) {
   TabEntry* existing = FindEntry(tab_id);
   if (target_meta && (target_meta->suspended || !existing || !existing->view)) {
     target_meta->suspended = FALSE;
-    AttachTabView(tab_id, target_meta->uri ? target_meta->uri : DefaultNewTabUrl(), false);
+    AttachTabView(tab_id, target_meta->uri ? target_meta->uri : DefaultNewTabUrl(),
+                  false, /*from_activate=*/true);
   }
   for (auto& kv : tabs_) {
     const bool is_act = (kv.first == tab_id);
     if (kv.second.view) kv.second.view->SetVisible(is_act);
-    if (is_act && kv.second.view && kv.second.browser && kv.second.browser->GetHost()) {
+    if (is_act && kv.second.view && kv.second.browser && kv.second.browser->GetHost() &&
+        overlay_mode_.empty() && !ctxmenu_open_ && !topbar_focused_) {
       kv.second.view->RequestFocus();
     }
   }
   if (target_meta) target_meta->suspended = FALSE;
   if (content_panel_) content_panel_->Layout();
   if (window_) window_->Layout();
+  SyncJsDialogOverlay();
+  UpdateOverlayBounds();
   ScheduleIdleSuspendTimer();
   PushStateImmediate();
 }
@@ -354,6 +364,9 @@ void KajoBrowserWindow::CloseTab(uint64_t tab_id) {
     DismissContextMenu(false);
   }
   CancelPermissionsForTab(tab_id);
+  CancelJsDialogsForTab(tab_id, true);
+  ClearUnresponsiveForTab(tab_id);
+  reload_after_terminate_tabs_.erase(tab_id);
   if (adblock_) adblock_->RemoveTabBlockedCount(static_cast<int>(tab_id));
   auto it = tabs_.find(tab_id);
   if (it != tabs_.end()) {
@@ -452,6 +465,9 @@ bool KajoBrowserWindow::SuspendTab(uint64_t tab_id, bool manual, bool under_pres
     }
   }
   CancelPermissionsForTab(tab_id);
+  CancelJsDialogsForTab(tab_id, true);
+  ClearUnresponsiveForTab(tab_id);
+  reload_after_terminate_tabs_.erase(tab_id);
   if (auto it = tabs_.find(tab_id); it != tabs_.end()) {
     CefRefPtr<CefBrowserView> v = it->second.view;
     CefRefPtr<CefBrowser> b = it->second.browser;
@@ -831,6 +847,13 @@ void KajoBrowserWindow::ToggleOverlay(const std::string& mode) {
 
 void KajoBrowserWindow::CloseOverlay() {
   if (overlay_mode_.empty()) return;
+  if (overlay_mode_ == "jsdialog") {
+    const PendingJsDialog* active_dlg = ActiveTabJsDialog();
+    if (active_dlg) {
+      RespondJsDialog(active_dlg->req_id, active_dlg->kind == "alert", "");
+      return;
+    }
+  }
   if (overlay_mode_ == "find") {
     if (TabEntry* e = ActiveEntry()) {
       if (e->browser && e->browser->GetHost()) e->browser->GetHost()->StopFinding(true);

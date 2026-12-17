@@ -2,6 +2,7 @@
 #include "files_model.h"
 #include "files_network.h"
 #include "files_dnd.h"
+#include "../config.h"
 #include "../common/kajo_widget_detach.h"
 #include <string.h>
 
@@ -32,6 +33,8 @@ struct _KajoFilesSidebar {
 
     char *current_uri;
     gboolean suppress_select;
+    guint cfg_sub_id;
+    GPtrArray *cached_pinned_uris;
 };
 
 static void
@@ -394,6 +397,189 @@ on_eject_btn_clicked(GtkButton *btn, gpointer user_data)
     }
 }
 
+/* ─── Pinned Folders Persistence (files.toml [pinned] folders) ─── */
+
+static char *
+normalize_pinned_uri(const char *uri)
+{
+    if (!uri || uri[0] == '\0')
+        return NULL;
+    g_autoptr(GFile) f = strstr(uri, "://")
+        ? g_file_new_for_uri(uri)
+        : g_file_new_for_path(uri);
+    return f ? g_file_get_uri(f) : NULL;
+}
+
+static gboolean
+uri_array_equal(const GPtrArray *a, const GPtrArray *b)
+{
+    guint na = a ? a->len : 0;
+    guint nb = b ? b->len : 0;
+    if (na != nb)
+        return FALSE;
+    for (guint i = 0; i < na; i++) {
+        const char *sa = g_ptr_array_index(a, i);
+        const char *sb = g_ptr_array_index(b, i);
+        if (g_strcmp0(sa, sb) != 0)
+            return FALSE;
+    }
+    return TRUE;
+}
+
+gboolean
+kajo_files_pinned_contains_uri(const char *uri)
+{
+    g_autofree char *norm = normalize_pinned_uri(uri);
+    if (!norm)
+        return FALSE;
+
+    g_autoptr(KajoFilesCfgRef) cfg = kajo_config_store_acquire_files(NULL);
+    if (!cfg || !cfg->pinned_folders)
+        return FALSE;
+
+    for (guint i = 0; i < cfg->pinned_folders->len; i++) {
+        const char *entry = g_ptr_array_index(cfg->pinned_folders, i);
+        g_autofree char *entry_norm = normalize_pinned_uri(entry);
+        if (entry_norm && g_strcmp0(entry_norm, norm) == 0)
+            return TRUE;
+    }
+    return FALSE;
+}
+
+typedef struct {
+    const char *norm_uri;
+    gboolean    changed;
+} PinnedMutateCtx;
+
+static void
+mutate_pin_add(KajoFilesCfg *draft, gpointer user_data)
+{
+    PinnedMutateCtx *m = user_data;
+    if (!draft->pinned_folders)
+        draft->pinned_folders = g_ptr_array_new_with_free_func(g_free);
+
+    for (guint i = 0; i < draft->pinned_folders->len; i++) {
+        const char *entry = g_ptr_array_index(draft->pinned_folders, i);
+        g_autofree char *entry_norm = normalize_pinned_uri(entry);
+        if (entry_norm && g_strcmp0(entry_norm, m->norm_uri) == 0)
+            return;
+    }
+    g_ptr_array_add(draft->pinned_folders, g_strdup(m->norm_uri));
+    m->changed = TRUE;
+}
+
+static void
+mutate_pin_remove(KajoFilesCfg *draft, gpointer user_data)
+{
+    PinnedMutateCtx *m = user_data;
+    if (!draft->pinned_folders)
+        return;
+
+    for (guint i = 0; i < draft->pinned_folders->len; i++) {
+        const char *entry = g_ptr_array_index(draft->pinned_folders, i);
+        g_autofree char *entry_norm = normalize_pinned_uri(entry);
+        if (entry_norm && g_strcmp0(entry_norm, m->norm_uri) == 0) {
+            g_ptr_array_remove_index(draft->pinned_folders, i);
+            m->changed = TRUE;
+            return;
+        }
+    }
+}
+
+gboolean
+kajo_files_pinned_add_uri(const char *uri)
+{
+    g_autofree char *norm = normalize_pinned_uri(uri);
+    if (!norm)
+        return FALSE;
+    PinnedMutateCtx m = { .norm_uri = norm, .changed = FALSE };
+    if (!kajo_config_store_update_files(NULL, mutate_pin_add, &m, NULL))
+        return FALSE;
+    return m.changed;
+}
+
+gboolean
+kajo_files_pinned_remove_uri(const char *uri)
+{
+    g_autofree char *norm = normalize_pinned_uri(uri);
+    if (!norm)
+        return FALSE;
+    PinnedMutateCtx m = { .norm_uri = norm, .changed = FALSE };
+    if (!kajo_config_store_update_files(NULL, mutate_pin_remove, &m, NULL))
+        return FALSE;
+    return m.changed;
+}
+
+static void
+on_unpin_btn_clicked(GtkButton *btn, gpointer user_data)
+{
+    KajoFilesSidebar *self = user_data;
+    const char *uri = g_object_get_data(G_OBJECT(btn), "pinned-uri");
+    const char *label = g_object_get_data(G_OBJECT(btn), "pinned-label");
+    if (!uri) return;
+
+    g_autofree char *uri_copy = g_strdup(uri);
+    g_autofree char *lbl_copy = g_strdup(label ? label : uri);
+    if (kajo_files_pinned_remove_uri(uri_copy)) {
+        g_autofree char *msg = g_strdup_printf("Unpinned folder: %s", lbl_copy);
+        emit_status(self, msg, FALSE);
+        kajo_files_sidebar_refresh(self);
+    }
+}
+
+static void
+append_pinned_row(KajoFilesSidebar *self, const char *uri)
+{
+    if (!uri || uri[0] == '\0')
+        return;
+
+    g_autoptr(GFile) f = g_file_new_for_uri(uri);
+    g_autofree char *base = f ? g_file_get_basename(f) : NULL;
+    g_autofree char *local_path = f ? g_file_get_path(f) : NULL;
+    const char *title = (base && base[0] != '\0') ? base : uri;
+    if (g_strcmp0(title, "/") == 0)
+        title = "Root (/)";
+    const char *icon_name = (f && !g_file_is_native(f))
+        ? "folder-remote-symbolic"
+        : "folder-symbolic";
+
+    GtkWidget *hbox = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
+    gtk_widget_set_valign(hbox, GTK_ALIGN_CENTER);
+    gtk_widget_set_tooltip_text(hbox, local_path ? local_path : uri);
+
+    GtkWidget *icon = gtk_image_new_from_icon_name(icon_name);
+    gtk_image_set_pixel_size(GTK_IMAGE(icon), 18);
+    gtk_widget_set_valign(icon, GTK_ALIGN_CENTER);
+
+    GtkWidget *lbl = gtk_label_new(title);
+    gtk_widget_add_css_class(lbl, "sidebar-label");
+    gtk_widget_set_hexpand(lbl, TRUE);
+    gtk_widget_set_halign(lbl, GTK_ALIGN_START);
+    gtk_widget_set_valign(lbl, GTK_ALIGN_CENTER);
+    gtk_label_set_ellipsize(GTK_LABEL(lbl), PANGO_ELLIPSIZE_END);
+
+    GtkWidget *unpin_btn = gtk_button_new_with_label("✕");
+    gtk_widget_add_css_class(unpin_btn, "flat");
+    gtk_widget_add_css_class(unpin_btn, "files-eject-btn");
+    gtk_widget_set_valign(unpin_btn, GTK_ALIGN_CENTER);
+    gtk_widget_set_tooltip_text(unpin_btn, "Unpin Folder");
+    g_object_set_data_full(G_OBJECT(unpin_btn), "pinned-uri", g_strdup(uri), g_free);
+    g_object_set_data_full(G_OBJECT(unpin_btn), "pinned-label", g_strdup(title), g_free);
+    g_signal_connect(unpin_btn, "clicked", G_CALLBACK(on_unpin_btn_clicked), self);
+
+    gtk_box_append(GTK_BOX(hbox), icon);
+    gtk_box_append(GTK_BOX(hbox), lbl);
+    gtk_box_append(GTK_BOX(hbox), unpin_btn);
+
+    g_object_set_data_full(G_OBJECT(hbox), "target-uri", g_strdup(uri), g_free);
+
+    GtkWidget *row = gtk_list_box_row_new();
+    gtk_list_box_row_set_child(GTK_LIST_BOX_ROW(row), hbox);
+    if (self->drop_cb)
+        kajo_files_dnd_attach_uri_drop_target(row, uri, self->drop_cb, self->drop_user_data);
+    gtk_list_box_append(self->list_box, row);
+}
+
 /* ─── Sidebar Row Builders (Matching kajo-settings) ─── */
 
 static void
@@ -634,6 +820,24 @@ kajo_files_sidebar_refresh(KajoFilesSidebar *self)
         : g_strdup("Trash");
     append_place_row(self, "user-trash-symbolic", trash_lbl, NULL, "trash:///", NULL);
 
+    /* 1b. PINNED FOLDERS (only shown when at least one folder is pinned) */
+    g_autoptr(KajoFilesCfgRef) files_cfg = kajo_config_store_acquire_files(NULL);
+    if (self->cached_pinned_uris)
+        g_ptr_array_set_size(self->cached_pinned_uris, 0);
+    else
+        self->cached_pinned_uris = g_ptr_array_new_with_free_func(g_free);
+
+    if (files_cfg && files_cfg->pinned_folders && files_cfg->pinned_folders->len > 0) {
+        append_category_header(self->list_box, "PINNED FOLDERS");
+        for (guint i = 0; i < files_cfg->pinned_folders->len; i++) {
+            const char *pin_uri = g_ptr_array_index(files_cfg->pinned_folders, i);
+            if (!pin_uri || pin_uri[0] == '\0')
+                continue;
+            g_ptr_array_add(self->cached_pinned_uris, g_strdup(pin_uri));
+            append_pinned_row(self, pin_uri);
+        }
+    }
+
     /* 2. DEVICES & DRIVES */
     append_category_header(self->list_box, "DEVICES & DRIVES");
 
@@ -758,6 +962,21 @@ on_sidebar_row_selected(GtkListBox *box G_GNUC_UNUSED, GtkListBoxRow *row, gpoin
 }
 
 static void
+on_files_config_changed(KajoConfigStore *store G_GNUC_UNUSED,
+                        KajoConfigDomain changed_domains,
+                        gpointer user_data)
+{
+    KajoFilesSidebar *self = user_data;
+    if (!self || (changed_domains & KAJO_CONFIG_DOMAIN_FILES) == 0)
+        return;
+
+    g_autoptr(KajoFilesCfgRef) cfg = kajo_config_store_acquire_files(NULL);
+    const GPtrArray *latest = cfg ? cfg->pinned_folders : NULL;
+    if (!uri_array_equal(self->cached_pinned_uris, latest))
+        kajo_files_sidebar_refresh(self);
+}
+
+static void
 on_vol_monitor_changed(GVolumeMonitor *monitor G_GNUC_UNUSED,
                        gpointer item G_GNUC_UNUSED,
                        gpointer user_data)
@@ -796,6 +1015,8 @@ kajo_files_sidebar_new(GtkListBox *list_box,
     }
 
     g_signal_connect(self->list_box, "row-selected", G_CALLBACK(on_sidebar_row_selected), self);
+    self->cfg_sub_id = kajo_config_store_subscribe(
+        NULL, KAJO_CONFIG_DOMAIN_FILES, on_files_config_changed, self, NULL);
     kajo_files_sidebar_refresh(self);
 
     return self;
@@ -819,6 +1040,10 @@ kajo_files_sidebar_detach(KajoFilesSidebar *self)
     if (self->alive) {
         g_cancellable_cancel(self->alive);
         g_clear_object(&self->alive);
+    }
+    if (self->cfg_sub_id > 0) {
+        kajo_config_store_unsubscribe(NULL, self->cfg_sub_id);
+        self->cfg_sub_id = 0;
     }
     if (self->vol_monitor) {
         g_signal_handlers_disconnect_by_data(self->vol_monitor, self);
@@ -847,6 +1072,10 @@ kajo_files_sidebar_free(KajoFilesSidebar *self)
     kajo_files_sidebar_detach(self);
     g_clear_object(&self->active_mount_op);
     g_clear_object(&self->pending_nav_file);
+    if (self->cached_pinned_uris) {
+        g_ptr_array_unref(self->cached_pinned_uris);
+        self->cached_pinned_uris = NULL;
+    }
     g_free(self->current_uri);
     g_free(self);
 }

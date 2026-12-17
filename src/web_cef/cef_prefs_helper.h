@@ -20,6 +20,16 @@ cef_log_severity_t ParseCefLogSeverity(const char* env_val);
  * (or if either URL is not http/https). */
 bool IsSameSiteUrl(const std::string& req_url, const std::string& first_party_url);
 
+/* Evaluates whether a cookie may be sent/saved under |cookie_policy|.
+ * Top-level main-frame navigations/redirects are always allowed under
+ * KAJO_WEB_COOKIES_NO_THIRD_PARTY so cross-site links and SSO redirects do
+ * not strip first-party session cookies. */
+bool ShouldAllowCookieForPolicy(int cookie_policy,
+                                bool is_main_frame,
+                                const std::string& req_url,
+                                const std::string& first_party_url,
+                                const std::string& fallback_top_url);
+
 struct LoadedUserScripts {
   std::string combined_css;
   std::vector<std::pair<std::string, std::string>> js_files;

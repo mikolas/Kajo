@@ -334,6 +334,7 @@ typedef struct {
     gboolean           sort_folders_first;
     gboolean           show_hidden;
     gboolean           show_inspector;
+    GPtrArray         *pinned_folders; /* gchar* canonical folder URIs */
 } KajoFilesCfg;
 
 /* ─── 5. Tracker & Synth Workstation Domain (mod.toml) ─── */

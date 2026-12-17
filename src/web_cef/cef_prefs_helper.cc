@@ -72,6 +72,22 @@ bool IsSameSiteUrl(const std::string& req_url, const std::string& first_party_ur
   return IsSameSiteHost(req_host, fp_host);
 }
 
+bool ShouldAllowCookieForPolicy(int cookie_policy,
+                                bool is_main_frame,
+                                const std::string& req_url,
+                                const std::string& first_party_url,
+                                const std::string& fallback_top_url) {
+  if (cookie_policy == KAJO_WEB_COOKIES_NEVER) return false;
+  if (cookie_policy == KAJO_WEB_COOKIES_ALWAYS) return true;
+  if (req_url.rfind("http://", 0) != 0 && req_url.rfind("https://", 0) != 0) return true;
+  if (is_main_frame) return true;
+  std::string fp = first_party_url;
+  if (fp.empty() || fp == "about:blank") {
+    fp = fallback_top_url;
+  }
+  return IsSameSiteUrl(req_url, fp);
+}
+
 LoadedUserScripts LoadUserScriptsFromDir(const std::string& scripts_dir) {
   LoadedUserScripts out;
   if (scripts_dir.empty()) return out;

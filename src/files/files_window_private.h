@@ -85,7 +85,9 @@ struct _KajoFilesWindow {
     GtkWidget *empty_label;
     GtkWidget *inspector_vbox;
 
+    GtkWidget *op_progress_bar;
     GtkWidget *status_left_label;
+    GtkWidget *op_progress_detail_label;
     GtkWidget *btn_cancel_op;
     GtkWidget *status_right_label;
     GtkWidget *fs_usage_bar;
@@ -118,6 +120,7 @@ struct _KajoFilesWindow {
     GtkWidget *ctx_btn_compress;
     GtkWidget *ctx_btn_item_terminal;
     GtkWidget *ctx_btn_item_newwin;
+    GtkWidget *ctx_btn_pin;
     GtkWidget *ctx_btn_restore_trash;
     GtkWidget *ctx_btn_cut;
     GtkWidget *ctx_btn_rename;
@@ -126,6 +129,7 @@ struct _KajoFilesWindow {
     GtkWidget *ctx_btn_bg_mkdir;
     GtkWidget *ctx_btn_bg_new_file;
     GtkWidget *ctx_btn_bg_paste;
+    GtkWidget *ctx_btn_bg_pin;
     GtkWidget *ctx_ow_mime_lbl;
     GtkWidget *ctx_ow_list_box;
     GtkWidget *ctx_ow_default_btn;
@@ -146,11 +150,20 @@ struct _KajoFilesWindow {
 
     /* State */
     GFile *current_dir;
+    GFile *monitored_dir;
+    GFile *enum_target_dir;
     GCancellable *enum_cancel;
     GCancellable *ops_cancel;
     guint active_ops_count;
+    guint op_pulse_timer_id;
+    char *op_detail_wide;
+    char *op_detail_narrow;
+    char *op_last_source_dir_uri;
     GFileMonitor *dir_monitor;
     guint monitor_debounce_id;
+    guint monitor_change_debounce_id;
+    gboolean enum_in_flight;
+    gboolean reload_pending;
 
     GPtrArray *all_items;      /* KajoFileItem* */
     GPtrArray *visible_items;  /* KajoFileItem* (filtered & sorted) */
@@ -186,6 +199,7 @@ void files_window_set_status_message(KajoFilesWindow *self, const char *msg, gbo
 void files_window_update_status_and_capacity_bar(KajoFilesWindow *self);
 void files_window_save_prefs(KajoFilesWindow *self);
 void files_window_reload_directory(KajoFilesWindow *self);
+void files_window_schedule_soft_reload(KajoFilesWindow *self);
 
 /* Defined in files_window_views.c */
 void files_window_rebuild_filtered_view(KajoFilesWindow *self);
@@ -206,6 +220,8 @@ void     files_window_set_widget_active_class(GtkWidget *w, gboolean active);
 void     files_window_begin_op(KajoFilesWindow *self, const char *status_msg);
 void     files_window_cancel_active_ops(KajoFilesWindow *self);
 gpointer files_window_op_weak_new(KajoFilesWindow *self);
+void     files_window_op_weak_free(gpointer data);
+void     files_window_on_file_op_progress(const KajoFileOpProgress *progress, gpointer user_data);
 void     files_window_on_file_op_completed(gboolean success, const char *message, GError *error, gpointer user_data);
 void     on_trash_restore_clicked(GtkButton *btn, gpointer user_data);
 void     on_btn_inspector_clicked(GtkButton *btn, gpointer user_data);

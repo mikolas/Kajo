@@ -506,6 +506,7 @@ void FilterSnapshot::Finalize() {
   std::sort(exc_domain_rule_index.begin(), exc_domain_rule_index.end(), keyed_less);
   std::sort(generic_token_index.begin(), generic_token_index.end(), keyed_less);
   std::sort(domain_cosmetic_index.begin(), domain_cosmetic_index.end(), keyed_less);
+  std::sort(domain_cosmetic_exc_index.begin(), domain_cosmetic_exc_index.end(), keyed_less);
 
   arena.shrink_to_fit();
   domain_pool.shrink_to_fit();
@@ -522,6 +523,9 @@ void FilterSnapshot::Finalize() {
   global_cosmetic.shrink_to_fit();
   domain_cosmetic_storage.shrink_to_fit();
   domain_cosmetic_index.shrink_to_fit();
+  global_cosmetic_exc.shrink_to_fit();
+  domain_cosmetic_exc_storage.shrink_to_fit();
+  domain_cosmetic_exc_index.shrink_to_fit();
 }
 
 size_t FilterSnapshot::MemoryFootprintBytes() const {
@@ -539,7 +543,10 @@ size_t FilterSnapshot::MemoryFootprintBytes() const {
          exc_rules.capacity() * sizeof(CompactNetRule) +
          global_cosmetic.capacity() * sizeof(CompactCosmeticRule) +
          domain_cosmetic_storage.capacity() * sizeof(CompactCosmeticRule) +
-         domain_cosmetic_index.capacity() * sizeof(KeyedIdx);
+         domain_cosmetic_index.capacity() * sizeof(KeyedIdx) +
+         global_cosmetic_exc.capacity() * sizeof(CompactCosmeticRule) +
+         domain_cosmetic_exc_storage.capacity() * sizeof(CompactCosmeticRule) +
+         domain_cosmetic_exc_index.capacity() * sizeof(KeyedIdx);
 }
 
 const std::vector<FilterListSpec> &GetDefaultFilterListSpecs() {
@@ -579,6 +586,64 @@ size_t CefAdblockEngine::ParseFilterStreamInto(std::istream &in,
     if (trimmed[0] == '#' &&
         (trimmed.size() == 1 || (trimmed[1] != '#' && trimmed[1] != '@' &&
                                  trimmed[1] != '?'))) {
+      continue;
+    }
+
+    // Cosmetic exception: [domains]#@#selector
+    auto exc_hh = trimmed.find("#@#");
+    if (exc_hh != std::string_view::npos) {
+      std::string_view prefix = trimmed.substr(0, exc_hh);
+      std::string_view sel = TrimAsciiView(trimmed.substr(exc_hh + 3));
+      if (sel.empty() || sel.front() == '+' || HasUnsupportedProceduralCss(sel) ||
+          sel.find('{') != std::string_view::npos) {
+        continue;
+      }
+      if (prefix.empty()) {
+        CompactCosmeticRule cr;
+        cr.selector = snap.Intern(sel);
+        snap.global_cosmetic_exc.push_back(cr);
+        ++added;
+      } else {
+        std::vector<std::string> inc;
+        std::vector<std::string> exc;
+        size_t p = 0;
+        std::string low_p = ToLowerAscii(prefix);
+        while (p < low_p.size()) {
+          size_t c = low_p.find(',', p);
+          std::string_view tok = (c == std::string::npos)
+                                     ? std::string_view(low_p).substr(p)
+                                     : std::string_view(low_p).substr(p, c - p);
+          p = (c == std::string::npos) ? low_p.size() : c + 1;
+          std::string_view t = TrimAsciiView(tok);
+          if (t.empty())
+            continue;
+          if (t[0] == '~')
+            exc.emplace_back(t.substr(1));
+          else
+            inc.emplace_back(t);
+        }
+        if (inc.empty()) {
+          CompactCosmeticRule cr;
+          cr.selector = snap.Intern(sel);
+          AppendDomainSlice(snap, exc, &cr.exc_off, &cr.exc_len);
+          snap.global_cosmetic_exc.push_back(cr);
+          ++added;
+        } else {
+          CompactCosmeticRule cr;
+          cr.selector = snap.Intern(sel);
+          AppendDomainSlice(snap, exc, &cr.exc_off, &cr.exc_len);
+          const uint32_t cidx = static_cast<uint32_t>(snap.domain_cosmetic_exc_storage.size());
+          snap.domain_cosmetic_exc_storage.push_back(cr);
+          for (const auto &d : inc) {
+            snap.domain_cosmetic_exc_index.push_back({snap.Intern(d), cidx});
+          }
+          ++added;
+        }
+      }
+      continue;
+    }
+
+    if (trimmed.find("#?#") != std::string_view::npos) {
       continue;
     }
 
@@ -637,11 +702,6 @@ size_t CefAdblockEngine::ParseFilterStreamInto(std::istream &in,
           ++added;
         }
       }
-      continue;
-    }
-
-    if (trimmed.find("#@#") != std::string_view::npos ||
-        trimmed.find("#?#") != std::string_view::npos) {
       continue;
     }
 
@@ -1113,14 +1173,42 @@ std::string CefAdblockEngine::GetCosmeticCssForHost(const std::string &host) con
     return false;
   };
 
+  std::unordered_set<std::string_view> excepted_selectors;
+  auto collect_exc_key = [&](std::string_view key) {
+    ForEachIndexedMatch(*snap, snap->domain_cosmetic_exc_index, key, [&](uint32_t idx) {
+      const auto &cr = snap->domain_cosmetic_exc_storage[idx];
+      if (!is_excluded(cr)) {
+        excepted_selectors.insert(snap->View(cr.selector));
+      }
+      return false;
+    });
+  };
+  {
+    std::string_view lhv(lh);
+    collect_exc_key(lhv);
+    size_t epos = 0;
+    while ((epos = lhv.find('.', epos)) != std::string_view::npos) {
+      ++epos;
+      if (epos < lhv.size()) {
+        collect_exc_key(lhv.substr(epos));
+      }
+    }
+    for (const auto &cr : snap->global_cosmetic_exc) {
+      if (!is_excluded(cr)) {
+        excepted_selectors.insert(snap->View(cr.selector));
+      }
+    }
+  }
+
   size_t domain_added = 0;
   auto collect_domain_key = [&](std::string_view key) {
     ForEachIndexedMatch(*snap, snap->domain_cosmetic_index, key, [&](uint32_t idx) {
       if (domain_added >= kMaxDomainCosmeticInjected)
         return true;
       const auto &cr = snap->domain_cosmetic_storage[idx];
-      if (!is_excluded(cr)) {
-        selectors.push_back(snap->View(cr.selector));
+      std::string_view sv = snap->View(cr.selector);
+      if (!is_excluded(cr) && excepted_selectors.find(sv) == excepted_selectors.end()) {
+        selectors.push_back(sv);
         ++domain_added;
       }
       return false;
@@ -1142,8 +1230,9 @@ std::string CefAdblockEngine::GetCosmeticCssForHost(const std::string &host) con
   for (const auto &cr : snap->global_cosmetic) {
     if (global_added >= kMaxGlobalCosmeticInjected)
       break;
-    if (!is_excluded(cr)) {
-      selectors.push_back(snap->View(cr.selector));
+    std::string_view sv = snap->View(cr.selector);
+    if (!is_excluded(cr) && excepted_selectors.find(sv) == excepted_selectors.end()) {
+      selectors.push_back(sv);
       ++global_added;
     }
   }
