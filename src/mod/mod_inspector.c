@@ -272,7 +272,7 @@ on_rem_clicked(GtkButton *btn G_GNUC_UNUSED, gpointer d)
     if (idx >= 0) {
         kajo_mod_playlist_remove_at(self->playlist, (guint)idx);
         if (self->playlist->items->len == 0) {
-            kajo_mod_audio_set_engine(self->audio, NULL, FALSE);
+            self->audio_gen = kajo_mod_audio_set_engine(self->audio, NULL, FALSE);
             self->active_pl_index = -1;
             mod_window_reset_ui_to_idle(self);
         }
@@ -284,7 +284,7 @@ static void
 on_clr_clicked(GtkButton *btn G_GNUC_UNUSED, gpointer d)
 {
     KajoModWindow *self = KAJO_MOD_WINDOW(d);
-    kajo_mod_audio_set_engine(self->audio, NULL, FALSE);
+    self->audio_gen = kajo_mod_audio_set_engine(self->audio, NULL, FALSE);
     kajo_mod_playlist_clear(self->playlist);
     self->active_pl_index = -1;
     mod_window_reset_ui_to_idle(self);
