@@ -586,7 +586,7 @@ if command -v Xwayland >/dev/null 2>&1; then
     check "xwayland.enabled = false leaves DISPLAY unset" 0 $XW_OFF_RC
 fi
 
-# Zoomed overview IPC toggle with a mapped client window
+# Zoomed overview IPC toggle with a mapped client window (multiple rebuild cycles)
 OV_RC=0
 timeout 30 "$KC" -q --exit-with-command -- sh -c "
     set -e
@@ -594,14 +594,17 @@ timeout 30 "$KC" -q --exit-with-command -- sh -c "
     PID=\$!
     for _ in \$(seq 50); do [ -f '$RT/ov.ready' ] && break; sleep 0.02; done
     [ -f '$RT/ov.ready' ]
-    \"$KC\" msg action toggle-overview | grep -q '\"ok\"'
-    sleep 0.05
-    \"$KC\" msg action toggle-overview | grep -q '\"ok\"'
+    for _ in 1 2 3 4 5; do
+        \"$KC\" msg action toggle-overview | grep -q '\"ok\"'
+        sleep 0.05
+        \"$KC\" msg action toggle-overview | grep -q '\"ok\"'
+        sleep 0.02
+    done
     \"$KC\" msg get-windows | grep -q '\"ok\"'
     rm -f '$RT/ov.ready'
     wait \"\$PID\" || true
 " || OV_RC=1
-check "toggle-overview IPC opens and closes cleanly with mapped window" 0 $OV_RC
+check "toggle-overview IPC opens and closes cleanly across rebuild cycles" 0 $OV_RC
 
 # Regression: abrupt client exit while overview is open must detach mirror without UAF
 OV_EXIT_RC=0

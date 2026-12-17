@@ -1000,6 +1000,8 @@ static void test_popup_policy_snapshot_concurrency(void) {
   g_assert_false(store.ShouldAllowNativePopup(
       "https://login.microsoftonline.com/common/oauth2/authorize", false));
   g_assert_false(store.ShouldAllowNativePopup("https://example.com/page", true));
+  g_assert_true(store.ShouldAllowNativePopup("https://example.com/page", true, true));
+  g_assert_false(store.ShouldAllowNativePopup("https://example.com/page", false, true));
   g_assert_false(store.ShouldAllowNativePopup("https://example.com/page", false));
 
   /* WebApp policy */
@@ -1423,6 +1425,115 @@ static void test_cookie_policy_main_frame_and_third_party(void) {
       "https://tracker.other.invalid/pixel", "https://mail.google.com/", ""));
 }
 
+static void test_shortcut_dispatch_phase_parity(void) {
+  /* Reserved browser shortcuts stay in PreKey so tabs can always be closed/switched. */
+  g_assert_true(ClassifyTabShortcutPhase('T', true, false, false) ==
+                ShortcutDispatchPhase::kPreKeyReserved);
+  g_assert_true(ClassifyTabShortcutPhase('T', true, true, false) ==
+                ShortcutDispatchPhase::kPreKeyReserved);
+  g_assert_true(ClassifyTabShortcutPhase('W', true, false, false) ==
+                ShortcutDispatchPhase::kPreKeyReserved);
+  g_assert_true(ClassifyTabShortcutPhase('L', true, false, false) ==
+                ShortcutDispatchPhase::kPreKeyReserved);
+  g_assert_true(ClassifyTabShortcutPhase('D', false, false, true) ==
+                ShortcutDispatchPhase::kPreKeyReserved);
+  g_assert_true(ClassifyTabShortcutPhase(0x09, true, false, false) ==
+                ShortcutDispatchPhase::kPreKeyReserved);
+  g_assert_true(ClassifyTabShortcutPhase('1', false, false, true) ==
+                ShortcutDispatchPhase::kPreKeyReserved);
+  g_assert_true(ClassifyTabShortcutPhase('U', true, true, false) ==
+                ShortcutDispatchPhase::kPreKeyReserved);
+  g_assert_true(ClassifyTabShortcutPhase('N', true, true, false) ==
+                ShortcutDispatchPhase::kPreKeyReserved);
+  g_assert_true(ClassifyTabShortcutPhase(0xBC, true, false, false) ==
+                ShortcutDispatchPhase::kPreKeyReserved);
+  g_assert_true(ClassifyTabShortcutPhase(0x7A, false, false, false) ==
+                ShortcutDispatchPhase::kPreKeyReserved);
+  g_assert_true(ClassifyTabShortcutPhase(0x7B, false, false, false) ==
+                ShortcutDispatchPhase::kPreKeyReserved);
+
+  /* Web-app overridable shortcuts defer to PostKeyFallback so pages get first crack. */
+  g_assert_true(ClassifyTabShortcutPhase('B', true, false, false) ==
+                ShortcutDispatchPhase::kPostKeyFallback);
+  g_assert_true(ClassifyTabShortcutPhase('K', true, false, false) ==
+                ShortcutDispatchPhase::kPostKeyFallback);
+  g_assert_true(ClassifyTabShortcutPhase('U', true, false, false) ==
+                ShortcutDispatchPhase::kPostKeyFallback);
+  g_assert_true(ClassifyTabShortcutPhase('F', true, false, false) ==
+                ShortcutDispatchPhase::kPostKeyFallback);
+  g_assert_true(ClassifyTabShortcutPhase('D', true, false, false) ==
+                ShortcutDispatchPhase::kPostKeyFallback);
+  g_assert_true(ClassifyTabShortcutPhase('R', true, false, false) ==
+                ShortcutDispatchPhase::kPostKeyFallback);
+  g_assert_true(ClassifyTabShortcutPhase('R', true, true, false) ==
+                ShortcutDispatchPhase::kPostKeyFallback);
+  g_assert_true(ClassifyTabShortcutPhase('J', true, false, false) ==
+                ShortcutDispatchPhase::kPostKeyFallback);
+  g_assert_true(ClassifyTabShortcutPhase('M', true, false, false) ==
+                ShortcutDispatchPhase::kPostKeyFallback);
+  g_assert_true(ClassifyTabShortcutPhase('V', true, true, false) ==
+                ShortcutDispatchPhase::kPostKeyFallback);
+  g_assert_true(ClassifyTabShortcutPhase('P', true, false, false) ==
+                ShortcutDispatchPhase::kPostKeyFallback);
+  g_assert_true(ClassifyTabShortcutPhase(0xBB, true, false, false, '+', '=') ==
+                ShortcutDispatchPhase::kPostKeyFallback);
+  g_assert_true(ClassifyTabShortcutPhase(0x25, false, false, true) ==
+                ShortcutDispatchPhase::kPostKeyFallback);
+  g_assert_true(ClassifyTabShortcutPhase(0x74, false, false, false) ==
+                ShortcutDispatchPhase::kPostKeyFallback);
+
+  /* Normal editing/navigation keys are not intercepted. */
+  g_assert_true(ClassifyTabShortcutPhase('C', true, false, false) ==
+                ShortcutDispatchPhase::kNone);
+  g_assert_true(ClassifyTabShortcutPhase('V', true, false, false) ==
+                ShortcutDispatchPhase::kNone);
+  g_assert_true(ClassifyTabShortcutPhase(0x1B, false, false, false) ==
+                ShortcutDispatchPhase::kNone);
+}
+
+static void test_compat_helpers_protocols_certs_pdf_and_perms(void) {
+  std::string scheme;
+  g_assert_true(IsSafeExternalProtocolScheme("mailto:alice@example.com", &scheme));
+  g_assert_cmpstr(scheme.c_str(), ==, "mailto");
+  g_assert_true(IsSafeExternalProtocolScheme("ZoomMtg://zoom.us/join?confno=123", &scheme));
+  g_assert_cmpstr(scheme.c_str(), ==, "zoommtg");
+  g_assert_true(IsSafeExternalProtocolScheme("msteams://teams.microsoft.com/l/meetup", &scheme));
+  g_assert_true(IsSafeExternalProtocolScheme("vscode://file/home/user/a.c", &scheme));
+  g_assert_true(IsSafeExternalProtocolScheme("magnet:?xt=urn:btih:abc", &scheme));
+  /* Unsafe / internal schemes must be rejected. */
+  g_assert_false(IsSafeExternalProtocolScheme("javascript:alert(1)"));
+  g_assert_false(IsSafeExternalProtocolScheme("file:///etc/passwd"));
+  g_assert_false(IsSafeExternalProtocolScheme("data:text/html,hi"));
+  g_assert_false(IsSafeExternalProtocolScheme("http://example.com"));
+  g_assert_false(IsSafeExternalProtocolScheme("https://example.com"));
+  g_assert_false(IsSafeExternalProtocolScheme("kajo://settings"));
+  g_assert_false(IsSafeExternalProtocolScheme("sh:rm -rf /"));
+  g_assert_false(IsSafeExternalProtocolScheme(":missing"));
+
+  g_assert_nonnull(strstr(FormatCertErrorLabel(-202).c_str(), "ERR_CERT_AUTHORITY_INVALID"));
+  g_assert_nonnull(strstr(FormatCertErrorLabel(-201).c_str(), "ERR_CERT_DATE_INVALID"));
+  g_assert_nonnull(strstr(FormatCertErrorLabel(-999).c_str(), "-999"));
+
+  const std::string pdf1 = SanitizePdfFilename("Quarterly Report (Q4) / 2026");
+  const std::string pdf2 = SanitizePdfFilename("invoice.pdf");
+  const std::string pdf3 = SanitizePdfFilename("///");
+  g_assert_cmpstr(pdf1.c_str(), ==, "Quarterly_Report_Q4_2026.pdf");
+  g_assert_cmpstr(pdf2.c_str(), ==, "invoice.pdf");
+  g_assert_cmpstr(pdf3.c_str(), ==, "page.pdf");
+
+  /* Expanded CEF 156 permission labels */
+  const std::string p1 = FormatPermissionLabel(0, CEF_PERMISSION_TYPE_STORAGE_ACCESS);
+  const std::string p2 = FormatPermissionLabel(0, CEF_PERMISSION_TYPE_FILE_SYSTEM_ACCESS);
+  const std::string p3 = FormatPermissionLabel(0, CEF_PERMISSION_TYPE_WINDOW_MANAGEMENT);
+  const std::string p4 = FormatPermissionLabel(0, CEF_PERMISSION_TYPE_IDENTITY_PROVIDER);
+  const std::string p5 = FormatPermissionLabel(0, CEF_PERMISSION_TYPE_REGISTER_PROTOCOL_HANDLER);
+  g_assert_cmpstr(p1.c_str(), ==, "Cross-Site Storage");
+  g_assert_cmpstr(p2.c_str(), ==, "File System Access");
+  g_assert_cmpstr(p3.c_str(), ==, "Window Management");
+  g_assert_cmpstr(p4.c_str(), ==, "Sign-In Identity");
+  g_assert_cmpstr(p5.c_str(), ==, "Protocol Handler");
+}
+
 int main(int argc, char** argv) {
   /* Never contact the user's live desktop notification daemon during unit tests. */
   g_setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent-kajo-test-dbus", TRUE);
@@ -1437,6 +1548,8 @@ int main(int argc, char** argv) {
   g_test_add_func("/web_cef/core/webapps", test_webapps_core_and_manifest);
   g_test_add_func("/web_cef/core/ipc_app_forwarding", test_ipc_app_forwarding);
   g_test_add_func("/web_cef/core/zoom_shortcuts", test_zoom_shortcut_classifier_and_levels);
+  g_test_add_func("/web_cef/core/shortcut_dispatch_phase", test_shortcut_dispatch_phase_parity);
+  g_test_add_func("/web_cef/core/compat_helpers", test_compat_helpers_protocols_certs_pdf_and_perms);
   g_test_add_func("/web_cef/core/media_dl", test_media_dl_helpers_and_ffmpeg);
   g_test_add_func("/web_cef/core/context_menu_helpers", test_context_menu_helpers);
   g_test_add_func("/web_cef/core/color_scheme_and_canvas", test_color_scheme_and_canvas_defaults);

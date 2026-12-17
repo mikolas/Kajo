@@ -201,6 +201,8 @@ let curState = null;
 let selectedIdx = 0;
 let editingProfileId = '';
 let confirmDeleteProfileId = '';
+let renderedModalKey = '';
+let forceOverlayRender = false;
 
 window.__kajoOverlayStep = (delta) => {
   const items = root.querySelectorAll('.item');
@@ -244,11 +246,14 @@ window.__kajoApply = (s) => {
   if (s.icon_size_px) ds.setProperty('--metro-icon-size', s.icon_size_px + 'px');
 
   const modeChanged = !curState || curState.overlay_mode !== s.overlay_mode;
+  const forceNow = forceOverlayRender;
+  forceOverlayRender = false;
   curState = s;
   if (modeChanged) {
     selectedIdx = 0;
     editingProfileId = '';
     confirmDeleteProfileId = '';
+    renderedModalKey = '';
   }
   const mode = s.overlay_mode || '';
 
@@ -353,6 +358,54 @@ window.__kajoApply = (s) => {
       listEl.appendChild(row);
     });
     return;
+  }
+
+  /* Preserve active user input in form/modal overlays across background state pushes. */
+  if (!modeChanged && !forceNow) {
+    if (mode === 'bookmark' && root.querySelector('#bmTitle')) return;
+    if (mode === 'new_group' && root.querySelector('#grpNameInp')) return;
+    if (mode === 'install_app' && root.querySelector('#appNameInp')) {
+      const d = s.install_draft || {};
+      const existingInp = root.querySelector('#appNameInp');
+      if (d.name && !existingInp.dataset.dirty) existingInp.value = d.name;
+      const scInp = root.querySelector('#appScopeInp');
+      if (d.scope && scInp && !scInp.dataset.dirty) scInp.value = d.scope;
+      const thInp = root.querySelector('#appThemeInp');
+      const sw = root.querySelector('#appThemeSwatch');
+      if (d.theme_color && thInp && !thInp.dataset.dirty) {
+        thInp.value = d.theme_color;
+        if (sw) sw.style.background = d.theme_color;
+      }
+      const icInp = root.querySelector('#appIconInp');
+      if (d.icon_url && icInp && !icInp.dataset.dirty) icInp.value = d.icon_url;
+      return;
+    }
+    if (mode === 'profiles') {
+      const ae = document.activeElement;
+      if (ae && (ae.id === 'newProfileInp' || ae.classList.contains('prof-rename-inp'))) {
+        return;
+      }
+    }
+    if (mode === 'jsdialog') {
+      const dlg = s.active_js_dialog || {};
+      const key = 'jsdialog:' + (dlg.req_id || 0);
+      if (renderedModalKey === key && root.firstChild) return;
+    }
+    if (mode === 'auth') {
+      const a = s.active_auth_dialog || {};
+      const key = 'auth:' + (a.req_id || 0);
+      if (renderedModalKey === key && root.querySelector('#authUserInp')) return;
+    }
+    if (mode === 'certerror') {
+      const c = s.active_cert_error || {};
+      const key = 'certerror:' + (c.req_id || 0);
+      if (renderedModalKey === key && root.firstChild) return;
+    }
+    if (mode === 'ext_proto') {
+      const p = s.active_ext_proto || {};
+      const key = 'ext_proto:' + (p.req_id || 0);
+      if (renderedModalKey === key && root.firstChild) return;
+    }
   }
 
   root.innerHTML = '';
@@ -678,7 +731,6 @@ window.__kajoApply = (s) => {
     act.append(bAll, bDir, bClr, bSet);
     root.appendChild(act);
   } else if (mode === 'bookmark') {
-    if (!modeChanged && root.querySelector('#bmTitle')) return;
     const bm = s.active_bookmark || {};
     root.appendChild(renderHeader('★ BOOKMARK PAGE'));
     const body = document.createElement('div');
@@ -739,7 +791,6 @@ window.__kajoApply = (s) => {
     root.appendChild(act);
     setTimeout(() => { tInp.focus(); tInp.select(); }, 10);
   } else if (mode === 'new_group') {
-    if (!modeChanged && root.querySelector('#grpNameInp')) return;
     root.appendChild(renderHeader('▤ ASSIGN TAB GROUP'));
     const body = document.createElement('div');
     body.className = 'form-body';
@@ -772,21 +823,6 @@ window.__kajoApply = (s) => {
     setTimeout(() => { gInp.focus(); gInp.select(); }, 10);
   } else if (mode === 'install_app') {
     const d = s.install_draft || {};
-    const existingInp = root.querySelector('#appNameInp');
-    if (!modeChanged && existingInp) {
-      if (d.name && !existingInp.dataset.dirty) existingInp.value = d.name;
-      const scInp = root.querySelector('#appScopeInp');
-      if (d.scope && scInp && !scInp.dataset.dirty) scInp.value = d.scope;
-      const thInp = root.querySelector('#appThemeInp');
-      const sw = root.querySelector('#appThemeSwatch');
-      if (d.theme_color && thInp && !thInp.dataset.dirty) {
-        thInp.value = d.theme_color;
-        if (sw) sw.style.background = d.theme_color;
-      }
-      const icInp = root.querySelector('#appIconInp');
-      if (d.icon_url && icInp && !icInp.dataset.dirty) icInp.value = d.icon_url;
-      return;
-    }
     root.appendChild(renderHeader(d.already_installed ? '⊞ MANAGE WEB APP' : '⊞ INSTALL WEB APP'));
     const body = document.createElement('div');
     body.className = 'form-body';
@@ -880,19 +916,25 @@ window.__kajoApply = (s) => {
       row.className = 'item' + (p.active ? ' sel' : '');
       if (editingProfileId === p.id) {
         const rinp = document.createElement('input');
-        rinp.className = 'form-inp';
+        rinp.className = 'form-inp prof-rename-inp';
         rinp.style.cssText = 'flex:1;padding:3px 6px;';
         rinp.value = p.name || '';
         const commitRename = () => {
           const v = rinp.value.trim();
           editingProfileId = '';
+          forceOverlayRender = true;
           if (v) send('rename_profile', { id: p.id, name: v });
           else window.__kajoApply(curState);
         };
         rinp.addEventListener('keydown', (e) => {
           e.stopPropagation();
           if (e.key === 'Enter') { e.preventDefault(); commitRename(); }
-          else if (e.key === 'Escape') { e.preventDefault(); editingProfileId = ''; window.__kajoApply(curState); }
+          else if (e.key === 'Escape') {
+            e.preventDefault();
+            editingProfileId = '';
+            forceOverlayRender = true;
+            window.__kajoApply(curState);
+          }
         });
         const bOk = document.createElement('button');
         bOk.className = 'btn primary';
@@ -901,7 +943,12 @@ window.__kajoApply = (s) => {
         const bCancel = document.createElement('button');
         bCancel.className = 'btn';
         bCancel.textContent = '✕';
-        bCancel.onclick = (e) => { e.stopPropagation(); editingProfileId = ''; window.__kajoApply(curState); };
+        bCancel.onclick = (e) => {
+          e.stopPropagation();
+          editingProfileId = '';
+          forceOverlayRender = true;
+          window.__kajoApply(curState);
+        };
         row.append(rinp, bOk, bCancel);
         setTimeout(() => { rinp.focus(); rinp.select(); }, 10);
       } else {
@@ -917,6 +964,7 @@ window.__kajoApply = (s) => {
           e.stopPropagation();
           confirmDeleteProfileId = '';
           editingProfileId = p.id;
+          forceOverlayRender = true;
           window.__kajoApply(curState);
         };
         row.appendChild(bEdit);
@@ -929,9 +977,11 @@ window.__kajoApply = (s) => {
             e.stopPropagation();
             if (confirmDeleteProfileId === p.id) {
               confirmDeleteProfileId = '';
+              forceOverlayRender = true;
               send('delete_profile', { id: p.id });
             } else {
               confirmDeleteProfileId = p.id;
+              forceOverlayRender = true;
               window.__kajoApply(curState);
             }
           };
@@ -949,6 +999,7 @@ window.__kajoApply = (s) => {
     bPriv.textContent = '🕶 Open Private Window';
     bPriv.onclick = () => send('launch_profile', { id: s.profile_id || 'default', private_mode: true });
     const inp = document.createElement('input');
+    inp.id = 'newProfileInp';
     inp.placeholder = 'New profile name...';
     inp.style.cssText = 'flex:1;padding:4px 8px;background:#0d0d0d;border:1px solid var(--metro-border-strong);';
     const bAdd = document.createElement('button');
@@ -965,6 +1016,7 @@ window.__kajoApply = (s) => {
     root.appendChild(act);
   } else if (mode === 'jsdialog') {
     const dlg = s.active_js_dialog || {};
+    renderedModalKey = 'jsdialog:' + (dlg.req_id || 0);
     const kind = dlg.kind || 'alert';
     const titleText = kind === 'beforeunload'
       ? (dlg.is_reload ? '⚠ RELOAD SITE?' : '⚠ LEAVE SITE?')
@@ -1044,6 +1096,122 @@ window.__kajoApply = (s) => {
       setTimeout(() => { if (pInp) { pInp.focus(); pInp.select(); } else bOk.focus(); }, 10);
     }
     root.appendChild(act);
+  } else if (mode === 'auth') {
+    const a = s.active_auth_dialog || {};
+    renderedModalKey = 'auth:' + (a.req_id || 0);
+    const title = a.is_proxy ? '🔒 PROXY AUTHENTICATION' : '🔒 SIGN IN REQUIRED';
+    root.appendChild(renderHeader(title));
+    const form = document.createElement('div');
+    form.className = 'form';
+    form.style.cssText = 'flex:1;overflow:auto;display:flex;flex-direction:column;gap:8px;';
+    const hostTxt = document.createElement('div');
+    hostTxt.className = 'form-lbl';
+    hostTxt.textContent = (a.host || '') + (a.port > 0 ? (':' + a.port) : '') +
+      (a.scheme ? (' · ' + a.scheme.toUpperCase()) : '');
+    form.appendChild(hostTxt);
+    if (a.realm) {
+      const rl = document.createElement('div');
+      rl.className = 'item-sub';
+      rl.style.whiteSpace = 'normal';
+      rl.textContent = 'Realm: ' + a.realm;
+      form.appendChild(rl);
+    }
+    const uLbl = document.createElement('div');
+    uLbl.className = 'form-lbl'; uLbl.textContent = 'Username';
+    const uInp = document.createElement('input');
+    uInp.id = 'authUserInp';
+    uInp.className = 'form-inp'; uInp.autocomplete = 'username';
+    const pLbl = document.createElement('div');
+    pLbl.className = 'form-lbl'; pLbl.textContent = 'Password';
+    const pInp = document.createElement('input');
+    pInp.className = 'form-inp'; pInp.type = 'password'; pInp.autocomplete = 'current-password';
+    const doSubmit = () => {
+      const u = uInp.value;
+      const p = pInp.value;
+      pInp.value = '';
+      send('auth_respond', { req_id: a.req_id || 0, accept: true, username: u, password: p });
+    };
+    const doCancel = () => {
+      pInp.value = '';
+      send('auth_respond', { req_id: a.req_id || 0, accept: false, username: '', password: '' });
+    };
+    [uInp, pInp].forEach((el) => el.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); doSubmit(); }
+      else if (e.key === 'Escape') { e.preventDefault(); doCancel(); }
+    }));
+    form.append(uLbl, uInp, pLbl, pInp);
+    root.appendChild(form);
+    const act = document.createElement('div');
+    act.className = 'act-row';
+    act.style.justifyContent = 'flex-end';
+    const bCancel = document.createElement('button');
+    bCancel.className = 'btn'; bCancel.textContent = 'Cancel'; bCancel.onclick = doCancel;
+    const bOk = document.createElement('button');
+    bOk.className = 'btn primary'; bOk.textContent = 'Sign In'; bOk.onclick = doSubmit;
+    act.append(bCancel, bOk);
+    root.appendChild(act);
+    setTimeout(() => uInp.focus(), 10);
+  } else if (mode === 'certerror') {
+    const c = s.active_cert_error || {};
+    renderedModalKey = 'certerror:' + (c.req_id || 0);
+    root.appendChild(renderHeader('⚠ CERTIFICATE WARNING'));
+    const form = document.createElement('div');
+    form.className = 'form';
+    form.style.cssText = 'flex:1;overflow:auto;display:flex;flex-direction:column;gap:8px;border-left:4px solid var(--metro-urgent);';
+    const hEl = document.createElement('div');
+    hEl.className = 'item-title';
+    hEl.textContent = 'Connection to ' + (c.host || 'site') + ' is not private';
+    const errEl = document.createElement('div');
+    errEl.style.cssText = 'color:#ff99a4;font-size:var(--metro-sub-size);word-break:break-word;';
+    errEl.textContent = c.error_label || ('SSL error ' + (c.error_code || ''));
+    const urlEl = document.createElement('div');
+    urlEl.className = 'item-sub';
+    urlEl.style.cssText = 'white-space:normal;word-break:break-all;';
+    urlEl.textContent = c.url || '';
+    form.append(hEl, errEl, urlEl);
+    root.appendChild(form);
+    const act = document.createElement('div');
+    act.className = 'act-row';
+    act.style.justifyContent = 'flex-end';
+    const bProc = document.createElement('button');
+    bProc.className = 'btn bad';
+    bProc.textContent = 'Proceed Unsafe (Session)';
+    bProc.onclick = () => send('certerror_respond', { req_id: c.req_id || 0, proceed: true });
+    const bBack = document.createElement('button');
+    bBack.className = 'btn primary';
+    bBack.textContent = 'Go Back (Safe)';
+    bBack.onclick = () => send('certerror_respond', { req_id: c.req_id || 0, proceed: false });
+    act.append(bProc, bBack);
+    root.appendChild(act);
+    setTimeout(() => bBack.focus(), 10);
+  } else if (mode === 'ext_proto') {
+    const p = s.active_ext_proto || {};
+    renderedModalKey = 'ext_proto:' + (p.req_id || 0);
+    root.appendChild(renderHeader('↗ OPEN EXTERNAL APPLICATION'));
+    const form = document.createElement('div');
+    form.className = 'form';
+    form.style.cssText = 'flex:1;overflow:auto;display:flex;flex-direction:column;gap:8px;';
+    const msg = document.createElement('div');
+    msg.className = 'item-title';
+    msg.textContent = 'Open link with external "' + (p.scheme || '') + ':" handler?';
+    const urlEl = document.createElement('div');
+    urlEl.className = 'item-sub';
+    urlEl.style.cssText = 'white-space:normal;word-break:break-all;user-select:text;';
+    urlEl.textContent = p.url || '';
+    form.append(msg, urlEl);
+    root.appendChild(form);
+    const act = document.createElement('div');
+    act.className = 'act-row';
+    act.style.justifyContent = 'flex-end';
+    const bCancel = document.createElement('button');
+    bCancel.className = 'btn'; bCancel.textContent = 'Cancel';
+    bCancel.onclick = () => send('ext_proto_respond', { req_id: p.req_id || 0, allow: false });
+    const bOpen = document.createElement('button');
+    bOpen.className = 'btn primary'; bOpen.textContent = 'Open Application';
+    bOpen.onclick = () => send('ext_proto_respond', { req_id: p.req_id || 0, allow: true });
+    act.append(bCancel, bOpen);
+    root.appendChild(act);
+    setTimeout(() => bOpen.focus(), 10);
   }
 };
 
@@ -1053,6 +1221,15 @@ document.addEventListener('keydown', (e) => {
     if (curState && curState.overlay_mode === 'jsdialog') {
       const dlg = curState.active_js_dialog || {};
       send('jsdialog_respond', { req_id: dlg.req_id || 0, accept: dlg.kind === 'alert', input: '' });
+    } else if (curState && curState.overlay_mode === 'auth') {
+      const a = curState.active_auth_dialog || {};
+      send('auth_respond', { req_id: a.req_id || 0, accept: false, username: '', password: '' });
+    } else if (curState && curState.overlay_mode === 'certerror') {
+      const c = curState.active_cert_error || {};
+      send('certerror_respond', { req_id: c.req_id || 0, proceed: false });
+    } else if (curState && curState.overlay_mode === 'ext_proto') {
+      const p = curState.active_ext_proto || {};
+      send('ext_proto_respond', { req_id: p.req_id || 0, allow: false });
     } else {
       send('close_overlay');
     }

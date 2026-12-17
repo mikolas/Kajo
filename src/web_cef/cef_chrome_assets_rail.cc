@@ -434,7 +434,7 @@ railRoot.addEventListener('mouseleave', () => {
 });
 window.addEventListener('blur', () => {
   window.__kajoCloseCtxMenu();
-  if (lastRailState && lastRailState.rail_hover_open) {
+  if (!dragTabId && lastRailState && lastRailState.rail_hover_open) {
     send('rail_hover', { inside: false });
   }
 });

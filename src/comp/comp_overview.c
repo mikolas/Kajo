@@ -238,9 +238,8 @@ overview_create_label(struct wlr_scene_tree *tree,
         wlr_scene_node_set_position(&sb->node, x, y);
         comp_scene_buffer_set_owned_buffer(sb, buf);
         wlr_scene_buffer_set_dest_size(sb, w, h);
-    } else {
-        wlr_buffer_drop(buf);
     }
+    wlr_buffer_drop(buf);
     return sb;
 }
 
@@ -452,9 +451,8 @@ overview_build_bands(CompOverview *ov, double out_h, double scale, const float *
                 bn->badge_buf = sb;
                 bn->badge_w   = badge_w;
                 bn->badge_h   = badge_h;
-            } else {
-                wlr_buffer_drop(bbuf);
             }
+            wlr_buffer_drop(bbuf);
         }
     }
 }

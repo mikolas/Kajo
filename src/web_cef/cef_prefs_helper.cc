@@ -252,6 +252,7 @@ std::string FormatPermissionLabel(uint32_t media_perms, uint32_t perm_types) {
   if (perm_types & CEF_PERMISSION_TYPE_CAMERA_STREAM) add("Camera");
   if (perm_types & CEF_PERMISSION_TYPE_MIC_STREAM) add("Microphone");
   if (perm_types & CEF_PERMISSION_TYPE_CAMERA_PAN_TILT_ZOOM) add("Camera Pan/Tilt/Zoom");
+  if (perm_types & CEF_PERMISSION_TYPE_CAPTURED_SURFACE_CONTROL) add("Captured Surface Control");
   if (perm_types & CEF_PERMISSION_TYPE_NOTIFICATIONS) add("Notifications");
   if (perm_types & CEF_PERMISSION_TYPE_GEOLOCATION) add("Location");
   if (perm_types & CEF_PERMISSION_TYPE_CLIPBOARD) add("Clipboard");
@@ -262,6 +263,29 @@ std::string FormatPermissionLabel(uint32_t media_perms, uint32_t perm_types) {
   if (perm_types & CEF_PERMISSION_TYPE_POINTER_LOCK) add("Pointer Lock");
   if (perm_types & CEF_PERMISSION_TYPE_KEYBOARD_LOCK) add("Keyboard Lock");
   if (perm_types & CEF_PERMISSION_TYPE_PROTECTED_MEDIA_IDENTIFIER) add("Protected Media");
+  if (perm_types & (CEF_PERMISSION_TYPE_STORAGE_ACCESS |
+                    CEF_PERMISSION_TYPE_TOP_LEVEL_STORAGE_ACCESS)) {
+    add("Cross-Site Storage");
+  }
+  if (perm_types & CEF_PERMISSION_TYPE_FILE_SYSTEM_ACCESS) add("File System Access");
+  if (perm_types & CEF_PERMISSION_TYPE_WINDOW_MANAGEMENT) add("Window Management");
+  if (perm_types & CEF_PERMISSION_TYPE_IDENTITY_PROVIDER) add("Sign-In Identity");
+  if (perm_types & CEF_PERMISSION_TYPE_REGISTER_PROTOCOL_HANDLER) add("Protocol Handler");
+  if (perm_types & CEF_PERMISSION_TYPE_DISK_QUOTA) add("Storage Quota");
+  if (perm_types & CEF_PERMISSION_TYPE_WEB_APP_INSTALLATION) add("Install Web App");
+  if (perm_types & CEF_PERMISSION_TYPE_AR_SESSION) add("Augmented Reality");
+  if (perm_types & CEF_PERMISSION_TYPE_VR_SESSION) add("Virtual Reality");
+  if (perm_types & CEF_PERMISSION_TYPE_HAND_TRACKING) add("Hand Tracking");
+#if CEF_API_ADDED(14500)
+  if (perm_types & CEF_PERMISSION_TYPE_LOCAL_NETWORK) add("Local Network");
+  if (perm_types & CEF_PERMISSION_TYPE_LOOPBACK_NETWORK) add("Loopback Network");
+#endif
+#if CEF_API_ADDED(14700)
+  if (perm_types & CEF_PERMISSION_TYPE_SENSORS) add("Device Sensors");
+#endif
+#if CEF_API_ADDED(15600)
+  if (perm_types & CEF_PERMISSION_TYPE_AMBIENT_LOGIN) add("Ambient Sign-In");
+#endif
 
   if (parts.empty()) return "Site Permission";
   std::string out = parts[0];
