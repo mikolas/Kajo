@@ -257,6 +257,9 @@ static const struct wlr_addon_interface k_scene_buf_pin_addon_impl = {
     .destroy = scene_buf_pin_addon_destroy,
 };
 
+/* Attach buf to sbuf and pin it with wlr_buffer_lock() for the node's lifetime
+ * (released on replacement or node destruction via CompSceneBufPin). Does not
+ * call wlr_buffer_drop(buf); callers must still drop their producer reference. */
 void
 comp_scene_buffer_set_owned_buffer(struct wlr_scene_buffer *sbuf, struct wlr_buffer *buf)
 {
