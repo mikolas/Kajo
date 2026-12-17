@@ -19,7 +19,61 @@ struct _KajoIdeGutterRenderer {
   GWeakRef                     sbuf_weak;
   gulong                       cursor_sig_id;
   int                          last_cursor_line;
+
+  /* Cached font descriptions rebuilt on init and font change */
+  PangoFontDescription        *font_desc_normal;
+  PangoFontDescription        *font_desc_bold;
+  PangoFontDescription        *font_desc_ann;
+
+  /* Per-frame resources initialized in begin() and released in end() */
+  cairo_t                     *frame_cr;
+  PangoLayout                 *frame_layout;
+  guint                        frame_cursor_line_1based;
+  guint                        frame_pc_line;
+  double                       frame_y0;
+  double                       frame_span_h;
 };
+
+static void
+rebuild_font_descs(KajoIdeGutterRenderer *self)
+{
+  const char *family = (self->font_family && self->font_family[0] != '\0')
+                         ? self->font_family
+                         : "Fira Code";
+  int base_px = self->font_size_px > 0 ? self->font_size_px : 13;
+  int pt = MAX(7, base_px - 4);
+  int ann_pt = MAX(9, base_px - 2);
+
+  g_clear_pointer(&self->font_desc_normal, pango_font_description_free);
+  g_clear_pointer(&self->font_desc_bold, pango_font_description_free);
+  g_clear_pointer(&self->font_desc_ann, pango_font_description_free);
+
+  g_autofree char *fstr_normal = g_strdup_printf("%s %d", family, pt);
+  g_autofree char *fstr_bold = g_strdup_printf("%s Bold %d", family, pt);
+  g_autofree char *fstr_ann = g_strdup_printf("%s %d", family, ann_pt);
+
+  self->font_desc_normal = pango_font_description_from_string(fstr_normal);
+  self->font_desc_bold = pango_font_description_from_string(fstr_bold);
+  self->font_desc_ann = pango_font_description_from_string(fstr_ann);
+}
+
+static inline void
+gutter_get_line_extent(GtkSourceGutterLines                *lines,
+                       guint                                line,
+                       GtkSourceGutterRendererAlignmentMode mode,
+                       double                              *y,
+                       double                              *h)
+{
+#if GTK_SOURCE_CHECK_VERSION(5, 18, 0)
+  gtk_source_gutter_lines_get_line_extent(lines, line, mode, y, h);
+#else
+  gint yi = 0;
+  gint hi = 0;
+  gtk_source_gutter_lines_get_line_yrange(lines, line, mode, &yi, &hi);
+  if (y) *y = (double)yi;
+  if (h) *h = (double)hi;
+#endif
+}
 
 G_DEFINE_FINAL_TYPE(KajoIdeGutterRenderer,
                     kajo_ide_gutter_renderer,
@@ -84,6 +138,8 @@ kajo_ide_gutter_renderer_dispose(GObject *object)
 {
   KajoIdeGutterRenderer *self = KAJO_IDE_GUTTER_RENDERER(object);
   detach_buffer_cursor_signal(self);
+  g_clear_pointer(&self->frame_cr, cairo_destroy);
+  g_clear_object(&self->frame_layout);
   G_OBJECT_CLASS(kajo_ide_gutter_renderer_parent_class)->dispose(object);
 }
 
@@ -92,6 +148,11 @@ kajo_ide_gutter_renderer_finalize(GObject *object)
 {
   KajoIdeGutterRenderer *self = KAJO_IDE_GUTTER_RENDERER(object);
   g_weak_ref_clear(&self->sbuf_weak);
+  g_clear_pointer(&self->frame_cr, cairo_destroy);
+  g_clear_object(&self->frame_layout);
+  g_clear_pointer(&self->font_desc_normal, pango_font_description_free);
+  g_clear_pointer(&self->font_desc_bold, pango_font_description_free);
+  g_clear_pointer(&self->font_desc_ann, pango_font_description_free);
   g_free(self->font_family);
   G_OBJECT_CLASS(kajo_ide_gutter_renderer_parent_class)->finalize(object);
 }
@@ -119,26 +180,136 @@ kajo_ide_gutter_renderer_measure(GtkWidget      *widget,
   *natural_baseline = -1;
 }
 
-static gboolean
-line_has_fold_start(IdeBuffer *ide_buf, guint line_0based)
+static inline gboolean
+is_ascii_ws(gunichar c)
+{
+  return c < 0x80 && g_ascii_isspace((gchar)c);
+}
+
+gboolean
+ide_gutter_line_has_fold_start(IdeBuffer *ide_buf, guint line_0based)
 {
   if (!ide_buf) return FALSE;
   GtkSourceBuffer *sbuf = ide_buffer_get_source_buffer(ide_buf);
   if (!sbuf) return FALSE;
+  GtkTextBuffer *tbuf = GTK_TEXT_BUFFER(sbuf);
   GtkTextIter start, end;
-  gtk_text_buffer_get_iter_at_line(GTK_TEXT_BUFFER(sbuf), &start, (int)line_0based);
+  gtk_text_buffer_get_iter_at_line(tbuf, &start, (int)line_0based);
   end = start;
   if (!gtk_text_iter_ends_line(&end)) {
     gtk_text_iter_forward_to_line_end(&end);
   }
-  g_autofree char *txt = gtk_text_buffer_get_text(GTK_TEXT_BUFFER(sbuf), &start, &end, FALSE);
-  if (!txt || txt[0] == '\0') return FALSE;
-  g_strstrip(txt);
-  gsize len = strlen(txt);
-  if (len == 0) return FALSE;
-  if (txt[len - 1] == '{') return TRUE;
-  if (txt[0] == '#' && len > 1 && (txt[1] == ' ' || txt[1] == '#')) return TRUE;
+  if (gtk_text_iter_equal(&start, &end)) {
+    return FALSE;
+  }
+
+  /* Skip leading ASCII whitespace to match g_strstrip() without copying text. */
+  while (gtk_text_iter_compare(&start, &end) < 0) {
+    gunichar c = gtk_text_iter_get_char(&start);
+    if (!is_ascii_ws(c)) {
+      break;
+    }
+    if (!gtk_text_iter_forward_char(&start)) {
+      break;
+    }
+  }
+  if (gtk_text_iter_compare(&start, &end) >= 0) {
+    return FALSE;
+  }
+
+  /* Skip trailing ASCII whitespace and check for trailing '{'. */
+  while (gtk_text_iter_compare(&end, &start) > 0) {
+    GtkTextIter prev = end;
+    if (!gtk_text_iter_backward_char(&prev)) {
+      break;
+    }
+    gunichar c = gtk_text_iter_get_char(&prev);
+    if (!is_ascii_ws(c)) {
+      if (c == '{') {
+        return TRUE;
+      }
+      break;
+    }
+    end = prev;
+  }
+
+  /* Check for Markdown heading prefix "# " or "##" within the trimmed range. */
+  if (gtk_text_iter_get_char(&start) == '#') {
+    GtkTextIter next = start;
+    if (gtk_text_iter_forward_char(&next) && gtk_text_iter_compare(&next, &end) < 0) {
+      gunichar c2 = gtk_text_iter_get_char(&next);
+      if (c2 == ' ' || c2 == '#') {
+        return TRUE;
+      }
+    }
+  }
   return FALSE;
+}
+
+static void
+kajo_ide_gutter_renderer_begin(GtkSourceGutterRenderer *renderer,
+                               GtkSourceGutterLines    *lines)
+{
+  KajoIdeGutterRenderer *self = KAJO_IDE_GUTTER_RENDERER(renderer);
+
+  g_clear_pointer(&self->frame_cr, cairo_destroy);
+  g_clear_object(&self->frame_layout);
+
+  self->frame_pc_line = self->ide_buf ? ide_buffer_get_dap_pc_line(self->ide_buf) : 0;
+  self->frame_cursor_line_1based = 0;
+  if (self->relative_numbers && self->ide_buf != NULL) {
+    GtkSourceBuffer *sbuf = ide_buffer_get_source_buffer(self->ide_buf);
+    if (sbuf != NULL) {
+      GtkTextMark *insert = gtk_text_buffer_get_insert(GTK_TEXT_BUFFER(sbuf));
+      if (insert != NULL) {
+        GtkTextIter cur;
+        gtk_text_buffer_get_iter_at_mark(GTK_TEXT_BUFFER(sbuf), &cur, insert);
+        self->frame_cursor_line_1based = (guint)gtk_text_iter_get_line(&cur) + 1;
+      }
+    }
+  }
+
+  /* Create one PangoLayout per frame from the widget's current PangoContext
+   * so DPI / font-context changes take effect automatically. */
+  self->frame_layout = gtk_widget_create_pango_layout(GTK_WIDGET(self), "");
+
+  self->frame_y0 = 0.0;
+  self->frame_span_h = 0.0;
+  if (lines != NULL) {
+    guint first = gtk_source_gutter_lines_get_first(lines);
+    guint last = gtk_source_gutter_lines_get_last(lines);
+    double y_first = 0.0, h_first = 0.0;
+    gutter_get_line_extent(lines,
+                           first,
+                           GTK_SOURCE_GUTTER_RENDERER_ALIGNMENT_MODE_CELL,
+                           &y_first,
+                           &h_first);
+    double y_end = y_first + MAX(0.0, h_first);
+    if (last > first) {
+      double y_last = 0.0, h_last = 0.0;
+      gutter_get_line_extent(lines,
+                             last,
+                             GTK_SOURCE_GUTTER_RENDERER_ALIGNMENT_MODE_CELL,
+                             &y_last,
+                             &h_last);
+      if (y_last + h_last > y_end) {
+        y_end = y_last + h_last;
+      }
+    }
+    self->frame_y0 = y_first;
+    self->frame_span_h = MAX(0.0, y_end - y_first);
+  }
+}
+
+static void
+kajo_ide_gutter_renderer_end(GtkSourceGutterRenderer *renderer)
+{
+  KajoIdeGutterRenderer *self = KAJO_IDE_GUTTER_RENDERER(renderer);
+
+  g_clear_pointer(&self->frame_cr, cairo_destroy);
+  g_clear_object(&self->frame_layout);
+  self->frame_y0 = 0.0;
+  self->frame_span_h = 0.0;
 }
 
 static void
@@ -151,11 +322,11 @@ kajo_ide_gutter_renderer_snapshot_line(GtkSourceGutterRenderer *renderer,
 
   double y = 0.0;
   double h = 0.0;
-  gtk_source_gutter_lines_get_line_extent(lines,
-                                          line,
-                                          GTK_SOURCE_GUTTER_RENDERER_ALIGNMENT_MODE_CELL,
-                                          &y,
-                                          &h);
+  gutter_get_line_extent(lines,
+                         line,
+                         GTK_SOURCE_GUTTER_RENDERER_ALIGNMENT_MODE_CELL,
+                         &y,
+                         &h);
   if (h <= 0.0) {
     return;
   }
@@ -164,14 +335,26 @@ kajo_ide_gutter_renderer_snapshot_line(GtkSourceGutterRenderer *renderer,
   gboolean is_cursor_line = gtk_source_gutter_lines_is_cursor(lines, line);
   gboolean has_bp = self->ide_buf ? ide_buffer_has_breakpoint(self->ide_buf, line_1based) : FALSE;
   const IdeDiagnostic *diag = self->ide_buf ? ide_buffer_get_line_diagnostic(self->ide_buf, line_1based) : NULL;
-  guint pc_line = self->ide_buf ? ide_buffer_get_dap_pc_line(self->ide_buf) : 0;
+  guint pc_line = self->frame_pc_line;
   IdeDiffState diff_state = self->ide_buf ? ide_buffer_get_line_diff(self->ide_buf, line_1based) : IDE_DIFF_NONE;
-  gboolean has_fold = line_has_fold_start(self->ide_buf, line);
+  gboolean has_fold = ide_gutter_line_has_fold_start(self->ide_buf, line);
 
   int extra = (self->annotate_cb != NULL && self->annotate_width_px > 0) ? self->annotate_width_px : 0;
   float total_w = (float)(68 + extra);
-  graphene_rect_t bounds = GRAPHENE_RECT_INIT(0.0f, (float)y, total_w, (float)h);
-  cairo_t *cr = gtk_snapshot_append_cairo(snapshot, &bounds);
+  if (self->frame_cr == NULL) {
+    double span_y = self->frame_span_h > 0.0 ? self->frame_y0 : y;
+    double span_h = self->frame_span_h > 0.0 ? self->frame_span_h : h;
+    if (y < span_y) {
+      span_h += (span_y - y);
+      span_y = y;
+    }
+    if (y + h > span_y + span_h) {
+      span_h = (y + h) - span_y;
+    }
+    graphene_rect_t bounds = GRAPHENE_RECT_INIT(0.0f, (float)span_y, total_w, (float)span_h);
+    self->frame_cr = gtk_snapshot_append_cairo(snapshot, &bounds);
+  }
+  cairo_t *cr = self->frame_cr;
   double cy = y + h * 0.5;
 
   /* Background cell tint (#121212 default, #171717 on active cursor line) */
@@ -232,31 +415,18 @@ kajo_ide_gutter_renderer_snapshot_line(GtkSourceGutterRenderer *renderer,
   }
 
   /* 4. Right-aligned Line Number at x = 25..49 */
-  guint cursor_line_1based = 0;
-  if (self->relative_numbers && self->ide_buf != NULL) {
-    GtkSourceBuffer *sbuf = ide_buffer_get_source_buffer(self->ide_buf);
-    if (sbuf != NULL) {
-      GtkTextMark *insert = gtk_text_buffer_get_insert(GTK_TEXT_BUFFER(sbuf));
-      if (insert != NULL) {
-        GtkTextIter cur;
-        gtk_text_buffer_get_iter_at_mark(GTK_TEXT_BUFFER(sbuf), &cur, insert);
-        cursor_line_1based = (guint)gtk_text_iter_get_line(&cur) + 1;
-      }
-    }
-  }
   guint display_line = ide_gutter_display_line_number(line_1based,
-                                                      cursor_line_1based,
+                                                      self->frame_cursor_line_1based,
                                                       self->relative_numbers);
   char num_buf[16];
   g_snprintf(num_buf, sizeof(num_buf), "%u", display_line);
-  PangoLayout *layout = gtk_widget_create_pango_layout(GTK_WIDGET(self), num_buf);
-  int pt = MAX(7, (self->font_size_px > 0 ? self->font_size_px : 13) - 4);
-  g_autofree char *fstr = g_strdup_printf("%s %s %d",
-                                          self->font_family ? self->font_family : "Fira Code",
-                                          is_cursor_line ? "Bold" : "",
-                                          pt);
-  PangoFontDescription *fdesc = pango_font_description_from_string(fstr);
-  pango_layout_set_font_description(layout, fdesc);
+  if (self->frame_layout == NULL) {
+    self->frame_layout = gtk_widget_create_pango_layout(GTK_WIDGET(self), "");
+  }
+  PangoLayout *layout = self->frame_layout;
+  pango_layout_set_font_description(layout,
+                                    is_cursor_line ? self->font_desc_bold : self->font_desc_normal);
+  pango_layout_set_text(layout, num_buf, -1);
   int tw = 0, th = 0;
   pango_layout_get_pixel_size(layout, &tw, &th);
 
@@ -268,8 +438,6 @@ kajo_ide_gutter_renderer_snapshot_line(GtkSourceGutterRenderer *renderer,
   }
   cairo_move_to(cr, 49.0 - tw, y + (h - th) * 0.5);
   pango_cairo_show_layout(cr, layout);
-  pango_font_description_free(fdesc);
-  g_object_unref(layout);
 
   /* 5. Git / Agent Diff vertical bar at x = 52..55 */
   if (diff_state != IDE_DIFF_NONE) {
@@ -313,20 +481,13 @@ kajo_ide_gutter_renderer_snapshot_line(GtkSourceGutterRenderer *renderer,
     if (self->annotate_cb(self->ide_buf, line_1based, ann_buf, sizeof(ann_buf),
                           &r, &g, &b, self->annotate_cb_data) &&
         ann_buf[0] != '\0') {
-      PangoLayout *ann_layout = gtk_widget_create_pango_layout(GTK_WIDGET(self), ann_buf);
-      int ann_pt = MAX(9, (self->font_size_px > 0 ? self->font_size_px : 13) - 2);
-      g_autofree char *afstr = g_strdup_printf("%s %d",
-                                               self->font_family ? self->font_family : "Fira Code",
-                                               ann_pt);
-      PangoFontDescription *afdesc = pango_font_description_from_string(afstr);
-      pango_layout_set_font_description(ann_layout, afdesc);
+      pango_layout_set_font_description(layout, self->font_desc_ann);
+      pango_layout_set_text(layout, ann_buf, -1);
       int aw = 0, ah = 0;
-      pango_layout_get_pixel_size(ann_layout, &aw, &ah);
+      pango_layout_get_pixel_size(layout, &aw, &ah);
       cairo_set_source_rgb(cr, r, g, b);
       cairo_move_to(cr, (double)(68 + extra - 5) - aw, y + (h - ah) * 0.5);
-      pango_cairo_show_layout(cr, ann_layout);
-      pango_font_description_free(afdesc);
-      g_object_unref(ann_layout);
+      pango_cairo_show_layout(cr, layout);
     }
   }
 
@@ -334,8 +495,6 @@ kajo_ide_gutter_renderer_snapshot_line(GtkSourceGutterRenderer *renderer,
   cairo_set_source_rgb(cr, 0.133, 0.133, 0.133);
   cairo_rectangle(cr, (double)total_w - 1.0, y, 1.0, h);
   cairo_fill(cr);
-
-  cairo_destroy(cr);
 }
 
 static gboolean
@@ -381,7 +540,9 @@ kajo_ide_gutter_renderer_class_init(KajoIdeGutterRendererClass *klass)
   object_class->dispose = kajo_ide_gutter_renderer_dispose;
   object_class->finalize = kajo_ide_gutter_renderer_finalize;
   widget_class->measure = kajo_ide_gutter_renderer_measure;
+  renderer_class->begin = kajo_ide_gutter_renderer_begin;
   renderer_class->snapshot_line = kajo_ide_gutter_renderer_snapshot_line;
+  renderer_class->end = kajo_ide_gutter_renderer_end;
   renderer_class->query_activatable = kajo_ide_gutter_renderer_query_activatable;
   renderer_class->activate = kajo_ide_gutter_renderer_activate;
 }
@@ -394,6 +555,7 @@ kajo_ide_gutter_renderer_init(KajoIdeGutterRenderer *self)
   self->relative_numbers = FALSE;
   self->last_cursor_line = -1;
   g_weak_ref_init(&self->sbuf_weak, NULL);
+  rebuild_font_descs(self);
   gtk_widget_add_css_class(GTK_WIDGET(self), "ide-gutter-renderer");
 }
 
@@ -455,9 +617,11 @@ kajo_ide_gutter_renderer_set_font(KajoIdeGutterRenderer *self,
                                   int                    font_size_px)
 {
   g_return_if_fail(KAJO_IS_IDE_GUTTER_RENDERER(self));
+  char *new_family = g_strdup((font_family && font_family[0] != '\0') ? font_family : "Fira Code");
   g_free(self->font_family);
-  self->font_family = g_strdup((font_family && font_family[0] != '\0') ? font_family : "Fira Code");
+  self->font_family = new_family;
   self->font_size_px = CLAMP(font_size_px, 9, 28);
+  rebuild_font_descs(self);
   gtk_widget_queue_draw(GTK_WIDGET(self));
 }
 

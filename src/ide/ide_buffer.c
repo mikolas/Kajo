@@ -33,6 +33,7 @@ struct _IdeBuffer {
   gpointer                  external_cb_data;
   GHashTable               *breakpoints;
   GPtrArray                *diagnostics;
+  GHashTable               *line_diagnostics;     /* GUINT_TO_POINTER(line_1based) -> borrowed IdeDiagnostic* */
   guint                     dap_pc_line;
   IdeDiffState             *line_diffs;
   gsize                     line_diffs_len;
@@ -1156,6 +1157,7 @@ ide_buffer_new(const char *file_path)
 
   buf->breakpoints = g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, g_free);
   buf->diagnostics = g_ptr_array_new_with_free_func(ide_diagnostic_free);
+  buf->line_diagnostics = g_hash_table_new(g_direct_hash, g_direct_equal);
 
   if (file_path != NULL && file_path[0] != '\0') {
     buf->file = g_file_new_for_path(file_path);
@@ -1232,6 +1234,7 @@ ide_buffer_free(IdeBuffer *buf)
   g_free(buf->disk_baseline);
   g_free(buf->agent_snapshot);
   g_clear_pointer(&buf->breakpoints, g_hash_table_destroy);
+  g_clear_pointer(&buf->line_diagnostics, g_hash_table_destroy);
   g_clear_pointer(&buf->diagnostics, g_ptr_array_unref);
   g_free(buf->line_diffs);
   g_free(buf);
@@ -1523,6 +1526,9 @@ void
 ide_buffer_clear_diagnostics(IdeBuffer *buf)
 {
   g_return_if_fail(buf != NULL);
+  if (buf->line_diagnostics != NULL) {
+    g_hash_table_remove_all(buf->line_diagnostics);
+  }
   g_ptr_array_set_size(buf->diagnostics, 0);
 }
 
@@ -1542,6 +1548,14 @@ ide_buffer_add_diagnostic(IdeBuffer      *buf,
   d->message = g_strdup(message ? message : "");
   d->source = g_strdup(source ? source : "lsp");
   g_ptr_array_add(buf->diagnostics, d);
+
+  if (buf->line_diagnostics != NULL) {
+    gpointer key = GUINT_TO_POINTER(d->line);
+    const IdeDiagnostic *cur = g_hash_table_lookup(buf->line_diagnostics, key);
+    if (cur == NULL || d->severity > cur->severity) {
+      g_hash_table_insert(buf->line_diagnostics, key, d);
+    }
+  }
 }
 
 const GPtrArray *
@@ -1555,16 +1569,10 @@ const IdeDiagnostic *
 ide_buffer_get_line_diagnostic(const IdeBuffer *buf, guint line_1based)
 {
   g_return_val_if_fail(buf != NULL, NULL);
-  const IdeDiagnostic *best = NULL;
-  for (guint i = 0; i < buf->diagnostics->len; i++) {
-    const IdeDiagnostic *d = g_ptr_array_index(buf->diagnostics, i);
-    if (d->line == line_1based) {
-      if (best == NULL || d->severity > best->severity) {
-        best = d;
-      }
-    }
+  if (line_1based == 0 || buf->line_diagnostics == NULL) {
+    return NULL;
   }
-  return best;
+  return g_hash_table_lookup(buf->line_diagnostics, GUINT_TO_POINTER(line_1based));
 }
 
 void

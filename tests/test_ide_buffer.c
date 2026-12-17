@@ -9,6 +9,8 @@
 #include <glib/gstdio.h>
 #include <string.h>
 
+extern gboolean ide_gutter_line_has_fold_start(IdeBuffer *ide_buf, guint line_0based);
+
 static void
 test_utf8_utf16_lsp_coordinates(void)
 {
@@ -979,9 +981,287 @@ test_coalesced_diff_recompute_and_cancel(void)
   g_rmdir(tmp_dir);
 }
 
+static void
+test_diagnostic_line_index_precedence_and_clear(void)
+{
+  IdeBuffer *buf = ide_buffer_new("diag_index.c");
+  ide_buffer_set_text(buf, "line1\nline2\nline3\nline4\n");
+
+  /* Empty buffer and line 0 return NULL */
+  g_assert_null(ide_buffer_get_line_diagnostic(buf, 0));
+  g_assert_null(ide_buffer_get_line_diagnostic(buf, 1));
+  g_assert_null(ide_buffer_get_line_diagnostic(buf, 2));
+
+  /* Severity precedence: HINT < INFO < WARNING < ERROR, first-seen wins on tie */
+  ide_buffer_add_diagnostic(buf, 2, 1, IDE_DIAG_HINT, "hint-first", "lsp");
+  const IdeDiagnostic *d = ide_buffer_get_line_diagnostic(buf, 2);
+  g_assert_nonnull(d);
+  g_assert_cmpint(d->severity, ==, IDE_DIAG_HINT);
+  g_assert_cmpstr(d->message, ==, "hint-first");
+
+  ide_buffer_add_diagnostic(buf, 2, 2, IDE_DIAG_HINT, "hint-second", "lsp");
+  d = ide_buffer_get_line_diagnostic(buf, 2);
+  g_assert_cmpstr(d->message, ==, "hint-first");
+
+  ide_buffer_add_diagnostic(buf, 2, 3, IDE_DIAG_INFO, "info-first", "lsp");
+  d = ide_buffer_get_line_diagnostic(buf, 2);
+  g_assert_cmpint(d->severity, ==, IDE_DIAG_INFO);
+  g_assert_cmpstr(d->message, ==, "info-first");
+
+  ide_buffer_add_diagnostic(buf, 2, 4, IDE_DIAG_WARNING, "warn-first", "lsp");
+  ide_buffer_add_diagnostic(buf, 2, 5, IDE_DIAG_WARNING, "warn-second", "lsp");
+  d = ide_buffer_get_line_diagnostic(buf, 2);
+  g_assert_cmpint(d->severity, ==, IDE_DIAG_WARNING);
+  g_assert_cmpstr(d->message, ==, "warn-first");
+
+  ide_buffer_add_diagnostic(buf, 2, 6, IDE_DIAG_ERROR, "err-first", "lsp");
+  ide_buffer_add_diagnostic(buf, 2, 7, IDE_DIAG_ERROR, "err-second", "lsp");
+  ide_buffer_add_diagnostic(buf, 2, 8, IDE_DIAG_WARNING, "warn-after-err", "lsp");
+  d = ide_buffer_get_line_diagnostic(buf, 2);
+  g_assert_cmpint(d->severity, ==, IDE_DIAG_ERROR);
+  g_assert_cmpstr(d->message, ==, "err-first");
+
+  /* Line 0 is clamped to line 1 by ide_buffer_add_diagnostic */
+  ide_buffer_add_diagnostic(buf, 0, 1, IDE_DIAG_WARNING, "clamped-line1", "lsp");
+  g_assert_null(ide_buffer_get_line_diagnostic(buf, 0));
+  d = ide_buffer_get_line_diagnostic(buf, 1);
+  g_assert_nonnull(d);
+  g_assert_cmpstr(d->message, ==, "clamped-line1");
+  g_assert_null(ide_buffer_get_line_diagnostic(buf, 3));
+
+  /* Clear empties both the backing array and the line index */
+  ide_buffer_clear_diagnostics(buf);
+  g_assert_cmpuint(ide_buffer_get_diagnostics(buf)->len, ==, 0);
+  g_assert_null(ide_buffer_get_line_diagnostic(buf, 1));
+  g_assert_null(ide_buffer_get_line_diagnostic(buf, 2));
+
+  /* Re-adding after clear works cleanly */
+  ide_buffer_add_diagnostic(buf, 3, 1, IDE_DIAG_INFO, "after-clear", "lsp");
+  d = ide_buffer_get_line_diagnostic(buf, 3);
+  g_assert_nonnull(d);
+  g_assert_cmpstr(d->message, ==, "after-clear");
+
+  ide_buffer_free(buf);
+}
+
+static gboolean
+ref_line_has_fold_start_copy(IdeBuffer *ide_buf, guint line_0based)
+{
+  if (!ide_buf) return FALSE;
+  GtkSourceBuffer *sbuf = ide_buffer_get_source_buffer(ide_buf);
+  if (!sbuf) return FALSE;
+  GtkTextIter start, end;
+  gtk_text_buffer_get_iter_at_line(GTK_TEXT_BUFFER(sbuf), &start, (int)line_0based);
+  end = start;
+  if (!gtk_text_iter_ends_line(&end)) {
+    gtk_text_iter_forward_to_line_end(&end);
+  }
+  g_autofree char *txt = gtk_text_buffer_get_text(GTK_TEXT_BUFFER(sbuf), &start, &end, FALSE);
+  if (!txt || txt[0] == '\0') return FALSE;
+  g_strstrip(txt);
+  gsize len = strlen(txt);
+  if (len == 0) return FALSE;
+  if (txt[len - 1] == '{') return TRUE;
+  if (txt[0] == '#' && len > 1 && (txt[1] == ' ' || txt[1] == '#')) return TRUE;
+  return FALSE;
+}
+
+static void
+test_gutter_zero_copy_fold_start(void)
+{
+  g_assert_false(ide_gutter_line_has_fold_start(NULL, 0));
+
+  const struct {
+    const char *line;
+    gboolean    expected;
+  } cases[] = {
+    { "", FALSE },
+    { "   \t  \r", FALSE },
+    { "int main() {", TRUE },
+    { "   if (x) {   \t  ", TRUE },
+    { "# Heading", TRUE },
+    { "   # Heading   ", TRUE },
+    { "##", TRUE },
+    { "  ## Subheading  ", TRUE },
+    { "   #   ", FALSE },
+    { "#include <stdio.h>", FALSE },
+    { "\xC2\xA0# Heading", FALSE },
+    { "func() {\xC2\xA0", FALSE },
+    { "  \xC3\xB6\xF0\x9F\x9A\x80 {  ", TRUE },
+    { "  # \xC3\xB6\xF0\x9F\x9A\x80  ", TRUE },
+    { "plain statement;", FALSE },
+  };
+
+  GString *doc = g_string_new("");
+  for (gsize i = 0; i < G_N_ELEMENTS(cases); i++) {
+    g_string_append(doc, cases[i].line);
+    g_string_append_c(doc, '\n');
+  }
+
+  /* Append two 64 KB minified lines (one non-fold, one fold) */
+  g_autofree char *long_body = g_malloc(65536 + 1);
+  memset(long_body, 'a', 65536);
+  long_body[65536] = '\0';
+  g_string_append(doc, long_body);
+  g_string_append(doc, ";\n");
+  g_string_append(doc, long_body);
+  g_string_append(doc, "{   \n");
+
+  IdeBuffer *buf = ide_buffer_new("fold_test.c");
+  ide_buffer_set_text(buf, doc->str);
+
+  for (gsize i = 0; i < G_N_ELEMENTS(cases); i++) {
+    gboolean got = ide_gutter_line_has_fold_start(buf, (guint)i);
+    gboolean ref = ref_line_has_fold_start_copy(buf, (guint)i);
+    g_assert_cmpint(got, ==, cases[i].expected);
+    g_assert_cmpint(got, ==, ref);
+  }
+
+  guint long_non_fold = (guint)G_N_ELEMENTS(cases);
+  guint long_fold = long_non_fold + 1;
+  g_assert_false(ide_gutter_line_has_fold_start(buf, long_non_fold));
+  g_assert_false(ref_line_has_fold_start_copy(buf, long_non_fold));
+  g_assert_true(ide_gutter_line_has_fold_start(buf, long_fold));
+  g_assert_true(ref_line_has_fold_start_copy(buf, long_fold));
+
+  ide_buffer_free(buf);
+  g_string_free(doc, TRUE);
+}
+
+static void
+test_gutter_frame_lifecycle_and_font_cache(void)
+{
+  if (!gtk_init_check()) {
+    g_test_skip("GTK4 display unavailable; skipping gutter widget lifecycle test");
+    return;
+  }
+
+  IdeBuffer *buf = ide_buffer_new("gutter_life.c");
+  ide_buffer_set_text(buf, "int a = 1;\nint b = 2;\n");
+
+  GtkSourceGutterRenderer *renderer = kajo_ide_gutter_renderer_new(buf);
+  g_object_ref_sink(renderer);
+  KajoIdeGutterRenderer *self = KAJO_IDE_GUTTER_RENDERER(renderer);
+
+  /* Exercise font cache rebuild across normal, NULL, and clamped sizes */
+  kajo_ide_gutter_renderer_set_font(self, "JetBrains Mono", 16);
+  kajo_ide_gutter_renderer_set_font(self, NULL, 6);
+  kajo_ide_gutter_renderer_set_font(self, "Fira Code", 40);
+  kajo_ide_gutter_renderer_set_relative_numbers(self, TRUE);
+
+  /* Empty frame: begin() followed directly by end() with no snapshot_line()
+   * must leave frame_cr == NULL safely without crashing or leaking. */
+  GtkSourceGutterRendererClass *klass = GTK_SOURCE_GUTTER_RENDERER_GET_CLASS(renderer);
+  g_assert_nonnull(klass->begin);
+  g_assert_nonnull(klass->end);
+  klass->begin(renderer, NULL);
+  klass->end(renderer);
+
+  /* Repeat once more to verify idempotent teardown */
+  klass->begin(renderer, NULL);
+  klass->end(renderer);
+
+  kajo_ide_gutter_renderer_set_buffer(self, NULL);
+  g_object_run_dispose(G_OBJECT(renderer));
+  g_object_unref(renderer);
+  ide_buffer_free(buf);
+}
+
+static const IdeDiagnostic *
+ref_linear_get_line_diagnostic(const IdeBuffer *buf, guint line_1based)
+{
+  const GPtrArray *diags = ide_buffer_get_diagnostics(buf);
+  const IdeDiagnostic *best = NULL;
+  for (guint i = 0; i < diags->len; i++) {
+    const IdeDiagnostic *d = g_ptr_array_index(diags, i);
+    if (d->line == line_1based) {
+      if (best == NULL || d->severity > best->severity) {
+        best = d;
+      }
+    }
+  }
+  return best;
+}
+
+static void
+test_gutter_frame_lookup_benchmark(void)
+{
+  const guint n_lines = 60;
+  const guint n_diags = 500;
+  const guint n_frames = 50;
+
+  /* Build 60 long minified lines (64 KB each) */
+  g_autofree char *chunk = g_malloc(65536 + 1);
+  memset(chunk, 'x', 65536);
+  chunk[65536] = '\0';
+
+  GString *doc = g_string_sized_new((gsize)n_lines * 65540);
+  for (guint i = 0; i < n_lines; i++) {
+    g_string_append(doc, chunk);
+    g_string_append(doc, (i % 2 == 0) ? "{\n" : ";\n");
+  }
+
+  IdeBuffer *buf = ide_buffer_new("bench_minified.js");
+  ide_buffer_set_text(buf, doc->str);
+  g_string_free(doc, TRUE);
+
+  /* Add 500 diagnostics spread across lines 1..100 */
+  for (guint i = 0; i < n_diags; i++) {
+    guint line = (i % 100) + 1;
+    IdeDiagSeverity sev = (IdeDiagSeverity)((i % 4) + 1);
+    ide_buffer_add_diagnostic(buf, line, 1, sev, "bench diag", "lsp");
+  }
+
+  /* Verify exact equivalence across all 60 visible lines first */
+  for (guint i = 0; i < n_lines; i++) {
+    g_assert_true(ide_buffer_get_line_diagnostic(buf, i + 1) ==
+                  ref_linear_get_line_diagnostic(buf, i + 1));
+    g_assert_cmpint(ide_gutter_line_has_fold_start(buf, i), ==,
+                    ref_line_has_fold_start_copy(buf, i));
+  }
+
+  guint64 before_hits = 0;
+  gint64 t0 = g_get_monotonic_time();
+  for (guint f = 0; f < n_frames; f++) {
+    for (guint i = 0; i < n_lines; i++) {
+      if (ref_linear_get_line_diagnostic(buf, i + 1) != NULL) before_hits++;
+      if (ref_line_has_fold_start_copy(buf, i)) before_hits++;
+    }
+  }
+  gint64 before_us = g_get_monotonic_time() - t0;
+
+  guint64 after_hits = 0;
+  gint64 t1 = g_get_monotonic_time();
+  for (guint f = 0; f < n_frames; f++) {
+    for (guint i = 0; i < n_lines; i++) {
+      if (ide_buffer_get_line_diagnostic(buf, i + 1) != NULL) after_hits++;
+      if (ide_gutter_line_has_fold_start(buf, i)) after_hits++;
+    }
+  }
+  gint64 after_us = g_get_monotonic_time() - t1;
+
+  g_assert_cmpuint(after_hits, ==, before_hits);
+  g_test_message("Gutter 60-line x %u-frame lookup benchmark (500 diags, 64KB lines): "
+                 "before=%lld us (%.1f us/frame), after=%lld us (%.1f us/frame), speedup=%.1fx",
+                 n_frames,
+                 (long long)before_us,
+                 (double)before_us / (double)n_frames,
+                 (long long)after_us,
+                 (double)after_us / (double)n_frames,
+                 after_us > 0 ? (double)before_us / (double)after_us : 999.0);
+  g_assert_cmpint(after_us, <, before_us);
+
+  ide_buffer_free(buf);
+}
+
 int
 main(int argc, char *argv[])
 {
+  g_setenv("GTK_A11Y", "none", FALSE);
+  g_setenv("GSK_RENDERER", "cairo", FALSE);
+  g_setenv("GSETTINGS_BACKEND", "memory", FALSE);
+  g_setenv("DBUS_SESSION_BUS_ADDRESS", "", TRUE);
+
   g_test_init(&argc, &argv, NULL);
 
   g_test_add_func("/ide/buffer/utf8-utf16-lsp-coordinates", test_utf8_utf16_lsp_coordinates);
@@ -1008,6 +1288,14 @@ main(int argc, char *argv[])
                   test_file_monitor_self_save_reload_and_collision);
   g_test_add_func("/ide/buffer/gutter-relative-and-conditional-bp",
                   test_gutter_relative_numbers_and_conditional_breakpoints);
+  g_test_add_func("/ide/buffer/diagnostic-line-index",
+                  test_diagnostic_line_index_precedence_and_clear);
+  g_test_add_func("/ide/buffer/gutter-zero-copy-fold-start",
+                  test_gutter_zero_copy_fold_start);
+  g_test_add_func("/ide/buffer/gutter-frame-lifecycle-and-font-cache",
+                  test_gutter_frame_lifecycle_and_font_cache);
+  g_test_add_func("/ide/buffer/gutter-frame-lookup-benchmark",
+                  test_gutter_frame_lookup_benchmark);
 
   return g_test_run();
 }

@@ -339,13 +339,52 @@ amiga_window_gutter_cycle_annotate(IdeBuffer *buf,
   if (path && !amiga_window_is_asm_path(path)) {
     return FALSE;
   }
-  GtkTextBuffer *tb = GTK_TEXT_BUFFER(ide_buffer_get_source_buffer(buf));
-  GtkTextIter s, e;
-  gtk_text_buffer_get_iter_at_line(tb, &s, (int)(line_1based - 1u));
-  e = s;
-  if (!gtk_text_iter_ends_line(&e)) gtk_text_iter_forward_to_line_end(&e);
-  g_autofree char *line = gtk_text_buffer_get_text(tb, &s, &e, FALSE);
-  AmigaCycleInfo ci = amiga_m68k_line_cycles(line);
+
+  AmigaCycleInfo ci;
+  bool cache_hit = false;
+  if (self && self->cycle_cache) {
+    if (self->cycle_cache_buf != buf) {
+      g_hash_table_remove_all(self->cycle_cache);
+      self->cycle_cache_buf = buf;
+    }
+    const AmigaCycleInfo *cached =
+        g_hash_table_lookup(self->cycle_cache, GUINT_TO_POINTER(line_1based));
+    if (cached != NULL) {
+      ci = *cached;
+      cache_hit = true;
+    }
+  }
+
+  if (!cache_hit) {
+    GtkTextBuffer *tb = GTK_TEXT_BUFFER(ide_buffer_get_source_buffer(buf));
+    GtkTextIter s, e;
+    gtk_text_buffer_get_iter_at_line(tb, &s, (int)(line_1based - 1u));
+    e = s;
+    if (!gtk_text_iter_ends_line(&e)) {
+      gtk_text_iter_forward_to_line_end(&e);
+      if (gtk_text_iter_get_line_index(&e) > 511) {
+        /* Clamp to at most 511 bytes (matching buf[512] in amiga_decode.c)
+         * while staying on a valid UTF-8 character boundary. */
+        e = s;
+        while (!gtk_text_iter_ends_line(&e)) {
+          GtkTextIter next = e;
+          if (!gtk_text_iter_forward_char(&next) ||
+              gtk_text_iter_get_line_index(&next) > 511) {
+            break;
+          }
+          e = next;
+        }
+      }
+    }
+    g_autofree char *line = gtk_text_buffer_get_text(tb, &s, &e, FALSE);
+    ci = amiga_m68k_line_cycles(line);
+    if (self && self->cycle_cache) {
+      g_hash_table_insert(self->cycle_cache,
+                          GUINT_TO_POINTER(line_1based),
+                          g_memdup2(&ci, sizeof(ci)));
+    }
+  }
+
   if (!ci.has_cycles) return FALSE;
 
   g_strlcpy(out_text, ci.display, out_cap);

@@ -479,6 +479,111 @@ test_amiga_wizard_browse_cancel_on_destroy(void)
   g_weak_ref_clear(&wiz2_weak);
 }
 
+static void
+test_amiga_cycle_cache_and_invalidation(void)
+{
+  g_autoptr(GError) err = NULL;
+  g_autofree char *tmp_dir = g_dir_make_tmp("kajo-amiga-cycle-cache-XXXXXX", &err);
+  g_assert_no_error(err);
+  g_assert_nonnull(tmp_dir);
+
+  g_autofree char *src_dir = g_build_filename(tmp_dir, "src", NULL);
+  g_assert_cmpint(g_mkdir_with_parents(src_dir, 0755), ==, 0);
+
+  /* Build a >1024-byte assembly line to verify 512-byte clamping */
+  GString *asm1 = g_string_new("  move.l d0,d1\n; comment line\n  nop ; ");
+  for (int i = 0; i < 1024; i++) {
+    g_string_append_c(asm1, 'z');
+  }
+  g_string_append_c(asm1, '\n');
+
+  g_autofree char *asm1_path = g_build_filename(src_dir, "main.s", NULL);
+  g_assert_true(g_file_set_contents(asm1_path, asm1->str, -1, &err));
+  g_assert_no_error(err);
+  g_string_free(asm1, TRUE);
+
+  g_autofree char *asm2_path = g_build_filename(src_dir, "other.s", NULL);
+  g_assert_true(g_file_set_contents(asm2_path, "  rts\n", -1, &err));
+  g_assert_no_error(err);
+
+  g_autofree char *toml_path = g_build_filename(tmp_dir, "kajo-amiga.toml", NULL);
+  g_assert_true(g_file_set_contents(
+      toml_path,
+      "[project]\n"
+      "name = \"CycleCacheTest\"\n\n"
+      "[[targets]]\n"
+      "name = \"demo\"\n"
+      "kind = \"exe_dh0\"\n"
+      "toolchain = \"vasm_vlink\"\n"
+      "sources = [\"src/main.s\", \"src/other.s\"]\n",
+      -1,
+      &err));
+  g_assert_no_error(err);
+
+  KajoAmigaWindow *win = kajo_amiga_window_new(NULL);
+  kajo_amiga_window_open_project_dir(win, tmp_dir);
+  g_assert_nonnull(win->active_buf);
+  g_assert_nonnull(win->cycle_cache);
+  g_assert_cmpuint(g_hash_table_size(win->cycle_cache), ==, 0);
+
+  char out[64] = {0};
+  double r = 0.0, g = 0.0, b = 0.0;
+
+  /* 1. First query populates cache for instruction, comment, and >512B line */
+  g_assert_true(amiga_window_gutter_cycle_annotate(
+      win->active_buf, 1, out, sizeof(out), &r, &g, &b, win));
+  g_assert_cmpstr(out, !=, "");
+  g_assert_true(win->cycle_cache_buf == win->active_buf);
+  g_assert_cmpuint(g_hash_table_size(win->cycle_cache), ==, 1);
+
+  g_assert_false(amiga_window_gutter_cycle_annotate(
+      win->active_buf, 2, out, sizeof(out), &r, &g, &b, win));
+  g_assert_cmpuint(g_hash_table_size(win->cycle_cache), ==, 2);
+
+  g_assert_true(amiga_window_gutter_cycle_annotate(
+      win->active_buf, 3, out, sizeof(out), &r, &g, &b, win));
+  g_assert_cmpuint(g_hash_table_size(win->cycle_cache), ==, 3);
+
+  /* 2. Repeat query hits cache without growing it */
+  char out_cached[64] = {0};
+  g_assert_true(amiga_window_gutter_cycle_annotate(
+      win->active_buf, 1, out_cached, sizeof(out_cached), &r, &g, &b, win));
+  g_assert_cmpuint(g_hash_table_size(win->cycle_cache), ==, 3);
+
+  /* 3. Buffer edit invalidates cycle cache via on_buffer_changed */
+  GtkTextBuffer *tb = GTK_TEXT_BUFFER(ide_buffer_get_source_buffer(win->active_buf));
+  gtk_text_buffer_set_text(tb, "  rts\n", -1);
+  g_assert_cmpuint(g_hash_table_size(win->cycle_cache), ==, 0);
+  g_assert_null(win->cycle_cache_buf);
+
+  char out_rts[64] = {0};
+  g_assert_true(amiga_window_gutter_cycle_annotate(
+      win->active_buf, 1, out_rts, sizeof(out_rts), &r, &g, &b, win));
+  g_assert_cmpstr(out_rts, !=, out_cached);
+  g_assert_cmpuint(g_hash_table_size(win->cycle_cache), ==, 1);
+
+  /* 4. Switching buffers clears cache via select_buffer */
+  amiga_window_open_file_at_line(win, asm2_path, 1);
+  g_assert_cmpuint(g_hash_table_size(win->cycle_cache), ==, 0);
+  g_assert_null(win->cycle_cache_buf);
+
+  g_assert_true(amiga_window_gutter_cycle_annotate(
+      win->active_buf, 1, out, sizeof(out), &r, &g, &b, win));
+  g_assert_true(win->cycle_cache_buf == win->active_buf);
+
+  dispose_twice_and_unref(GTK_WIDGET(win));
+
+  g_autofree char *cc_dir = g_build_filename(tmp_dir, ".kajo-amiga", NULL);
+  g_autofree char *cc_json = g_build_filename(cc_dir, "compile_commands.json", NULL);
+  g_unlink(cc_json);
+  g_rmdir(cc_dir);
+  g_unlink(asm1_path);
+  g_unlink(asm2_path);
+  g_rmdir(src_dir);
+  g_unlink(toml_path);
+  g_rmdir(tmp_dir);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -510,6 +615,8 @@ main(int argc, char **argv)
                   test_amiga_wizard_complete_after_parent_dispose);
   g_test_add_func("/lifecycle/amiga/wizard/browse-cancel-on-destroy",
                   test_amiga_wizard_browse_cancel_on_destroy);
+  g_test_add_func("/lifecycle/amiga/window/cycle-cache-invalidation",
+                  test_amiga_cycle_cache_and_invalidation);
 
   return g_test_run();
 }
