@@ -7,6 +7,7 @@
 #include "comp_server.h"
 
 #include "comp_log.h"
+#include "comp_surface_mirror.h"
 #include "core/comp_overview_core.h"
 
 #include <linux/input-event-codes.h>
@@ -43,15 +44,6 @@ typedef enum {
 } CompOverviewState;
 
 typedef struct {
-    CompServer              *server;
-    CompWinId                win_id;
-    struct wlr_surface      *surface;
-    struct wlr_scene_buffer *thumb_buf;
-    CompRect                 slot;
-    float                    opacity;
-} OverviewMirror;
-
-typedef struct {
     size_t                   band_idx;
     size_t                   ws_index;
     bool                     is_selected;
@@ -72,7 +64,7 @@ typedef struct {
     struct wlr_scene_rect   *bg;
     struct wlr_scene_rect   *border[4];
     struct wlr_scene_buffer *caption_buf;
-    OverviewMirror          *mirror;
+    CompSurfaceMirror       *mirror;
 } OverviewCardNode;
 
 typedef struct CompOverview {
@@ -211,48 +203,6 @@ update_border_rects(struct wlr_scene_rect *b_rects[4],
     }
 }
 
-static void
-update_overview_mirror(OverviewMirror *m)
-{
-    if (!m || !m->thumb_buf || !m->surface)
-        return;
-    struct wlr_buffer *buf = m->surface->buffer ? &m->surface->buffer->base : NULL;
-    wlr_scene_buffer_set_buffer(m->thumb_buf, buf);
-    wlr_scene_buffer_set_opacity(m->thumb_buf, clampf(m->opacity, 0.0f, 1.0f));
-    if (!buf || buf->width <= 0 || buf->height <= 0)
-        return;
-
-    double sw = (double)m->surface->current.width;
-    double sh = (double)m->surface->current.height;
-    if (sw <= 0.0 || sh <= 0.0) {
-        sw = (double)buf->width;
-        sh = (double)buf->height;
-    }
-    double slot_w = m->slot.w >= 1.0 ? m->slot.w : 1.0;
-    double slot_h = m->slot.h >= 1.0 ? m->slot.h : 1.0;
-    double scale = fmin(slot_w / sw, slot_h / sh);
-    int dw = (int)lround(sw * scale);
-    int dh = (int)lround(sh * scale);
-    if (dw < 1) dw = 1;
-    if (dh < 1) dh = 1;
-    if (dw > (int)slot_w) dw = (int)slot_w;
-    if (dh > (int)slot_h) dh = (int)slot_h;
-
-    int tx = (int)lround(m->slot.x) + ((int)lround(slot_w) - dw) / 2;
-    int ty = (int)lround(m->slot.y) + ((int)lround(slot_h) - dh) / 2;
-    wlr_scene_node_set_position(&m->thumb_buf->node, tx, ty);
-    wlr_scene_buffer_set_dest_size(m->thumb_buf, dw, dh);
-    wlr_scene_buffer_set_transform(m->thumb_buf, m->surface->current.transform);
-    wlr_scene_buffer_set_filter_mode(m->thumb_buf, WLR_SCALE_FILTER_BILINEAR);
-}
-
-static void
-handle_mirror_commit(void *owner, void *data)
-{
-    (void)data;
-    update_overview_mirror((OverviewMirror *)owner);
-}
-
 static const float *
 accent_rgba(const CompServer *s)
 {
@@ -387,8 +337,9 @@ raise_card_node(OverviewCardNode *cn)
         return;
     if (cn->bg)
         wlr_scene_node_raise_to_top(&cn->bg->node);
-    if (cn->mirror && cn->mirror->thumb_buf)
-        wlr_scene_node_raise_to_top(&cn->mirror->thumb_buf->node);
+    struct wlr_scene_buffer *tbuf = comp_surface_mirror_scene_buffer(cn->mirror);
+    if (tbuf)
+        wlr_scene_node_raise_to_top(&tbuf->node);
     if (cn->caption_buf)
         wlr_scene_node_raise_to_top(&cn->caption_buf->node);
     for (int i = 0; i < 4; i++) {
@@ -540,20 +491,9 @@ overview_build_cards(CompOverview *ov, double out_h, double scale, const float *
         struct CompWindow *win = comp_win_from_id(s, c->id);
         struct wlr_surface *surf = win ? comp_window_get_surface(win) : NULL;
         if (surf && ov->mirrors_ctx) {
-            OverviewMirror *m = talloc_zero(ov->mirrors_ctx, OverviewMirror);
-            if (m) {
-                m->server    = s;
-                m->win_id    = c->id;
-                m->surface   = surf;
-                m->slot      = c->thumb;
-                m->opacity   = 1.0f;
-                m->thumb_buf = wlr_scene_buffer_create(ov->tree, NULL);
-                if (m->thumb_buf) {
-                    update_overview_mirror(m);
-                    comp_listen(m, &surf->events.commit, handle_mirror_commit);
-                }
-                cn->mirror = m;
-            }
+            struct wlr_scene_buffer *tbuf = wlr_scene_buffer_create(ov->tree, NULL);
+            if (tbuf)
+                cn->mirror = comp_surface_mirror_create(ov->mirrors_ctx, surf, tbuf, c->thumb, 1.0f);
         }
 
         const char *title = "Window";
@@ -698,11 +638,8 @@ overview_apply_frame(CompOverview *ov, double t)
             wlr_scene_rect_set_size(cn->bg, cw, ch);
             wlr_scene_rect_set_color(cn->bg, col);
         }
-        if (cn->mirror) {
-            cn->mirror->slot    = ca.thumb;
-            cn->mirror->opacity = ca.thumb_alpha;
-            update_overview_mirror(cn->mirror);
-        }
+        if (cn->mirror)
+            comp_surface_mirror_set_geometry(cn->mirror, ca.thumb, ca.thumb_alpha);
         if (cn->caption_buf) {
             int cap_w = (int)lround(ca.caption.w);
             int cap_h = (int)lround(ca.caption.h);

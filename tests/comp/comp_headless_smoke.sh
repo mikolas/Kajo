@@ -590,9 +590,10 @@ fi
 OV_RC=0
 timeout 30 "$KC" -q --exit-with-command -- sh -c "
     set -e
-    \"$CL\" hold '$RT/ov.ready' >/dev/null 2>&1 &
+    \"$CL\" hold 1 '$RT/ov.ready' >/dev/null 2>&1 &
     PID=\$!
     for _ in \$(seq 50); do [ -f '$RT/ov.ready' ] && break; sleep 0.02; done
+    [ -f '$RT/ov.ready' ]
     \"$KC\" msg action toggle-overview | grep -q '\"ok\"'
     sleep 0.05
     \"$KC\" msg action toggle-overview | grep -q '\"ok\"'
@@ -601,6 +602,104 @@ timeout 30 "$KC" -q --exit-with-command -- sh -c "
     wait \"\$PID\" || true
 " || OV_RC=1
 check "toggle-overview IPC opens and closes cleanly with mapped window" 0 $OV_RC
+
+# Regression: abrupt client exit while overview is open must detach mirror without UAF
+OV_EXIT_RC=0
+timeout 30 "$KC" -q --exit-with-command -- sh -c "
+    set -e
+    \"$CL\" hold 1 '$RT/ov-exit.ready' >/dev/null 2>&1 &
+    PID=\$!
+    for _ in \$(seq 50); do [ -f '$RT/ov-exit.ready' ] && break; sleep 0.02; done
+    [ -f '$RT/ov-exit.ready' ]
+    \"$KC\" msg action toggle-overview | grep -q '\"ok\"'
+    sleep 0.05
+    kill -9 \"\$PID\" 2>/dev/null || true
+    wait \"\$PID\" 2>/dev/null || true
+    sleep 0.1
+    \"$KC\" msg get-windows | grep -q '\"ok\"'
+    \"$KC\" msg action toggle-overview | grep -q '\"ok\"'
+    rm -f '$RT/ov-exit.ready'
+" || OV_EXIT_RC=1
+check "client exit while overview is open detaches mirror cleanly" 0 $OV_EXIT_RC
+
+# Regression: compositor shutdown while overview is open must tear down overview before clients
+OV_SHUT_RC=0
+timeout 30 "$KC" -q --exit-with-command -- sh -c "
+    set -e
+    \"$CL\" hold 1 '$RT/ov-shut.ready' >/dev/null 2>&1 &
+    PID=\$!
+    for _ in \$(seq 50); do [ -f '$RT/ov-shut.ready' ] && break; sleep 0.02; done
+    [ -f '$RT/ov-shut.ready' ]
+    \"$KC\" msg action toggle-overview | grep -q '\"ok\"'
+    sleep 0.05
+    # Exit command while client and overview remain open; kajo-comp shuts down immediately.
+" || OV_SHUT_RC=1
+rm -f "$RT/ov-shut.ready"
+check "compositor shutdown while overview is open exits cleanly" 0 $OV_SHUT_RC
+
+# Regression: disabling XWayland via reload-config while overview is open
+if command -v Xwayland >/dev/null 2>&1; then
+    OV_XW_CFG="$RT/ov-xw-cfg"
+    mkdir -p "$OV_XW_CFG/kajo"
+    printf '[xwayland]\nenabled = true\n' > "$OV_XW_CFG/kajo/comp.toml"
+    OV_XW_RC=0
+    env -u KAJO_COMP_NO_XWAYLAND -u DISPLAY XDG_CONFIG_HOME="$OV_XW_CFG" \
+        timeout 30 "$KC" -q --exit-with-command -- sh -c "
+            set -e
+            \"$CL\" hold 1 '$RT/ov-xw-wl.ready' >/dev/null 2>&1 &
+            WL_PID=\$!
+            for _ in \$(seq 50); do [ -f '$RT/ov-xw-wl.ready' ] && break; sleep 0.02; done
+            [ -f '$RT/ov-xw-wl.ready' ]
+
+            # Open a minimal X11 window over DISPLAY so XWayland maps a real surface in overview.
+            X11_PID=''
+            if command -v python3 >/dev/null 2>&1 && [ -n \"\$DISPLAY\" ]; then
+                python3 -c '
+import os, socket, struct, time
+disp = os.environ[\"DISPLAY\"].lstrip(\":\").split(\".\")[0]
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.connect(f\"/tmp/.X11-unix/X{disp}\")
+s.sendall(struct.pack(\"<BxHHHHxx\", ord(\"l\"), 11, 0, 0, 0))
+hdr = s.recv(8)
+if len(hdr) == 8 and hdr[0] == 1:
+    extra = struct.unpack(\"<H\", hdr[6:8])[0] * 4
+    body = b\"\"
+    while len(body) < extra:
+        chunk = s.recv(extra - len(body))
+        if not chunk:
+            break
+        body += chunk
+    rid_base, rid_mask = struct.unpack(\"<II\", body[4:12])
+    vlen = struct.unpack(\"<H\", body[16:18])[0]
+    nfmt = body[21]
+    off = 32 + ((vlen + 3) & ~3) + nfmt * 8
+    root_win = struct.unpack(\"<I\", body[off:off+4])[0]
+    wid = rid_base | 1
+    # CreateWindow (opcode 1) + MapWindow (opcode 8)
+    s.sendall(struct.pack(\"<BBHIIhhhhHHI\", 1, 0, 8, wid, root_win, 0, 0, 200, 150, 0, 1, 0))
+    s.sendall(struct.pack(\"<BxHI\", 8, 2, wid))
+    open(\"$RT/ov-xw-x11.ready\", \"w\").close()
+    time.sleep(10)
+' >/dev/null 2>&1 &
+                X11_PID=\$!
+                for _ in \$(seq 100); do [ -f '$RT/ov-xw-x11.ready' ] && break; sleep 0.05; done
+            fi
+
+            \"$KC\" msg action toggle-overview | grep -q '\"ok\"'
+            sleep 0.05
+            printf '[xwayland]\nenabled = false\n' > '$OV_XW_CFG/kajo/comp.toml'
+            \"$KC\" msg action reload-config | grep -q '\"ok\"'
+            sleep 0.1
+            \"$KC\" msg get-windows | grep -q '\"ok\"'
+            \"$KC\" msg action toggle-overview | grep -q '\"ok\"'
+
+            rm -f '$RT/ov-xw-wl.ready' '$RT/ov-xw-x11.ready'
+            [ -n \"\$X11_PID\" ] && kill \"\$X11_PID\" 2>/dev/null || true
+            wait \"\$WL_PID\" 2>/dev/null || true
+            [ -n \"\$X11_PID\" ] && wait \"\$X11_PID\" 2>/dev/null || true
+        " || OV_XW_RC=1
+    check "disabling XWayland while overview is open clears mirrors cleanly" 0 $OV_XW_RC
+fi
 
 # Regression: holding a reload-config keybind past repeat_delay must not UAF s->binds or re-arm repeat
 RELOAD_HOLD_CFG="$RT/reload-hold-cfg"
