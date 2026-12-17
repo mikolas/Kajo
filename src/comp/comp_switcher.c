@@ -12,6 +12,7 @@
 #include "comp_server.h"
 
 #include "comp_log.h"
+#include "comp_surface_mirror.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -47,15 +48,6 @@ static const float k_title_unsel[4]      = { 0.666667f, 0.666667f, 0.666667f, 1.
 static const float k_default_active[4]   = { 1.0f, 0.2f, 0.4f, 1.0f };                 /* #ff3366 */
 static const float k_default_urgent[4]   = { 0.909804f, 0.066667f, 0.137255f, 1.0f };  /* #e81123 */
 
-typedef struct {
-    CompServer              *server;
-    CompWinId                win_id;
-    struct wlr_surface      *surface;
-    struct wlr_scene_buffer *thumb_buf;
-    int                      slot_x;
-    int                      slot_y;
-} SwitcherCardMirror;
-
 typedef struct CompSwitcher {
     CompServer            *server;
     bool                   active;
@@ -80,54 +72,13 @@ typedef struct CompSwitcher {
 static int
 switcher_destructor(CompSwitcher *sw)
 {
+    talloc_free(sw->mirrors_ctx);
+    sw->mirrors_ctx = NULL;
     if (sw->server && sw->server->scene && sw->tree) {
         wlr_scene_node_destroy(&sw->tree->node);
         sw->tree = NULL;
     }
     return 0;
-}
-
-static void
-update_mirror_buffer(SwitcherCardMirror *m)
-{
-    if (!m || !m->thumb_buf || !m->surface)
-        return;
-
-    struct wlr_buffer *buf = m->surface->buffer ? &m->surface->buffer->base : NULL;
-    wlr_scene_buffer_set_buffer(m->thumb_buf, buf);
-    if (!buf || buf->width <= 0 || buf->height <= 0)
-        return;
-
-    double sw = (double)m->surface->current.width;
-    double sh = (double)m->surface->current.height;
-    if (sw <= 0.0 || sh <= 0.0) {
-        sw = (double)buf->width;
-        sh = (double)buf->height;
-    }
-
-    double scale = fmin((double)SWITCHER_THUMB_W / sw, (double)SWITCHER_THUMB_H / sh);
-    int dw = (int)lround(sw * scale);
-    int dh = (int)lround(sh * scale);
-    if (dw < 1) dw = 1;
-    if (dh < 1) dh = 1;
-    if (dw > SWITCHER_THUMB_W) dw = SWITCHER_THUMB_W;
-    if (dh > SWITCHER_THUMB_H) dh = SWITCHER_THUMB_H;
-
-    int tx = m->slot_x + (SWITCHER_THUMB_W - dw) / 2;
-    int ty = m->slot_y + (SWITCHER_THUMB_H - dh) / 2;
-
-    wlr_scene_node_set_position(&m->thumb_buf->node, tx, ty);
-    wlr_scene_buffer_set_dest_size(m->thumb_buf, dw, dh);
-    wlr_scene_buffer_set_transform(m->thumb_buf, m->surface->current.transform);
-    wlr_scene_buffer_set_filter_mode(m->thumb_buf, WLR_SCALE_FILTER_BILINEAR);
-}
-
-static void
-handle_mirror_surface_commit(void *owner, void *data)
-{
-    SwitcherCardMirror *m = owner;
-    (void)data;
-    update_mirror_buffer(m);
 }
 
 static void
@@ -240,16 +191,14 @@ switcher_rebuild_scene(CompSwitcher *sw)
         struct wlr_surface *surf = win ? comp_window_get_surface(win) : NULL;
         if (surf && sw->mirrors_ctx) {
             struct wlr_scene_buffer *tbuf = wlr_scene_buffer_create(sw->tree, NULL);
-            SwitcherCardMirror *m = talloc_zero(sw->mirrors_ctx, SwitcherCardMirror);
-            if (tbuf && m) {
-                m->server    = s;
-                m->win_id    = win_id;
-                m->surface   = surf;
-                m->thumb_buf = tbuf;
-                m->slot_x    = cx + SWITCHER_THUMB_X;
-                m->slot_y    = cy + SWITCHER_THUMB_Y;
-                update_mirror_buffer(m);
-                comp_listen(m, &surf->events.commit, handle_mirror_surface_commit);
+            if (tbuf) {
+                CompRect slot = {
+                    .x = (double)(cx + SWITCHER_THUMB_X),
+                    .y = (double)(cy + SWITCHER_THUMB_Y),
+                    .w = (double)SWITCHER_THUMB_W,
+                    .h = (double)SWITCHER_THUMB_H,
+                };
+                comp_surface_mirror_create(sw->mirrors_ctx, surf, tbuf, slot, 1.0f);
             }
         }
 

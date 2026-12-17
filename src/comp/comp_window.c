@@ -872,6 +872,8 @@ window_destructor(CompWindow *w)
         wl_list_remove(&w->link);
         w->mapped = false;
         comp_switcher_on_window_unmap(s, old_id);
+        if (!(s->xwayland_shutting_down && w->xsurf != NULL))
+            comp_overview_on_layout_changed(s);
     }
     if (w->toplevel && w->toplevel->base)
         w->toplevel->base->data = NULL;
