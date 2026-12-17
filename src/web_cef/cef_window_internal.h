@@ -14,6 +14,7 @@
 
 #include "include/cef_task.h"
 #include "include/cef_urlrequest.h"
+#include "web_cef/cef_site_util.h"
 
 namespace kajo_web {
 
@@ -47,6 +48,7 @@ enum WindowAccelId {
   ACCEL_DEVTOOLS,
   ACCEL_VIEW_SOURCE,
   ACCEL_MEDIA,
+  ACCEL_PRINT,
 };
 
 inline std::string ExtractUrlPathKey(const std::string& url) {
@@ -175,11 +177,33 @@ public:
     }
   }
 
-  bool OnPreKeyEvent(CefRefPtr<CefBrowser> browser,
+  bool OnPreKeyEvent(CefRefPtr<CefBrowser> /*browser*/,
                      const CefKeyEvent& event,
-                     CefEventHandle os_event,
+                     CefEventHandle /*os_event*/,
                      bool* is_keyboard_shortcut) override {
+    if (event.type == KEYEVENT_RAWKEYDOWN) {
+      const bool ctrl = (event.modifiers & EVENTFLAG_CONTROL_DOWN) != 0;
+      const bool shift = (event.modifiers & EVENTFLAG_SHIFT_DOWN) != 0;
+      const bool alt = (event.modifiers & EVENTFLAG_ALT_DOWN) != 0;
+      const ShortcutDispatchPhase phase = ClassifyTabShortcutPhase(
+          event.windows_key_code, ctrl, shift, alt,
+          static_cast<int>(event.character),
+          static_cast<int>(event.unmodified_character));
+      if (phase == ShortcutDispatchPhase::kPostKeyFallback) {
+        if (is_keyboard_shortcut) *is_keyboard_shortcut = true;
+        return false;
+      }
+    }
     if (owner_ && owner_->OnChromeShortcut(event)) {
+      return true;
+    }
+    return false;
+  }
+
+  bool OnKeyEvent(CefRefPtr<CefBrowser> /*browser*/,
+                  const CefKeyEvent& event,
+                  CefEventHandle /*os_event*/) override {
+    if (owner_ && owner_->OnChromePostKeyShortcut(event)) {
       return true;
     }
     return false;
@@ -219,6 +243,12 @@ public:
   void OnContextMenuDismissed(CefRefPtr<CefBrowser> /*browser*/,
                               CefRefPtr<CefFrame> /*frame*/) override {
     if (owner_) owner_->OnChromeContextMenuDismissed(role_);
+  }
+
+  bool OnSetFocus(CefRefPtr<CefBrowser> /*browser*/, FocusSource source) override {
+    if (role_ == ROLE_AC) return true;
+    if (source == FOCUS_SOURCE_NAVIGATION) return true;
+    return false;
   }
 
   void OnGotFocus(CefRefPtr<CefBrowser> /*browser*/) override {

@@ -1,4 +1,5 @@
 #include <glib.h>
+#include <glib/gstdio.h>
 #include <gio/gio.h>
 #include "../src/player/player_queue.h"
 #include "../src/player/player_mpv.h"
@@ -103,6 +104,62 @@ test_mpv_track_format_label(void)
     g_assert_cmpstr(aud_lbl, ==, "#1  JPN  [FLAC 6ch]");
 }
 
+static void
+on_test_queue_track_selected(const KajoMediaTrack *track G_GNUC_UNUSED,
+                             int index G_GNUC_UNUSED,
+                             int total G_GNUC_UNUSED,
+                             gpointer user_data)
+{
+    int *call_count = user_data;
+    (*call_count)++;
+}
+
+static void
+test_queue_detach_clears_callback(void)
+{
+    g_autoptr(GError) err = NULL;
+    g_autofree char *tmp_dir = g_dir_make_tmp("kajo-queue-detach-XXXXXX", &err);
+    g_assert_no_error(err);
+    g_assert_nonnull(tmp_dir);
+
+    g_autofree char *path_a = g_build_filename(tmp_dir, "clip_a.mp4", NULL);
+    g_autofree char *path_b = g_build_filename(tmp_dir, "clip_b.mp4", NULL);
+    g_assert_true(g_file_set_contents(path_a, "a", 1, &err));
+    g_assert_no_error(err);
+    g_assert_true(g_file_set_contents(path_b, "b", 1, &err));
+    g_assert_no_error(err);
+
+    g_autoptr(GFile) file_a = g_file_new_for_path(path_a);
+    g_autoptr(GFile) file_b = g_file_new_for_path(path_b);
+    GFile *files[2] = { file_a, file_b };
+
+    int call_count = 0;
+    KajoPlayerQueue *queue = kajo_player_queue_new(NULL, NULL, on_test_queue_track_selected, &call_count);
+    g_assert_nonnull(queue);
+
+    /* Sanity check: callback fires before detach */
+    kajo_player_queue_load_file_and_siblings(queue, file_a);
+    g_assert_cmpint(call_count, ==, 1);
+
+    /* After detach, callback must never fire again */
+    kajo_player_queue_detach(queue);
+    call_count = 0;
+
+    kajo_player_queue_load_file_and_siblings(queue, file_a);
+    g_assert_cmpint(call_count, ==, 0);
+
+    kajo_player_queue_set_files(queue, files, 2);
+    g_assert_cmpint(call_count, ==, 0);
+
+    g_assert_true(kajo_player_queue_next(queue));
+    g_assert_cmpint(call_count, ==, 0);
+
+    kajo_player_queue_free(queue);
+    g_remove(path_a);
+    g_remove(path_b);
+    g_rmdir(tmp_dir);
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -113,6 +170,7 @@ main(int argc, char *argv[])
     g_test_add_func("/player/media_detection", test_supported_media_detection);
     g_test_add_func("/player/track_lifecycle", test_media_track_lifecycle);
     g_test_add_func("/player/mpv_track_label", test_mpv_track_format_label);
+    g_test_add_func("/player/queue_detach", test_queue_detach_clears_callback);
 
     return g_test_run();
 }

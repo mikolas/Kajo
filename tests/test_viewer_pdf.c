@@ -466,6 +466,93 @@ test_sidebar_gated_async_thumbnails(void)
     g_unlink(pdf_path);
 }
 
+static void
+test_pdf_rapid_switch_cancel_in_flight(void)
+{
+    if (!gtk_init_check() || !gdk_display_get_default()) {
+        g_test_skip("No display available for GTK4 PDF tests");
+        return;
+    }
+
+    const int pages_a = 20;
+    const int pages_b = 12;
+    g_autofree char *pdf_a = generate_test_pdf(pages_a);
+    g_autofree char *pdf_b = generate_test_pdf(pages_b);
+    g_autoptr(GFile) file_a = g_file_new_for_path(pdf_a);
+    g_autoptr(GFile) file_b = g_file_new_for_path(pdf_b);
+
+    GtkWidget *win = gtk_window_new();
+    gtk_window_set_default_size(GTK_WINDOW(win), 1000, 760);
+
+    ViewerPdfView *view = viewer_pdf_view_new(NULL, NULL, NULL);
+    gtk_window_set_child(GTK_WINDOW(win), viewer_pdf_view_get_widget(view));
+    gtk_window_present(GTK_WINDOW(win));
+    pump_main_loop_ms(100);
+
+    g_autoptr(GError) err = NULL;
+    g_assert_cmpint(viewer_pdf_view_load_file(view, file_a, NULL, &err), ==, VIEWER_PDF_LOAD_OK);
+    g_assert_no_error(err);
+
+    /* Zoom in so each async page render takes non-trivial time, maximizing
+     * in-flight cancellation and cross-generation callback overlap. */
+    viewer_pdf_view_set_zoom_fit(view, VIEWER_FIT_ACTUAL);
+    while (viewer_pdf_view_get_zoom(view) < 3.0)
+        viewer_pdf_view_step_zoom(view, 1);
+
+    /* Rapidly alternate documents across the 30ms render-dispatch boundary to
+     * exercise both pre-render and post-render cancellation and stale doc_gen
+     * callbacks without triggering GLib criticals. */
+    const int n_switches = 36;
+    for (int i = 0; i < n_switches; i++) {
+        gboolean use_b = (i % 2 == 1);
+        GFile *target_file = use_b ? file_b : file_a;
+        int expected_pages = use_b ? pages_b : pages_a;
+
+        g_assert_cmpint(viewer_pdf_view_load_file(view, target_file, NULL, &err),
+                        ==, VIEWER_PDF_LOAD_OK);
+        g_assert_no_error(err);
+        g_assert_cmpint(viewer_pdf_view_get_num_pages(view), ==, expected_pages);
+
+        viewer_pdf_view_jump_to_page(view, (i * 3) % expected_pages);
+        if (i % 3 == 0) {
+            /* Wait until the 30ms viewport timer is due, dispatch it, and
+             * cancel immediately to race with worker thread startup. */
+            g_usleep(31000);
+            while (g_main_context_iteration(NULL, FALSE)) {
+            }
+        } else if (i % 3 == 1) {
+            pump_main_loop_ms(38);
+        } else {
+            pump_main_loop_ms(12);
+        }
+    }
+
+    /* Final document (file_b, pages_b) must settle and render cleanly. */
+    viewer_pdf_view_jump_to_page(view, 0);
+    g_assert_true(wait_for_page_rendered(view, 0, 5000));
+    pump_main_loop_ms(120);
+
+    SlotStats st;
+    collect_pdf_slot_stats(view, 0, &st);
+    g_assert_cmpint(st.total_slots, ==, pages_b);
+    g_assert_true(st.target_has_paintable);
+    g_assert_cmpint(st.populated_slots, <=, TEST_LRU_CAP);
+    g_assert_cmpuint(st.total_bytes, <=, TEST_LRU_MAX_BYTE);
+
+    /* Also exercise freeing/detaching the view while a render is in flight. */
+    g_assert_cmpint(viewer_pdf_view_load_file(view, file_a, NULL, &err), ==, VIEWER_PDF_LOAD_OK);
+    g_assert_no_error(err);
+    viewer_pdf_view_jump_to_page(view, 5);
+    pump_main_loop_ms(35);
+
+    viewer_pdf_view_free(view);
+    gtk_window_destroy(GTK_WINDOW(win));
+    pump_main_loop_ms(150);
+
+    g_unlink(pdf_a);
+    g_unlink(pdf_b);
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -475,6 +562,7 @@ main(int argc, char *argv[])
     g_test_add_func("/viewer-pdf/layout-height-stability", test_pdf_layout_height_stability);
     g_test_add_func("/viewer-pdf/tone-css-classes-and-search", test_pdf_tone_classes_and_search);
     g_test_add_func("/viewer-pdf/sidebar-gated-async-thumbnails", test_sidebar_gated_async_thumbnails);
+    g_test_add_func("/viewer-pdf/rapid-switch-cancel-in-flight", test_pdf_rapid_switch_cancel_in_flight);
 
     return g_test_run();
 }

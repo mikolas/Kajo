@@ -380,6 +380,24 @@ build_segmented_group(KajoModWindow     *self,
 }
 
 static void
+on_audio_subsong_done(guint64                generation,
+                      gboolean               ok,
+                      const KajoModMetadata *meta,
+                      gpointer               user_data)
+{
+    GWeakRef *wr = (GWeakRef *)user_data;
+    g_autoptr(KajoModWindow) self = g_weak_ref_get(wr);
+    if (!self || generation != self->audio_gen) return;
+
+    if (ok && meta) {
+        apply_metadata_to_ui(self, meta);
+        self->playing = TRUE;
+        gtk_button_set_label(GTK_BUTTON(self->btn_play), "▶ PLAY");
+        sync_ui_tick_state(self);
+    }
+}
+
+static void
 switch_subsong(KajoModWindow *self, int target_sub)
 {
     if (target_sub < 1 || target_sub > self->sub_max) return;
@@ -387,15 +405,12 @@ switch_subsong(KajoModWindow *self, int target_sub)
     update_subsong_labels(self);
 
     if (kajo_mod_audio_is_active(self->audio)) {
-        KajoModMetadata updated;
-        kajo_mod_metadata_init(&updated);
-        if (kajo_mod_audio_set_subsong(self->audio, self->sub_cur, &updated)) {
-            apply_metadata_to_ui(self, &updated);
-            self->playing = TRUE;
-            gtk_button_set_label(GTK_BUTTON(self->btn_play), "▶ PLAY");
-            sync_ui_tick_state(self);
-        }
-        kajo_mod_metadata_clear(&updated);
+        self->audio_gen = kajo_mod_audio_set_subsong_async(
+            self->audio,
+            self->sub_cur,
+            on_audio_subsong_done,
+            mod_window_weak_ref_new(self),
+            mod_window_weak_ref_free);
     }
 }
 
@@ -638,6 +653,42 @@ on_ui_tick(gpointer user_data)
     return G_SOURCE_CONTINUE;
 }
 
+static void
+on_audio_open_done(guint64                generation,
+                   const KajoModMetadata *meta,
+                   const GError          *error,
+                   gpointer               user_data)
+{
+    GWeakRef *wr = (GWeakRef *)user_data;
+    g_autoptr(KajoModWindow) self = g_weak_ref_get(wr);
+    if (!self || generation != self->audio_gen) return;
+
+    if (error || !meta) {
+        gtk_label_set_text(GTK_LABEL(self->lbl_status_engine),
+                           error ? error->message : "Failed to open module");
+        return;
+    }
+
+    if (self->playlist && self->active_pl_index >= 0 &&
+        self->active_pl_index < (int)self->playlist->items->len) {
+        KajoModPlaylistItem *it = g_ptr_array_index(self->playlist->items, self->active_pl_index);
+        if (!meta->file_path || g_strcmp0(it->file_path, meta->file_path) == 0) {
+            kajo_mod_playlist_item_update_from_meta(it, meta);
+            mod_inspector_rebuild_playlist_rows(self);
+            GtkListBoxRow *row = gtk_list_box_get_row_at_index(GTK_LIST_BOX(self->pl_listbox),
+                                                               self->active_pl_index);
+            if (row && gtk_list_box_get_selected_row(GTK_LIST_BOX(self->pl_listbox)) != row) {
+                gtk_list_box_select_row(GTK_LIST_BOX(self->pl_listbox), row);
+            }
+        }
+    }
+
+    apply_metadata_to_ui(self, meta);
+    self->playing = TRUE;
+    gtk_button_set_label(GTK_BUTTON(self->btn_play), "▶ PLAY");
+    sync_ui_tick_state(self);
+}
+
 void
 mod_window_cancel_pending_scans(KajoModWindow *self)
 {
@@ -673,7 +724,7 @@ finish_activate_with_engine(KajoModWindow       *self,
     apply_metadata_to_ui(self, &eng->meta);
     self->playing = TRUE;
     gtk_button_set_label(GTK_BUTTON(self->btn_play), "▶ PLAY");
-    kajo_mod_audio_set_engine(self->audio, eng, TRUE);
+    self->audio_gen = kajo_mod_audio_set_engine(self->audio, eng, TRUE);
     sync_ui_tick_state(self);
 
     if (idx >= 0) {
@@ -843,18 +894,17 @@ mod_window_activate_playlist_index(KajoModWindow *self, int idx)
         return;
     }
 
-    g_autoptr(GError) err = NULL;
-    KajoModEngine *eng = kajo_mod_engine_open(it->file_path, 0, &self->dsp,
-                                              kajo_mod_playlist_item_get_nfo_name(it),
-                                              kajo_mod_playlist_item_get_nfo_text(it),
-                                              &err);
-    if (!eng) {
-        gtk_label_set_text(GTK_LABEL(self->lbl_status_engine),
-                           err ? err->message : "Failed to open module");
-        return;
-    }
-
-    finish_activate_with_engine(self, it, idx, eng);
+    self->audio_gen = kajo_mod_audio_open_async(
+        self->audio,
+        it->file_path,
+        0,
+        &self->dsp,
+        kajo_mod_playlist_item_get_nfo_name(it),
+        kajo_mod_playlist_item_get_nfo_text(it),
+        TRUE,
+        on_audio_open_done,
+        mod_window_weak_ref_new(self),
+        mod_window_weak_ref_free);
 }
 
 /* --- Asynchronous folder & archive ingestion --- */

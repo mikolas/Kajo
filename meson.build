@@ -993,6 +993,14 @@ test_greetd_exe = executable(
 )
 test('greetd-ipc', test_greetd_exe)
 
+test_greeter_lifecycle_exe = executable(
+  'test-greeter-lifecycle',
+  files('tests/test_greeter_lifecycle.c', 'src/lock/auth_ui_helpers.c', 'src/greeter/greeter_users.c'),
+  dependencies: [gtk4_dep, layer_shell_dep, gio_dep, json_glib_dep],
+  build_by_default: false,
+)
+test('greeter-lifecycle', test_greeter_lifecycle_exe)
+
 widget_sources = kajo_config_sources + files(
   'src/audio/pa_conn.c',
   'src/theme.c',
@@ -1701,6 +1709,7 @@ kajo_comp_exe = executable(
     'src/comp/comp_ipc_watch.c',
     'src/comp/comp_spawn.c',
     'src/comp/comp_text.c',
+    'src/comp/comp_surface_mirror.c',
     'src/comp/comp_switcher.c',
     'src/comp/comp_overview.c',
     'src/comp/comp_scene_snapshot.c',
@@ -1864,6 +1873,7 @@ test_comp_window_info_exe = executable(
     'src/comp/comp_ipc_watch.c',
     'src/comp/comp_spawn.c',
     'src/comp/comp_text.c',
+    'src/comp/comp_surface_mirror.c',
     'src/comp/comp_switcher.c',
     'src/comp/comp_overview.c',
     'src/comp/comp_scene_snapshot.c',
@@ -1940,6 +1950,7 @@ test_fuzz_ipc_socket_exe = executable(
     'src/comp/comp_ipc_watch.c',
     'src/comp/comp_spawn.c',
     'src/comp/comp_text.c',
+    'src/comp/comp_surface_mirror.c',
     'src/comp/comp_switcher.c',
     'src/comp/comp_overview.c',
     'src/comp/comp_scene_snapshot.c',

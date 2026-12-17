@@ -457,6 +457,59 @@ bool ChromeStateStore::RenderKajoPage(const std::string& url,
     return true;
   }
 
+  if (page == "error") {
+    auto get_q = [&query](const std::string& key) -> std::string {
+      const std::string k = key + "=";
+      size_t pos = 0;
+      while (pos < query.size()) {
+        size_t amp = query.find('&', pos);
+        std::string pair =
+            (amp == std::string::npos) ? query.substr(pos) : query.substr(pos, amp - pos);
+        if (pair.rfind(k, 0) == 0) {
+          std::string raw = pair.substr(k.size());
+          std::string dec;
+          for (size_t i = 0; i < raw.size(); ++i) {
+            if (raw[i] == '+') dec.push_back(' ');
+            else if (raw[i] == '%' && i + 2 < raw.size()) {
+              char hex[3] = {raw[i + 1], raw[i + 2], 0};
+              char* endp = nullptr;
+              long v = strtol(hex, &endp, 16);
+              if (endp == hex + 2) {
+                dec.push_back(static_cast<char>(v));
+                i += 2;
+                continue;
+              }
+            } else {
+              dec.push_back(raw[i]);
+            }
+          }
+          return dec;
+        }
+        if (amp == std::string::npos) break;
+        pos = amp + 1;
+      }
+      return "";
+    };
+    const std::string code = get_q("code");
+    const std::string err_txt = get_q("text");
+    const std::string failed_url = get_q("url");
+    const std::string display_url = failed_url.empty() ? s.active_url : failed_url;
+    std::ostringstream b;
+    b << "<div class='card' style='border-left:4px solid var(--err);padding:20px;'>"
+      << "<h1 style='border-left-color:var(--err);'>PAGE FAILED TO LOAD</h1>"
+      << "<p style='color:var(--dim);margin:8px 0;'>Error "
+      << HtmlEscape(code.empty() ? "unknown" : code)
+      << ": <strong style='color:#fff;'>"
+      << HtmlEscape(err_txt.empty() ? "Navigation failed" : err_txt) << "</strong></p>"
+      << "<p style='color:var(--dim);word-break:break-all;margin:8px 0 18px 0;'>URL: "
+      << HtmlEscape(display_url) << "</p>"
+      << "<div style='display:flex;gap:8px;'>"
+      << "<a class='btn pri' href='kajo://error?action=reload'>↻ RETRY</a>"
+      << "</div></div>";
+    *out_body = BuildKajoShellPage(s, "", "Kajo — Navigation Error", b.str());
+    return true;
+  }
+
   if (page == "gpu") {
     std::ostringstream b;
     b << "<h1>GPU &amp; HARDWARE VIDEO PIPELINE</h1>"

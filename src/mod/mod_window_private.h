@@ -25,6 +25,7 @@ struct _KajoModWindow {
     KajoModPlaylist  *playlist;
     KajoModDspConfig  dsp;
     int               active_pl_index;
+    guint64           audio_gen;
     guint             tick_id;
     gboolean          updating_seek;
     gboolean          solo_ch[4];

@@ -110,7 +110,8 @@ struct PopupPolicySnapshot {
 /* Pure evaluation helper for native popup allowlist decisions. */
 bool ShouldAllowNativePopup(const PopupPolicySnapshot& policy,
                             const std::string& url,
-                            bool is_new_popup_disposition);
+                            bool is_new_popup_disposition,
+                            bool user_gesture = false);
 
 /* Thread-safe holder publishing immutable PopupPolicySnapshot instances from
  * TID_UI for lock-minimal reads on TID_IO without touching TabCallbacks*. */
@@ -120,7 +121,9 @@ public:
 
   void Update(PopupPolicySnapshot policy);
   std::shared_ptr<const PopupPolicySnapshot> Snapshot() const;
-  bool ShouldAllowNativePopup(const std::string& url, bool is_new_popup_disposition) const;
+  bool ShouldAllowNativePopup(const std::string& url,
+                              bool is_new_popup_disposition,
+                              bool user_gesture = false) const;
 
 private:
   mutable std::mutex mu_;

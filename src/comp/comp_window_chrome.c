@@ -310,6 +310,8 @@ comp_window_update_borders(CompWindow *w, int32_t tile_w, int32_t tile_h,
 
     w->last_outer_w = outer_w;
     w->last_outer_h = outer_h;
+    if (w->capture_anchor)
+        wlr_scene_rect_set_size(w->capture_anchor, outer_w, outer_h);
 
     if (w->fx) {
         CompFxSurfaceState fx_st = {

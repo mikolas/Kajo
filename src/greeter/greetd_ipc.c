@@ -119,9 +119,15 @@ send_and_receive_on_connection(GSocketConnection *conn,
         return NULL;
     }
 
-    g_autofree gchar *buf = g_malloc(resp_len + 1);
+    g_autofree gchar *buf = g_malloc0(resp_len + 1);
+    bytes_read = 0;
     if (!g_input_stream_read_all(in, buf, resp_len, &bytes_read, cancellable, error))
         return NULL;
+    if (bytes_read != resp_len) {
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
+                            "Truncated frame payload from greetd socket");
+        return NULL;
+    }
     buf[resp_len] = '\0';
 
     return parse_greetd_response_json(buf, (gssize)resp_len, error);

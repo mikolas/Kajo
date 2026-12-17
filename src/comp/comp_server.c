@@ -296,6 +296,8 @@ server_destructor(CompServer *s)
     comp_xwayland_finish(s);
     talloc_free(s->switcher);
     s->switcher = NULL;
+    talloc_free(s->overview);
+    s->overview = NULL;
     talloc_free(s->screenshot);
     s->screenshot = NULL;
     if (s->display)
@@ -710,6 +712,7 @@ comp_server_reload_config(CompServer *s)
 
     if (!cfg->xwayland_enabled && s->xwayland) {
         comp_xwayland_finish(s);
+        comp_overview_on_layout_changed(s);
     } else if (cfg->xwayland_enabled && !s->xwayland) {
         comp_xwayland_init(s);
         if (s->xwayland && s->socket && s->opts.session_mode && !s->opts.greeter_mode &&

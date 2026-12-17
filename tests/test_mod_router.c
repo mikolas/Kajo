@@ -959,6 +959,443 @@ test_uade_probe_idle_and_shutdown_teardown(void)
     g_free(tmp_dir);
 }
 
+/* ---- Concurrency & single-owner worker regression tests ---- */
+
+typedef struct {
+    GMutex           lock;
+    GCond            cond;
+    gboolean         block_next_render;
+    gboolean         in_render;
+    gboolean         release_render;
+    int              render_calls;
+    int              seek_calls;
+    double           last_seek_target;
+    int              dsp_calls;
+    KajoModDspConfig last_dsp;
+    int              subsong_calls;
+    int              last_subsong;
+    double           duration_sec;
+} GatedMockState;
+
+static void
+gated_mock_state_free(GatedMockState *st)
+{
+    if (!st) return;
+    g_mutex_clear(&st->lock);
+    g_cond_clear(&st->cond);
+    g_free(st);
+}
+
+typedef struct {
+    GatedMockState *st; /* borrowed by engine, owned by test */
+} GatedMockPriv;
+
+static void
+gated_mock_close(KajoModEngine *eng)
+{
+    g_clear_pointer(&eng->priv, g_free);
+}
+
+static int
+gated_mock_render(KajoModEngine *eng,
+                  int16_t       *stereo_frames,
+                  int            max_frames,
+                  gboolean      *out_song_ended)
+{
+    GatedMockPriv *p = (GatedMockPriv *)eng->priv;
+    GatedMockState *st = p->st;
+
+    g_mutex_lock(&st->lock);
+    st->render_calls++;
+    if (st->block_next_render) {
+        st->block_next_render = FALSE;
+        st->in_render = TRUE;
+        g_cond_broadcast(&st->cond);
+        while (!st->release_render) {
+            g_cond_wait(&st->cond, &st->lock);
+        }
+        st->in_render = FALSE;
+    }
+    g_mutex_unlock(&st->lock);
+
+    memset(stereo_frames, 0, (size_t)max_frames * 2 * sizeof(int16_t));
+    if (out_song_ended) *out_song_ended = FALSE;
+    return max_frames;
+}
+
+static gboolean
+gated_mock_seek(KajoModEngine *eng, double target_sec)
+{
+    GatedMockPriv *p = (GatedMockPriv *)eng->priv;
+    GatedMockState *st = p->st;
+    g_mutex_lock(&st->lock);
+    st->seek_calls++;
+    st->last_seek_target = target_sec;
+    g_cond_broadcast(&st->cond);
+    g_mutex_unlock(&st->lock);
+    eng->pos_sec = CLAMP(target_sec, 0.0, st->duration_sec);
+    return TRUE;
+}
+
+static gboolean
+gated_mock_set_subsong(KajoModEngine *eng, int subsong_1based, KajoModMetadata *meta)
+{
+    GatedMockPriv *p = (GatedMockPriv *)eng->priv;
+    GatedMockState *st = p->st;
+    g_mutex_lock(&st->lock);
+    st->subsong_calls++;
+    st->last_subsong = subsong_1based;
+    g_cond_broadcast(&st->cond);
+    g_mutex_unlock(&st->lock);
+
+    if (meta) {
+        meta->subsong_cur  = subsong_1based;
+        meta->subsong_max  = 8;
+        meta->duration_sec = st->duration_sec;
+        g_free(meta->title);
+        meta->title = g_strdup_printf("GATED SUB %d", subsong_1based);
+    }
+    return TRUE;
+}
+
+static void
+gated_mock_apply_dsp(KajoModEngine *eng, const KajoModDspConfig *dsp)
+{
+    GatedMockPriv *p = (GatedMockPriv *)eng->priv;
+    GatedMockState *st = p->st;
+    g_mutex_lock(&st->lock);
+    st->dsp_calls++;
+    st->last_dsp = *dsp;
+    g_cond_broadcast(&st->cond);
+    g_mutex_unlock(&st->lock);
+}
+
+static void
+gated_mock_poll_telemetry(KajoModEngine *eng, KajoModTelemetry *out_tel)
+{
+    GatedMockPriv *p = (GatedMockPriv *)eng->priv;
+    out_tel->pos_sec      = eng->pos_sec;
+    out_tel->duration_sec = p->st->duration_sec;
+    g_strlcpy(out_tel->cnt_clock, "GATED", sizeof(out_tel->cnt_clock));
+}
+
+static const KajoModEngineVTable k_gated_mock_vt = {
+    .kind           = KAJO_MOD_ENGINE_XMP,
+    .name           = "gated-mock",
+    .open           = NULL,
+    .close          = gated_mock_close,
+    .render         = gated_mock_render,
+    .seek           = gated_mock_seek,
+    .set_subsong    = gated_mock_set_subsong,
+    .apply_dsp      = gated_mock_apply_dsp,
+    .poll_telemetry = gated_mock_poll_telemetry,
+};
+
+static KajoModEngine *
+create_gated_mock_engine(GatedMockState *st)
+{
+    KajoModEngine *eng = g_new0(KajoModEngine, 1);
+    eng->vt = &k_gated_mock_vt;
+    kajo_mod_metadata_init(&eng->meta);
+    kajo_mod_dsp_config_init(&eng->dsp);
+    eng->meta.engine       = KAJO_MOD_ENGINE_XMP;
+    eng->meta.duration_sec = st->duration_sec;
+    eng->meta.subsong_max  = 8;
+
+    GatedMockPriv *p = g_new0(GatedMockPriv, 1);
+    p->st = st;
+    eng->priv = p;
+    return eng;
+}
+
+static gboolean
+wait_for_gated_render_entry(GatedMockState *st, gint64 timeout_us)
+{
+    gint64 deadline = g_get_monotonic_time() + timeout_us;
+    g_mutex_lock(&st->lock);
+    while (!st->in_render) {
+        if (!g_cond_wait_until(&st->cond, &st->lock, deadline)) {
+            g_mutex_unlock(&st->lock);
+            return FALSE;
+        }
+    }
+    g_mutex_unlock(&st->lock);
+    return TRUE;
+}
+
+static void
+release_gated_render(GatedMockState *st)
+{
+    g_mutex_lock(&st->lock);
+    st->release_render = TRUE;
+    g_cond_broadcast(&st->cond);
+    g_mutex_unlock(&st->lock);
+}
+
+static void
+test_audio_nonblocking_snapshot_during_slow_render(void)
+{
+    GatedMockState *st = g_new0(GatedMockState, 1);
+    g_mutex_init(&st->lock);
+    g_cond_init(&st->cond);
+    st->block_next_render = TRUE;
+    st->duration_sec      = 120.0;
+
+    KajoModAudio *audio = kajo_mod_audio_new();
+    g_assert_nonnull(audio);
+    kajo_mod_audio_set_engine(audio, create_gated_mock_engine(st), TRUE);
+
+    /* Wait until the worker is blocked inside render() */
+    g_assert_true(wait_for_gated_render_entry(st, 3 * G_USEC_PER_SEC));
+
+    /* Snapshot and control enqueues must return immediately while render() is blocked */
+    gint64 t0 = g_get_monotonic_time();
+    KajoModAudioSnapshot snap;
+    memset(&snap, 0, sizeof(snap));
+    g_assert_true(kajo_mod_audio_get_snapshot(audio, &snap));
+    kajo_mod_audio_seek(audio, 25.0);
+    KajoModDspConfig dsp;
+    kajo_mod_dsp_config_init(&dsp);
+    dsp.stereo_sep_pct = 55.0;
+    kajo_mod_audio_apply_dsp(audio, &dsp);
+    kajo_mod_audio_set_volume(audio, 0.5);
+    kajo_mod_audio_set_vis_mapped(audio, FALSE);
+    gint64 elapsed_us = g_get_monotonic_time() - t0;
+
+    /* Must complete well under 100ms (typically <1ms) even while render is blocked */
+    g_assert_cmpint(elapsed_us, <, 100000);
+
+    release_gated_render(st);
+    kajo_mod_audio_free(audio);
+    gated_mock_state_free(st);
+}
+
+static void
+test_audio_seek_and_dsp_coalescing(void)
+{
+    GatedMockState *st = g_new0(GatedMockState, 1);
+    g_mutex_init(&st->lock);
+    g_cond_init(&st->cond);
+    st->block_next_render = TRUE;
+    st->duration_sec      = 180.0;
+
+    KajoModAudio *audio = kajo_mod_audio_new();
+    g_assert_nonnull(audio);
+    kajo_mod_audio_set_engine(audio, create_gated_mock_engine(st), TRUE);
+
+    g_assert_true(wait_for_gated_render_entry(st, 3 * G_USEC_PER_SEC));
+
+    /* Enqueue 40 rapid seeks and 40 rapid DSP updates while worker is busy in render() */
+    KajoModDspConfig dsp;
+    kajo_mod_dsp_config_init(&dsp);
+    for (int i = 1; i <= 40; i++) {
+        kajo_mod_audio_seek(audio, (double)i * 1.5);
+        dsp.stereo_sep_pct = (double)i;
+        dsp.tempo_pct      = 80.0 + (double)i;
+        kajo_mod_audio_apply_dsp(audio, &dsp);
+    }
+    kajo_mod_audio_seek(audio, 77.5);
+    dsp.stereo_sep_pct = 33.0;
+    dsp.tempo_pct      = 125.0;
+    kajo_mod_audio_apply_dsp(audio, &dsp);
+
+    /* Release render and wait for coalesced commands to execute */
+    release_gated_render(st);
+
+    gint64 deadline = g_get_monotonic_time() + 3 * G_USEC_PER_SEC;
+    g_mutex_lock(&st->lock);
+    while (st->seek_calls < 1 || st->dsp_calls < 1) {
+        if (!g_cond_wait_until(&st->cond, &st->lock, deadline)) break;
+    }
+    int              seek_calls  = st->seek_calls;
+    double           last_target = st->last_seek_target;
+    int              dsp_calls   = st->dsp_calls;
+    KajoModDspConfig last_dsp    = st->last_dsp;
+    g_mutex_unlock(&st->lock);
+
+    g_assert_cmpint(seek_calls, ==, 1);
+    g_assert_cmpfloat_with_epsilon(last_target, 77.5, 0.01);
+    g_assert_cmpint(dsp_calls, ==, 1);
+    g_assert_cmpfloat_with_epsilon(last_dsp.stereo_sep_pct, 33.0, 0.01);
+    g_assert_cmpfloat_with_epsilon(last_dsp.tempo_pct, 125.0, 0.01);
+
+    kajo_mod_audio_free(audio);
+    gated_mock_state_free(st);
+}
+
+typedef struct {
+    GMainLoop *loop;
+    guint64    expected_gen;
+    int        callbacks_fired;
+    int        destroy_count;
+    int        got_subsong;
+    gchar     *got_title;
+    gboolean   got_ok;
+} AsyncGenTestCtx;
+
+static void
+on_async_gen_destroy(gpointer user_data)
+{
+    AsyncGenTestCtx *ctx = (AsyncGenTestCtx *)user_data;
+    g_atomic_int_inc(&ctx->destroy_count);
+}
+
+static void
+on_test_subsong_done(guint64                generation,
+                     gboolean               ok,
+                     const KajoModMetadata *meta,
+                     gpointer               user_data)
+{
+    AsyncGenTestCtx *ctx = (AsyncGenTestCtx *)user_data;
+    ctx->callbacks_fired++;
+    g_assert_cmpuint(generation, ==, ctx->expected_gen);
+    ctx->got_ok      = ok;
+    ctx->got_subsong = meta ? meta->subsong_cur : -1;
+    g_free(ctx->got_title);
+    ctx->got_title   = meta ? g_strdup(meta->title) : NULL;
+    g_main_loop_quit(ctx->loop);
+}
+
+static void
+on_test_open_done(guint64                generation,
+                  const KajoModMetadata *meta,
+                  const GError          *error,
+                  gpointer               user_data)
+{
+    AsyncGenTestCtx *ctx = (AsyncGenTestCtx *)user_data;
+    ctx->callbacks_fired++;
+    g_assert_cmpuint(generation, ==, ctx->expected_gen);
+    g_assert_no_error(error);
+    g_assert_nonnull(meta);
+    ctx->got_ok = TRUE;
+    g_free(ctx->got_title);
+    ctx->got_title = g_strdup(meta->file_path);
+    g_main_loop_quit(ctx->loop);
+}
+
+static gboolean
+on_async_gen_timeout(gpointer user_data)
+{
+    GMainLoop *loop = (GMainLoop *)user_data;
+    g_main_loop_quit(loop);
+    return G_SOURCE_REMOVE;
+}
+
+static void
+test_audio_async_open_and_subsong_generation_filtering(void)
+{
+    /* Part A: Rapid subsong switches while worker is blocked in render */
+    GatedMockState *st = g_new0(GatedMockState, 1);
+    g_mutex_init(&st->lock);
+    g_cond_init(&st->cond);
+    st->block_next_render = TRUE;
+    st->duration_sec      = 120.0;
+
+    KajoModAudio *audio = kajo_mod_audio_new();
+    g_assert_nonnull(audio);
+    kajo_mod_audio_set_engine(audio, create_gated_mock_engine(st), TRUE);
+    g_assert_true(wait_for_gated_render_entry(st, 3 * G_USEC_PER_SEC));
+
+    GMainLoop *loop = g_main_loop_new(NULL, FALSE);
+    AsyncGenTestCtx ctx;
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.loop = loop;
+
+    guint64 g1 = kajo_mod_audio_set_subsong_async(audio, 2, on_test_subsong_done, &ctx, on_async_gen_destroy);
+    guint64 g2 = kajo_mod_audio_set_subsong_async(audio, 3, on_test_subsong_done, &ctx, on_async_gen_destroy);
+    guint64 g3 = kajo_mod_audio_set_subsong_async(audio, 4, on_test_subsong_done, &ctx, on_async_gen_destroy);
+    g_assert_cmpuint(g1, <, g2);
+    g_assert_cmpuint(g2, <, g3);
+    ctx.expected_gen = g3;
+
+    release_gated_render(st);
+
+    guint tid = g_timeout_add(3000, on_async_gen_timeout, loop);
+    g_main_loop_run(loop);
+    g_source_remove(tid);
+
+    g_assert_cmpint(ctx.callbacks_fired, ==, 1);
+    g_assert_true(ctx.got_ok);
+    g_assert_cmpint(ctx.got_subsong, ==, 4);
+    g_assert_cmpstr(ctx.got_title, ==, "GATED SUB 4");
+    g_assert_cmpint(g_atomic_int_get(&ctx.destroy_count), ==, 3);
+    g_assert_cmpint(st->subsong_calls, ==, 1);
+    g_clear_pointer(&ctx.got_title, g_free);
+
+    /* Part B: Rapid async opens discard superseded track 1 and complete track 2 */
+    gchar *tmp_dir = g_dir_make_tmp("kajo-mod-async-open-XXXXXX", NULL);
+    g_assert_nonnull(tmp_dir);
+
+    g_autoptr(GBytes) nsf_bytes = build_synthetic_nes_nsf();
+    gsize nsf_len = 0;
+    const guint8 *nsf_data = g_bytes_get_data(nsf_bytes, &nsf_len);
+    g_autofree gchar *track1 = g_build_filename(tmp_dir, "track1.nsf", NULL);
+    g_autofree gchar *track2 = g_build_filename(tmp_dir, "track2.nsf", NULL);
+    g_assert_true(g_file_set_contents(track1, (const gchar *)nsf_data, (gssize)nsf_len, NULL));
+    g_assert_true(g_file_set_contents(track2, (const gchar *)nsf_data, (gssize)nsf_len, NULL));
+
+    KajoModDspConfig dsp;
+    kajo_mod_dsp_config_init(&dsp);
+
+    ctx.callbacks_fired = 0;
+    ctx.destroy_count   = 0;
+    ctx.got_ok          = FALSE;
+
+    guint64 og1 = kajo_mod_audio_open_async(audio, track1, 1, &dsp, NULL, NULL, TRUE,
+                                            on_test_open_done, &ctx, on_async_gen_destroy);
+    guint64 og2 = kajo_mod_audio_open_async(audio, track2, 1, &dsp, NULL, NULL, TRUE,
+                                            on_test_open_done, &ctx, on_async_gen_destroy);
+    g_assert_cmpuint(og1, <, og2);
+    ctx.expected_gen = og2;
+
+    tid = g_timeout_add(3000, on_async_gen_timeout, loop);
+    g_main_loop_run(loop);
+    g_source_remove(tid);
+
+    g_assert_cmpint(ctx.callbacks_fired, ==, 1);
+    g_assert_true(ctx.got_ok);
+    g_assert_cmpstr(ctx.got_title, ==, track2);
+    g_assert_cmpint(g_atomic_int_get(&ctx.destroy_count), ==, 2);
+
+    g_clear_pointer(&ctx.got_title, g_free);
+    kajo_mod_audio_free(audio);
+    g_main_loop_unref(loop);
+    gated_mock_state_free(st);
+
+    g_unlink(track1);
+    g_unlink(track2);
+    g_rmdir(tmp_dir);
+    g_free(tmp_dir);
+}
+
+static void
+test_audio_shutdown_under_load(void)
+{
+    KajoModAudio *audio = kajo_mod_audio_new();
+    g_assert_nonnull(audio);
+
+    AsyncGenTestCtx ctx;
+    memset(&ctx, 0, sizeof(ctx));
+
+    kajo_mod_audio_set_engine(audio, create_mock_audio_engine(2, 60.0), TRUE);
+
+    KajoModDspConfig dsp;
+    kajo_mod_dsp_config_init(&dsp);
+    for (int i = 0; i < 20; i++) {
+        kajo_mod_audio_seek(audio, (double)i);
+        dsp.stereo_sep_pct = (double)(i * 4);
+        kajo_mod_audio_apply_dsp(audio, &dsp);
+    }
+    kajo_mod_audio_set_subsong_async(audio, 2, on_test_subsong_done, &ctx, on_async_gen_destroy);
+    kajo_mod_audio_open_async(audio, "/nonexistent/load_test.mod", 1, &dsp,
+                              "README.NFO", "test", TRUE,
+                              on_test_open_done, &ctx, on_async_gen_destroy);
+
+    /* Free immediately without running GMainLoop: must drain queue, remove idle
+     * sources, join worker thread, and invoke all destroy notifies cleanly. */
+    kajo_mod_audio_free(audio);
+    g_assert_cmpint(g_atomic_int_get(&ctx.destroy_count), ==, 2);
+}
 int
 main(int argc, char *argv[])
 {
@@ -973,5 +1410,9 @@ main(int argc, char *argv[])
     g_test_add_func("/mod/router/all-five-backends-render-and-telemetry", test_all_five_backends_render_and_telemetry);
     g_test_add_func("/mod/audio/song-ended-callback-without-polling", test_audio_song_ended_callback_without_polling);
     g_test_add_func("/mod/audio/pause-seek-stop-snapshots", test_audio_pause_seek_stop_snapshots);
+    g_test_add_func("/mod/audio/nonblocking-snapshot-during-slow-render", test_audio_nonblocking_snapshot_during_slow_render);
+    g_test_add_func("/mod/audio/seek-and-dsp-coalescing", test_audio_seek_and_dsp_coalescing);
+    g_test_add_func("/mod/audio/async-open-and-subsong-generation-filtering", test_audio_async_open_and_subsong_generation_filtering);
+    g_test_add_func("/mod/audio/shutdown-under-load", test_audio_shutdown_under_load);
     return g_test_run();
 }

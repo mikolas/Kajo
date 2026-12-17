@@ -293,6 +293,71 @@ static void test_adblock_cosmetic_exceptions(void) {
   g_assert_null(strstr(sub_css.c_str(), ".promo-banner{display:none!important;}"));
 }
 
+static void test_adblock_site_exceptions_badfilter_and_types(void) {
+  CefAdblockEngine engine;
+  engine.SetEnabled(true);
+  engine.LoadAdditionalRulesText(
+      "||bad-tracker.example^\n"
+      "||bad-tracker.example^$badfilter\n"
+      "||ads.example/beacon$ping\n"
+      "||ads.example/ws$websocket\n"
+      "||ads.example/swf$object\n"
+      "||ads.example/cancelled.js$script\n"
+      "||ads.example/cancelled.js$script,badfilter\n"
+      "||still-blocked.example^\n"
+      "###global-ad-banner\n"
+      "elemhide.test##.domain-ad\n"
+      "generichide.test##.domain-ad\n"
+      "docexc.test##.domain-ad\n"
+      "@@||docexc.test^$document\n"
+      "@@||elemhide.test^$elemhide\n"
+      "@@||generichide.test^$generichide\n");
+
+  /* $badfilter cancels both domain-only and parameterized rules. */
+  g_assert_false(engine.ShouldBlock("https://bad-tracker.example/x.js",
+                                    "https://news.test/",
+                                    ResourceTypeMask::RT_SCRIPT));
+  g_assert_false(engine.ShouldBlock("https://ads.example/cancelled.js",
+                                    "https://news.test/",
+                                    ResourceTypeMask::RT_SCRIPT));
+  g_assert_true(engine.ShouldBlock("https://still-blocked.example/a.js",
+                                   "https://news.test/",
+                                   ResourceTypeMask::RT_SCRIPT));
+
+  /* $ping, $websocket, $object resource types match accurately. */
+  g_assert_true(engine.ShouldBlock("https://ads.example/beacon",
+                                   "https://news.test/",
+                                   ResourceTypeMask::RT_PING));
+  g_assert_false(engine.ShouldBlock("https://ads.example/beacon",
+                                    "https://news.test/",
+                                    ResourceTypeMask::RT_XHR));
+  g_assert_true(engine.ShouldBlock("https://ads.example/ws",
+                                   "https://news.test/",
+                                   ResourceTypeMask::RT_WEBSOCKET));
+  g_assert_true(engine.ShouldBlock("https://ads.example/swf",
+                                   "https://news.test/",
+                                   ResourceTypeMask::RT_OBJECT));
+
+  /* @@||docexc.test^$document disables both network blocking and cosmetic hiding. */
+  g_assert_false(engine.ShouldBlock("https://still-blocked.example/a.js",
+                                    "https://sub.docexc.test/app",
+                                    ResourceTypeMask::RT_SCRIPT));
+  const std::string doc_css = engine.GetCosmeticCssForHost("sub.docexc.test");
+  g_assert_cmpstr(doc_css.c_str(), ==, "");
+
+  /* @@||elemhide.test^$elemhide disables all cosmetic hiding, keeps network blocking. */
+  g_assert_true(engine.ShouldBlock("https://still-blocked.example/a.js",
+                                   "https://elemhide.test/",
+                                   ResourceTypeMask::RT_SCRIPT));
+  const std::string eh_css = engine.GetCosmeticCssForHost("elemhide.test");
+  g_assert_cmpstr(eh_css.c_str(), ==, "");
+
+  /* @@||generichide.test^$generichide skips global rules but keeps domain-specific rules. */
+  const std::string gh_css = engine.GetCosmeticCssForHost("generichide.test");
+  g_assert_null(strstr(gh_css.c_str(), "#global-ad-banner"));
+  g_assert_nonnull(strstr(gh_css.c_str(), ".domain-ad{display:none!important;}"));
+}
+
 int main(int argc, char** argv) {
   g_test_init(&argc, &argv, nullptr);
   g_test_add_func("/web_cef/adblock/rules_and_blocking", test_adblock_rules_and_blocking);
@@ -302,5 +367,7 @@ int main(int argc, char** argv) {
   g_test_add_func("/web_cef/adblock/compact_footprint_and_cosmetic_cap",
                   test_adblock_compact_footprint_and_cosmetic_cap);
   g_test_add_func("/web_cef/adblock/cosmetic_exceptions", test_adblock_cosmetic_exceptions);
+  g_test_add_func("/web_cef/adblock/site_exc_badfilter_types",
+                  test_adblock_site_exceptions_badfilter_and_types);
   return g_test_run();
 }

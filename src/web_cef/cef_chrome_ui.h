@@ -139,6 +139,29 @@ struct ChromeJsDialogView {
   bool is_reload = false;
 };
 
+struct ChromeAuthDialogView {
+  uint64_t req_id = 0;
+  bool is_proxy = false;
+  std::string host;
+  int port = 0;
+  std::string realm;
+  std::string scheme;
+};
+
+struct ChromeCertErrorView {
+  uint64_t req_id = 0;
+  int error_code = 0;
+  std::string error_label;
+  std::string host;
+  std::string url;
+};
+
+struct ChromeExtProtocolView {
+  uint64_t req_id = 0;
+  std::string scheme;
+  std::string url;
+};
+
 struct ChromeUnresponsiveView {
   uint64_t tab_id = 0;
   std::string title;
@@ -261,6 +284,9 @@ struct ChromeStateSnapshot {
   std::vector<std::string> bookmark_folders;
   ChromePermissionView active_permission;
   ChromeJsDialogView active_js_dialog;
+  ChromeAuthDialogView active_auth_dialog;
+  ChromeCertErrorView active_cert_error;
+  ChromeExtProtocolView active_ext_proto;
   ChromeUnresponsiveView active_unresponsive;
   std::vector<ChromeSavedPermissionView> saved_permissions;
   ChromeInstallAppDraft install_draft;

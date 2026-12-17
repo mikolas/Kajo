@@ -48,6 +48,7 @@ extern void bluetooth_widget_test_get_list_counts(const ShellWidget *widget,
 extern gboolean bluetooth_widget_test_lists_visible(const ShellWidget *widget);
 extern void bluetooth_widget_test_schedule_refresh(ShellWidget *widget);
 extern guint bluetooth_widget_test_get_refresh_timer_id(const ShellWidget *widget);
+extern guint bluetooth_widget_test_get_device_row_count(const ShellWidget *widget);
 
 void
 shell_osk_toggle(ShellOSK *self G_GNUC_UNUSED)
@@ -1023,6 +1024,180 @@ test_bluetooth_row_reconciliation_and_churn(void)
     shell_widget_registry_destroy(reg);
 }
 
+static void
+test_bluetooth_lifecycle_and_popover_cleanup(void)
+{
+    if (!gtk_init_check() || !gdk_display_get_default()) {
+        g_test_skip("No display available for GTK4 Bluetooth lifecycle test");
+        return;
+    }
+
+    ShellWidgetRegistry *reg = shell_widget_registry_new();
+    const ShellWidgetClass *cls = shell_widget_registry_find(reg, "bluetooth");
+    g_assert_nonnull(cls);
+    g_assert_nonnull(cls->set_active);
+
+    /* Hidden panel (default autohide.enabled = true): enable() starts inactive */
+    ShellApp app = {0};
+    app.panel_visible = FALSE;
+
+    ShellWidget *w = cls->create(NULL);
+    g_assert_nonnull(w);
+    w->klass = cls;
+    w->app = &app;
+    w->mode = WIDGET_MODE_FULL;
+
+    GtkWidget *btn = g_object_ref_sink(cls->get_widget(w));
+    g_assert_nonnull(btn);
+
+    cls->enable(w);
+    cls->set_active(w, FALSE);
+
+    /* Inactive + popover closed -> schedule_bluetooth_refresh must not arm a timer */
+    bluetooth_widget_test_schedule_refresh(w);
+    g_assert_cmpuint(bluetooth_widget_test_get_refresh_timer_id(w), ==, 0);
+
+    /* Panel reveals -> set_active(TRUE) re-enables scheduling */
+    app.panel_visible = TRUE;
+    cls->set_active(w, TRUE);
+    bluetooth_widget_test_schedule_refresh(w);
+    guint timer_id = bluetooth_widget_test_get_refresh_timer_id(w);
+    g_assert_cmpuint(timer_id, !=, 0);
+
+    /* Panel hides -> set_active(FALSE) cancels pending timer and suppresses re-arming */
+    app.panel_visible = FALSE;
+    cls->set_active(w, FALSE);
+    g_assert_cmpuint(bluetooth_widget_test_get_refresh_timer_id(w), ==, 0);
+    bluetooth_widget_test_schedule_refresh(w);
+    g_assert_cmpuint(bluetooth_widget_test_get_refresh_timer_id(w), ==, 0);
+
+    /* Wait past debounce window to confirm no stale timer fires */
+    g_usleep(120000);
+    while (g_main_context_iteration(NULL, FALSE)) {
+    }
+    g_assert_cmpuint(bluetooth_widget_test_get_refresh_timer_id(w), ==, 0);
+
+    /* Mount button in a realized window to exercise popover open/close cleanup */
+    GtkWidget *win = gtk_window_new();
+    gtk_window_set_default_size(GTK_WINDOW(win), 400, 120);
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
+    gtk_window_set_child(GTK_WINDOW(win), box);
+    gtk_box_append(GTK_BOX(box), btn);
+    gtk_window_present(GTK_WINDOW(win));
+    for (int i = 0; i < 100 && (!gtk_widget_get_mapped(btn) || gtk_widget_get_width(btn) <= 0); i++) {
+        while (g_main_context_iteration(NULL, FALSE)) {
+        }
+        g_usleep(5000);
+    }
+
+    GtkPopover *pop = gtk_menu_button_get_popover(GTK_MENU_BUTTON(btn));
+    g_assert_nonnull(pop);
+
+    /* Open popover while panel_active is FALSE (session active) */
+    gtk_popover_popup(pop);
+    for (int i = 0; i < 100 && !gtk_widget_get_visible(GTK_WIDGET(pop)); i++) {
+        while (g_main_context_iteration(NULL, FALSE)) {
+        }
+        g_usleep(5000);
+    }
+    g_assert_true(gtk_widget_get_visible(GTK_WIDGET(pop)));
+
+    /* While popover is open and session is active, refresh scheduling works */
+    bluetooth_widget_test_schedule_refresh(w);
+    g_assert_cmpuint(bluetooth_widget_test_get_refresh_timer_id(w), !=, 0);
+
+    /* Session lock suppresses timers even while popover is open */
+    app.session_locked = TRUE;
+    cls->set_active(w, FALSE);
+    g_assert_cmpuint(bluetooth_widget_test_get_refresh_timer_id(w), ==, 0);
+    bluetooth_widget_test_schedule_refresh(w);
+    g_assert_cmpuint(bluetooth_widget_test_get_refresh_timer_id(w), ==, 0);
+    app.session_locked = FALSE;
+
+    /* Populate 6 devices (3 paired, 3 discovered) while popover is open */
+    char paths[6][64];
+    char names[6][64];
+    BluetoothDeviceSnapshot devices[6];
+    for (int i = 0; i < 6; i++) {
+        g_snprintf(paths[i], sizeof(paths[i]), "/org/bluez/hci0/dev_11_22_33_44_55_%02X", i);
+        g_snprintf(names[i], sizeof(names[i]), "Lifecycle Dev %02d", i);
+        devices[i].path = paths[i];
+        devices[i].name = names[i];
+        devices[i].paired = (i < 3);
+        devices[i].connected = (i == 0);
+    }
+
+    bluetooth_widget_test_reconcile(w, TRUE, TRUE, devices, 6);
+    guint paired_rows = 0, discovered_rows = 0, connected_count = 0;
+    bluetooth_widget_test_get_list_counts(w, &paired_rows, &discovered_rows, &connected_count);
+    g_assert_cmpuint(paired_rows, ==, 3);
+    g_assert_cmpuint(discovered_rows, ==, 3);
+    g_assert_cmpuint(connected_count, ==, 1);
+    g_assert_cmpuint(bluetooth_widget_test_get_device_row_count(w), ==, 6);
+
+    /* Arm a timer before closing popover while panel_active is FALSE */
+    bluetooth_widget_test_schedule_refresh(w);
+    g_assert_cmpuint(bluetooth_widget_test_get_refresh_timer_id(w), !=, 0);
+
+    /* Close popover -> all rows cleared, device_rows emptied, timer cancelled */
+    gtk_popover_popdown(pop);
+    for (int i = 0; i < 100 && gtk_widget_get_visible(GTK_WIDGET(pop)); i++) {
+        while (g_main_context_iteration(NULL, FALSE)) {
+        }
+        g_usleep(5000);
+    }
+    g_assert_false(gtk_widget_get_visible(GTK_WIDGET(pop)));
+
+    bluetooth_widget_test_get_list_counts(w, &paired_rows, &discovered_rows, &connected_count);
+    g_assert_cmpuint(paired_rows, ==, 0);
+    g_assert_cmpuint(discovered_rows, ==, 0);
+    g_assert_cmpuint(bluetooth_widget_test_get_device_row_count(w), ==, 0);
+    g_assert_cmpuint(bluetooth_widget_test_get_refresh_timer_id(w), ==, 0);
+    bluetooth_widget_test_schedule_refresh(w);
+    g_assert_cmpuint(bluetooth_widget_test_get_refresh_timer_id(w), ==, 0);
+
+    /* Reopen popover -> repopulates cleanly and preserves in-place reconciliation */
+    gtk_popover_popup(pop);
+    for (int i = 0; i < 100 && !gtk_widget_get_visible(GTK_WIDGET(pop)); i++) {
+        while (g_main_context_iteration(NULL, FALSE)) {
+        }
+        g_usleep(5000);
+    }
+    g_assert_true(gtk_widget_get_visible(GTK_WIDGET(pop)));
+
+    bluetooth_widget_test_reconcile(w, TRUE, FALSE, devices, 6);
+    bluetooth_widget_test_get_list_counts(w, &paired_rows, &discovered_rows, &connected_count);
+    g_assert_cmpuint(paired_rows, ==, 3);
+    g_assert_cmpuint(discovered_rows, ==, 3);
+    g_assert_cmpuint(bluetooth_widget_test_get_device_row_count(w), ==, 6);
+
+    GtkWidget *dev1_btn = bluetooth_widget_test_get_device_button(w, paths[1]);
+    g_assert_nonnull(dev1_btn);
+    guint allocs_before = bluetooth_widget_test_get_row_alloc_count(w);
+    devices[1].connected = TRUE;
+    bluetooth_widget_test_reconcile(w, TRUE, FALSE, devices, 6);
+    g_assert_cmpuint(bluetooth_widget_test_get_row_alloc_count(w), ==, allocs_before);
+    g_assert_true(bluetooth_widget_test_get_device_button(w, paths[1]) == dev1_btn);
+    g_assert_cmpstr(gtk_button_get_label(GTK_BUTTON(dev1_btn)), ==, "Disconnect");
+
+    gtk_popover_popdown(pop);
+    while (g_main_context_iteration(NULL, FALSE)) {
+    }
+
+    gtk_box_remove(GTK_BOX(box), btn);
+    gtk_window_destroy(GTK_WINDOW(win));
+    while (g_main_context_iteration(NULL, FALSE)) {
+    }
+
+    shell_widget_teardown(w);
+    g_object_unref(btn);
+
+    while (g_main_context_iteration(NULL, FALSE)) {
+    }
+
+    shell_widget_registry_destroy(reg);
+}
+
 static gboolean
 ignore_missing_system_bus_fatal(const gchar    *log_domain G_GNUC_UNUSED,
                                 GLogLevelFlags  log_level,
@@ -1296,6 +1471,7 @@ main(int argc, char *argv[])
     g_test_add_func("/registry/privacy-inotify-watch-teardown", test_privacy_inotify_watch_teardown);
     g_test_add_func("/registry/bluetooth-property-change-filtering", test_bluetooth_property_change_filtering);
     g_test_add_func("/registry/bluetooth-row-reconciliation-and-churn", test_bluetooth_row_reconciliation_and_churn);
+    g_test_add_func("/registry/bluetooth-lifecycle-and-popover-cleanup", test_bluetooth_lifecycle_and_popover_cleanup);
     g_test_add_func("/registry/widget-idle-timer-gating", test_widget_idle_timer_gating);
     g_test_add_func("/registry/custom-script-async-nonblocking-and-cancel",
                     test_custom_script_async_nonblocking_and_cancel);
