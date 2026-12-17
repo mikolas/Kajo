@@ -213,12 +213,280 @@ files_ops_delete_file_recursive_sync(GFile *file, GCancellable *cancellable, GEr
     return g_file_delete(file, cancellable, error);
 }
 
+/* ─── Thread-Safe Progress Marshalling ─── */
+
+typedef struct {
+    gint ref_count;
+    gint done; /* atomic: set to 1 on main thread before completion callback */
+    KajoFileOpProgressCallback cb;
+    gpointer user_data;
+    GDestroyNotify destroy;
+} TransferProgressGate;
+
+static TransferProgressGate *
+transfer_progress_gate_new(KajoFileOpProgressCallback cb,
+                           gpointer user_data,
+                           GDestroyNotify destroy)
+{
+    if (!cb) {
+        if (destroy && user_data)
+            destroy(user_data);
+        return NULL;
+    }
+    TransferProgressGate *gate = g_new0(TransferProgressGate, 1);
+    gate->ref_count = 1;
+    gate->cb = cb;
+    gate->user_data = user_data;
+    gate->destroy = destroy;
+    return gate;
+}
+
+static TransferProgressGate *
+transfer_progress_gate_ref(TransferProgressGate *gate)
+{
+    if (gate)
+        g_atomic_int_inc(&gate->ref_count);
+    return gate;
+}
+
+static void
+transfer_progress_gate_unref(TransferProgressGate *gate)
+{
+    if (!gate) return;
+    if (g_atomic_int_dec_and_test(&gate->ref_count)) {
+        if (gate->destroy && gate->user_data)
+            gate->destroy(gate->user_data);
+        g_free(gate);
+    }
+}
+
+/* Must be called on the GTK main thread right before the completion callback. */
+static void
+transfer_progress_gate_finish_on_main(TransferProgressGate *gate)
+{
+    if (!gate) return;
+    g_atomic_int_set(&gate->done, 1);
+    gpointer ud = g_steal_pointer(&gate->user_data);
+    GDestroyNotify dn = gate->destroy;
+    gate->destroy = NULL;
+    if (dn && ud)
+        dn(ud);
+}
+
+typedef struct {
+    TransferProgressGate *gate;
+    KajoFileOpProgress    snap;
+} TransferProgressIdle;
+
+static void
+transfer_progress_idle_free(gpointer data)
+{
+    TransferProgressIdle *idle = data;
+    if (!idle) return;
+    g_free(idle->snap.current_name);
+    g_free(idle->snap.source_dir_uri);
+    g_free(idle->snap.dest_dir_uri);
+    transfer_progress_gate_unref(idle->gate);
+    g_free(idle);
+}
+
 static gboolean
-copy_file_recursive_sync(GFile *src, GFile *dst, GCancellable *cancellable, GError **error)
+transfer_progress_idle_dispatch(gpointer data)
+{
+    TransferProgressIdle *idle = data;
+    if (idle->gate && g_atomic_int_get(&idle->gate->done) == 0 && idle->gate->cb) {
+        idle->gate->cb(&idle->snap, idle->gate->user_data);
+    }
+    return G_SOURCE_REMOVE;
+}
+
+typedef struct {
+    TransferProgressGate *gate;
+    gboolean              is_move;
+    guint                 item_index;
+    guint                 item_total;
+    guint64               completed_bytes;
+    guint64               current_file_bytes;
+    guint64               bytes_total;
+    gint64                last_emit_us;
+    char                 *current_name;
+    char                 *source_dir_uri;
+    char                 *dest_dir_uri;
+} TransferProgressTracker;
+
+static void
+transfer_progress_emit(TransferProgressTracker *tr, gboolean force, gboolean item_finished)
+{
+    if (!tr || !tr->gate || g_atomic_int_get(&tr->gate->done) != 0)
+        return;
+
+    gint64 now = g_get_monotonic_time();
+    if (!force && !item_finished && (now - tr->last_emit_us) < 80000)
+        return;
+    tr->last_emit_us = now;
+
+    TransferProgressIdle *idle = g_new0(TransferProgressIdle, 1);
+    idle->gate = transfer_progress_gate_ref(tr->gate);
+    idle->snap.is_move        = tr->is_move;
+    idle->snap.item_index     = tr->item_index;
+    idle->snap.item_total     = tr->item_total;
+    idle->snap.bytes_done     = tr->completed_bytes + tr->current_file_bytes;
+    idle->snap.bytes_total    = tr->bytes_total;
+    idle->snap.item_finished  = item_finished;
+    idle->snap.current_name   = g_strdup(tr->current_name);
+    idle->snap.source_dir_uri = g_strdup(tr->source_dir_uri);
+    idle->snap.dest_dir_uri   = g_strdup(tr->dest_dir_uri);
+    g_idle_add_full(G_PRIORITY_DEFAULT, transfer_progress_idle_dispatch, idle, transfer_progress_idle_free);
+}
+
+static void
+on_gio_transfer_progress(goffset current_num_bytes,
+                         goffset total_num_bytes G_GNUC_UNUSED,
+                         gpointer user_data)
+{
+    TransferProgressTracker *tr = user_data;
+    if (!tr || current_num_bytes < 0)
+        return;
+    tr->current_file_bytes = (guint64)current_num_bytes;
+    transfer_progress_emit(tr, FALSE, FALSE);
+}
+
+#define TRANSFER_PRESCAN_MAX_ENTRIES 50000u
+
+static gboolean
+measure_file_tree_bytes_sync(GFile *file,
+                             GCancellable *cancellable,
+                             guint64 *io_bytes,
+                             guint *io_entries)
+{
+    if (g_cancellable_is_cancelled(cancellable))
+        return FALSE;
+    if (*io_entries >= TRANSFER_PRESCAN_MAX_ENTRIES)
+        return FALSE;
+    (*io_entries)++;
+
+    g_autoptr(GFileInfo) info = g_file_query_info(
+        file,
+        G_FILE_ATTRIBUTE_STANDARD_TYPE "," G_FILE_ATTRIBUTE_STANDARD_SIZE,
+        G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS,
+        cancellable,
+        NULL
+    );
+    if (!info)
+        return TRUE;
+
+    GFileType ftype = g_file_info_get_file_type(info);
+    if (ftype == G_FILE_TYPE_REGULAR) {
+        goffset sz = g_file_info_get_size(info);
+        if (sz > 0)
+            *io_bytes += (guint64)sz;
+        return TRUE;
+    }
+    if (ftype != G_FILE_TYPE_DIRECTORY)
+        return TRUE;
+
+    g_autoptr(GFileEnumerator) enumerator = g_file_enumerate_children(
+        file,
+        G_FILE_ATTRIBUTE_STANDARD_NAME "," G_FILE_ATTRIBUTE_STANDARD_TYPE "," G_FILE_ATTRIBUTE_STANDARD_SIZE,
+        G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS,
+        cancellable,
+        NULL
+    );
+    if (!enumerator)
+        return TRUE;
+
+    while (!g_cancellable_is_cancelled(cancellable)) {
+        GFileInfo *child_info = NULL;
+        GFile *child_file = NULL;
+        if (!g_file_enumerator_iterate(enumerator, &child_info, &child_file, cancellable, NULL))
+            break;
+        if (!child_info)
+            break;
+        if (*io_entries >= TRANSFER_PRESCAN_MAX_ENTRIES)
+            return FALSE;
+        GFileType ctype = g_file_info_get_file_type(child_info);
+        if (ctype == G_FILE_TYPE_REGULAR) {
+            (*io_entries)++;
+            goffset sz = g_file_info_get_size(child_info);
+            if (sz > 0)
+                *io_bytes += (guint64)sz;
+        } else if (ctype == G_FILE_TYPE_DIRECTORY) {
+            if (!measure_file_tree_bytes_sync(child_file, cancellable, io_bytes, io_entries))
+                return FALSE;
+        } else {
+            (*io_entries)++;
+        }
+    }
+    return !g_cancellable_is_cancelled(cancellable);
+}
+
+static guint64
+prescan_transfer_total_bytes(GPtrArray *files,
+                             GFile *dest_dir,
+                             gboolean is_move,
+                             GCancellable *cancellable)
+{
+    if (!files || files->len == 0)
+        return 0;
+
+    g_autofree char *dest_fs_id = NULL;
+    if (is_move && dest_dir) {
+        g_autoptr(GFileInfo) dinfo = g_file_query_info(
+            dest_dir,
+            G_FILE_ATTRIBUTE_ID_FILESYSTEM,
+            G_FILE_QUERY_INFO_NONE,
+            cancellable,
+            NULL
+        );
+        if (dinfo) {
+            const char *id = g_file_info_get_attribute_string(dinfo, G_FILE_ATTRIBUTE_ID_FILESYSTEM);
+            if (id) dest_fs_id = g_strdup(id);
+        }
+    }
+
+    guint64 total_bytes = 0;
+    guint entries = 0;
+    for (guint i = 0; i < files->len; i++) {
+        if (g_cancellable_is_cancelled(cancellable))
+            return 0;
+        GFile *src = g_ptr_array_index(files, i);
+        g_autofree char *src_uri = g_file_get_uri(src);
+        if (src_uri && g_str_has_prefix(src_uri, "archive://"))
+            return 0; /* Archive extraction sizes aren't known via GIO stat */
+
+        if (is_move && dest_fs_id) {
+            g_autoptr(GFileInfo) sinfo = g_file_query_info(
+                src,
+                G_FILE_ATTRIBUTE_ID_FILESYSTEM "," G_FILE_ATTRIBUTE_STANDARD_TYPE,
+                G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS,
+                cancellable,
+                NULL
+            );
+            if (sinfo) {
+                const char *src_fs = g_file_info_get_attribute_string(sinfo, G_FILE_ATTRIBUTE_ID_FILESYSTEM);
+                if (src_fs && g_strcmp0(src_fs, dest_fs_id) == 0) {
+                    /* Same-FS rename is O(1); don't recursively walk large trees */
+                    continue;
+                }
+            }
+        }
+
+        if (!measure_file_tree_bytes_sync(src, cancellable, &total_bytes, &entries))
+            return 0;
+    }
+    return total_bytes;
+}
+
+static gboolean
+copy_file_recursive_sync(GFile *src,
+                         GFile *dst,
+                         GCancellable *cancellable,
+                         TransferProgressTracker *tracker,
+                         GError **error)
 {
     g_autoptr(GFileInfo) info = g_file_query_info(
         src,
-        G_FILE_ATTRIBUTE_STANDARD_TYPE,
+        G_FILE_ATTRIBUTE_STANDARD_TYPE "," G_FILE_ATTRIBUTE_STANDARD_SIZE,
         G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS,
         cancellable,
         error
@@ -255,21 +523,34 @@ copy_file_recursive_sync(GFile *src, GFile *dst, GCancellable *cancellable, GErr
                 break;
             const char *name = g_file_info_get_name(child_info);
             g_autoptr(GFile) child_dst = g_file_get_child(dst, name);
-            if (!copy_file_recursive_sync(child_src, child_dst, cancellable, error))
+            if (!copy_file_recursive_sync(child_src, child_dst, cancellable, tracker, error))
                 return FALSE;
         }
         return TRUE;
     }
 
-    return g_file_copy(
+    if (tracker)
+        tracker->current_file_bytes = 0;
+
+    gboolean ok = g_file_copy(
         src,
         dst,
         G_FILE_COPY_OVERWRITE | G_FILE_COPY_NOFOLLOW_SYMLINKS,
         cancellable,
-        NULL,
-        NULL,
+        tracker ? on_gio_transfer_progress : NULL,
+        tracker,
         error
     );
+    if (ok && tracker) {
+        goffset fsz = g_file_info_get_size(info);
+        guint64 copied = (tracker->current_file_bytes > 0)
+            ? tracker->current_file_bytes
+            : (fsz > 0 ? (guint64)fsz : 0);
+        tracker->completed_bytes += copied;
+        tracker->current_file_bytes = 0;
+        transfer_progress_emit(tracker, FALSE, FALSE);
+    }
+    return ok;
 }
 
 GFile *
@@ -346,6 +627,7 @@ typedef struct {
     GPtrArray *restore_paths;  /* char* array for batch restore */
     GFile *dest_dir;           /* for transfer */
     gboolean is_move;
+    TransferProgressGate *progress_gate;
     KajoFileOpCallback callback;
     gpointer user_data;
 } BatchOpContext;
@@ -359,6 +641,7 @@ batch_op_context_free(BatchOpContext *ctx)
     if (ctx->restore_paths)
         g_ptr_array_unref(ctx->restore_paths);
     g_clear_object(&ctx->dest_dir);
+    g_clear_pointer(&ctx->progress_gate, transfer_progress_gate_unref);
     g_free(ctx);
 }
 
@@ -462,15 +745,41 @@ batch_op_worker(GTask *task,
         return;
     }
 
-    case BATCH_OP_TRANSFER:
+    case BATCH_OP_TRANSFER: {
+        TransferProgressTracker tracker = {
+            .gate         = ctx->progress_gate,
+            .is_move      = ctx->is_move,
+            .item_index   = 0,
+            .item_total   = count,
+            .bytes_total  = ctx->progress_gate
+                ? prescan_transfer_total_bytes(ctx->files, ctx->dest_dir, ctx->is_move, cancellable)
+                : 0,
+            .dest_dir_uri = ctx->dest_dir ? g_file_get_uri(ctx->dest_dir) : NULL,
+        };
+
         for (guint i = 0; i < count; i++) {
             GFile *src = g_ptr_array_index(ctx->files, i);
             g_autofree char *src_uri = g_file_get_uri(src);
             g_autofree char *arch_path = NULL;
             g_autofree char *inner_path = NULL;
+            g_autoptr(GFile) src_parent = g_file_get_parent(src);
+
+            g_autofree char *base = g_file_get_basename(src);
+            if (!base) base = g_strdup("item");
+
+            tracker.item_index = i + 1;
+            tracker.current_file_bytes = 0;
+            g_free(tracker.current_name);
+            tracker.current_name = g_strdup(base);
+            g_free(tracker.source_dir_uri);
+            tracker.source_dir_uri = src_parent ? g_file_get_uri(src_parent) : NULL;
+            transfer_progress_emit(&tracker, TRUE, FALSE);
 
             if (src_uri && kajo_files_parse_archive_uri(src_uri, &arch_path, &inner_path)) {
                 if (ctx->is_move) {
+                    g_free(tracker.current_name);
+                    g_free(tracker.source_dir_uri);
+                    g_free(tracker.dest_dir_uri);
                     g_task_return_new_error(
                         task, G_IO_ERROR, G_IO_ERROR_READ_ONLY,
                         "Archive folders are read-only; cannot move items out of an archive"
@@ -489,14 +798,15 @@ batch_op_worker(GTask *task,
                     if (!error)
                         g_set_error_literal(&error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
                                             "Invalid destination name");
+                    g_free(tracker.current_name);
+                    g_free(tracker.source_dir_uri);
+                    g_free(tracker.dest_dir_uri);
                     g_task_return_error(task, error);
                     return;
                 }
+                transfer_progress_emit(&tracker, TRUE, TRUE);
                 continue;
             }
-
-            g_autofree char *base = g_file_get_basename(src);
-            if (!base) base = g_strdup("item");
 
             g_autoptr(GFile) dst = NULL;
             if (ctx->is_move) {
@@ -506,36 +816,61 @@ batch_op_worker(GTask *task,
                 dst = files_ops_resolve_unique_dest_child(ctx->dest_dir, base);
                 GError *move_err = NULL;
                 if (!g_file_move(src, dst, G_FILE_COPY_NOFOLLOW_SYMLINKS,
-                                 cancellable, NULL, NULL, &move_err)) {
+                                 cancellable,
+                                 tracker.gate ? on_gio_transfer_progress : NULL,
+                                 tracker.gate ? &tracker : NULL,
+                                 &move_err)) {
                     if (g_error_matches(move_err, G_IO_ERROR, G_IO_ERROR_WOULD_RECURSE)) {
                         g_clear_error(&move_err);
-                        if (!copy_file_recursive_sync(src, dst, cancellable, &error)) {
+                        if (!copy_file_recursive_sync(src, dst, cancellable,
+                                                      tracker.gate ? &tracker : NULL, &error)) {
+                            g_free(tracker.current_name);
+                            g_free(tracker.source_dir_uri);
+                            g_free(tracker.dest_dir_uri);
                             g_task_return_error(task, error);
                             return;
                         }
                         if (!files_ops_delete_file_recursive_sync(src, cancellable, &error)) {
+                            g_free(tracker.current_name);
+                            g_free(tracker.source_dir_uri);
+                            g_free(tracker.dest_dir_uri);
                             g_task_return_error(task, error);
                             return;
                         }
                     } else {
+                        g_free(tracker.current_name);
+                        g_free(tracker.source_dir_uri);
+                        g_free(tracker.dest_dir_uri);
                         g_task_return_error(task, move_err);
                         return;
                     }
+                } else if (tracker.current_file_bytes > 0) {
+                    tracker.completed_bytes += tracker.current_file_bytes;
+                    tracker.current_file_bytes = 0;
                 }
             } else {
                 dst = files_ops_resolve_unique_dest_child(ctx->dest_dir, base);
-                if (!copy_file_recursive_sync(src, dst, cancellable, &error)) {
+                if (!copy_file_recursive_sync(src, dst, cancellable,
+                                              tracker.gate ? &tracker : NULL, &error)) {
+                    g_free(tracker.current_name);
+                    g_free(tracker.source_dir_uri);
+                    g_free(tracker.dest_dir_uri);
                     g_task_return_error(task, error);
                     return;
                 }
             }
+            transfer_progress_emit(&tracker, TRUE, TRUE);
         }
+        g_free(tracker.current_name);
+        g_free(tracker.source_dir_uri);
+        g_free(tracker.dest_dir_uri);
         g_task_return_pointer(
             task,
             g_strdup_printf("%s %u item(s)", ctx->is_move ? "Moved" : "Copied", count),
             g_free
         );
         return;
+    }
     }
 }
 
@@ -545,6 +880,9 @@ on_batch_task_done(GObject *source G_GNUC_UNUSED, GAsyncResult *res, gpointer us
     BatchOpContext *ctx = user_data;
     GError *error = NULL;
     g_autofree char *msg = g_task_propagate_pointer(G_TASK(res), &error);
+
+    /* Stop any queued progress idles before invoking the completion callback. */
+    transfer_progress_gate_finish_on_main(ctx->progress_gate);
 
     if (ctx->callback)
         ctx->callback(msg != NULL, msg, error, ctx->user_data);
@@ -671,12 +1009,15 @@ kajo_files_op_restore_from_trash_async(GPtrArray *items,
 }
 
 void
-kajo_files_op_transfer_async(GPtrArray *source_files,
-                             GFile *dest_dir,
-                             gboolean is_move,
-                             GCancellable *cancellable,
-                             KajoFileOpCallback callback,
-                             gpointer user_data)
+kajo_files_op_transfer_with_progress_async(GPtrArray *source_files,
+                                           GFile *dest_dir,
+                                           gboolean is_move,
+                                           GCancellable *cancellable,
+                                           KajoFileOpProgressCallback progress_cb,
+                                           gpointer progress_user_data,
+                                           GDestroyNotify progress_destroy,
+                                           KajoFileOpCallback callback,
+                                           gpointer user_data)
 {
     g_return_if_fail(G_IS_FILE(dest_dir));
 
@@ -685,12 +1026,25 @@ kajo_files_op_transfer_async(GPtrArray *source_files,
     ctx->files = files_ops_clone_gfile_array(source_files);
     ctx->dest_dir = g_object_ref(dest_dir);
     ctx->is_move = is_move;
+    ctx->progress_gate = transfer_progress_gate_new(progress_cb, progress_user_data, progress_destroy);
     ctx->callback = callback;
     ctx->user_data = user_data;
 
     g_autoptr(GTask) task = g_task_new(NULL, cancellable, on_batch_task_done, ctx);
     g_task_set_task_data(task, ctx, NULL);
     g_task_run_in_thread(task, batch_op_worker);
+}
+
+void
+kajo_files_op_transfer_async(GPtrArray *source_files,
+                             GFile *dest_dir,
+                             gboolean is_move,
+                             GCancellable *cancellable,
+                             KajoFileOpCallback callback,
+                             gpointer user_data)
+{
+    kajo_files_op_transfer_with_progress_async(
+        source_files, dest_dir, is_move, cancellable, NULL, NULL, NULL, callback, user_data);
 }
 
 /* ─── Clipboard (Wayland GdkClipboard) ─── */
@@ -840,6 +1194,9 @@ kajo_files_clipboard_has_files(void)
 typedef struct {
     GFile *dest_dir;
     GCancellable *cancellable;
+    KajoFileOpProgressCallback progress_cb;
+    gpointer progress_user_data;
+    GDestroyNotify progress_destroy;
     KajoFileOpCallback callback;
     gpointer user_data;
     GInputStream *stream;
@@ -854,6 +1211,8 @@ clipboard_paste_ctx_free(ClipboardPasteCtx *pctx)
     g_clear_object(&pctx->dest_dir);
     g_clear_object(&pctx->cancellable);
     g_clear_object(&pctx->stream);
+    if (pctx->progress_destroy && pctx->progress_user_data)
+        pctx->progress_destroy(pctx->progress_user_data);
     if (pctx->buf)
         g_byte_array_unref(pctx->buf);
     g_free(pctx->mime_used);
@@ -933,7 +1292,18 @@ on_clipboard_chunk_read(GObject *source, GAsyncResult *res, gpointer user_data)
         }
     }
 
-    kajo_files_op_transfer_async(files, pctx->dest_dir, is_move, pctx->cancellable, pctx->callback, pctx->user_data);
+    kajo_files_op_transfer_with_progress_async(
+        files,
+        pctx->dest_dir,
+        is_move,
+        pctx->cancellable,
+        pctx->progress_cb,
+        g_steal_pointer(&pctx->progress_user_data),
+        pctx->progress_destroy,
+        pctx->callback,
+        pctx->user_data
+    );
+    pctx->progress_destroy = NULL;
     clipboard_paste_ctx_free(pctx);
 }
 
@@ -966,10 +1336,13 @@ on_clipboard_stream_ready(GObject *source, GAsyncResult *res, gpointer user_data
 }
 
 void
-kajo_files_clipboard_paste_async(GFile *dest_dir,
-                                 GCancellable *cancellable,
-                                 KajoFileOpCallback callback,
-                                 gpointer user_data)
+kajo_files_clipboard_paste_with_progress_async(GFile *dest_dir,
+                                               GCancellable *cancellable,
+                                               KajoFileOpProgressCallback progress_cb,
+                                               gpointer progress_user_data,
+                                               GDestroyNotify progress_destroy,
+                                               KajoFileOpCallback callback,
+                                               gpointer user_data)
 {
     GdkDisplay *display = gdk_display_get_default();
     GdkClipboard *clipboard = display ? gdk_display_get_clipboard(display) : NULL;
@@ -987,6 +1360,9 @@ kajo_files_clipboard_paste_async(GFile *dest_dir,
             ClipboardPasteCtx *pctx = g_new0(ClipboardPasteCtx, 1);
             pctx->dest_dir = g_object_ref(dest_dir);
             if (cancellable) pctx->cancellable = g_object_ref(cancellable);
+            pctx->progress_cb = progress_cb;
+            pctx->progress_user_data = progress_user_data;
+            pctx->progress_destroy = progress_destroy;
             pctx->callback = callback;
             pctx->user_data = user_data;
             gdk_clipboard_read_async(clipboard, mimes, G_PRIORITY_DEFAULT, cancellable, on_clipboard_stream_ready, pctx);
@@ -1003,15 +1379,31 @@ kajo_files_clipboard_paste_async(GFile *dest_dir,
                 &is_move)) {
             if (is_move)
                 g_clear_pointer(&g_headless_clip_payload, g_free);
-            kajo_files_op_transfer_async(files, dest_dir, is_move, cancellable, callback, user_data);
+            kajo_files_op_transfer_with_progress_async(
+                files, dest_dir, is_move, cancellable,
+                progress_cb, progress_user_data, progress_destroy,
+                callback, user_data);
             return;
         }
     }
+
+    if (progress_destroy && progress_user_data)
+        progress_destroy(progress_user_data);
 
     if (callback) {
         g_autoptr(GError) err = g_error_new_literal(G_IO_ERROR, G_IO_ERROR_NOT_FOUND, "Clipboard is empty");
         callback(FALSE, NULL, err, user_data);
     }
+}
+
+void
+kajo_files_clipboard_paste_async(GFile *dest_dir,
+                                 GCancellable *cancellable,
+                                 KajoFileOpCallback callback,
+                                 gpointer user_data)
+{
+    kajo_files_clipboard_paste_with_progress_async(
+        dest_dir, cancellable, NULL, NULL, NULL, callback, user_data);
 }
 
 char *

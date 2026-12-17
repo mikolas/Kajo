@@ -12,6 +12,21 @@ typedef void (*KajoFileOpCallback)(gboolean success,
                                    GError *error,
                                    gpointer user_data);
 
+typedef struct {
+    gboolean is_move;
+    guint    item_index;      /* 1-based current top-level item */
+    guint    item_total;      /* total top-level items in transfer */
+    guint64  bytes_done;      /* cumulative bytes transferred so far */
+    guint64  bytes_total;     /* total bytes in batch (0 if unknown / indeterminate) */
+    gboolean item_finished;   /* TRUE when a top-level item just completed */
+    char    *current_name;    /* display basename of current item */
+    char    *source_dir_uri;  /* parent dir URI of current source item (nullable) */
+    char    *dest_dir_uri;    /* destination dir URI (nullable) */
+} KajoFileOpProgress;
+
+typedef void (*KajoFileOpProgressCallback)(const KajoFileOpProgress *progress,
+                                           gpointer user_data);
+
 void kajo_files_op_mkdir_async(GFile *parent_dir,
                                const char *folder_name,
                                GCancellable *cancellable,
@@ -56,6 +71,16 @@ void kajo_files_op_transfer_async(GPtrArray *source_files,
                                   KajoFileOpCallback callback,
                                   gpointer user_data);
 
+void kajo_files_op_transfer_with_progress_async(GPtrArray *source_files,
+                                                GFile *dest_dir,
+                                                gboolean is_move,
+                                                GCancellable *cancellable,
+                                                KajoFileOpProgressCallback progress_cb,
+                                                gpointer progress_user_data,
+                                                GDestroyNotify progress_destroy,
+                                                KajoFileOpCallback callback,
+                                                gpointer user_data);
+
 void kajo_files_op_extract_archive_async(GFile *archive_file,
                                          GFile *dest_parent_dir,
                                          GCancellable *cancellable,
@@ -90,6 +115,13 @@ void     kajo_files_clipboard_paste_async(GFile *dest_dir,
                                           GCancellable *cancellable,
                                           KajoFileOpCallback callback,
                                           gpointer user_data);
+void     kajo_files_clipboard_paste_with_progress_async(GFile *dest_dir,
+                                                        GCancellable *cancellable,
+                                                        KajoFileOpProgressCallback progress_cb,
+                                                        gpointer progress_user_data,
+                                                        GDestroyNotify progress_destroy,
+                                                        KajoFileOpCallback callback,
+                                                        gpointer user_data);
 char    *kajo_files_copy_path_to_clipboard(KajoFileItem *item);
 char    *kajo_files_copy_items_paths_to_clipboard(GPtrArray *items);
 /* Appends a clipboard chunk; FALSE (buffer untouched) when it would exceed the 4 MB cap. */

@@ -54,17 +54,52 @@ files_window_set_status_message(KajoFilesWindow *self, const char *msg, gboolean
         gtk_widget_remove_css_class(self->status_left_label, "files-status-error");
 }
 
+static gboolean
+on_op_pulse_timeout(gpointer user_data)
+{
+    KajoFilesWindow *self = user_data;
+    if (!self || self->active_ops_count == 0 || !self->op_progress_bar) {
+        if (self)
+            self->op_pulse_timer_id = 0;
+        return G_SOURCE_REMOVE;
+    }
+    gtk_progress_bar_pulse(GTK_PROGRESS_BAR(self->op_progress_bar));
+    return G_SOURCE_CONTINUE;
+}
+
+static void
+files_window_stop_op_pulse(KajoFilesWindow *self)
+{
+    if (!self) return;
+    if (self->op_pulse_timer_id > 0) {
+        g_source_remove(self->op_pulse_timer_id);
+        self->op_pulse_timer_id = 0;
+    }
+}
+
 static void
 files_window_sync_status_bar_layout(KajoFilesWindow *self)
 {
     if (!self) return;
     gboolean has_ops = (self->active_ops_count > 0);
-    if (self->btn_cancel_op)
+    if (self->op_progress_bar)
+        gtk_widget_set_visible(self->op_progress_bar, has_ops);
+    if (self->op_progress_detail_label) {
+        const char *detail = self->is_narrow ? self->op_detail_narrow : self->op_detail_wide;
+        gboolean show_detail = has_ops && detail && detail[0] != '\0';
+        if (show_detail)
+            gtk_label_set_text(GTK_LABEL(self->op_progress_detail_label), detail);
+        gtk_widget_set_visible(self->op_progress_detail_label, show_detail);
+    }
+    if (self->btn_cancel_op) {
+        gtk_button_set_label(GTK_BUTTON(self->btn_cancel_op),
+                             self->is_narrow ? "✕" : "✕ CANCEL");
         gtk_widget_set_visible(self->btn_cancel_op, has_ops);
+    }
     if (self->fs_usage_bar)
         gtk_widget_set_visible(self->fs_usage_bar, self->has_fs_usage && !self->is_narrow && !has_ops);
     if (self->status_right_label)
-        gtk_widget_set_visible(self->status_right_label, !(self->is_narrow && has_ops));
+        gtk_widget_set_visible(self->status_right_label, !has_ops);
 }
 
 void
@@ -85,41 +120,43 @@ files_window_update_status_and_capacity_bar(KajoFilesWindow *self)
             files++;
     }
 
-    g_autoptr(GPtrArray) sel_items = files_window_get_selected_items(self);
-    if (sel_items && sel_items->len > 1) {
-        guint64 sel_bytes = 0;
-        for (guint i = 0; i < sel_items->len; i++) {
-            KajoFileItem *it = g_ptr_array_index(sel_items, i);
-            if (!kajo_file_item_is_dir(it) && !kajo_file_item_is_mountable(it))
-                sel_bytes += kajo_file_item_get_size(it);
-        }
-        g_autofree char *sel_sz = kajo_files_format_size(sel_bytes, FALSE);
-        g_autofree char *left = g_strdup_printf(
-            "%u ITEMS (%u FOLDERS, %u FILES)  |  SELECTED: %u ITEMS (%s)",
-            total_vis, dirs, files,
-            sel_items->len,
-            sel_sz
-        );
-        files_window_set_status_message(self, left, FALSE);
-    } else if (self->selected_item) {
-        g_autofree char *sel_sz = kajo_file_item_format_subtitle(self->selected_item);
-        g_autofree char *left = is_network
-            ? g_strdup_printf(
-                "%u NETWORK LOCATION(S)  |  SELECTED: %s (%s)",
-                total_vis,
-                kajo_file_item_get_display_name(self->selected_item),
-                sel_sz)
-            : g_strdup_printf(
-                "%u ITEMS (%u FOLDERS, %u FILES)  |  SELECTED: %s (%s)",
+    if (self->active_ops_count == 0) {
+        g_autoptr(GPtrArray) sel_items = files_window_get_selected_items(self);
+        if (sel_items && sel_items->len > 1) {
+            guint64 sel_bytes = 0;
+            for (guint i = 0; i < sel_items->len; i++) {
+                KajoFileItem *it = g_ptr_array_index(sel_items, i);
+                if (!kajo_file_item_is_dir(it) && !kajo_file_item_is_mountable(it))
+                    sel_bytes += kajo_file_item_get_size(it);
+            }
+            g_autofree char *sel_sz = kajo_files_format_size(sel_bytes, FALSE);
+            g_autofree char *left = g_strdup_printf(
+                "%u ITEMS (%u FOLDERS, %u FILES)  |  SELECTED: %u ITEMS (%s)",
                 total_vis, dirs, files,
-                kajo_file_item_get_display_name(self->selected_item),
-                sel_sz);
-        files_window_set_status_message(self, left, FALSE);
-    } else {
-        g_autofree char *left = is_network
-            ? g_strdup_printf("%u NETWORK LOCATION(S)", total_vis)
-            : g_strdup_printf("%u ITEMS (%u FOLDERS, %u FILES)", total_vis, dirs, files);
-        files_window_set_status_message(self, left, FALSE);
+                sel_items->len,
+                sel_sz
+            );
+            files_window_set_status_message(self, left, FALSE);
+        } else if (self->selected_item) {
+            g_autofree char *sel_sz = kajo_file_item_format_subtitle(self->selected_item);
+            g_autofree char *left = is_network
+                ? g_strdup_printf(
+                    "%u NETWORK LOCATION(S)  |  SELECTED: %s (%s)",
+                    total_vis,
+                    kajo_file_item_get_display_name(self->selected_item),
+                    sel_sz)
+                : g_strdup_printf(
+                    "%u ITEMS (%u FOLDERS, %u FILES)  |  SELECTED: %s (%s)",
+                    total_vis, dirs, files,
+                    kajo_file_item_get_display_name(self->selected_item),
+                    sel_sz);
+            files_window_set_status_message(self, left, FALSE);
+        } else {
+            g_autofree char *left = is_network
+                ? g_strdup_printf("%u NETWORK LOCATION(S)", total_vis)
+                : g_strdup_printf("%u ITEMS (%u FOLDERS, %u FILES)", total_vis, dirs, files);
+            files_window_set_status_message(self, left, FALSE);
+        }
     }
 
     if (self->current_dir && !is_network && !is_archive) {
@@ -160,6 +197,15 @@ files_window_begin_op(KajoFilesWindow *self, const char *status_msg)
 {
     if (!self) return;
     self->active_ops_count++;
+    g_clear_pointer(&self->op_detail_wide, g_free);
+    g_clear_pointer(&self->op_detail_narrow, g_free);
+    g_clear_pointer(&self->op_last_source_dir_uri, g_free);
+    if (self->op_progress_bar) {
+        gtk_progress_bar_set_fraction(GTK_PROGRESS_BAR(self->op_progress_bar), 0.0);
+        gtk_progress_bar_set_pulse_step(GTK_PROGRESS_BAR(self->op_progress_bar), 0.14);
+        if (self->op_pulse_timer_id == 0)
+            self->op_pulse_timer_id = g_timeout_add(120, on_op_pulse_timeout, self);
+    }
     if (self->btn_cancel_op)
         gtk_widget_set_sensitive(self->btn_cancel_op, TRUE);
     files_window_sync_status_bar_layout(self);
@@ -202,6 +248,113 @@ files_window_op_weak_new(KajoFilesWindow *self)
 }
 
 void
+files_window_op_weak_free(gpointer data)
+{
+    GWeakRef *ref = data;
+    if (!ref) return;
+    g_weak_ref_clear(ref);
+    g_free(ref);
+}
+
+static void
+notify_open_windows_for_dir_uri(KajoFilesWindow *origin, const char *dir_uri)
+{
+    if (!origin || !dir_uri || dir_uri[0] == '\0')
+        return;
+    GtkApplication *app = gtk_window_get_application(GTK_WINDOW(origin));
+    if (!app) {
+        if (origin->current_dir) {
+            g_autofree char *cur = g_file_get_uri(origin->current_dir);
+            if (cur && g_strcmp0(cur, dir_uri) == 0)
+                files_window_schedule_soft_reload(origin);
+        }
+        return;
+    }
+
+    for (GList *l = gtk_application_get_windows(app); l != NULL; l = l->next) {
+        if (!KAJO_IS_FILES_WINDOW(l->data))
+            continue;
+        KajoFilesWindow *win = KAJO_FILES_WINDOW(l->data);
+        if (!win->current_dir)
+            continue;
+        g_autofree char *win_uri = g_file_get_uri(win->current_dir);
+        if (win_uri && g_strcmp0(win_uri, dir_uri) == 0)
+            files_window_schedule_soft_reload(win);
+    }
+}
+
+void
+files_window_on_file_op_progress(const KajoFileOpProgress *progress, gpointer user_data)
+{
+    GWeakRef *ref = user_data;
+    g_autoptr(KajoFilesWindow) self = ref ? g_weak_ref_get(ref) : NULL;
+    if (!self || !progress || self->active_ops_count == 0)
+        return;
+
+    const char *verb = progress->is_move ? "MOVING" : "COPYING";
+    const char *name = (progress->current_name && progress->current_name[0] != '\0')
+        ? progress->current_name : "items";
+
+    g_autofree char *left = (progress->item_total > 1)
+        ? g_strdup_printf("%s %u/%u — %s", verb, progress->item_index, progress->item_total, name)
+        : g_strdup_printf("%s %s", verb, name);
+    files_window_set_status_message(self, left, FALSE);
+
+    g_clear_pointer(&self->op_detail_wide, g_free);
+    g_clear_pointer(&self->op_detail_narrow, g_free);
+
+    if (progress->bytes_total > 0) {
+        double frac = CLAMP((double)progress->bytes_done / (double)progress->bytes_total, 0.0, 1.0);
+        guint pct = (guint)lround(frac * 100.0);
+        g_autofree char *done_s = kajo_files_format_size(progress->bytes_done, FALSE);
+        g_autofree char *tot_s  = kajo_files_format_size(progress->bytes_total, FALSE);
+        self->op_detail_wide   = g_strdup_printf("%s / %s • %u%%", done_s, tot_s, pct);
+        self->op_detail_narrow = g_strdup_printf("%u%%", pct);
+
+        files_window_stop_op_pulse(self);
+        if (self->op_progress_bar)
+            gtk_progress_bar_set_fraction(GTK_PROGRESS_BAR(self->op_progress_bar), frac);
+    } else if (progress->item_total > 0) {
+        guint done_items = progress->item_finished
+            ? progress->item_index
+            : (progress->item_index > 0 ? progress->item_index - 1 : 0);
+        double frac = CLAMP((double)done_items / (double)progress->item_total, 0.0, 1.0);
+        guint pct = (guint)lround(frac * 100.0);
+        if (progress->bytes_done > 0) {
+            g_autofree char *done_s = kajo_files_format_size(progress->bytes_done, FALSE);
+            self->op_detail_wide   = g_strdup_printf("%s • %u/%u", done_s, progress->item_index, progress->item_total);
+            self->op_detail_narrow = g_strdup_printf("%u/%u", progress->item_index, progress->item_total);
+        } else if (progress->item_total > 1) {
+            self->op_detail_wide   = g_strdup_printf("%u / %u (%u%%)", done_items, progress->item_total, pct);
+            self->op_detail_narrow = g_strdup_printf("%u%%", pct);
+        }
+
+        if (progress->item_total > 1) {
+            files_window_stop_op_pulse(self);
+            if (self->op_progress_bar)
+                gtk_progress_bar_set_fraction(GTK_PROGRESS_BAR(self->op_progress_bar), frac);
+        }
+    }
+
+    files_window_sync_status_bar_layout(self);
+
+    /* Refresh both source and destination windows live as each top-level item finishes */
+    if (progress->is_move && progress->source_dir_uri &&
+        g_strcmp0(self->op_last_source_dir_uri, progress->source_dir_uri) != 0) {
+        g_free(self->op_last_source_dir_uri);
+        self->op_last_source_dir_uri = g_strdup(progress->source_dir_uri);
+    }
+    if (progress->item_finished) {
+        if (progress->dest_dir_uri)
+            notify_open_windows_for_dir_uri(self, progress->dest_dir_uri);
+        if (progress->is_move && progress->source_dir_uri &&
+            g_strcmp0(progress->source_dir_uri, progress->dest_dir_uri) != 0) {
+            notify_open_windows_for_dir_uri(self, progress->source_dir_uri);
+        }
+    }
+}
+
+void
 files_window_on_file_op_completed(gboolean success, const char *message, GError *error, gpointer user_data)
 {
     GWeakRef *ref = user_data;
@@ -210,14 +363,25 @@ files_window_on_file_op_completed(gboolean success, const char *message, GError 
     g_free(ref);
     if (!self) return;
 
+    g_autofree char *last_src_dir = g_steal_pointer(&self->op_last_source_dir_uri);
+
     if (self->active_ops_count > 0)
         self->active_ops_count--;
+    if (self->active_ops_count == 0) {
+        files_window_stop_op_pulse(self);
+        g_clear_pointer(&self->op_detail_wide, g_free);
+        g_clear_pointer(&self->op_detail_narrow, g_free);
+        if (self->op_progress_bar)
+            gtk_progress_bar_set_fraction(GTK_PROGRESS_BAR(self->op_progress_bar), 0.0);
+    }
     files_window_sync_status_bar_layout(self);
 
     if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
         files_window_set_status_message(
             self, "Operation cancelled - items already processed stay changed", FALSE);
         files_window_reload_directory(self);
+        if (last_src_dir)
+            notify_open_windows_for_dir_uri(self, last_src_dir);
         if (self->sidebar)
             kajo_files_sidebar_refresh(self->sidebar);
         g_object_unref(self);
@@ -231,6 +395,8 @@ files_window_on_file_op_completed(gboolean success, const char *message, GError 
     }
 
     files_window_reload_directory(self);
+    if (last_src_dir)
+        notify_open_windows_for_dir_uri(self, last_src_dir);
     if (self->sidebar)
         kajo_files_sidebar_refresh(self->sidebar);
     g_object_unref(self);
@@ -894,13 +1060,44 @@ on_view_item_activated(GtkWidget *view G_GNUC_UNUSED,
 
 /* ─── Directory Enumeration & Live GFileMonitor ─── */
 
+static void files_window_start_enumeration(KajoFilesWindow *self, gboolean cancel_in_flight);
+
 static gboolean
 on_dir_monitor_debounce_timeout(gpointer user_data)
 {
     KajoFilesWindow *self = user_data;
     self->monitor_debounce_id = 0;
-    files_window_reload_directory(self);
+    if (self->monitor_change_debounce_id > 0) {
+        g_source_remove(self->monitor_change_debounce_id);
+        self->monitor_change_debounce_id = 0;
+    }
+    files_window_start_enumeration(self, FALSE);
     return G_SOURCE_REMOVE;
+}
+
+static gboolean
+on_dir_monitor_change_timeout(gpointer user_data)
+{
+    KajoFilesWindow *self = user_data;
+    self->monitor_change_debounce_id = 0;
+    files_window_start_enumeration(self, FALSE);
+    return G_SOURCE_REMOVE;
+}
+
+void
+files_window_schedule_soft_reload(KajoFilesWindow *self)
+{
+    if (!self || !self->current_dir)
+        return;
+    if (self->enum_in_flight && self->enum_target_dir &&
+        g_file_equal(self->enum_target_dir, self->current_dir)) {
+        /* Let the in-flight enumeration finish and render, then coalesce one follow-up. */
+        self->reload_pending = TRUE;
+        return;
+    }
+    if (self->monitor_debounce_id == 0) {
+        self->monitor_debounce_id = g_timeout_add(250, on_dir_monitor_debounce_timeout, self);
+    }
 }
 
 static void
@@ -915,9 +1112,13 @@ on_dir_monitor_changed(GFileMonitor *monitor G_GNUC_UNUSED,
         event_type == G_FILE_MONITOR_EVENT_DELETED ||
         event_type == G_FILE_MONITOR_EVENT_RENAMED ||
         event_type == G_FILE_MONITOR_EVENT_MOVED_IN ||
-        event_type == G_FILE_MONITOR_EVENT_MOVED_OUT) {
-        if (self->monitor_debounce_id == 0) {
-            self->monitor_debounce_id = g_timeout_add(250, on_dir_monitor_debounce_timeout, self);
+        event_type == G_FILE_MONITOR_EVENT_MOVED_OUT ||
+        event_type == G_FILE_MONITOR_EVENT_CHANGES_DONE_HINT) {
+        files_window_schedule_soft_reload(self);
+    } else if (event_type == G_FILE_MONITOR_EVENT_CHANGED) {
+        /* Update growing file sizes during large copies/moves without spamming reloads. */
+        if (self->monitor_debounce_id == 0 && self->monitor_change_debounce_id == 0) {
+            self->monitor_change_debounce_id = g_timeout_add(1000, on_dir_monitor_change_timeout, self);
         }
     }
 }
@@ -941,6 +1142,9 @@ on_directory_enumerated(GPtrArray *items, GError *error, gpointer user_data)
         if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
             return;
 
+        self->enum_in_flight = FALSE;
+        g_clear_object(&self->enum_target_dir);
+
         if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_NOT_MOUNTED) && self->current_dir) {
             g_autofree char *cur_uri = g_file_get_uri(self->current_dir);
             if (cur_uri && g_strcmp0(self->last_mount_attempt_uri, cur_uri) != 0) {
@@ -958,6 +1162,8 @@ on_directory_enumerated(GPtrArray *items, GError *error, gpointer user_data)
         return;
     }
 
+    self->enum_in_flight = FALSE;
+    g_clear_object(&self->enum_target_dir);
     g_clear_pointer(&self->last_mount_attempt_uri, g_free);
 
     gboolean is_network = files_window_is_virtual_network(self);
@@ -1000,6 +1206,80 @@ on_directory_enumerated(GPtrArray *items, GError *error, gpointer user_data)
     }
 
     files_window_rebuild_filtered_view(self);
+
+    if (self->reload_pending) {
+        self->reload_pending = FALSE;
+        files_window_schedule_soft_reload(self);
+    }
+}
+
+static void
+files_window_ensure_dir_monitor(KajoFilesWindow *self, gboolean is_archive)
+{
+    if (is_archive || !self->current_dir) {
+        if (self->dir_monitor) {
+            g_file_monitor_cancel(self->dir_monitor);
+            g_clear_object(&self->dir_monitor);
+        }
+        g_clear_object(&self->monitored_dir);
+        return;
+    }
+
+    if (self->dir_monitor && self->monitored_dir &&
+        g_file_equal(self->monitored_dir, self->current_dir)) {
+        return; /* Keep existing monitor alive so events are not dropped across refreshes. */
+    }
+
+    if (self->dir_monitor) {
+        g_file_monitor_cancel(self->dir_monitor);
+        g_clear_object(&self->dir_monitor);
+    }
+    g_clear_object(&self->monitored_dir);
+
+    self->dir_monitor = g_file_monitor_directory(
+        self->current_dir,
+        G_FILE_MONITOR_WATCH_MOVES,
+        NULL,
+        NULL
+    );
+    if (self->dir_monitor) {
+        self->monitored_dir = g_object_ref(self->current_dir);
+        g_signal_connect(self->dir_monitor, "changed", G_CALLBACK(on_dir_monitor_changed), self);
+    }
+}
+
+static void
+files_window_start_enumeration(KajoFilesWindow *self, gboolean cancel_in_flight)
+{
+    if (!self || !self->current_dir)
+        return;
+
+    if (!cancel_in_flight && self->enum_in_flight && self->enum_target_dir &&
+        g_file_equal(self->enum_target_dir, self->current_dir)) {
+        self->reload_pending = TRUE;
+        return;
+    }
+
+    if (self->enum_cancel) {
+        g_cancellable_cancel(self->enum_cancel);
+        g_clear_object(&self->enum_cancel);
+    }
+    self->enum_cancel = g_cancellable_new();
+    self->enum_in_flight = TRUE;
+    self->reload_pending = FALSE;
+    g_set_object(&self->enum_target_dir, self->current_dir);
+
+    gboolean is_archive = files_window_is_read_only_archive(self);
+    gboolean is_network = files_window_is_virtual_network(self);
+    gboolean read_only = is_archive || is_network;
+    files_window_ensure_dir_monitor(self, is_archive);
+
+    gtk_widget_set_sensitive(self->btn_new_folder, !read_only);
+    gtk_widget_set_sensitive(self->btn_new_file, !read_only);
+    gtk_widget_set_sensitive(self->btn_paste, !read_only && kajo_files_clipboard_has_files());
+    if (is_network && self->active_ops_count == 0)
+        files_window_set_status_message(self, "Scanning local network...", FALSE);
+    kajo_files_enumerate_async(self->current_dir, self->enum_cancel, on_directory_enumerated, files_window_op_weak_new(self));
 }
 
 void
@@ -1007,39 +1287,15 @@ files_window_reload_directory(KajoFilesWindow *self)
 {
     if (!self || !self->current_dir)
         return;
-
-    if (self->enum_cancel) {
-        g_cancellable_cancel(self->enum_cancel);
-        g_clear_object(&self->enum_cancel);
+    if (self->monitor_debounce_id > 0) {
+        g_source_remove(self->monitor_debounce_id);
+        self->monitor_debounce_id = 0;
     }
-    self->enum_cancel = g_cancellable_new();
-
-    if (self->dir_monitor) {
-        g_file_monitor_cancel(self->dir_monitor);
-        g_clear_object(&self->dir_monitor);
+    if (self->monitor_change_debounce_id > 0) {
+        g_source_remove(self->monitor_change_debounce_id);
+        self->monitor_change_debounce_id = 0;
     }
-
-    gboolean is_archive = files_window_is_read_only_archive(self);
-    gboolean is_network = files_window_is_virtual_network(self);
-    gboolean read_only = is_archive || is_network;
-    if (!is_archive) {
-        self->dir_monitor = g_file_monitor_directory(
-            self->current_dir,
-            G_FILE_MONITOR_WATCH_MOVES,
-            NULL,
-            NULL
-        );
-        if (self->dir_monitor) {
-            g_signal_connect(self->dir_monitor, "changed", G_CALLBACK(on_dir_monitor_changed), self);
-        }
-    }
-
-    gtk_widget_set_sensitive(self->btn_new_folder, !read_only);
-    gtk_widget_set_sensitive(self->btn_new_file, !read_only);
-    gtk_widget_set_sensitive(self->btn_paste, !read_only && kajo_files_clipboard_has_files());
-    if (is_network)
-        files_window_set_status_message(self, "Scanning local network...", FALSE);
-    kajo_files_enumerate_async(self->current_dir, self->enum_cancel, on_directory_enumerated, files_window_op_weak_new(self));
+    files_window_start_enumeration(self, TRUE);
 }
 
 void
@@ -1329,6 +1585,11 @@ kajo_files_window_dispose(GObject *object)
         g_source_remove(self->monitor_debounce_id);
         self->monitor_debounce_id = 0;
     }
+    if (self->monitor_change_debounce_id > 0) {
+        g_source_remove(self->monitor_change_debounce_id);
+        self->monitor_change_debounce_id = 0;
+    }
+    files_window_stop_op_pulse(self);
     if (self->breadcrumb_scroll_idle_id > 0) {
         g_source_remove(self->breadcrumb_scroll_idle_id);
         self->breadcrumb_scroll_idle_id = 0;
@@ -1349,6 +1610,8 @@ kajo_files_window_dispose(GObject *object)
         g_file_monitor_cancel(self->dir_monitor);
         g_clear_object(&self->dir_monitor);
     }
+    g_clear_object(&self->monitored_dir);
+    g_clear_object(&self->enum_target_dir);
 
     g_clear_pointer(&self->breadcrumb_popover, gtk_widget_unparent);
     g_clear_pointer(&self->context_popover, gtk_widget_unparent);
@@ -1381,6 +1644,9 @@ kajo_files_window_finalize(GObject *object)
     /* Phase 3: free detached plain-C subviews after widget teardown completes. */
     g_clear_pointer(&self->bc_pop_target_uri, g_free);
     g_clear_pointer(&self->last_mount_attempt_uri, g_free);
+    g_clear_pointer(&self->op_detail_wide, g_free);
+    g_clear_pointer(&self->op_detail_narrow, g_free);
+    g_clear_pointer(&self->op_last_source_dir_uri, g_free);
     g_clear_pointer(&self->nested_archive_origin, g_hash_table_destroy);
     g_clear_pointer(&self->sidebar, kajo_files_sidebar_free);
     g_clear_pointer(&self->quicklook, kajo_quicklook_free);
@@ -1467,7 +1733,9 @@ kajo_files_window_class_init(KajoFilesWindowClass *klass)
     gtk_widget_class_bind_template_child(widget_class, KajoFilesWindow, empty_label);
     gtk_widget_class_bind_template_child(widget_class, KajoFilesWindow, inspector_vbox);
 
+    gtk_widget_class_bind_template_child(widget_class, KajoFilesWindow, op_progress_bar);
     gtk_widget_class_bind_template_child(widget_class, KajoFilesWindow, status_left_label);
+    gtk_widget_class_bind_template_child(widget_class, KajoFilesWindow, op_progress_detail_label);
     gtk_widget_class_bind_template_child(widget_class, KajoFilesWindow, btn_cancel_op);
     gtk_widget_class_bind_template_child(widget_class, KajoFilesWindow, status_right_label);
     gtk_widget_class_bind_template_child(widget_class, KajoFilesWindow, fs_usage_bar);
@@ -1620,9 +1888,17 @@ files_window_dnd_execute_drop(GPtrArray     *files,
                                            files->len,
                                            dest_base ? dest_base : "folder");
     files_window_begin_op(self, msg);
-    kajo_files_op_transfer_async(files, dest_dir, is_move, self->ops_cancel,
-                                 files_window_on_file_op_completed,
-                                 files_window_op_weak_new(self));
+    kajo_files_op_transfer_with_progress_async(
+        files,
+        dest_dir,
+        is_move,
+        self->ops_cancel,
+        files_window_on_file_op_progress,
+        files_window_op_weak_new(self),
+        files_window_op_weak_free,
+        files_window_on_file_op_completed,
+        files_window_op_weak_new(self)
+    );
     return TRUE;
 }
 

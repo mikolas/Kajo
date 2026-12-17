@@ -1387,6 +1387,168 @@ test_dnd_validation_and_actions(void)
     g_rmdir(tmp);
 }
 
+typedef struct {
+    guint    events;
+    guint    finished_events;
+    guint    max_item_index;
+    guint    last_item_total;
+    guint64  max_bytes_done;
+    guint64  last_bytes_total;
+    gboolean saw_is_move;
+    gboolean saw_source_uri;
+    gboolean saw_dest_uri;
+    gboolean destroyed;
+    gboolean done_already;
+    gboolean fired_after_done;
+} ProgressProbe;
+
+static void
+on_test_transfer_progress(const KajoFileOpProgress *p, gpointer user_data)
+{
+    ProgressProbe *pr = user_data;
+    if (pr->done_already) {
+        pr->fired_after_done = TRUE;
+        return;
+    }
+    pr->events++;
+    if (p->item_finished)
+        pr->finished_events++;
+    if (p->item_index > pr->max_item_index)
+        pr->max_item_index = p->item_index;
+    pr->last_item_total = p->item_total;
+    if (p->bytes_done > pr->max_bytes_done)
+        pr->max_bytes_done = p->bytes_done;
+    pr->last_bytes_total = p->bytes_total;
+    if (p->is_move)
+        pr->saw_is_move = TRUE;
+    if (p->source_dir_uri && p->source_dir_uri[0] != '\0')
+        pr->saw_source_uri = TRUE;
+    if (p->dest_dir_uri && p->dest_dir_uri[0] != '\0')
+        pr->saw_dest_uri = TRUE;
+}
+
+static void
+on_test_progress_destroy(gpointer user_data)
+{
+    ProgressProbe *pr = user_data;
+    pr->destroyed = TRUE;
+}
+
+typedef struct {
+    GMainLoop     *loop;
+    gboolean       ok;
+    ProgressProbe *probe;
+} ProgressDoneCtx;
+
+static void
+on_progress_done_cb(gboolean success,
+                    const char *msg G_GNUC_UNUSED,
+                    GError *err G_GNUC_UNUSED,
+                    gpointer user_data)
+{
+    ProgressDoneCtx *d = user_data;
+    d->ok = success;
+    if (d->probe)
+        d->probe->done_already = TRUE;
+    g_main_loop_quit(d->loop);
+}
+
+static void
+test_transfer_progress_and_headless_paste(void)
+{
+    g_autofree char *tmp = g_dir_make_tmp("kajo-files-prog-XXXXXX", NULL);
+    g_assert_nonnull(tmp);
+    g_autofree char *src_dir = g_build_filename(tmp, "src", NULL);
+    g_autofree char *dst_dir = g_build_filename(tmp, "dst", NULL);
+    g_autofree char *sub_dir = g_build_filename(src_dir, "nested", NULL);
+    g_assert_cmpint(g_mkdir_with_parents(sub_dir, 0755), ==, 0);
+    g_assert_cmpint(g_mkdir_with_parents(dst_dir, 0755), ==, 0);
+
+    g_autofree char *buf = g_malloc(16384);
+    memset(buf, 'K', 16384);
+    g_autofree char *f1 = g_build_filename(src_dir, "alpha.bin", NULL);
+    g_autofree char *f2 = g_build_filename(sub_dir, "beta.bin", NULL);
+    g_assert_true(g_file_set_contents(f1, buf, 16384, NULL));
+    g_assert_true(g_file_set_contents(f2, buf, 8192, NULL));
+
+    g_autoptr(GFile) gf1 = g_file_new_for_path(f1);
+    g_autoptr(GFile) gsub = g_file_new_for_path(sub_dir);
+    g_autoptr(GFile) gdst = g_file_new_for_path(dst_dir);
+    g_autoptr(GPtrArray) items = g_ptr_array_new_with_free_func(g_object_unref);
+    g_ptr_array_add(items, g_object_ref(gf1));
+    g_ptr_array_add(items, g_object_ref(gsub));
+
+    /* 1. Copy with byte progress + item_finished callbacks */
+    ProgressProbe copy_probe = {0};
+    ProgressDoneCtx done = { .loop = g_main_loop_new(NULL, FALSE), .probe = &copy_probe };
+    kajo_files_op_transfer_with_progress_async(
+        items, gdst, FALSE, NULL,
+        on_test_transfer_progress, &copy_probe, on_test_progress_destroy,
+        on_progress_done_cb, &done);
+    g_main_loop_run(done.loop);
+    /* Drain any queued idles to verify zero callbacks fire after completion */
+    while (g_main_context_pending(NULL))
+        g_main_context_iteration(NULL, FALSE);
+
+    g_assert_true(done.ok);
+    g_assert_true(copy_probe.destroyed);
+    g_assert_false(copy_probe.fired_after_done);
+    g_assert_cmpuint(copy_probe.events, >=, 2);
+    g_assert_cmpuint(copy_probe.last_item_total, ==, 2);
+    g_assert_cmpuint(copy_probe.last_bytes_total, ==, 16384 + 8192);
+    g_assert_cmpuint(copy_probe.max_bytes_done, ==, 16384 + 8192);
+    g_assert_true(copy_probe.saw_source_uri);
+    g_assert_true(copy_probe.saw_dest_uri);
+
+    /* 2. Headless cut-paste with progress */
+    g_autofree char *dst2_dir = g_build_filename(tmp, "dst2", NULL);
+    g_assert_cmpint(g_mkdir_with_parents(dst2_dir, 0755), ==, 0);
+    g_autoptr(GFile) gdst2 = g_file_new_for_path(dst2_dir);
+
+    kajo_files_clipboard_set(items, TRUE);
+    ProgressProbe move_probe = {0};
+    done.ok = FALSE;
+    done.probe = &move_probe;
+    kajo_files_clipboard_paste_with_progress_async(
+        gdst2, NULL,
+        on_test_transfer_progress, &move_probe, on_test_progress_destroy,
+        on_progress_done_cb, &done);
+    g_main_loop_run(done.loop);
+    while (g_main_context_pending(NULL))
+        g_main_context_iteration(NULL, FALSE);
+
+    g_assert_true(done.ok);
+    g_assert_true(move_probe.destroyed);
+    g_assert_false(move_probe.fired_after_done);
+    g_assert_true(move_probe.saw_is_move);
+    g_assert_cmpuint(move_probe.last_item_total, ==, 2);
+    g_assert_false(g_file_test(f1, G_FILE_TEST_EXISTS));
+    g_autofree char *moved_f1 = g_build_filename(dst2_dir, "alpha.bin", NULL);
+    g_assert_true(g_file_test(moved_f1, G_FILE_TEST_IS_REGULAR));
+
+    /* 3. Empty clipboard still destroys progress_user_data cleanly */
+    ProgressProbe empty_probe = {0};
+    done.ok = TRUE;
+    done.probe = &empty_probe;
+    kajo_files_clipboard_paste_with_progress_async(
+        gdst2, NULL,
+        on_test_transfer_progress, &empty_probe, on_test_progress_destroy,
+        on_progress_done_cb, &done);
+    g_assert_false(done.ok);
+    g_assert_true(empty_probe.destroyed);
+
+    g_main_loop_unref(done.loop);
+
+    g_autoptr(GFile) cleanup = g_file_new_for_path(tmp);
+    GPtrArray *del = g_ptr_array_new_with_free_func(g_object_unref);
+    g_ptr_array_add(del, g_object_ref(cleanup));
+    AsyncTestState ast = { .loop = g_main_loop_new(NULL, FALSE) };
+    kajo_files_op_delete_permanent_async(del, NULL, on_test_op_done, &ast);
+    g_main_loop_run(ast.loop);
+    g_main_loop_unref(ast.loop);
+    g_ptr_array_unref(del);
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -1414,6 +1576,7 @@ main(int argc, char *argv[])
     g_test_add_func("/files/archive-virtual-folders-and-ops", test_archive_virtual_folders_and_ops);
     g_test_add_func("/files/network-uri-and-shortcut-items", test_network_uri_and_shortcut_items);
     g_test_add_func("/files/dnd-validation-and-actions", test_dnd_validation_and_actions);
+    g_test_add_func("/files/transfer-progress-and-paste", test_transfer_progress_and_headless_paste);
 
     return g_test_run();
 }

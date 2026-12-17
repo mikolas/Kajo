@@ -665,58 +665,87 @@ template $KajoFilesWindow : ApplicationWindow {
         }
       }
 
-      /* Zone 4: Bottom Status & Capacity Bar */
-      Box status_bar {
-        orientation: horizontal;
-        spacing: 12;
+      /* Zone 4: Bottom Status, Responsive Progress & Capacity Bar */
+      Box status_container {
+        orientation: vertical;
+        spacing: 0;
 
-        styles [
-          "files-status-bar",
-        ]
-
-        Label status_left_label {
-          label: "READY";
-          hexpand: true;
-          halign: start;
-          xalign: 0;
-          ellipsize: end;
-
-          styles [
-            "files-status-text",
-          ]
-        }
-
-        Button btn_cancel_op {
-          label: "✕ CANCEL";
-          tooltip-text: "Cancel Active File Operation (Esc)";
+        ProgressBar op_progress_bar {
           visible: false;
-          valign: center;
+          hexpand: true;
+          halign: fill;
+          show-text: false;
 
           styles [
-            "flat",
-            "files-nav-btn",
-            "action-btn-danger",
+            "files-op-progress-bar",
           ]
         }
 
-        Label status_right_label {
-          label: "";
-          halign: end;
-          xalign: 1;
-          ellipsize: end;
+        Box status_bar {
+          orientation: horizontal;
+          spacing: 10;
 
           styles [
-            "files-status-text",
+            "files-status-bar",
           ]
-        }
 
-        LevelBar fs_usage_bar {
-          width-request: 96;
-          valign: center;
+          Label status_left_label {
+            label: "READY";
+            hexpand: true;
+            halign: start;
+            xalign: 0;
+            ellipsize: end;
 
-          styles [
-            "files-drive-bar",
-          ]
+            styles [
+              "files-status-text",
+            ]
+          }
+
+          Label op_progress_detail_label {
+            label: "";
+            visible: false;
+            halign: end;
+            xalign: 1;
+            ellipsize: end;
+
+            styles [
+              "files-status-text",
+              "files-op-detail",
+            ]
+          }
+
+          Button btn_cancel_op {
+            label: "✕ CANCEL";
+            tooltip-text: "Cancel Active File Operation (Esc)";
+            visible: false;
+            valign: center;
+
+            styles [
+              "flat",
+              "files-nav-btn",
+              "action-btn-danger",
+            ]
+          }
+
+          Label status_right_label {
+            label: "";
+            halign: end;
+            xalign: 1;
+            ellipsize: end;
+
+            styles [
+              "files-status-text",
+            ]
+          }
+
+          LevelBar fs_usage_bar {
+            width-request: 96;
+            valign: center;
+
+            styles [
+              "files-drive-bar",
+            ]
+          }
         }
       }
     }

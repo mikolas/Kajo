@@ -436,6 +436,30 @@ window.shell-files-window .files-eject-btn {
     font-size: 11px;
 }
 
+window.shell-files-window progressbar.files-op-progress-bar {
+    min-height: 5px;
+    padding: 0;
+    margin: 0;
+}
+
+window.shell-files-window progressbar.files-op-progress-bar trough {
+    background: none;
+    background-image: none;
+    background-color: @metro-border-subtle;
+    min-height: 5px;
+    border-radius: 0px;
+    border: none;
+}
+
+window.shell-files-window progressbar.files-op-progress-bar progress {
+    background: none;
+    background-image: none;
+    background-color: @metro-accent;
+    min-height: 5px;
+    border-radius: 0px;
+    border: none;
+}
+
 window.shell-files-window .files-status-bar {
     background-color: @metro-surface-3;
     border-top: 1px solid @metro-border;
@@ -446,6 +470,11 @@ window.shell-files-window .files-status-text {
     font-size: 12px;
     font-weight: 600;
     color: #989898;
+}
+
+window.shell-files-window .files-op-detail {
+    color: #d8d8d8;
+    font-weight: 700;
 }
 
 window.shell-files-window .files-status-error {
