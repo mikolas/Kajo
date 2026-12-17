@@ -26,15 +26,33 @@ on_toast_timeout(gpointer user_data)
 void
 player_window_show_status_toast(KajoPlayerWindow *self, const char *msg)
 {
+    g_return_if_fail(KAJO_IS_PLAYER_WINDOW(self));
+    if (self->template_disposed)
+        return;
+
     if (self->toast_timer_id > 0) {
         g_source_remove(self->toast_timer_id);
         self->toast_timer_id = 0;
     }
+    char *copy = g_strdup(msg);
     g_free(self->toast_message);
-    self->toast_message = g_strdup(msg);
-    gtk_label_set_text(GTK_LABEL(self->transport_status_lbl), msg);
+    self->toast_message = copy;
+    gtk_label_set_text(GTK_LABEL(self->transport_status_lbl), self->toast_message);
     sync_transport_status_visibility(self);
     self->toast_timer_id = g_timeout_add(2500, on_toast_timeout, self);
+}
+
+GCancellable *
+player_window_reset_file_dialog_cancellable(KajoPlayerWindow *self)
+{
+    g_return_val_if_fail(KAJO_IS_PLAYER_WINDOW(self), NULL);
+
+    if (self->file_dialog_cancellable) {
+        g_cancellable_cancel(self->file_dialog_cancellable);
+        g_clear_object(&self->file_dialog_cancellable);
+    }
+    self->file_dialog_cancellable = g_cancellable_new();
+    return self->file_dialog_cancellable;
 }
 
 /* --- Fullscreen & Bottom-Edge Auto-Hide Chrome --- */
@@ -506,18 +524,28 @@ static void
 on_file_dialog_opened(GObject *source_object, GAsyncResult *res, gpointer user_data)
 {
     GtkFileDialog *dialog = GTK_FILE_DIALOG(source_object);
-    KajoPlayerWindow *self = user_data;
+    GWeakRef *ref = user_data;
     g_autoptr(GError) err = NULL;
     g_autoptr(GFile) file = gtk_file_dialog_open_finish(dialog, res, &err);
-    if (file) {
-        kajo_player_window_open_file(self, file);
-    }
-    g_object_unref(self); /* ref taken in open_file_chooser() */
+    g_autoptr(KajoPlayerWindow) self = g_weak_ref_get(ref);
+    g_weak_ref_clear(ref);
+    g_free(ref);
+
+    if (!self || (err && g_error_matches(err, G_IO_ERROR, G_IO_ERROR_CANCELLED)) ||
+        self->template_disposed || !file)
+        return;
+
+    kajo_player_window_open_file(self, file);
 }
 
 static void
 open_file_chooser(KajoPlayerWindow *self)
 {
+    if (self->template_disposed)
+        return;
+
+    GCancellable *cancellable = player_window_reset_file_dialog_cancellable(self);
+
     g_autoptr(GtkFileDialog) dialog = gtk_file_dialog_new();
     gtk_file_dialog_set_title(dialog, "Open Media File — Kajo Player");
 
@@ -530,7 +558,9 @@ open_file_chooser(KajoPlayerWindow *self)
     g_list_store_append(filters, filter);
     gtk_file_dialog_set_filters(dialog, G_LIST_MODEL(filters));
 
-    gtk_file_dialog_open(dialog, GTK_WINDOW(self), NULL, on_file_dialog_opened, g_object_ref(self));
+    GWeakRef *ref = g_new0(GWeakRef, 1);
+    g_weak_ref_init(ref, self);
+    gtk_file_dialog_open(dialog, GTK_WINDOW(self), cancellable, on_file_dialog_opened, ref);
 }
 
 /* --- Button & Scale Signal Handlers --- */
@@ -1109,6 +1139,10 @@ kajo_player_window_dispose(GObject *object)
         g_source_remove(self->toast_timer_id);
         self->toast_timer_id = 0;
     }
+    if (self->file_dialog_cancellable) {
+        g_cancellable_cancel(self->file_dialog_cancellable);
+        g_clear_object(&self->file_dialog_cancellable);
+    }
 
     g_clear_pointer(&self->mpris, kajo_player_mpris_free);
     kajo_player_mpv_detach(self->mpv);
@@ -1334,6 +1368,8 @@ kajo_player_window_open_file(KajoPlayerWindow *self, GFile *file)
 {
     g_return_if_fail(KAJO_IS_PLAYER_WINDOW(self));
     g_return_if_fail(G_IS_FILE(file));
+    if (self->template_disposed)
+        return;
 
     kajo_player_queue_load_file_and_siblings(self->queue, file);
 }
@@ -1342,7 +1378,7 @@ void
 kajo_player_window_open_files(KajoPlayerWindow *self, GFile **files, int n_files)
 {
     g_return_if_fail(KAJO_IS_PLAYER_WINDOW(self));
-    if (!files || n_files <= 0)
+    if (self->template_disposed || !files || n_files <= 0)
         return;
 
     if (n_files == 1) {

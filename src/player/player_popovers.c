@@ -297,26 +297,36 @@ static void
 on_sub_file_dialog_opened(GObject *source_object, GAsyncResult *res, gpointer user_data)
 {
     GtkFileDialog *dialog = GTK_FILE_DIALOG(source_object);
-    KajoPlayerWindow *self = user_data;
+    GWeakRef *ref = user_data;
     g_autoptr(GError) err = NULL;
     g_autoptr(GFile) file = gtk_file_dialog_open_finish(dialog, res, &err);
-    if (file) {
-        g_autofree char *path = g_file_get_path(file);
-        if (path) {
-            kajo_player_mpv_add_subtitle_file(self->mpv, path);
-            g_autofree char *base = g_path_get_basename(path);
-            g_autofree char *msg = g_strdup_printf("💬 SUBTITLE LOADED: %s", base);
-            player_window_show_status_toast(self, msg);
-        }
+    g_autoptr(KajoPlayerWindow) self = g_weak_ref_get(ref);
+    g_weak_ref_clear(ref);
+    g_free(ref);
+
+    if (!self || (err && g_error_matches(err, G_IO_ERROR, G_IO_ERROR_CANCELLED)) ||
+        self->template_disposed || !file)
+        return;
+
+    g_autofree char *path = g_file_get_path(file);
+    if (path) {
+        kajo_player_mpv_add_subtitle_file(self->mpv, path);
+        g_autofree char *base = g_path_get_basename(path);
+        g_autofree char *msg = g_strdup_printf("💬 SUBTITLE LOADED: %s", base);
+        player_window_show_status_toast(self, msg);
     }
-    g_object_unref(self); /* ref taken in open_subtitle_chooser() */
 }
 
 static void
 open_subtitle_chooser(KajoPlayerWindow *self)
 {
+    if (self->template_disposed)
+        return;
+
     if (self->subs_popover)
         gtk_popover_popdown(self->subs_popover);
+
+    GCancellable *cancellable = player_window_reset_file_dialog_cancellable(self);
 
     g_autoptr(GtkFileDialog) dialog = gtk_file_dialog_new();
     gtk_file_dialog_set_title(dialog, "Load External Subtitle File — Kajo Player");
@@ -334,7 +344,9 @@ open_subtitle_chooser(KajoPlayerWindow *self)
     g_list_store_append(filters, filter);
     gtk_file_dialog_set_filters(dialog, G_LIST_MODEL(filters));
 
-    gtk_file_dialog_open(dialog, GTK_WINDOW(self), NULL, on_sub_file_dialog_opened, g_object_ref(self));
+    GWeakRef *ref = g_new0(GWeakRef, 1);
+    g_weak_ref_init(ref, self);
+    gtk_file_dialog_open(dialog, GTK_WINDOW(self), cancellable, on_sub_file_dialog_opened, ref);
 }
 
 /* --- Popover & Stats Signal Handlers --- */
