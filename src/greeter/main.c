@@ -33,6 +33,7 @@ typedef struct _GreeterApp GreeterApp;
 
 typedef struct {
     GreeterApp *app;
+    GdkMonitor *monitor;
     GtkWidget  *window;
     GtkWidget  *clock_label;
     GtkWidget  *date_label;
@@ -71,6 +72,7 @@ on_greeter_window_destroy(GtkWidget *widget, gpointer user_data)
 {
     GreeterSurface *surf = user_data;
     if (surf && surf->window == widget) {
+        g_clear_handle_id(&surf->shake_timer_id, g_source_remove);
         surf->window         = NULL;
         surf->clock_label    = NULL;
         surf->date_label     = NULL;
@@ -91,15 +93,13 @@ greeter_surface_free(gpointer data)
     GreeterSurface *surf = data;
     if (!surf)
         return;
-    if (surf->shake_timer_id > 0) {
-        g_source_remove(surf->shake_timer_id);
-        surf->shake_timer_id = 0;
-    }
+    g_clear_handle_id(&surf->shake_timer_id, g_source_remove);
     if (surf->window) {
         g_signal_handlers_disconnect_by_func(surf->window, on_greeter_window_destroy, surf);
         gtk_window_destroy(GTK_WINDOW(surf->window));
         surf->window = NULL;
     }
+    g_clear_object(&surf->monitor);
     g_free(surf);
 }
 
@@ -138,8 +138,11 @@ static gboolean
 on_shake_tick(gpointer user_data)
 {
     GreeterSurface *surf = user_data;
-    if (!surf || !surf->card)
+    if (!surf || !surf->card) {
+        if (surf)
+            surf->shake_timer_id = 0;
         return G_SOURCE_REMOVE;
+    }
 
     static const gint offsets[] = { -10, 10, -8, 8, -5, 5, -2, 2, 0 };
     const gint n_steps = (gint)G_N_ELEMENTS(offsets);
@@ -167,8 +170,7 @@ trigger_error_shake(GreeterSurface *surf)
 {
     if (!surf || !surf->card)
         return;
-    if (surf->shake_timer_id > 0)
-        g_source_remove(surf->shake_timer_id);
+    g_clear_handle_id(&surf->shake_timer_id, g_source_remove);
     surf->shake_step = 0;
     surf->shake_timer_id = g_timeout_add(32, on_shake_tick, surf);
 }
@@ -543,6 +545,7 @@ build_greeter_surface(GreeterApp *app, GdkMonitor *monitor, gboolean is_primary)
 {
     GreeterSurface *surf = g_new0(GreeterSurface, 1);
     surf->app        = app;
+    surf->monitor    = monitor ? g_object_ref(monitor) : NULL;
     surf->is_primary = is_primary;
 
     GtkWidget *win = gtk_application_window_new(app->gtk_app);
@@ -551,7 +554,7 @@ build_greeter_surface(GreeterApp *app, GdkMonitor *monitor, gboolean is_primary)
     gtk_widget_add_css_class(win, "shell-lock-window");
     gtk_widget_add_css_class(win, "shell-greeter-window");
 
-    if (app->use_layer_shell && monitor != NULL) {
+    if (app->use_layer_shell && monitor != NULL && gtk_layer_is_supported()) {
         gtk_layer_init_for_window(GTK_WINDOW(win));
         gtk_layer_set_namespace(GTK_WINDOW(win), "kajo-greeter");
         gtk_layer_set_monitor(GTK_WINDOW(win), monitor);
@@ -762,37 +765,75 @@ build_greeter_surface(GreeterApp *app, GdkMonitor *monitor, gboolean is_primary)
     gtk_window_present(GTK_WINDOW(win));
 }
 
+static gboolean
+greeter_monitors_list_contains(GListModel *monitors, GdkMonitor *target)
+{
+    if (!monitors || !target)
+        return FALSE;
+
+    guint n_monitors = g_list_model_get_n_items(monitors);
+    for (guint i = 0; i < n_monitors; i++) {
+        GdkMonitor *mon = g_list_model_get_item(monitors, i);
+        gboolean match = (mon == target);
+        if (mon)
+            g_object_unref(mon);
+        if (match)
+            return TRUE;
+    }
+    return FALSE;
+}
+
+static GreeterSurface *
+greeter_find_surface_for_monitor(GreeterApp *app, GdkMonitor *monitor)
+{
+    if (!app || !app->surfaces || !monitor)
+        return NULL;
+
+    for (guint i = 0; i < app->surfaces->len; i++) {
+        GreeterSurface *surf = g_ptr_array_index(app->surfaces, i);
+        if (surf && surf->window && surf->monitor == monitor)
+            return surf;
+    }
+    return NULL;
+}
+
 static void
 on_monitors_changed(GListModel *monitors,
-                    guint       position,
-                    guint       removed,
-                    guint       added,
+                    guint       position G_GNUC_UNUSED,
+                    guint       removed G_GNUC_UNUSED,
+                    guint       added G_GNUC_UNUSED,
                     gpointer    user_data)
 {
     GreeterApp *app = user_data;
     if (!app || !app->use_layer_shell || !app->surfaces)
         return;
 
-    if (removed > 0 && position < app->surfaces->len) {
-        guint max_rem = app->surfaces->len - position;
-        guint n_rem = MIN(removed, max_rem);
-        g_ptr_array_remove_range(app->surfaces, position, n_rem);
+    /* Remove surfaces whose window was already destroyed or whose monitor disconnected */
+    for (guint i = app->surfaces->len; i > 0; i--) {
+        GreeterSurface *surf = g_ptr_array_index(app->surfaces, i - 1);
+        if (!surf || !surf->window || !greeter_monitors_list_contains(monitors, surf->monitor)) {
+            g_ptr_array_remove_index(app->surfaces, i - 1);
+        }
+    }
+
+    guint n_monitors = monitors ? g_list_model_get_n_items(monitors) : 0;
+    if (n_monitors == 0) {
+        return;
     }
 
     gboolean has_primary = FALSE;
     for (guint i = 0; i < app->surfaces->len; i++) {
         GreeterSurface *s = g_ptr_array_index(app->surfaces, i);
-        if (s && s->is_primary) {
+        if (s && s->window && s->is_primary) {
             has_primary = TRUE;
             break;
         }
     }
 
-    /* If the primary surface (monitor 0) was removed or displaced, rebuild all
-       surfaces so monitor 0 always hosts the login card and exclusive keyboard focus */
-    if (!has_primary && app->surfaces->len > 0) {
+    /* Rebuild all surfaces only when no primary surface remains so monitor 0
+       always hosts the login card and exclusive keyboard focus */
+    if (!has_primary) {
         g_ptr_array_set_size(app->surfaces, 0);
-        guint n_monitors = monitors ? g_list_model_get_n_items(monitors) : 0;
         for (guint i = 0; i < n_monitors; i++) {
             GdkMonitor *mon = g_list_model_get_item(monitors, i);
             if (mon) {
@@ -801,14 +842,14 @@ on_monitors_changed(GListModel *monitors,
             }
         }
     } else {
-        for (guint i = 0; i < added; i++) {
-            GdkMonitor *mon = g_list_model_get_item(monitors, position + i);
-            if (mon) {
-                build_greeter_surface(app, mon, !has_primary && (i == 0));
-                if (!has_primary && i == 0)
-                    has_primary = TRUE;
-                g_object_unref(mon);
+        for (guint i = 0; i < n_monitors; i++) {
+            GdkMonitor *mon = g_list_model_get_item(monitors, i);
+            if (!mon)
+                continue;
+            if (!greeter_find_surface_for_monitor(app, mon)) {
+                build_greeter_surface(app, mon, FALSE);
             }
+            g_object_unref(mon);
         }
     }
     update_greeter_clocks(app);
