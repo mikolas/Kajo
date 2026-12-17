@@ -16,6 +16,8 @@
 #include <stdio.h>
 #include <vector>
 #include <string>
+#include <memory>
+#include <unordered_map>
 
 struct KajoSidPriv {
     sidplayfp         engine;
@@ -109,21 +111,72 @@ find_hvsc_root(const gchar *sid_path)
     return NULL;
 }
 
+struct HvscRootCache {
+    bool                         db_attempted   = false;
+    bool                         db_loaded      = false;
+    std::unique_ptr<SidDatabase> db;
+
+    bool                         stil_attempted = false;
+    bool                         stil_loaded    = false;
+    std::unique_ptr<STIL>        stil;
+};
+
+static GMutex s_hvsc_cache_mutex;
+
+static std::unordered_map<std::string, std::unique_ptr<HvscRootCache>> &
+hvsc_cache_map(void)
+{
+    static std::unordered_map<std::string, std::unique_ptr<HvscRootCache>> map;
+    return map;
+}
+
+static HvscRootCache &
+hvsc_cache_get_locked(const gchar *hvsc_root)
+{
+    auto &map = hvsc_cache_map();
+    std::string key(hvsc_root);
+    auto it = map.find(key);
+    if (it == map.end()) {
+        auto entry = std::make_unique<HvscRootCache>();
+        auto *ptr  = entry.get();
+        map.emplace(std::move(key), std::move(entry));
+        return *ptr;
+    }
+    return *(it->second);
+}
+
 static double
 lookup_hvsc_duration_sec(const gchar *hvsc_root, SidTune *tune)
 {
-    if (!hvsc_root || !tune) return 0.0;
-    g_autofree gchar *md5_path = g_build_filename(hvsc_root, "DOCUMENTS", "Songlengths.md5", NULL);
-    if (!g_file_test(md5_path, G_FILE_TEST_IS_REGULAR)) {
-        g_free(md5_path);
-        md5_path = g_build_filename(hvsc_root, "DOCUMENTS", "Songlengths.txt", NULL);
-        if (!g_file_test(md5_path, G_FILE_TEST_IS_REGULAR)) return 0.0;
+    if (!hvsc_root || !*hvsc_root || !tune) return 0.0;
+
+    g_mutex_lock(&s_hvsc_cache_mutex);
+    HvscRootCache &cache = hvsc_cache_get_locked(hvsc_root);
+    if (!cache.db_attempted) {
+        cache.db_attempted = true;
+        g_autofree gchar *md5_path = g_build_filename(hvsc_root, "DOCUMENTS", "Songlengths.md5", NULL);
+        if (!g_file_test(md5_path, G_FILE_TEST_IS_REGULAR)) {
+            g_free(md5_path);
+            md5_path = g_build_filename(hvsc_root, "DOCUMENTS", "Songlengths.txt", NULL);
+            if (!g_file_test(md5_path, G_FILE_TEST_IS_REGULAR)) {
+                g_clear_pointer(&md5_path, g_free);
+            }
+        }
+        if (md5_path) {
+            auto db = std::make_unique<SidDatabase>();
+            if (db->open(md5_path)) {
+                cache.db        = std::move(db);
+                cache.db_loaded = true;
+            }
+        }
     }
 
-    SidDatabase db;
-    if (!db.open(md5_path)) return 0.0;
-    int_least32_t ms = db.lengthMs(*tune);
-    db.close();
+    int_least32_t ms = 0;
+    if (cache.db_loaded && cache.db) {
+        ms = cache.db->lengthMs(*tune);
+    }
+    g_mutex_unlock(&s_hvsc_cache_mutex);
+
     if (ms > 0) return (double)ms / 1000.0;
     return 0.0;
 }
@@ -131,30 +184,50 @@ lookup_hvsc_duration_sec(const gchar *hvsc_root, SidTune *tune)
 static gchar *
 lookup_hvsc_stil_text(const gchar *hvsc_root, const gchar *sid_path, int subsong_1based)
 {
-    if (!hvsc_root || !sid_path) return NULL;
-    STIL stil;
-    if (!stil.setBaseDir(hvsc_root)) return NULL;
+    if (!hvsc_root || !*hvsc_root || !sid_path) return NULL;
 
-    const char *entry   = stil.getAbsEntry(sid_path, subsong_1based, STIL::all);
-    const char *bug     = stil.getAbsBug(sid_path, subsong_1based);
-    const char *glob_c  = stil.getAbsGlobalComment(sid_path);
+    g_mutex_lock(&s_hvsc_cache_mutex);
+    HvscRootCache &cache = hvsc_cache_get_locked(hvsc_root);
+    if (!cache.stil_attempted) {
+        cache.stil_attempted = true;
+        auto stil = std::make_unique<STIL>();
+        if (stil->setBaseDir(hvsc_root)) {
+            cache.stil        = std::move(stil);
+            cache.stil_loaded = true;
+        }
+    }
 
-    if ((!entry || !*entry) && (!bug || !*bug) && (!glob_c || !*glob_c)) {
+    if (!cache.stil_loaded || !cache.stil) {
+        g_mutex_unlock(&s_hvsc_cache_mutex);
+        return NULL;
+    }
+
+    const char *glob_c = cache.stil->getAbsGlobalComment(sid_path);
+    std::string glob_s = (glob_c && *glob_c) ? std::string(glob_c) : std::string();
+
+    const char *entry = cache.stil->getAbsEntry(sid_path, subsong_1based, STIL::all);
+    std::string entry_s = (entry && *entry) ? std::string(entry) : std::string();
+
+    const char *bug = cache.stil->getAbsBug(sid_path, subsong_1based);
+    std::string bug_s = (bug && *bug) ? std::string(bug) : std::string();
+    g_mutex_unlock(&s_hvsc_cache_mutex);
+
+    if (entry_s.empty() && bug_s.empty() && glob_s.empty()) {
         return NULL;
     }
 
     GString *str = g_string_new(NULL);
-    if (glob_c && *glob_c) {
-        g_string_append(str, glob_c);
+    if (!glob_s.empty()) {
+        g_string_append(str, glob_s.c_str());
         g_string_append_c(str, '\n');
     }
-    if (entry && *entry) {
-        g_string_append(str, entry);
+    if (!entry_s.empty()) {
+        g_string_append(str, entry_s.c_str());
     }
-    if (bug && *bug) {
+    if (!bug_s.empty()) {
         if (str->len > 0) g_string_append_c(str, '\n');
         g_string_append(str, "[HVSC BUG ENTRY]\n");
-        g_string_append(str, bug);
+        g_string_append(str, bug_s.c_str());
     }
     g_autofree gchar *raw = g_string_free(str, FALSE);
     return kajo_mod_text_to_utf8((const guint8 *)raw, strlen(raw));
