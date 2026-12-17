@@ -635,6 +635,330 @@ test_audio_pause_seek_stop_snapshots(void)
     kajo_mod_audio_free(audio);
 }
 
+static guint
+count_dir_entries(const gchar *dir_path)
+{
+    GDir *d = g_dir_open(dir_path, 0, NULL);
+    if (!d) return 0;
+    guint n = 0;
+    while (g_dir_read_name(d) != NULL) n++;
+    g_dir_close(d);
+    return n;
+}
+
+static gchar *
+create_test_tar_gz(const gchar *dir,
+                   const gchar *filename,
+                   const gchar *mod1_name,
+                   const gchar *mod2_name,
+                   const gchar *comp_name,
+                   const gchar *nfo_name,
+                   const gchar *nfo_body,
+                   gsize        nfo_len)
+{
+    gchar *arch_path = g_build_filename(dir, filename, NULL);
+    struct archive *a = archive_write_new();
+    archive_write_add_filter_gzip(a);
+    archive_write_set_format_pax_restricted(a);
+    g_assert_cmpint(archive_write_open_filename(a, arch_path), ==, ARCHIVE_OK);
+
+    g_autoptr(GBytes) mod_bytes = build_synthetic_amiga_mod();
+    gsize mod_len = 0;
+    const guint8 *mod_data = g_bytes_get_data(mod_bytes, &mod_len);
+
+    if (mod1_name)
+        write_archive_entry(a, mod1_name, mod_data, mod_len);
+    if (mod2_name)
+        write_archive_entry(a, mod2_name, mod_data, mod_len);
+    if (comp_name) {
+        const char comp[] = "TFMX COMPANION SAMPLE BANK";
+        write_archive_entry(a, comp_name, (const guint8 *)comp, sizeof(comp) - 1);
+    }
+    if (nfo_name && nfo_body)
+        write_archive_entry(a, nfo_name, (const guint8 *)nfo_body, nfo_len);
+
+    archive_write_close(a);
+    archive_write_free(a);
+    return arch_path;
+}
+
+static void
+test_lazy_indexing_nfo_sharing_and_no_upfront_extract(void)
+{
+    gchar *tmp_dir = g_dir_make_tmp("kajo-mod-lazy-XXXXXX", NULL);
+    g_assert_nonnull(tmp_dir);
+
+    g_autofree gchar *cache_home = g_build_filename(tmp_dir, "cache", NULL);
+    g_autofree gchar *runtime_dir = g_build_filename(tmp_dir, "runtime", NULL);
+    g_assert_cmpint(g_mkdir_with_parents(cache_home, 0700), ==, 0);
+    g_assert_cmpint(g_mkdir_with_parents(runtime_dir, 0700), ==, 0);
+
+    g_autofree gchar *old_cache = g_strdup(g_getenv("XDG_CACHE_HOME"));
+    g_autofree gchar *old_rt    = g_strdup(g_getenv("XDG_RUNTIME_DIR"));
+    g_setenv("XDG_CACHE_HOME", cache_home, TRUE);
+    g_setenv("XDG_RUNTIME_DIR", runtime_dir, TRUE);
+    kajo_mod_archive_cache_clear_unpinned();
+
+    const char diz[] = "Shared Archive NFO Content (Factor 5)";
+    g_autofree gchar *arch_path = create_test_tar_gz(
+        tmp_dir, "multi_track.tar.gz",
+        "pack/mdat.track1", "pack/mdat.track2",
+        "pack/smpl.track1", "pack/FILE_ID.DIZ", diz, strlen(diz));
+
+    /* Adding archive to playlist must be header-only: zero extracted payloads */
+    g_autoptr(KajoModPlaylist) pl = kajo_mod_playlist_new();
+    g_autoptr(GError) err = NULL;
+    int added = kajo_mod_playlist_add_path(pl, arch_path, &err);
+    g_assert_no_error(err);
+    g_assert_cmpint(added, ==, 2);
+    g_assert_cmpuint(pl->items->len, ==, 2);
+
+    g_autofree gchar *cache_archives = g_build_filename(cache_home, "kajo-mod", "archives", NULL);
+    g_assert_cmpuint(count_dir_entries(cache_archives), ==, 0);
+    g_assert_cmpuint(count_dir_entries(runtime_dir), ==, 0);
+
+    KajoModPlaylistItem *it0 = g_ptr_array_index(pl->items, 0);
+    KajoModPlaylistItem *it1 = g_ptr_array_index(pl->items, 1);
+    g_assert_true(kajo_mod_playlist_item_is_archive(it0));
+    g_assert_true(kajo_mod_playlist_item_is_archive(it1));
+    g_assert_null(it0->file_path);
+    g_assert_cmpstr(it0->archive_path, ==, arch_path);
+    g_assert_cmpstr(it0->archive_member, ==, "pack/mdat.track1");
+    g_assert_cmpstr(it1->archive_member, ==, "pack/mdat.track2");
+
+    /* Both items must share a single KajoModNfo allocation */
+    g_assert_nonnull(it0->nfo);
+    g_assert_true(it0->nfo == it1->nfo);
+    g_assert_true(kajo_mod_playlist_item_get_nfo_text(it0) == kajo_mod_playlist_item_get_nfo_text(it1));
+    g_assert_cmpstr(kajo_mod_playlist_item_get_nfo_name(it0), ==, "FILE_ID.DIZ");
+    g_assert_cmpstr(kajo_mod_playlist_item_get_nfo_text(it0), ==, diz);
+
+    /* Directory-level NFO sharing across standalone files */
+    g_autofree gchar *folder = g_build_filename(tmp_dir, "folder_mods", NULL);
+    g_assert_cmpint(g_mkdir_with_parents(folder, 0700), ==, 0);
+    g_autoptr(GBytes) mod_bytes = build_synthetic_amiga_mod();
+    gsize mod_len = 0;
+    const guint8 *mod_data = g_bytes_get_data(mod_bytes, &mod_len);
+    g_autofree gchar *m1 = g_build_filename(folder, "mod.one", NULL);
+    g_autofree gchar *m2 = g_build_filename(folder, "mod.two", NULL);
+    g_autofree gchar *dnfo = g_build_filename(folder, "README.nfo", NULL);
+    g_assert_true(g_file_set_contents(m1, (const gchar *)mod_data, (gssize)mod_len, NULL));
+    g_assert_true(g_file_set_contents(m2, (const gchar *)mod_data, (gssize)mod_len, NULL));
+    g_assert_true(g_file_set_contents(dnfo, "Dir NFO", 7, NULL));
+
+    g_autoptr(KajoModPlaylist) pl_dir = kajo_mod_playlist_new();
+    g_assert_cmpint(kajo_mod_playlist_add_path(pl_dir, folder, &err), ==, 2);
+    g_assert_no_error(err);
+    KajoModPlaylistItem *d0 = g_ptr_array_index(pl_dir->items, 0);
+    KajoModPlaylistItem *d1 = g_ptr_array_index(pl_dir->items, 1);
+    g_assert_nonnull(d0->nfo);
+    g_assert_true(d0->nfo == d1->nfo);
+
+    /* Verify oversized NFO (> 1 MB) is capped at KAJO_MOD_NFO_MAX_BYTES */
+    gsize big_len = KAJO_MOD_NFO_MAX_BYTES + 4096;
+    gchar *big_buf = g_malloc(big_len);
+    memset(big_buf, 'A', big_len);
+    g_autofree gchar *big_arch = create_test_tar_gz(
+        tmp_dir, "big_nfo.tar.gz", "big/mdat.one", NULL, NULL, "big/BIG.NFO", big_buf, big_len);
+    g_free(big_buf);
+    g_autoptr(KajoModArchiveIndex) big_idx = kajo_mod_archive_scan(big_arch, NULL, &err);
+    g_assert_no_error(err);
+    g_assert_nonnull(big_idx);
+    g_assert_nonnull(big_idx->nfo);
+    g_assert_cmpuint(strlen(big_idx->nfo->text), <=, KAJO_MOD_NFO_MAX_BYTES);
+    g_unlink(big_arch);
+
+    /* Restore env */
+    if (old_cache) g_setenv("XDG_CACHE_HOME", old_cache, TRUE);
+    else g_unsetenv("XDG_CACHE_HOME");
+    if (old_rt) g_setenv("XDG_RUNTIME_DIR", old_rt, TRUE);
+    else g_unsetenv("XDG_RUNTIME_DIR");
+
+    g_unlink(m1);
+    g_unlink(m2);
+    g_unlink(dnfo);
+    g_rmdir(folder);
+    g_unlink(arch_path);
+    g_rmdir(cache_home);
+    g_rmdir(runtime_dir);
+    g_rmdir(tmp_dir);
+    g_free(tmp_dir);
+}
+
+static void
+test_archive_cache_eviction_pinning_and_removal_cleanup(void)
+{
+    gchar *tmp_dir = g_dir_make_tmp("kajo-mod-cache-XXXXXX", NULL);
+    g_assert_nonnull(tmp_dir);
+
+    g_autofree gchar *cache_home = g_build_filename(tmp_dir, "cache", NULL);
+    g_assert_cmpint(g_mkdir_with_parents(cache_home, 0700), ==, 0);
+    g_autofree gchar *old_cache = g_strdup(g_getenv("XDG_CACHE_HOME"));
+    g_setenv("XDG_CACHE_HOME", cache_home, TRUE);
+
+    kajo_mod_archive_cache_clear_unpinned();
+    kajo_mod_archive_cache_set_limits(KAJO_MOD_ARCHIVE_CACHE_DEFAULT_BYTES, 2);
+
+    g_autofree gchar *a1 = create_test_tar_gz(tmp_dir, "a1.tar.gz", "a1/mdat.one", "a1/mdat.two", "a1/smpl.one", "a1/FILE_ID.DIZ", "NFO1", 4);
+    g_autofree gchar *a2 = create_test_tar_gz(tmp_dir, "a2.tar.gz", "a2/mdat.one", NULL, NULL, NULL, NULL, 0);
+    g_autofree gchar *a3 = create_test_tar_gz(tmp_dir, "a3.tar.gz", "a3/mdat.one", NULL, NULL, NULL, NULL, 0);
+
+    /* Materialize a1 and pin it on an active KajoModEngine */
+    g_autoptr(GError) err = NULL;
+    KajoModArchiveCacheEntry *pin1 = kajo_mod_archive_cache_acquire(a1, NULL, &err);
+    g_assert_no_error(err);
+    g_assert_nonnull(pin1);
+
+    g_autofree gchar *dir1 = g_strdup(kajo_mod_archive_cache_entry_get_extract_dir(pin1));
+    g_assert_true(g_str_has_prefix(dir1, cache_home));
+    g_autofree gchar *member1 = kajo_mod_archive_cache_entry_resolve(pin1, "a1/mdat.one");
+    g_autofree gchar *comp1   = kajo_mod_archive_cache_entry_resolve(pin1, "a1/smpl.one");
+    g_assert_true(g_file_test(member1, G_FILE_TEST_IS_REGULAR));
+    g_assert_true(g_file_test(comp1, G_FILE_TEST_IS_REGULAR));
+
+    KajoModEngine *eng1 = create_mock_audio_engine(10, 60.0);
+    kajo_mod_engine_attach_archive_pin(eng1, pin1);
+
+    /* Acquire and release a2 (unpinned) */
+    KajoModArchiveCacheEntry *pin2 = kajo_mod_archive_cache_acquire(a2, NULL, &err);
+    g_assert_no_error(err);
+    g_assert_nonnull(pin2);
+    g_autofree gchar *dir2 = g_strdup(kajo_mod_archive_cache_entry_get_extract_dir(pin2));
+    kajo_mod_archive_cache_release(pin2);
+
+    gsize bytes = 0;
+    guint entries = 0;
+    kajo_mod_archive_cache_get_stats(&bytes, &entries);
+    g_assert_cmpuint(entries, ==, 2);
+
+    /* Acquire a3 with max_entries=2: must evict unpinned a2, NEVER pinned a1 */
+    KajoModArchiveCacheEntry *pin3 = kajo_mod_archive_cache_acquire(a3, NULL, &err);
+    g_assert_no_error(err);
+    g_assert_nonnull(pin3);
+    g_autofree gchar *dir3 = g_strdup(kajo_mod_archive_cache_entry_get_extract_dir(pin3));
+
+    kajo_mod_archive_cache_get_stats(&bytes, &entries);
+    g_assert_cmpuint(entries, ==, 2);
+    g_assert_true(g_file_test(dir1, G_FILE_TEST_IS_DIR));  /* Pinned a1 preserved */
+    g_assert_false(g_file_test(dir2, G_FILE_TEST_IS_DIR)); /* Unpinned a2 evicted */
+    g_assert_true(g_file_test(dir3, G_FILE_TEST_IS_DIR));  /* Newly acquired a3 present */
+    kajo_mod_archive_cache_release(pin3);
+
+    /* Now test playlist single-item removal while a1 is still pinned by eng1 */
+    g_autoptr(KajoModPlaylist) pl = kajo_mod_playlist_new();
+    g_assert_cmpint(kajo_mod_playlist_add_path(pl, a1, &err), ==, 2);
+    g_assert_cmpint(kajo_mod_playlist_add_path(pl, a3, &err), ==, 1);
+
+    /* Remove a3 (unpinned) -> its cache directory is deleted immediately */
+    kajo_mod_playlist_remove_at(pl, 2);
+    g_assert_false(g_file_test(dir3, G_FILE_TEST_IS_DIR));
+
+    /* Remove first track of a1 -> 1 track still references a1, dir1 stays */
+    kajo_mod_playlist_remove_at(pl, 0);
+    g_assert_true(g_file_test(dir1, G_FILE_TEST_IS_DIR));
+
+    /* Remove second (last) track of a1 while eng1 is still playing -> dir1 stays pinned! */
+    kajo_mod_playlist_remove_at(pl, 0);
+    g_assert_true(g_file_test(dir1, G_FILE_TEST_IS_DIR));
+
+    /* Release playback (kajo_mod_engine_free) -> dir1 is deleted immediately! */
+    kajo_mod_engine_free(eng1);
+    g_assert_false(g_file_test(dir1, G_FILE_TEST_IS_DIR));
+
+    /* Test stale cache directory sweep (dead PID directory gets removed) */
+    g_autofree gchar *stale_dir = g_build_filename(cache_home, "kajo-mod", "archives", "arch-99999999-stale", NULL);
+    g_assert_cmpint(g_mkdir_with_parents(stale_dir, 0700), ==, 0);
+    g_assert_true(g_file_test(stale_dir, G_FILE_TEST_IS_DIR));
+    kajo_mod_archive_cache_sweep_stale();
+    g_assert_false(g_file_test(stale_dir, G_FILE_TEST_IS_DIR));
+
+    /* Test global byte budget enforcement: cap to 5000 bytes (each archive ~2.2 KB) */
+    kajo_mod_archive_cache_set_limits(5000, 8);
+    KajoModArchiveCacheEntry *bp1 = kajo_mod_archive_cache_acquire(a1, NULL, &err);
+    g_assert_no_error(err);
+    g_assert_nonnull(bp1);
+    kajo_mod_archive_cache_release(bp1);
+
+    KajoModArchiveCacheEntry *bp2 = kajo_mod_archive_cache_acquire(a2, NULL, &err);
+    g_assert_no_error(err);
+    g_assert_nonnull(bp2);
+    kajo_mod_archive_cache_release(bp2);
+
+    KajoModArchiveCacheEntry *bp3 = kajo_mod_archive_cache_acquire(a3, NULL, &err);
+    g_assert_no_error(err);
+    g_assert_nonnull(bp3);
+    kajo_mod_archive_cache_release(bp3);
+
+    kajo_mod_archive_cache_get_stats(&bytes, &entries);
+    g_assert_cmpuint(bytes, <=, 5000);
+
+    kajo_mod_archive_cache_set_limits(KAJO_MOD_ARCHIVE_CACHE_DEFAULT_BYTES,
+                                      KAJO_MOD_ARCHIVE_CACHE_DEFAULT_COUNT);
+    kajo_mod_archive_cache_clear_unpinned();
+
+    if (old_cache) g_setenv("XDG_CACHE_HOME", old_cache, TRUE);
+    else g_unsetenv("XDG_CACHE_HOME");
+
+    g_unlink(a1);
+    g_unlink(a2);
+    g_unlink(a3);
+    g_autofree gchar *ca = g_build_filename(cache_home, "kajo-mod", "archives", NULL);
+    g_autofree gchar *ck = g_build_filename(cache_home, "kajo-mod", NULL);
+    g_rmdir(ca);
+    g_rmdir(ck);
+    g_rmdir(cache_home);
+    g_rmdir(tmp_dir);
+    g_free(tmp_dir);
+}
+
+static gboolean
+quit_main_loop_cb(gpointer user_data)
+{
+    g_main_loop_quit((GMainLoop *)user_data);
+    return G_SOURCE_REMOVE;
+}
+
+static void
+test_uade_probe_idle_and_shutdown_teardown(void)
+{
+    gchar *tmp_dir = g_dir_make_tmp("kajo-mod-uade-tmo-XXXXXX", NULL);
+    g_assert_nonnull(tmp_dir);
+
+    g_autoptr(GBytes) mod_bytes = build_synthetic_amiga_mod();
+    gsize mod_len = 0;
+    const guint8 *mod_data = g_bytes_get_data(mod_bytes, &mod_len);
+    g_autofree gchar *mod_path = g_build_filename(tmp_dir, "mod.uade_probe_test", NULL);
+    g_assert_true(g_file_set_contents(mod_path, (const gchar *)mod_data, (gssize)mod_len, NULL));
+
+    /* Start clean */
+    kajo_mod_uade_probe_shutdown();
+    g_assert_false(kajo_mod_uade_probe_is_alive());
+
+    /* Use a short idle timeout for testing */
+    kajo_mod_uade_probe_set_idle_timeout_ms(60);
+    g_assert_true(kajo_mod_uade_probe_file(mod_path, NULL));
+    g_assert_true(kajo_mod_uade_probe_is_alive());
+
+    /* Run main loop past the idle timeout and verify automatic reaping */
+    GMainLoop *loop = g_main_loop_new(NULL, FALSE);
+    g_timeout_add(200, quit_main_loop_cb, loop);
+    g_main_loop_run(loop);
+    g_main_loop_unref(loop);
+
+    g_assert_false(kajo_mod_uade_probe_is_alive());
+
+    /* Probe again and verify explicit shutdown tears down immediately */
+    kajo_mod_uade_probe_set_idle_timeout_ms(10000);
+    g_assert_true(kajo_mod_uade_probe_file(mod_path, NULL));
+    g_assert_true(kajo_mod_uade_probe_is_alive());
+    kajo_mod_uade_probe_shutdown();
+    g_assert_false(kajo_mod_uade_probe_is_alive());
+
+    g_unlink(mod_path);
+    g_rmdir(tmp_dir);
+    g_free(tmp_dir);
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -643,6 +967,9 @@ main(int argc, char *argv[])
     g_test_add_func("/mod/router/protracker-sample-parser", test_protracker_sample_parser);
     g_test_add_func("/mod/router/uade-and-sid-live-synthesis", test_uade_and_sid_live_synthesis);
     g_test_add_func("/mod/archive/companion-and-nfo-extraction", test_archive_companion_and_nfo_extraction);
+    g_test_add_func("/mod/archive/lazy-indexing-and-nfo-sharing", test_lazy_indexing_nfo_sharing_and_no_upfront_extract);
+    g_test_add_func("/mod/archive/cache-eviction-pinning-and-removal", test_archive_cache_eviction_pinning_and_removal_cleanup);
+    g_test_add_func("/mod/uade/probe-idle-and-shutdown-teardown", test_uade_probe_idle_and_shutdown_teardown);
     g_test_add_func("/mod/router/all-five-backends-render-and-telemetry", test_all_five_backends_render_and_telemetry);
     g_test_add_func("/mod/audio/song-ended-callback-without-polling", test_audio_song_ended_callback_without_polling);
     g_test_add_func("/mod/audio/pause-seek-stop-snapshots", test_audio_pause_seek_stop_snapshots);

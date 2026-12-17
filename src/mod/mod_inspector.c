@@ -139,6 +139,64 @@ on_narrow_tab_stil_clicked(GtkButton *b G_GNUC_UNUSED, gpointer d)
     mod_inspector_apply_responsive_reflow(self, gtk_widget_get_width(GTK_WIDGET(self)));
 }
 
+static void
+update_playlist_header_title(KajoModWindow *self)
+{
+    guint count = self->playlist ? self->playlist->items->len : 0;
+    g_autofree gchar *hdr = g_strdup_printf("📂 PLAYLIST & ARCHIVE QUEUE (%u TRACK%s)",
+                                            count, count == 1 ? "" : "S");
+    gtk_label_set_text(GTK_LABEL(self->lbl_pl_title), hdr);
+}
+
+static void
+append_playlist_row_at(KajoModWindow *self, guint i, const char *q_low)
+{
+    KajoModPlaylistItem *it = g_ptr_array_index(self->playlist->items, i);
+    GtkWidget *rbox = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    g_autofree gchar *num_str = g_strdup_printf("%02u", i + 1);
+
+    mod_window_append_row_label(rbox, num_str, "mod-pl-text", 22, 0.0f, FALSE);
+    mod_window_append_row_label(rbox, it->display_title ? it->display_title : "Track",
+                                "mod-pl-text", -1, 0.0f, TRUE);
+
+    GtkWidget *l_b = gtk_label_new(it->badge ? it->badge : "MOD");
+    gtk_widget_add_css_class(l_b, "shell-popover-badge");
+    if (it->badge_css && it->badge_css[0] != '\0')
+        gtk_widget_add_css_class(l_b, it->badge_css);
+    gtk_widget_set_valign(l_b, GTK_ALIGN_CENTER);
+    gtk_box_append(GTK_BOX(rbox), l_b);
+
+    mod_window_append_row_label(rbox, it->sub_text ? it->sub_text : "1 SUB",
+                                "mod-pl-text", 40, 0.0f, FALSE);
+    mod_window_append_row_label(rbox, it->dur_text ? it->dur_text : "--:--",
+                                "mod-pl-text", 40, 1.0f, FALSE);
+
+    GtkWidget *row = gtk_list_box_row_new();
+    gtk_list_box_row_set_child(GTK_LIST_BOX_ROW(row), rbox);
+
+    g_autofree gchar *t_low = g_ascii_strdown(it->display_title ? it->display_title : "", -1);
+    g_autofree gchar *b_low = g_ascii_strdown(it->badge ? it->badge : "", -1);
+    gboolean match = (!q_low[0] || strstr(t_low, q_low) != NULL || strstr(b_low, q_low) != NULL);
+    gtk_widget_set_visible(row, match);
+
+    gtk_list_box_append(GTK_LIST_BOX(self->pl_listbox), row);
+}
+
+void
+mod_inspector_append_playlist_rows(KajoModWindow *self, guint start_index)
+{
+    if (!self || !self->playlist) return;
+    update_playlist_header_title(self);
+
+    const char *q = gtk_editable_get_text(GTK_EDITABLE(self->entry_filter));
+    g_autofree gchar *q_low = g_ascii_strdown(q ? q : "", -1);
+
+    guint count = self->playlist->items->len;
+    for (guint i = start_index; i < count; i++) {
+        append_playlist_row_at(self, i, q_low);
+    }
+}
+
 void
 mod_inspector_rebuild_playlist_rows(KajoModWindow *self)
 {
@@ -146,46 +204,7 @@ mod_inspector_rebuild_playlist_rows(KajoModWindow *self)
     while ((child = gtk_widget_get_first_child(self->pl_listbox)) != NULL) {
         gtk_list_box_remove(GTK_LIST_BOX(self->pl_listbox), child);
     }
-
-    guint count = self->playlist ? self->playlist->items->len : 0;
-    g_autofree gchar *hdr = g_strdup_printf("📂 PLAYLIST & ARCHIVE QUEUE (%u TRACK%s)",
-                                            count, count == 1 ? "" : "S");
-    gtk_label_set_text(GTK_LABEL(self->lbl_pl_title), hdr);
-
-    const char *q = gtk_editable_get_text(GTK_EDITABLE(self->entry_filter));
-    g_autofree gchar *q_low = g_ascii_strdown(q ? q : "", -1);
-
-    for (guint i = 0; i < count; i++) {
-        KajoModPlaylistItem *it = g_ptr_array_index(self->playlist->items, i);
-        GtkWidget *rbox = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
-        g_autofree gchar *num_str = g_strdup_printf("%02u", i + 1);
-
-        mod_window_append_row_label(rbox, num_str, "mod-pl-text", 22, 0.0f, FALSE);
-        mod_window_append_row_label(rbox, it->display_title ? it->display_title : "Track",
-                                    "mod-pl-text", -1, 0.0f, TRUE);
-
-        GtkWidget *l_b = gtk_label_new(it->badge ? it->badge : "MOD");
-        gtk_widget_add_css_class(l_b, "shell-popover-badge");
-        if (it->badge_css && it->badge_css[0] != '\0')
-            gtk_widget_add_css_class(l_b, it->badge_css);
-        gtk_widget_set_valign(l_b, GTK_ALIGN_CENTER);
-        gtk_box_append(GTK_BOX(rbox), l_b);
-
-        mod_window_append_row_label(rbox, it->sub_text ? it->sub_text : "1 SUB",
-                                    "mod-pl-text", 40, 0.0f, FALSE);
-        mod_window_append_row_label(rbox, it->dur_text ? it->dur_text : "--:--",
-                                    "mod-pl-text", 40, 1.0f, FALSE);
-
-        GtkWidget *row = gtk_list_box_row_new();
-        gtk_list_box_row_set_child(GTK_LIST_BOX_ROW(row), rbox);
-
-        g_autofree gchar *t_low = g_ascii_strdown(it->display_title ? it->display_title : "", -1);
-        g_autofree gchar *b_low = g_ascii_strdown(it->badge ? it->badge : "", -1);
-        gboolean match = (!q_low[0] || strstr(t_low, q_low) != NULL || strstr(b_low, q_low) != NULL);
-        gtk_widget_set_visible(row, match);
-
-        gtk_list_box_append(GTK_LIST_BOX(self->pl_listbox), row);
-    }
+    mod_inspector_append_playlist_rows(self, 0);
 }
 
 static void
@@ -270,6 +289,12 @@ on_rem_clicked(GtkButton *btn G_GNUC_UNUSED, gpointer d)
     if (!row) return;
     int idx = gtk_list_box_row_get_index(row);
     if (idx >= 0) {
+        if (idx == self->active_pl_index) {
+            mod_window_cancel_pending_activation(self);
+            self->active_pl_index = -1;
+        } else if (idx < self->active_pl_index) {
+            self->active_pl_index--;
+        }
         kajo_mod_playlist_remove_at(self->playlist, (guint)idx);
         if (self->playlist->items->len == 0) {
             kajo_mod_audio_set_engine(self->audio, NULL, FALSE);
@@ -284,6 +309,8 @@ static void
 on_clr_clicked(GtkButton *btn G_GNUC_UNUSED, gpointer d)
 {
     KajoModWindow *self = KAJO_MOD_WINDOW(d);
+    mod_window_cancel_pending_scans(self);
+    mod_window_cancel_pending_activation(self);
     kajo_mod_audio_set_engine(self->audio, NULL, FALSE);
     kajo_mod_playlist_clear(self->playlist);
     self->active_pl_index = -1;

@@ -639,34 +639,421 @@ on_ui_tick(gpointer user_data)
 }
 
 void
-mod_window_activate_playlist_index(KajoModWindow *self, int idx)
+mod_window_cancel_pending_scans(KajoModWindow *self)
 {
-    if (!self->playlist || idx < 0 || idx >= (int)self->playlist->items->len) return;
-    self->active_pl_index = idx;
-
-    KajoModPlaylistItem *it = g_ptr_array_index(self->playlist->items, idx);
-
-    g_autoptr(GError) err = NULL;
-    KajoModEngine *eng = kajo_mod_engine_open(it->file_path, 0, &self->dsp,
-                                              it->archive_nfo_name,
-                                              it->archive_nfo_text, &err);
-    if (!eng) {
-        gtk_label_set_text(GTK_LABEL(self->lbl_status_engine),
-                           err ? err->message : "Failed to open module");
-        return;
+    if (!self) return;
+    if (self->scan_cancellable) {
+        g_cancellable_cancel(self->scan_cancellable);
+        g_clear_object(&self->scan_cancellable);
     }
+    self->scan_cancellable = g_cancellable_new();
+}
 
-    kajo_mod_playlist_item_update_from_meta(it, &eng->meta);
-    mod_inspector_rebuild_playlist_rows(self);
+void
+mod_window_cancel_pending_activation(KajoModWindow *self)
+{
+    if (!self) return;
+    self->activate_generation++;
+    if (self->activate_cancellable) {
+        g_cancellable_cancel(self->activate_cancellable);
+        g_clear_object(&self->activate_cancellable);
+    }
+}
+
+static void
+finish_activate_with_engine(KajoModWindow       *self,
+                            KajoModPlaylistItem *it,
+                            int                  idx,
+                            KajoModEngine       *eng)
+{
+    if (it) {
+        kajo_mod_playlist_item_update_from_meta(it, &eng->meta);
+        mod_inspector_rebuild_playlist_rows(self);
+    }
     apply_metadata_to_ui(self, &eng->meta);
     self->playing = TRUE;
     gtk_button_set_label(GTK_BUTTON(self->btn_play), "▶ PLAY");
     kajo_mod_audio_set_engine(self->audio, eng, TRUE);
     sync_ui_tick_state(self);
 
+    if (idx >= 0) {
+        GtkListBoxRow *row = gtk_list_box_get_row_at_index(GTK_LIST_BOX(self->pl_listbox), idx);
+        if (row && gtk_list_box_get_selected_row(GTK_LIST_BOX(self->pl_listbox)) != row) {
+            gtk_list_box_select_row(GTK_LIST_BOX(self->pl_listbox), row);
+        }
+    }
+}
+
+typedef struct {
+    GWeakRef         win_ref;
+    gchar           *archive_path;
+    gchar           *archive_member;
+    KajoModNfo      *nfo;
+    KajoModDspConfig dsp;
+    guint64          generation;
+    int              playlist_idx;
+} ActivateArchiveCtx;
+
+static void
+activate_archive_ctx_free(gpointer data)
+{
+    ActivateArchiveCtx *ctx = (ActivateArchiveCtx *)data;
+    if (!ctx) return;
+    g_weak_ref_clear(&ctx->win_ref);
+    g_free(ctx->archive_path);
+    g_free(ctx->archive_member);
+    if (ctx->nfo)
+        kajo_mod_nfo_unref(ctx->nfo);
+    g_free(ctx);
+}
+
+static void
+activate_archive_task_thread(GTask        *task,
+                             gpointer      source_object G_GNUC_UNUSED,
+                             gpointer      task_data,
+                             GCancellable *cancellable)
+{
+    ActivateArchiveCtx *ctx = (ActivateArchiveCtx *)task_data;
+    GError *err = NULL;
+
+    KajoModArchiveCacheEntry *pin = kajo_mod_archive_cache_acquire(
+        ctx->archive_path, cancellable, &err);
+    if (!pin) {
+        g_task_return_error(task, err);
+        return;
+    }
+
+    if (g_cancellable_set_error_if_cancelled(cancellable, &err)) {
+        kajo_mod_archive_cache_release(pin);
+        g_task_return_error(task, err);
+        return;
+    }
+
+    g_autofree gchar *member_path = kajo_mod_archive_cache_entry_resolve(pin, ctx->archive_member);
+    if (!member_path) {
+        kajo_mod_archive_cache_release(pin);
+        g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_NOT_FOUND,
+                                "Archive member not found after extraction: %s",
+                                ctx->archive_member ? ctx->archive_member : "(null)");
+        return;
+    }
+
+    const gchar *nfo_name = ctx->nfo ? ctx->nfo->name : NULL;
+    const gchar *nfo_text = ctx->nfo ? ctx->nfo->text : NULL;
+    KajoModEngine *eng = kajo_mod_engine_open(member_path, 0, &ctx->dsp,
+                                              nfo_name, nfo_text, &err);
+    if (!eng) {
+        kajo_mod_archive_cache_release(pin);
+        g_task_return_error(task, err);
+        return;
+    }
+
+    kajo_mod_engine_attach_archive_pin(eng, pin);
+    g_task_return_pointer(task, eng, (GDestroyNotify)kajo_mod_engine_free);
+}
+
+static void
+on_activate_archive_done(GObject      *source_object G_GNUC_UNUSED,
+                         GAsyncResult *res,
+                         gpointer      user_data G_GNUC_UNUSED)
+{
+    GTask *task = G_TASK(res);
+    ActivateArchiveCtx *ctx = (ActivateArchiveCtx *)g_task_get_task_data(task);
+    g_autoptr(GError) err = NULL;
+    KajoModEngine *eng = g_task_propagate_pointer(task, &err);
+
+    if (g_error_matches(err, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
+        g_clear_pointer(&eng, kajo_mod_engine_free);
+        return;
+    }
+
+    g_autoptr(KajoModWindow) self = ctx ? g_weak_ref_get(&ctx->win_ref) : NULL;
+    if (!self || ctx->generation != self->activate_generation) {
+        g_clear_pointer(&eng, kajo_mod_engine_free);
+        return;
+    }
+
+    if (!eng) {
+        gtk_label_set_text(GTK_LABEL(self->lbl_status_engine),
+                           err ? err->message : "Failed to extract or open archive module");
+        return;
+    }
+
+    KajoModPlaylistItem *matched = NULL;
+    int matched_idx = -1;
+    if (self->playlist && self->playlist->items) {
+        if (ctx->playlist_idx >= 0 && ctx->playlist_idx < (int)self->playlist->items->len) {
+            KajoModPlaylistItem *cand = g_ptr_array_index(self->playlist->items, (guint)ctx->playlist_idx);
+            if (g_strcmp0(cand->archive_path, ctx->archive_path) == 0 &&
+                g_strcmp0(cand->archive_member, ctx->archive_member) == 0) {
+                matched = cand;
+                matched_idx = ctx->playlist_idx;
+            }
+        }
+        if (!matched) {
+            for (guint i = 0; i < self->playlist->items->len; i++) {
+                KajoModPlaylistItem *cand = g_ptr_array_index(self->playlist->items, i);
+                if (g_strcmp0(cand->archive_path, ctx->archive_path) == 0 &&
+                    g_strcmp0(cand->archive_member, ctx->archive_member) == 0) {
+                    matched = cand;
+                    matched_idx = (int)i;
+                    break;
+                }
+            }
+        }
+    }
+
+    if (matched_idx >= 0) {
+        self->active_pl_index = matched_idx;
+    }
+    finish_activate_with_engine(self, matched, matched_idx, eng);
+}
+
+void
+mod_window_activate_playlist_index(KajoModWindow *self, int idx)
+{
+    if (!self->playlist || idx < 0 || idx >= (int)self->playlist->items->len) return;
+    mod_window_cancel_pending_activation(self);
+    self->active_pl_index = idx;
+
+    KajoModPlaylistItem *it = g_ptr_array_index(self->playlist->items, idx);
+
     GtkListBoxRow *row = gtk_list_box_get_row_at_index(GTK_LIST_BOX(self->pl_listbox), idx);
     if (row && gtk_list_box_get_selected_row(GTK_LIST_BOX(self->pl_listbox)) != row) {
         gtk_list_box_select_row(GTK_LIST_BOX(self->pl_listbox), row);
+    }
+
+    if (kajo_mod_playlist_item_is_archive(it)) {
+        self->activate_cancellable = g_cancellable_new();
+        gtk_label_set_text(GTK_LABEL(self->lbl_status_engine), "EXTRACTING ARCHIVE...");
+
+        ActivateArchiveCtx *ctx = g_new0(ActivateArchiveCtx, 1);
+        g_weak_ref_init(&ctx->win_ref, self);
+        ctx->archive_path   = g_strdup(it->archive_path);
+        ctx->archive_member = g_strdup(it->archive_member);
+        ctx->nfo            = kajo_mod_nfo_ref(it->nfo);
+        ctx->dsp            = self->dsp;
+        ctx->generation     = self->activate_generation;
+        ctx->playlist_idx   = idx;
+
+        g_autoptr(GTask) task = g_task_new(NULL, self->activate_cancellable,
+                                           on_activate_archive_done, NULL);
+        g_task_set_task_data(task, ctx, activate_archive_ctx_free);
+        g_task_run_in_thread(task, activate_archive_task_thread);
+        return;
+    }
+
+    g_autoptr(GError) err = NULL;
+    KajoModEngine *eng = kajo_mod_engine_open(it->file_path, 0, &self->dsp,
+                                              kajo_mod_playlist_item_get_nfo_name(it),
+                                              kajo_mod_playlist_item_get_nfo_text(it),
+                                              &err);
+    if (!eng) {
+        gtk_label_set_text(GTK_LABEL(self->lbl_status_engine),
+                           err ? err->message : "Failed to open module");
+        return;
+    }
+
+    finish_activate_with_engine(self, it, idx, eng);
+}
+
+/* --- Asynchronous folder & archive ingestion --- */
+
+#define MOD_SCAN_BATCH_SIZE     24u
+#define MOD_SCAN_FLUSH_DELAY_US 40000 /* 40 ms */
+
+typedef struct {
+    gatomicrefcount ref_count;
+    gboolean        activated_first; /* Main-thread only */
+} ScanOpenState;
+
+static ScanOpenState *
+scan_open_state_new(void)
+{
+    ScanOpenState *st = g_new0(ScanOpenState, 1);
+    g_atomic_ref_count_init(&st->ref_count);
+    return st;
+}
+
+static ScanOpenState *
+scan_open_state_ref(ScanOpenState *st)
+{
+    if (st) g_atomic_ref_count_inc(&st->ref_count);
+    return st;
+}
+
+static void
+scan_open_state_unref(ScanOpenState *st)
+{
+    if (st && g_atomic_ref_count_dec(&st->ref_count)) {
+        g_free(st);
+    }
+}
+
+typedef struct {
+    GWeakRef       win_ref;
+    GCancellable  *cancellable;
+    ScanOpenState *open_state;
+    GPtrArray     *items; /* Element: KajoModPlaylistItem * */
+} ScanBatchIdleCtx;
+
+static void
+scan_batch_idle_ctx_free(gpointer data)
+{
+    ScanBatchIdleCtx *ctx = (ScanBatchIdleCtx *)data;
+    if (!ctx) return;
+    g_weak_ref_clear(&ctx->win_ref);
+    g_clear_object(&ctx->cancellable);
+    scan_open_state_unref(ctx->open_state);
+    if (ctx->items)
+        g_ptr_array_unref(ctx->items);
+    g_free(ctx);
+}
+
+static gboolean
+on_scan_batch_idle(gpointer user_data)
+{
+    ScanBatchIdleCtx *ctx = (ScanBatchIdleCtx *)user_data;
+    if (!ctx || g_cancellable_is_cancelled(ctx->cancellable))
+        return G_SOURCE_REMOVE;
+
+    g_autoptr(KajoModWindow) self = g_weak_ref_get(&ctx->win_ref);
+    if (!self || !self->playlist)
+        return G_SOURCE_REMOVE;
+
+    guint start_idx = self->playlist->items->len;
+    guint added = kajo_mod_playlist_append_items(self->playlist, ctx->items);
+    if (added > 0) {
+        mod_inspector_append_playlist_rows(self, start_idx);
+        if (!ctx->open_state->activated_first) {
+            ctx->open_state->activated_first = TRUE;
+            mod_window_activate_playlist_index(self, (int)start_idx);
+        }
+    }
+    return G_SOURCE_REMOVE;
+}
+
+typedef struct {
+    GWeakRef       win_ref;
+    GPtrArray     *paths; /* Element: gchar * */
+    ScanOpenState *open_state;
+} ScanTaskData;
+
+static void
+scan_task_data_free(gpointer data)
+{
+    ScanTaskData *td = (ScanTaskData *)data;
+    if (!td) return;
+    g_weak_ref_clear(&td->win_ref);
+    if (td->paths)
+        g_ptr_array_unref(td->paths);
+    scan_open_state_unref(td->open_state);
+    g_free(td);
+}
+
+typedef struct {
+    ScanTaskData *td;
+    GCancellable *cancellable;
+    GPtrArray    *batch;
+    gint64        last_flush_us;
+} ScanWorkerAccum;
+
+static void
+flush_scan_worker_batch(ScanWorkerAccum *acc)
+{
+    if (!acc || !acc->batch || acc->batch->len == 0)
+        return;
+
+    g_autoptr(KajoModWindow) win = g_weak_ref_get(&acc->td->win_ref);
+    if (!win || g_cancellable_is_cancelled(acc->cancellable)) {
+        g_ptr_array_set_size(acc->batch, 0);
+        return;
+    }
+
+    ScanBatchIdleCtx *ictx = g_new0(ScanBatchIdleCtx, 1);
+    g_weak_ref_init(&ictx->win_ref, win);
+    ictx->cancellable = acc->cancellable ? g_object_ref(acc->cancellable) : NULL;
+    ictx->open_state  = scan_open_state_ref(acc->td->open_state);
+    ictx->items       = acc->batch;
+
+    acc->batch = g_ptr_array_new_with_free_func((GDestroyNotify)kajo_mod_playlist_item_free);
+    acc->last_flush_us = g_get_monotonic_time();
+
+    g_idle_add_full(G_PRIORITY_DEFAULT_IDLE, on_scan_batch_idle, ictx, scan_batch_idle_ctx_free);
+}
+
+static void
+on_worker_item_discovered(KajoModPlaylistItem *item, gpointer user_data)
+{
+    ScanWorkerAccum *acc = (ScanWorkerAccum *)user_data;
+    if (g_cancellable_is_cancelled(acc->cancellable)) {
+        kajo_mod_playlist_item_free(item);
+        return;
+    }
+    g_ptr_array_add(acc->batch, item);
+
+    gint64 now_us = g_get_monotonic_time();
+    if (acc->batch->len >= MOD_SCAN_BATCH_SIZE ||
+        (now_us - acc->last_flush_us) >= MOD_SCAN_FLUSH_DELAY_US) {
+        flush_scan_worker_batch(acc);
+    }
+}
+
+static void
+scan_paths_task_thread(GTask        *task,
+                       gpointer      source_object G_GNUC_UNUSED,
+                       gpointer      task_data,
+                       GCancellable *cancellable)
+{
+    ScanTaskData *td = (ScanTaskData *)task_data;
+    ScanWorkerAccum acc = {
+        .td            = td,
+        .cancellable   = cancellable,
+        .batch         = g_ptr_array_new_with_free_func((GDestroyNotify)kajo_mod_playlist_item_free),
+        .last_flush_us = g_get_monotonic_time(),
+    };
+
+    for (guint i = 0; i < td->paths->len; i++) {
+        if (g_cancellable_is_cancelled(cancellable))
+            break;
+        const gchar *p = g_ptr_array_index(td->paths, i);
+        if (!p || !*p) continue;
+        kajo_mod_playlist_scan_path_cb(p, cancellable, on_worker_item_discovered, &acc, NULL);
+    }
+
+    flush_scan_worker_batch(&acc);
+    g_ptr_array_unref(acc.batch);
+
+    if (g_cancellable_is_cancelled(cancellable)) {
+        g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_CANCELLED, "Scan cancelled");
+    } else {
+        g_task_return_boolean(task, TRUE);
+    }
+}
+
+static void
+on_scan_paths_done(GObject      *source_object G_GNUC_UNUSED,
+                   GAsyncResult *res,
+                   gpointer      user_data G_GNUC_UNUSED)
+{
+    GTask *task = G_TASK(res);
+    ScanTaskData *td = (ScanTaskData *)g_task_get_task_data(task);
+    g_autoptr(GError) err = NULL;
+    g_task_propagate_boolean(task, &err);
+
+    if (g_error_matches(err, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+        return;
+
+    g_autoptr(KajoModWindow) self = td ? g_weak_ref_get(&td->win_ref) : NULL;
+    if (!self) return;
+
+    if (self->active_scans > 0)
+        self->active_scans--;
+
+    if (self->active_scans == 0 && !td->open_state->activated_first &&
+        !self->playing && self->active_pl_index < 0 &&
+        self->playlist && self->playlist->items->len > 0) {
+        mod_window_activate_playlist_index(self, 0);
     }
 }
 
@@ -676,20 +1063,33 @@ kajo_mod_window_open_paths(KajoModWindow *self, const char * const *paths, int n
     g_return_if_fail(KAJO_IS_MOD_WINDOW(self));
     if (!paths || n_paths <= 0) return;
 
-    int first_new_idx = -1;
+    GPtrArray *copied = g_ptr_array_new_with_free_func(g_free);
     for (int i = 0; i < n_paths; i++) {
-        if (!paths[i] || !*paths[i]) continue;
-        guint before = self->playlist->items->len;
-        if (kajo_mod_playlist_add_path(self->playlist, paths[i], NULL) > 0 && first_new_idx < 0) {
-            first_new_idx = (int)before;
-        }
+        if (paths[i] && *paths[i])
+            g_ptr_array_add(copied, g_strdup(paths[i]));
     }
-    mod_inspector_rebuild_playlist_rows(self);
-    if (first_new_idx >= 0 && first_new_idx < (int)self->playlist->items->len) {
-        mod_window_activate_playlist_index(self, first_new_idx);
-    } else if (self->playlist->items->len > 0) {
-        mod_window_activate_playlist_index(self, 0);
+    if (copied->len == 0) {
+        g_ptr_array_unref(copied);
+        return;
     }
+
+    if (!self->scan_cancellable)
+        self->scan_cancellable = g_cancellable_new();
+
+    self->active_scans++;
+    if (!self->playing && self->active_pl_index < 0) {
+        gtk_label_set_text(GTK_LABEL(self->lbl_status_engine),
+                           "SCANNING MODULES & ARCHIVES...");
+    }
+
+    ScanTaskData *td = g_new0(ScanTaskData, 1);
+    g_weak_ref_init(&td->win_ref, self);
+    td->paths      = copied;
+    td->open_state = scan_open_state_new();
+
+    g_autoptr(GTask) task = g_task_new(NULL, self->scan_cancellable, on_scan_paths_done, NULL);
+    g_task_set_task_data(task, td, scan_task_data_free);
+    g_task_run_in_thread(task, scan_paths_task_thread);
 }
 
 void
@@ -1061,6 +1461,15 @@ static void
 kajo_mod_window_dispose(GObject *object)
 {
     KajoModWindow *self = KAJO_MOD_WINDOW(object);
+    if (self->scan_cancellable) {
+        g_cancellable_cancel(self->scan_cancellable);
+        g_clear_object(&self->scan_cancellable);
+    }
+    if (self->activate_cancellable) {
+        g_cancellable_cancel(self->activate_cancellable);
+        g_clear_object(&self->activate_cancellable);
+    }
+    self->activate_generation++;
     if (self->tick_id != 0) {
         g_source_remove(self->tick_id);
         self->tick_id = 0;
@@ -1071,21 +1480,24 @@ kajo_mod_window_dispose(GObject *object)
     }
     g_clear_pointer(&self->audio, kajo_mod_audio_free);
     g_clear_pointer(&self->playlist, kajo_mod_playlist_free);
+    kajo_mod_uade_probe_shutdown();
     G_OBJECT_CLASS(kajo_mod_window_parent_class)->dispose(object);
 }
 
 static void
 kajo_mod_window_init(KajoModWindow *self)
 {
+    kajo_mod_archive_cache_sweep_stale();
     kajo_mod_dsp_config_init(&self->dsp);
     apply_shell_config_to_mod(self, FALSE);
-    self->audio           = kajo_mod_audio_new();
+    self->audio            = kajo_mod_audio_new();
     kajo_mod_audio_set_song_ended_callback(self->audio,
                                            on_audio_song_ended,
                                            mod_window_weak_ref_new(self),
                                            mod_window_weak_ref_free);
-    self->playlist        = kajo_mod_playlist_new();
-    self->active_pl_index = -1;
+    self->playlist         = kajo_mod_playlist_new();
+    self->scan_cancellable = g_cancellable_new();
+    self->active_pl_index  = -1;
     self->sub_cur         = 0;
     self->sub_max         = 0;
     self->playing         = FALSE;
