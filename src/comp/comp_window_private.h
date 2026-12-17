@@ -60,6 +60,7 @@ typedef struct CompWindow {
 
     struct wlr_foreign_toplevel_handle_v1      *foreign_handle;
     struct wlr_ext_foreign_toplevel_handle_v1  *ext_foreign_handle;
+    struct wlr_scene_rect                      *capture_anchor; /* disposable capture source anchor */
     struct wlr_ext_image_capture_source_v1     *capture_source;
     void                                       *foreign_listeners;
 

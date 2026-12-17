@@ -5,7 +5,14 @@
 #include <glib.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <talloc.h>
+#include <unistd.h>
+#include <wlr/backend/headless.h>
+#include <wlr/render/allocator.h>
+#include <wlr/render/pixman.h>
+#include <wlr/types/wlr_ext_foreign_toplevel_list_v1.h>
+#include <wlr/types/wlr_ext_image_capture_source_v1.h>
 
 static CompServer *
 make_test_server(void)
@@ -319,6 +326,152 @@ test_switcher_live_metadata_and_stale_id(void)
     free_test_server(s);
 }
 
+typedef struct {
+    struct wl_listener listener;
+    int                count;
+} DestroyCounter;
+
+static void
+count_destroy_notify(struct wl_listener *listener, void *data)
+{
+    (void)data;
+    DestroyCounter *dc = wl_container_of(listener, dc, listener);
+    dc->count++;
+    wl_list_remove(&dc->listener.link);
+    wl_list_init(&dc->listener.link);
+}
+
+static void
+test_capture_anchor_lifecycle_and_isolation(void)
+{
+    CompServer *s = make_test_server();
+    s->display = wl_display_create();
+    g_assert_nonnull(s->display);
+    s->loop = wl_display_get_event_loop(s->display);
+    g_assert_nonnull(s->loop);
+
+    s->backend = wlr_headless_backend_create(s->loop);
+    g_assert_nonnull(s->backend);
+    s->renderer = wlr_pixman_renderer_create();
+    g_assert_nonnull(s->renderer);
+    s->allocator = wlr_allocator_autocreate(s->backend, s->renderer);
+    g_assert_nonnull(s->allocator);
+
+    s->scene = wlr_scene_create();
+    g_assert_nonnull(s->scene);
+    s->tree_tiled = wlr_scene_tree_create(&s->scene->tree);
+    g_assert_nonnull(s->tree_tiled);
+
+    /* Create a real wl_client over a socketpair so request_accept exercises wlroots end-to-end. */
+    int sv[2] = { -1, -1 };
+    g_assert_cmpint(socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv), ==, 0);
+    struct wl_client *client = wl_client_create(s->display, sv[0]);
+    g_assert_nonnull(client);
+
+    CompWindow *w = add_test_window(s, "Captured", "org.kajo.capture",
+                                    true, false, false, false, 100, true);
+    g_assert_true(comp_window_create_chrome(w, NULL));
+    g_assert_nonnull(w->scene_tree);
+    wlr_scene_node_set_enabled(&w->scene_tree->node, true);
+
+    CompWindowGeometry g = {
+        .id      = w->id,
+        .visible = true,
+        .focused = true,
+        .rect    = { .x = 10, .y = 20, .w = 640, .h = 480 },
+    };
+    comp_window_update_borders(w, 640, 480, &g);
+    g_assert_cmpint(w->last_outer_w, ==, 640);
+    g_assert_cmpint(w->last_outer_h, ==, 480);
+    g_assert_null(w->capture_anchor);
+    g_assert_null(w->capture_source);
+
+    /* Attach two destroy listeners to w->scene_tree (modeling CompFxSurface + fx_transition). */
+    DestroyCounter fx_tree_destroy = { .listener.notify = count_destroy_notify };
+    DestroyCounter tr_tree_destroy = { .listener.notify = count_destroy_notify };
+    wl_signal_add(&w->scene_tree->node.events.destroy, &fx_tree_destroy.listener);
+    wl_signal_add(&w->scene_tree->node.events.destroy, &tr_tree_destroy.listener);
+
+    struct wlr_ext_foreign_toplevel_handle_v1 fake_handle = { .data = w };
+    struct wlr_ext_foreign_toplevel_image_capture_source_manager_v1_request req = {
+        .toplevel_handle = &fake_handle,
+        .client          = client,
+    };
+
+    /* 1. Lazy creation: disabled transparent rect under w->scene_tree sized to outer dims. */
+    comp_window_accept_capture_request(s, &req);
+    g_assert_nonnull(w->capture_anchor);
+    g_assert_nonnull(w->capture_source);
+    g_assert_true(w->capture_anchor->node.parent == w->scene_tree);
+    g_assert_false(w->capture_anchor->node.enabled);
+    g_assert_cmpint(w->capture_anchor->width, ==, 640);
+    g_assert_cmpint(w->capture_anchor->height, ==, 480);
+    g_assert_cmpfloat(w->capture_anchor->color[3], ==, 0.0f);
+
+    /* Disabled capture_anchor must never intercept pointer hit-testing. */
+    double hit_sx = 0.0, hit_sy = 0.0;
+    struct wlr_scene_node *hit = wlr_scene_node_at(&w->scene_tree->node, 100.0, 100.0, &hit_sx, &hit_sy);
+    g_assert_true(hit != &w->capture_anchor->node);
+
+    /* 2. Geometry resize syncs capture_anchor dimensions. */
+    g.rect.w = 800;
+    g.rect.h = 600;
+    comp_window_update_borders(w, 800, 600, &g);
+    g_assert_cmpint(w->capture_anchor->width, ==, 800);
+    g_assert_cmpint(w->capture_anchor->height, ==, 600);
+
+    /* 3. Capture teardown (lock / GPU recovery) destroys only capture_anchor & capture_source,
+     *    emitting source->events.destroy without touching w->scene_tree->node.events.destroy. */
+    DestroyCounter source_destroy = { .listener.notify = count_destroy_notify };
+    wl_signal_add(&w->capture_source->events.destroy, &source_destroy.listener);
+
+    comp_window_destroy_capture_sources(s);
+    g_assert_cmpint(source_destroy.count, ==, 1);
+    g_assert_null(w->capture_anchor);
+    g_assert_null(w->capture_source);
+    g_assert_cmpint(fx_tree_destroy.count, ==, 0);
+    g_assert_cmpint(tr_tree_destroy.count, ==, 0);
+    g_assert_false(wl_list_empty(&fx_tree_destroy.listener.link));
+    g_assert_false(wl_list_empty(&tr_tree_destroy.listener.link));
+
+    /* 4. Repeated capture after unlock/recovery creates a fresh anchor & source cleanly. */
+    comp_window_accept_capture_request(s, &req);
+    g_assert_nonnull(w->capture_anchor);
+    g_assert_nonnull(w->capture_source);
+    g_assert_cmpint(w->capture_anchor->width, ==, 800);
+    g_assert_cmpint(w->capture_anchor->height, ==, 600);
+
+    /* 5. Unmap tears down capture_anchor and capture_source before renderer/allocator free. */
+    source_destroy.count = 0;
+    wl_signal_add(&w->capture_source->events.destroy, &source_destroy.listener);
+
+    comp_window_unmap_xwayland(w);
+    g_assert_false(w->mapped);
+    g_assert_cmpint(source_destroy.count, ==, 1);
+    g_assert_null(w->capture_anchor);
+    g_assert_null(w->capture_source);
+    g_assert_cmpint(fx_tree_destroy.count, ==, 0);
+    g_assert_cmpint(tr_tree_destroy.count, ==, 0);
+
+    wl_list_remove(&fx_tree_destroy.listener.link);
+    wl_list_remove(&tr_tree_destroy.listener.link);
+
+    wl_client_destroy(client);
+    close(sv[1]);
+    wlr_scene_node_destroy(&s->scene->tree.node);
+    s->scene = NULL;
+    s->tree_tiled = NULL;
+    wlr_backend_destroy(s->backend);
+    s->backend = NULL;
+    wl_display_destroy(s->display);
+    s->display = NULL;
+    wlr_allocator_destroy(s->allocator);
+    s->allocator = NULL;
+    wlr_renderer_destroy(s->renderer);
+    s->renderer = NULL;
+    free_test_server(s);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -329,5 +482,6 @@ main(int argc, char **argv)
     g_test_add_func("/comp/window_info/get_info_lookup", test_get_info_lookup);
     g_test_add_func("/comp/window_info/switcher_many_windows_and_empty", test_switcher_many_windows_and_empty);
     g_test_add_func("/comp/window_info/switcher_live_metadata_and_stale_id", test_switcher_live_metadata_and_stale_id);
+    g_test_add_func("/comp/window_info/capture_anchor_lifecycle_and_isolation", test_capture_anchor_lifecycle_and_isolation);
     return g_test_run();
 }
