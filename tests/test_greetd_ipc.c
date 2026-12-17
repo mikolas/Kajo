@@ -7,9 +7,17 @@
 #include <stdint.h>
 #include <string.h>
 
+typedef enum {
+    MOCK_MODE_NORMAL = 0,
+    MOCK_MODE_TRUNCATED_PAYLOAD,
+    MOCK_MODE_EOF_AFTER_LEN,
+    MOCK_MODE_TRUNCATED_HEADER,
+} MockGreetdMode;
+
 typedef struct {
     gchar          *sock_path;
     GSocketService *service;
+    MockGreetdMode  mode;
     gboolean        cancelled_called;
     gboolean        started_called;
     gchar          *last_user;
@@ -37,8 +45,9 @@ read_greetd_frame(GInputStream *in)
     if (nread != sizeof(len) || len == 0 || len > 65536)
         return NULL;
 
-    gchar *buf = g_malloc(len + 1);
-    if (!g_input_stream_read_all(in, buf, len, &nread, NULL, NULL)) {
+    gchar *buf = g_malloc0(len + 1);
+    nread = 0;
+    if (!g_input_stream_read_all(in, buf, len, &nread, NULL, NULL) || nread != len) {
         g_free(buf);
         return NULL;
     }
@@ -60,6 +69,30 @@ on_mock_incoming(GSocketService    *service G_GNUC_UNUSED,
         g_autofree gchar *req_str = read_greetd_frame(in);
         if (!req_str)
             break;
+
+        if (srv->mode == MOCK_MODE_TRUNCATED_PAYLOAD) {
+            uint32_t declared_len = 64;
+            const gchar *partial = "{\"type\":\"succ";
+            gsize written = 0;
+            g_output_stream_write_all(out, &declared_len, sizeof(declared_len), &written, NULL, NULL);
+            g_output_stream_write_all(out, partial, strlen(partial), &written, NULL, NULL);
+            g_output_stream_flush(out, NULL, NULL);
+            break;
+        }
+        if (srv->mode == MOCK_MODE_EOF_AFTER_LEN) {
+            uint32_t declared_len = 32;
+            gsize written = 0;
+            g_output_stream_write_all(out, &declared_len, sizeof(declared_len), &written, NULL, NULL);
+            g_output_stream_flush(out, NULL, NULL);
+            break;
+        }
+        if (srv->mode == MOCK_MODE_TRUNCATED_HEADER) {
+            uint16_t partial_hdr = 16;
+            gsize written = 0;
+            g_output_stream_write_all(out, &partial_hdr, sizeof(partial_hdr), &written, NULL, NULL);
+            g_output_stream_flush(out, NULL, NULL);
+            break;
+        }
 
         g_autoptr(JsonParser) parser = json_parser_new();
         g_assert_true(json_parser_load_from_data(parser, req_str, -1, NULL));
@@ -195,6 +228,37 @@ test_greetd_auth_success_and_failure(void)
 }
 
 static void
+test_greetd_truncated_and_eof_frames(void)
+{
+    const gchar *cmd[] = { "niri-session", NULL };
+    const gchar *env[] = { "XDG_SESSION_TYPE=wayland", NULL };
+    const MockGreetdMode modes[] = {
+        MOCK_MODE_TRUNCATED_PAYLOAD,
+        MOCK_MODE_EOF_AFTER_LEN,
+        MOCK_MODE_TRUNCATED_HEADER,
+    };
+
+    for (gsize i = 0; i < G_N_ELEMENTS(modes); i++) {
+        MockGreetdServer *srv = mock_server_start();
+        srv->mode = modes[i];
+
+        AsyncWaitResult wait = { .loop = g_main_loop_new(NULL, FALSE) };
+        greetd_authenticate_and_start_async(
+            srv->sock_path, "mikolas", "secret", cmd, env,
+            NULL, on_auth_done_cb, &wait);
+        g_main_loop_run(wait.loop);
+
+        g_assert_false(wait.ok);
+        g_assert_nonnull(wait.error);
+        g_assert_error(wait.error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA);
+
+        g_clear_error(&wait.error);
+        g_main_loop_unref(wait.loop);
+        mock_server_stop(srv);
+    }
+}
+
+static void
 test_user_and_session_discovery(void)
 {
     /* Real POSIX user discovery */
@@ -272,6 +336,7 @@ main(int argc, char *argv[])
 {
     g_test_init(&argc, &argv, NULL);
     g_test_add_func("/greeter/ipc-auth-success-and-failure", test_greetd_auth_success_and_failure);
+    g_test_add_func("/greeter/ipc-truncated-and-eof-frames", test_greetd_truncated_and_eof_frames);
     g_test_add_func("/greeter/user-and-session-discovery", test_user_and_session_discovery);
     return g_test_run();
 }
