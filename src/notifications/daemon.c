@@ -24,6 +24,7 @@ typedef struct {
     ShellNotificationDaemon *daemon;
     GtkWidget *toast_window;
     guint timer_id;
+    guint idle_free_id;
 } ShellNotificationToast;
 
 typedef struct {
@@ -42,6 +43,7 @@ struct _ShellNotificationDaemon {
     gboolean dnd_enabled;
     gpointer app_ptr;               /* ShellApp pointer */
     GPtrArray *toasts;
+    GPtrArray *pending_free_toasts;
     GPtrArray *history;             /* ShellNotificationItem */
     GArray    *history_callbacks;   /* CBEntry */
 };
@@ -117,6 +119,11 @@ toast_free(ShellNotificationToast *t)
         g_source_remove(t->timer_id);
         t->timer_id = 0;
     }
+    if (t->idle_free_id != 0) {
+        g_source_remove(t->idle_free_id);
+        t->idle_free_id = 0;
+    }
+    t->daemon = NULL;
     if (t->toast_window) {
         gtk_widget_set_visible(GTK_WIDGET(t->toast_window), FALSE);
         gtk_window_destroy(GTK_WINDOW(t->toast_window));
@@ -152,9 +159,25 @@ on_toast_idle_free(gpointer user_data)
 {
     ShellNotificationToast *toast = user_data;
     if (toast) {
+        toast->idle_free_id = 0;
+        if (toast->daemon && toast->daemon->pending_free_toasts) {
+            g_ptr_array_remove_fast(toast->daemon->pending_free_toasts, toast);
+        }
         toast_free(toast);
     }
     return G_SOURCE_REMOVE;
+}
+
+static void
+schedule_toast_idle_free(ShellNotificationDaemon *daemon, ShellNotificationToast *toast)
+{
+    if (!toast || toast->idle_free_id != 0)
+        return;
+
+    if (daemon && daemon->pending_free_toasts)
+        g_ptr_array_add(daemon->pending_free_toasts, toast);
+
+    toast->idle_free_id = g_idle_add(on_toast_idle_free, toast);
 }
 
 static void
@@ -187,7 +210,7 @@ on_toast_card_swiped(GtkGestureSwipe *gesture,
     }
 
     shell_notification_daemon_emit_notification_closed(daemon, toast->id, 2 /* user dismissed */);
-    g_idle_add(on_toast_idle_free, toast);
+    schedule_toast_idle_free(daemon, toast);
 }
 
 static void
@@ -226,7 +249,7 @@ on_toast_card_released(GtkGestureClick *gesture G_GNUC_UNUSED, gint n_press G_GN
         shell_notification_daemon_emit_notification_closed(daemon, toast->id, 2 /* user dismissed */);
     }
 
-    g_idle_add(on_toast_idle_free, toast);
+    schedule_toast_idle_free(daemon, toast);
 }
 
 static void
@@ -274,14 +297,13 @@ create_notification_toast_card(ShellNotificationDaemon *daemon, ShellNotificatio
     gtk_widget_set_halign(summary_lbl, GTK_ALIGN_START);
     gtk_label_set_wrap(GTK_LABEL(summary_lbl), TRUE);
 
-    GtkWidget *body_lbl = gtk_label_new(toast->body ? toast->body : "");
-    gtk_widget_add_css_class(body_lbl, "row-subtitle");
-    gtk_widget_set_halign(body_lbl, GTK_ALIGN_START);
-    gtk_label_set_wrap(GTK_LABEL(body_lbl), TRUE);
-
     gtk_box_append(GTK_BOX(vbox), app_lbl);
     gtk_box_append(GTK_BOX(vbox), summary_lbl);
     if (toast->body && *toast->body) {
+        GtkWidget *body_lbl = gtk_label_new(toast->body);
+        gtk_widget_add_css_class(body_lbl, "row-subtitle");
+        gtk_widget_set_halign(body_lbl, GTK_ALIGN_START);
+        gtk_label_set_wrap(GTK_LABEL(body_lbl), TRUE);
         gtk_box_append(GTK_BOX(vbox), body_lbl);
     }
 
@@ -360,7 +382,9 @@ handle_notifications_method_call(GDBusConnection *connection,
             shell_notification_daemon_remove_item(daemon, replaces_id);
         }
 
-        if (!daemon->dnd_enabled || urgency == 2) {
+        gboolean session_active = !daemon->app_ptr ||
+                                  shell_app_is_session_active((const ShellApp *)daemon->app_ptr);
+        if (session_active && (!daemon->dnd_enabled || urgency == 2)) {
             ShellNotificationToast *toast = g_new0(ShellNotificationToast, 1);
             toast->id = id;
             toast->urgency = urgency;
@@ -437,24 +461,57 @@ static const GDBusInterfaceVTable notifications_vtable = {
 };
 
 static void
-on_notifications_bus_acquired(GDBusConnection *connection, const gchar *name, gpointer user_data)
+register_notifications_object(ShellNotificationDaemon *daemon, GDBusConnection *connection)
 {
-    ShellNotificationDaemon *daemon = user_data;
-    daemon->bus = connection;
+    if (!daemon || !connection || daemon->reg_id != 0)
+        return;
 
-    GDBusNodeInfo *node_info = g_dbus_node_info_new_for_xml(notifications_introspection_xml, NULL);
+    g_set_object(&daemon->bus, connection);
+
+    g_autoptr(GError) err = NULL;
+    GDBusNodeInfo *node_info = g_dbus_node_info_new_for_xml(notifications_introspection_xml, &err);
     if (node_info && node_info->interfaces) {
         daemon->reg_id = g_dbus_connection_register_object(
             connection, NOTIFICATIONS_OBJECT_PATH, node_info->interfaces[0],
-            &notifications_vtable, daemon, NULL, NULL);
+            &notifications_vtable, daemon, NULL, &err);
     }
-    if (node_info) g_dbus_node_info_unref(node_info);
+    if (daemon->reg_id == 0) {
+        if (err)
+            g_warning("notifications: failed to register object: %s", err->message);
+        g_clear_object(&daemon->bus);
+    }
+    if (node_info)
+        g_dbus_node_info_unref(node_info);
+}
+
+static void
+on_notifications_bus_acquired(GDBusConnection *connection,
+                              const gchar     *name G_GNUC_UNUSED,
+                              gpointer         user_data)
+{
+    register_notifications_object((ShellNotificationDaemon *)user_data, connection);
+}
+
+static void
+on_notifications_name_lost(GDBusConnection *connection G_GNUC_UNUSED,
+                           const gchar     *name G_GNUC_UNUSED,
+                           gpointer         user_data)
+{
+    ShellNotificationDaemon *daemon = user_data;
+    if (!daemon)
+        return;
+
+    if (daemon->bus && daemon->reg_id != 0) {
+        g_dbus_connection_unregister_object(daemon->bus, daemon->reg_id);
+        daemon->reg_id = 0;
+    }
+    g_clear_object(&daemon->bus);
 }
 
 static void notification_item_free(ShellNotificationItem *item);
 
-ShellNotificationDaemon *
-shell_notification_daemon_new(void)
+static ShellNotificationDaemon *
+notification_daemon_alloc(void)
 {
     ShellNotificationDaemon *daemon = g_new0(ShellNotificationDaemon, 1);
     daemon->next_id = 1;
@@ -463,14 +520,32 @@ shell_notification_daemon_new(void)
     daemon->focus_on_click = TRUE;
     daemon->dnd_enabled = FALSE;
     daemon->toasts = g_ptr_array_new();
+    daemon->pending_free_toasts = g_ptr_array_new();
     daemon->history = g_ptr_array_new_with_free_func((GDestroyNotify)notification_item_free);
     daemon->history_callbacks = g_array_new(FALSE, FALSE, sizeof(CBEntry));
+    return daemon;
+}
+
+ShellNotificationDaemon *
+shell_notification_daemon_new(void)
+{
+    ShellNotificationDaemon *daemon = notification_daemon_alloc();
 
     daemon->owner_id = g_bus_own_name(
         G_BUS_TYPE_SESSION, NOTIFICATIONS_BUS_NAME,
         G_BUS_NAME_OWNER_FLAGS_REPLACE | G_BUS_NAME_OWNER_FLAGS_ALLOW_REPLACEMENT,
-        on_notifications_bus_acquired, NULL, NULL, daemon, NULL);
+        on_notifications_bus_acquired, NULL, on_notifications_name_lost, daemon, NULL);
 
+    return daemon;
+}
+
+ShellNotificationDaemon *
+shell_notification_daemon_new_for_connection(GDBusConnection *connection)
+{
+    g_return_val_if_fail(G_IS_DBUS_CONNECTION(connection), NULL);
+
+    ShellNotificationDaemon *daemon = notification_daemon_alloc();
+    register_notifications_object(daemon, connection);
     return daemon;
 }
 
@@ -492,21 +567,32 @@ shell_notification_daemon_destroy(ShellNotificationDaemon *daemon)
 {
     if (!daemon) return;
 
+    if (daemon->bus && daemon->reg_id != 0) {
+        g_dbus_connection_unregister_object(daemon->bus, daemon->reg_id);
+        daemon->reg_id = 0;
+    }
     if (daemon->owner_id != 0) {
         g_bus_unown_name(daemon->owner_id);
         daemon->owner_id = 0;
     }
-    if (daemon->reg_id > 0 && daemon->bus) {
-        g_dbus_connection_unregister_object(daemon->bus, daemon->reg_id);
-        daemon->reg_id = 0;
-    }
+    g_clear_object(&daemon->bus);
 
     if (daemon->toasts) {
-        for (guint i = 0; i < daemon->toasts->len; i++) {
-            ShellNotificationToast *t = g_ptr_array_index(daemon->toasts, i);
+        GPtrArray *toasts = g_steal_pointer(&daemon->toasts);
+        for (guint i = 0; i < toasts->len; i++) {
+            ShellNotificationToast *t = g_ptr_array_index(toasts, i);
             toast_free(t);
         }
-        g_ptr_array_free(daemon->toasts, TRUE);
+        g_ptr_array_free(toasts, TRUE);
+    }
+
+    if (daemon->pending_free_toasts) {
+        GPtrArray *pending = g_steal_pointer(&daemon->pending_free_toasts);
+        for (guint i = 0; i < pending->len; i++) {
+            ShellNotificationToast *t = g_ptr_array_index(pending, i);
+            toast_free(t);
+        }
+        g_ptr_array_free(pending, TRUE);
     }
 
     if (daemon->history) {
@@ -635,7 +721,7 @@ shell_notification_daemon_set_app(ShellNotificationDaemon *daemon, gpointer app_
 void
 shell_notification_daemon_emit_action_invoked(ShellNotificationDaemon *daemon, guint32 id, const gchar *action_key)
 {
-    if (!daemon || !daemon->bus) return;
+    if (!daemon || !daemon->bus || daemon->reg_id == 0) return;
     g_dbus_connection_emit_signal(
         daemon->bus, NULL,
         NOTIFICATIONS_OBJECT_PATH,
@@ -648,7 +734,7 @@ shell_notification_daemon_emit_action_invoked(ShellNotificationDaemon *daemon, g
 void
 shell_notification_daemon_emit_notification_closed(ShellNotificationDaemon *daemon, guint32 id, guint32 reason)
 {
-    if (!daemon || !daemon->bus) return;
+    if (!daemon || !daemon->bus || daemon->reg_id == 0) return;
     g_dbus_connection_emit_signal(
         daemon->bus, NULL,
         NOTIFICATIONS_OBJECT_PATH,

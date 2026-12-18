@@ -2,6 +2,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "mod_window.h"
+#include "mod_engine.h"
 #include "../theme.h"
 #include "../app_init.h"
 
@@ -37,6 +38,7 @@ on_app_activate(GtkApplication *app, gpointer user_data G_GNUC_UNUSED)
 static void
 on_app_shutdown(GtkApplication *app G_GNUC_UNUSED, gpointer user_data G_GNUC_UNUSED)
 {
+    kajo_mod_uade_probe_shutdown();
     kajo_app_shutdown_theme(g_mod_theme);
     g_mod_theme = NULL;
 }

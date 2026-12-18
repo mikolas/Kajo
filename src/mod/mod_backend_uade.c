@@ -19,7 +19,76 @@ typedef struct {
 } KajoUadePriv;
 
 static GMutex             s_probe_mutex;
-static struct uade_state *s_probe_state = NULL;
+static struct uade_state *s_probe_state           = NULL;
+static guint              s_probe_idle_source_id  = 0;
+static guint              s_probe_idle_timeout_ms = 10000;
+static gint64             s_probe_last_used_us    = 0;
+
+static gboolean
+on_uade_probe_idle_timeout(gpointer user_data G_GNUC_UNUSED)
+{
+    g_mutex_lock(&s_probe_mutex);
+    if (s_probe_idle_source_id == 0) {
+        /* Already cancelled/cleaned up by shutdown */
+        g_mutex_unlock(&s_probe_mutex);
+        return G_SOURCE_REMOVE;
+    }
+
+    gint64 now_us = g_get_monotonic_time();
+    gint64 elapsed_us = now_us - s_probe_last_used_us;
+    gint64 limit_us = (gint64)s_probe_idle_timeout_ms * 1000;
+
+    if (elapsed_us >= limit_us) {
+        if (s_probe_state) {
+            uade_cleanup_state(s_probe_state);
+            s_probe_state = NULL;
+        }
+        s_probe_idle_source_id = 0;
+        g_mutex_unlock(&s_probe_mutex);
+        return G_SOURCE_REMOVE;
+    }
+
+    /* Probed again recently; reschedule for the remaining idle window */
+    guint remaining_ms = (guint)MAX(10, (limit_us - elapsed_us + 999) / 1000);
+    s_probe_idle_source_id = g_timeout_add(remaining_ms, on_uade_probe_idle_timeout, NULL);
+    g_mutex_unlock(&s_probe_mutex);
+    return G_SOURCE_REMOVE;
+}
+
+void
+kajo_mod_uade_probe_set_idle_timeout_ms(guint timeout_ms)
+{
+    g_mutex_lock(&s_probe_mutex);
+    s_probe_idle_timeout_ms = MAX(10u, timeout_ms);
+    g_mutex_unlock(&s_probe_mutex);
+}
+
+gboolean
+kajo_mod_uade_probe_is_alive(void)
+{
+    g_mutex_lock(&s_probe_mutex);
+    gboolean alive = (s_probe_state != NULL);
+    g_mutex_unlock(&s_probe_mutex);
+    return alive;
+}
+
+void
+kajo_mod_uade_probe_shutdown(void)
+{
+    guint old_source = 0;
+    g_mutex_lock(&s_probe_mutex);
+    old_source = s_probe_idle_source_id;
+    s_probe_idle_source_id = 0;
+    if (s_probe_state) {
+        uade_cleanup_state(s_probe_state);
+        s_probe_state = NULL;
+    }
+    g_mutex_unlock(&s_probe_mutex);
+
+    if (old_source != 0) {
+        g_source_remove(old_source);
+    }
+}
 
 gboolean
 kajo_mod_uade_probe_file(const gchar *path, gchar **out_ext)
@@ -44,6 +113,11 @@ kajo_mod_uade_probe_file(const gchar *path, gchar **out_ext)
             if (info && info->detectioninfo.ext[0] != '\0') {
                 *out_ext = g_ascii_strup(info->detectioninfo.ext, -1);
             }
+        }
+        s_probe_last_used_us = g_get_monotonic_time();
+        if (s_probe_idle_source_id == 0) {
+            s_probe_idle_source_id = g_timeout_add(s_probe_idle_timeout_ms,
+                                                   on_uade_probe_idle_timeout, NULL);
         }
     }
     g_mutex_unlock(&s_probe_mutex);

@@ -1,6 +1,7 @@
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
+#include "../common/clock_util.h"
 #include "../config.h"
 #include "../icons.h"
 #include "../lock/auth_ui_helpers.h"
@@ -128,12 +129,40 @@ update_greeter_clocks(GreeterApp *app)
     }
 }
 
+static void
+greeter_stop_clock_timer(GreeterApp *app)
+{
+    if (app && app->clock_timer_id > 0) {
+        g_source_remove(app->clock_timer_id);
+        app->clock_timer_id = 0;
+    }
+}
+
+static gboolean on_greeter_clock_tick(gpointer user_data);
+
+static void
+greeter_schedule_clock_timer(GreeterApp *app)
+{
+    if (!app)
+        return;
+    greeter_stop_clock_timer(app);
+    if (!app->surfaces || app->surfaces->len == 0)
+        return;
+    app->clock_timer_id = g_timeout_add(kajo_ms_until_next_minute(), on_greeter_clock_tick, app);
+}
+
 static gboolean
 on_greeter_clock_tick(gpointer user_data)
 {
     GreeterApp *app = user_data;
+    if (!app)
+        return G_SOURCE_REMOVE;
+    app->clock_timer_id = 0;
+    if (!app->surfaces || app->surfaces->len == 0)
+        return G_SOURCE_REMOVE;
     update_greeter_clocks(app);
-    return G_SOURCE_CONTINUE;
+    greeter_schedule_clock_timer(app);
+    return G_SOURCE_REMOVE;
 }
 
 static gboolean
@@ -820,6 +849,7 @@ on_monitors_changed(GListModel *monitors,
 
     guint n_monitors = monitors ? g_list_model_get_n_items(monitors) : 0;
     if (n_monitors == 0) {
+        greeter_stop_clock_timer(app);
         return;
     }
 
@@ -843,6 +873,9 @@ on_monitors_changed(GListModel *monitors,
                 g_object_unref(mon);
             }
         }
+        if (app->auth_in_progress) {
+            set_greeter_auth_state(app, TRUE, "Verifying credentials...", FALSE, FALSE);
+        }
     } else {
         for (guint i = 0; i < n_monitors; i++) {
             GdkMonitor *mon = g_list_model_get_item(monitors, i);
@@ -855,6 +888,9 @@ on_monitors_changed(GListModel *monitors,
         }
     }
     update_greeter_clocks(app);
+    if (app->clock_timer_id == 0) {
+        greeter_schedule_clock_timer(app);
+    }
 }
 
 static void
@@ -896,9 +932,7 @@ on_activate(GtkApplication *gtk_app G_GNUC_UNUSED, gpointer user_data)
     }
 
     update_greeter_clocks(app);
-    if (app->clock_timer_id == 0) {
-        app->clock_timer_id = g_timeout_add_seconds(1, on_greeter_clock_tick, app);
-    }
+    greeter_schedule_clock_timer(app);
 }
 
 int

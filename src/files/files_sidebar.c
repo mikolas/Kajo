@@ -19,6 +19,10 @@ struct _KajoFilesSidebar {
 
     GVolumeMonitor *vol_monitor;
     GCancellable *alive; /* cancelled in _free(); async callbacks check it before touching self */
+    GCancellable *trash_cancel;
+    guint64 trash_gen;
+    guint cached_trash_count;
+    GtkWidget *trash_label;
     GMountOperation *active_mount_op;
     GAskPasswordFlags active_mount_flags;
     GFile *pending_nav_file;
@@ -84,7 +88,8 @@ static void
 on_auth_submit_clicked(GtkButton *btn G_GNUC_UNUSED, gpointer user_data)
 {
     KajoFilesSidebar *self = user_data;
-    if (!self->active_mount_op) {
+    g_autoptr(GMountOperation) op = g_steal_pointer(&self->active_mount_op);
+    if (!op) {
         gtk_revealer_set_reveal_child(GTK_REVEALER(self->auth_revealer), FALSE);
         return;
     }
@@ -98,15 +103,15 @@ on_auth_submit_clicked(GtkButton *btn G_GNUC_UNUSED, gpointer user_data)
 
     if ((self->active_mount_flags & G_ASK_PASSWORD_ANONYMOUS_SUPPORTED) != 0 &&
         empty_user && empty_pass) {
-        g_mount_operation_set_anonymous(self->active_mount_op, TRUE);
+        g_mount_operation_set_anonymous(op, TRUE);
     } else {
-        g_mount_operation_set_anonymous(self->active_mount_op, FALSE);
+        g_mount_operation_set_anonymous(op, FALSE);
         if (gtk_widget_get_visible(self->auth_user_entry) && user && user[0] != '\0')
-            g_mount_operation_set_username(self->active_mount_op, user);
+            g_mount_operation_set_username(op, user);
         if (gtk_widget_get_visible(self->auth_domain_entry) && domain && domain[0] != '\0')
-            g_mount_operation_set_domain(self->active_mount_op, domain);
+            g_mount_operation_set_domain(op, domain);
         if (pass)
-            g_mount_operation_set_password(self->active_mount_op, pass);
+            g_mount_operation_set_password(op, pass);
     }
 
     gtk_editable_set_text(GTK_EDITABLE(self->auth_pass_entry), "");
@@ -114,7 +119,7 @@ on_auth_submit_clicked(GtkButton *btn G_GNUC_UNUSED, gpointer user_data)
     gtk_password_entry_set_show_peek_icon(GTK_PASSWORD_ENTRY(self->auth_pass_entry), TRUE);
     gtk_revealer_set_reveal_child(GTK_REVEALER(self->auth_revealer), FALSE);
 
-    g_mount_operation_reply(self->active_mount_op, G_MOUNT_OPERATION_HANDLED);
+    g_mount_operation_reply(op, G_MOUNT_OPERATION_HANDLED);
 }
 
 static void
@@ -126,8 +131,9 @@ on_auth_cancel_clicked(GtkButton *btn G_GNUC_UNUSED, gpointer user_data)
     gtk_password_entry_set_show_peek_icon(GTK_PASSWORD_ENTRY(self->auth_pass_entry), TRUE);
     gtk_revealer_set_reveal_child(GTK_REVEALER(self->auth_revealer), FALSE);
 
-    if (self->active_mount_op)
-        g_mount_operation_reply(self->active_mount_op, G_MOUNT_OPERATION_ABORTED);
+    g_autoptr(GMountOperation) op = g_steal_pointer(&self->active_mount_op);
+    if (op)
+        g_mount_operation_reply(op, G_MOUNT_OPERATION_ABORTED);
 }
 
 static void
@@ -530,13 +536,14 @@ on_unpin_btn_clicked(GtkButton *btn, gpointer user_data)
 static void
 append_pinned_row(KajoFilesSidebar *self, const char *uri)
 {
-    if (!uri || uri[0] == '\0')
+    g_autofree char *norm_uri = normalize_pinned_uri(uri);
+    if (!norm_uri || norm_uri[0] == '\0')
         return;
 
-    g_autoptr(GFile) f = g_file_new_for_uri(uri);
+    g_autoptr(GFile) f = g_file_new_for_uri(norm_uri);
     g_autofree char *base = f ? g_file_get_basename(f) : NULL;
     g_autofree char *local_path = f ? g_file_get_path(f) : NULL;
-    const char *title = (base && base[0] != '\0') ? base : uri;
+    const char *title = (base && base[0] != '\0') ? base : norm_uri;
     if (g_strcmp0(title, "/") == 0)
         title = "Root (/)";
     const char *icon_name = (f && !g_file_is_native(f))
@@ -545,7 +552,7 @@ append_pinned_row(KajoFilesSidebar *self, const char *uri)
 
     GtkWidget *hbox = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
     gtk_widget_set_valign(hbox, GTK_ALIGN_CENTER);
-    gtk_widget_set_tooltip_text(hbox, local_path ? local_path : uri);
+    gtk_widget_set_tooltip_text(hbox, local_path ? local_path : norm_uri);
 
     GtkWidget *icon = gtk_image_new_from_icon_name(icon_name);
     gtk_image_set_pixel_size(GTK_IMAGE(icon), 18);
@@ -563,7 +570,7 @@ append_pinned_row(KajoFilesSidebar *self, const char *uri)
     gtk_widget_add_css_class(unpin_btn, "files-eject-btn");
     gtk_widget_set_valign(unpin_btn, GTK_ALIGN_CENTER);
     gtk_widget_set_tooltip_text(unpin_btn, "Unpin Folder");
-    g_object_set_data_full(G_OBJECT(unpin_btn), "pinned-uri", g_strdup(uri), g_free);
+    g_object_set_data_full(G_OBJECT(unpin_btn), "pinned-uri", g_strdup(norm_uri), g_free);
     g_object_set_data_full(G_OBJECT(unpin_btn), "pinned-label", g_strdup(title), g_free);
     g_signal_connect(unpin_btn, "clicked", G_CALLBACK(on_unpin_btn_clicked), self);
 
@@ -571,12 +578,12 @@ append_pinned_row(KajoFilesSidebar *self, const char *uri)
     gtk_box_append(GTK_BOX(hbox), lbl);
     gtk_box_append(GTK_BOX(hbox), unpin_btn);
 
-    g_object_set_data_full(G_OBJECT(hbox), "target-uri", g_strdup(uri), g_free);
+    g_object_set_data_full(G_OBJECT(hbox), "target-uri", g_strdup(norm_uri), g_free);
 
     GtkWidget *row = gtk_list_box_row_new();
     gtk_list_box_row_set_child(GTK_LIST_BOX_ROW(row), hbox);
     if (self->drop_cb)
-        kajo_files_dnd_attach_uri_drop_target(row, uri, self->drop_cb, self->drop_user_data);
+        kajo_files_dnd_attach_uri_drop_target(row, norm_uri, self->drop_cb, self->drop_user_data);
     gtk_list_box_append(self->list_box, row);
 }
 
@@ -600,7 +607,7 @@ append_category_header(GtkListBox *box, const char *title)
     gtk_list_box_append(box, row);
 }
 
-static void
+static GtkWidget *
 append_place_row(KajoFilesSidebar *self,
                  const char *icon_name,
                  const char *title,
@@ -654,6 +661,7 @@ append_place_row(KajoFilesSidebar *self,
     if (uri && self->drop_cb)
         kajo_files_dnd_attach_uri_drop_target(row, uri, self->drop_cb, self->drop_user_data);
     gtk_list_box_append(box, row);
+    return lbl;
 }
 
 static void
@@ -754,20 +762,65 @@ append_drive_row(KajoFilesSidebar *self,
     gtk_list_box_append(self->list_box, row);
 }
 
-static guint
-query_trash_item_count(void)
+typedef struct {
+    KajoFilesSidebar *self;
+    GCancellable     *alive;
+    guint64           gen;
+} SidebarTrashCtx;
+
+static void
+on_trash_count_ready(GObject *source, GAsyncResult *res, gpointer user_data)
 {
+    SidebarTrashCtx *ctx = user_data;
+    KajoFilesSidebar *self = g_cancellable_is_cancelled(ctx->alive) ? NULL : ctx->self;
+    guint64 gen = ctx->gen;
+    g_object_unref(ctx->alive);
+    g_free(ctx);
+
+    g_autoptr(GError) err = NULL;
+    g_autoptr(GFileInfo) info = g_file_query_info_finish(G_FILE(source), res, &err);
+    if (!self || gen != self->trash_gen || !self->trash_label ||
+        g_error_matches(err, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+        return;
+
+    guint cnt = 0;
+    if (info && g_file_info_has_attribute(info, G_FILE_ATTRIBUTE_TRASH_ITEM_COUNT))
+        cnt = g_file_info_get_attribute_uint32(info, G_FILE_ATTRIBUTE_TRASH_ITEM_COUNT);
+    self->cached_trash_count = cnt;
+
+    g_autofree char *lbl = (cnt > 0)
+        ? g_strdup_printf("Trash (%u)", cnt)
+        : g_strdup("Trash");
+    gtk_label_set_text(GTK_LABEL(self->trash_label), lbl);
+}
+
+static void
+query_trash_item_count_async(KajoFilesSidebar *self)
+{
+    if (!self || !self->alive)
+        return;
+    if (self->trash_cancel) {
+        g_cancellable_cancel(self->trash_cancel);
+        g_clear_object(&self->trash_cancel);
+    }
+    self->trash_cancel = g_cancellable_new();
+    guint64 gen = ++self->trash_gen;
+
+    SidebarTrashCtx *ctx = g_new0(SidebarTrashCtx, 1);
+    ctx->self = self;
+    ctx->alive = g_object_ref(self->alive);
+    ctx->gen = gen;
+
     g_autoptr(GFile) trash = g_file_new_for_uri("trash:///");
-    g_autoptr(GFileInfo) info = g_file_query_info(
+    g_file_query_info_async(
         trash,
         G_FILE_ATTRIBUTE_TRASH_ITEM_COUNT,
         G_FILE_QUERY_INFO_NONE,
-        NULL,
-        NULL
+        G_PRIORITY_LOW,
+        self->trash_cancel,
+        on_trash_count_ready,
+        ctx
     );
-    if (info && g_file_info_has_attribute(info, G_FILE_ATTRIBUTE_TRASH_ITEM_COUNT))
-        return g_file_info_get_attribute_uint32(info, G_FILE_ATTRIBUTE_TRASH_ITEM_COUNT);
-    return 0;
 }
 
 void
@@ -777,6 +830,7 @@ kajo_files_sidebar_refresh(KajoFilesSidebar *self)
         return;
 
     self->suppress_select = TRUE;
+    self->trash_label = NULL;
 
     GtkWidget *child;
     while ((child = gtk_widget_get_first_child(GTK_WIDGET(self->list_box))) != NULL) {
@@ -814,11 +868,11 @@ kajo_files_sidebar_refresh(KajoFilesSidebar *self)
 
     append_place_row(self, "document-open-recent-symbolic", "Recent", NULL, "recent:///", NULL);
 
-    guint trash_cnt = query_trash_item_count();
-    g_autofree char *trash_lbl = (trash_cnt > 0)
-        ? g_strdup_printf("Trash (%u)", trash_cnt)
+    g_autofree char *trash_lbl = (self->cached_trash_count > 0)
+        ? g_strdup_printf("Trash (%u)", self->cached_trash_count)
         : g_strdup("Trash");
-    append_place_row(self, "user-trash-symbolic", trash_lbl, NULL, "trash:///", NULL);
+    self->trash_label = append_place_row(self, "user-trash-symbolic", trash_lbl, NULL, "trash:///", NULL);
+    query_trash_item_count_async(self);
 
     /* 1b. PINNED FOLDERS (only shown when at least one folder is pinned) */
     g_autoptr(KajoFilesCfgRef) files_cfg = kajo_config_store_acquire_files(NULL);
@@ -1037,10 +1091,18 @@ void
 kajo_files_sidebar_detach(KajoFilesSidebar *self)
 {
     if (!self) return;
+    self->trash_gen++;
+    if (self->trash_cancel) {
+        g_cancellable_cancel(self->trash_cancel);
+        g_clear_object(&self->trash_cancel);
+    }
     if (self->alive) {
         g_cancellable_cancel(self->alive);
         g_clear_object(&self->alive);
     }
+    g_autoptr(GMountOperation) pending_op = g_steal_pointer(&self->active_mount_op);
+    if (pending_op)
+        g_mount_operation_reply(pending_op, G_MOUNT_OPERATION_ABORTED);
     if (self->cfg_sub_id > 0) {
         kajo_config_store_unsubscribe(NULL, self->cfg_sub_id);
         self->cfg_sub_id = 0;
@@ -1056,6 +1118,7 @@ kajo_files_sidebar_detach(KajoFilesSidebar *self)
         kajo_widget_disconnect_tree_by_data(self->auth_revealer, self);
     }
     self->list_box = NULL;
+    self->trash_label = NULL;
     self->auth_revealer = NULL;
     self->auth_title_lbl = NULL;
     self->auth_fields_box = NULL;

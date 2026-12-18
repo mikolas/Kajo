@@ -132,6 +132,8 @@ comp_ipc_append_outputs_array(JsonBuf *b, const CompServer *s)
         comp_ipc_jbuf_str(b, comp_transform_to_str((CompTransform)wo->transform));
         comp_ipc_jbuf_puts(b, ",\"vrr\":");
         comp_ipc_jbuf_str(b, comp_vrr_policy_to_str(o->vrr_policy));
+        comp_ipc_jbuf_printf(b, ",\"vrr_supported\":%s",
+                             wo->adaptive_sync_supported ? "true" : "false");
         float sdr_w = comp_fx_output_get_sdr_white_nits((struct wlr_output *)wo);
         if (sdr_w <= 0.0f)
             sdr_w = 203.0f;
@@ -356,24 +358,20 @@ refresh_confd_watch(struct CompIpcState *ipc)
 {
     if (!ipc || ipc->inotify_fd < 0 || !ipc->config_dir)
         return;
-    DIR *d = opendir(ipc->config_dir);
-    if (!d)
+    char confd[PATH_MAX];
+    int n = snprintf(confd, sizeof(confd), "%s/%s", ipc->config_dir, COMP_CFG_DIR_CONFD);
+    if (n <= 0 || (size_t)n >= sizeof(confd))
         return;
-    struct dirent *de;
-    while ((de = readdir(d)) != NULL) {
-        if (de->d_name[0] == '.')
-            continue;
-        char sub[PATH_MAX];
-        snprintf(sub, sizeof(sub), "%s/%s", ipc->config_dir, de->d_name);
-        struct stat st;
-        if (stat(sub, &st) == 0 && S_ISDIR(st.st_mode)) {
-            int wd = inotify_add_watch(ipc->inotify_fd, sub,
-                                       IN_CLOSE_WRITE | IN_MOVED_TO | IN_CREATE | IN_DELETE | IN_ATTRIB);
-            if (strcmp(de->d_name, COMP_CFG_DIR_CONFD) == 0)
-                ipc->wd_confd = wd;
-        }
+    struct stat st;
+    if (stat(confd, &st) == 0 && S_ISDIR(st.st_mode)) {
+        int wd = inotify_add_watch(ipc->inotify_fd, confd,
+                                   IN_CLOSE_WRITE | IN_MOVED_TO | IN_CREATE | IN_DELETE | IN_ATTRIB);
+        if (wd >= 0)
+            ipc->wd_confd = wd;
+    } else if (ipc->wd_confd >= 0) {
+        inotify_rm_watch(ipc->inotify_fd, ipc->wd_confd);
+        ipc->wd_confd = -1;
     }
-    closedir(d);
 }
 
 static bool
@@ -406,9 +404,12 @@ handle_inotify_fd(int fd, uint32_t mask, void *data)
             if (ev->len > 0) {
                 size_t nl = strlen(ev->name);
                 if (nl > 5 && strcmp(ev->name + nl - 5, COMP_CFG_EXT_TOML) == 0) {
-                    if (!ipc || ev->wd != ipc->wd_root || is_comp_root_toml(ev->name))
+                    if (ipc && ((ev->wd == ipc->wd_root && is_comp_root_toml(ev->name)) ||
+                                (ipc->wd_confd >= 0 && ev->wd == ipc->wd_confd))) {
                         trigger = true;
-                } else if ((ev->mask & IN_ISDIR) || strcmp(ev->name, COMP_CFG_DIR_CONFD) == 0) {
+                    }
+                } else if (ipc && ev->wd == ipc->wd_root &&
+                           strcmp(ev->name, COMP_CFG_DIR_CONFD) == 0) {
                     refresh_confd_watch(ipc);
                     trigger = true;
                 }

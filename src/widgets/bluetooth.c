@@ -77,6 +77,7 @@ typedef struct {
     gulong om_added_id;
     gulong om_removed_id;
     gulong om_props_id;
+    gulong om_owner_id;
     gboolean om_signals_blocked;
     GDBusProxy *adapter_proxy;
     GDBusConnection *bus;
@@ -129,6 +130,7 @@ static void update_bluetooth_ui(BluetoothWidget *bt);
 static void refresh_devices_list(BluetoothWidget *bt);
 static void refresh_bluetooth_state(BluetoothWidget *bt);
 static void register_agent(BluetoothWidget *bt);
+static gboolean bluetooth_should_refresh(const BluetoothWidget *bt);
 
 static gboolean
 is_mac_address_format(const char *str)
@@ -159,7 +161,23 @@ handle_agent_method_call(GDBusConnection *connection,
                         gpointer user_data)
 {
     (void)connection; (void)sender; (void)object_path;
-    (void)interface_name; (void)parameters; (void)user_data;
+    (void)interface_name; (void)parameters;
+    BluetoothWidget *bt = user_data;
+
+    gboolean is_auth_method =
+        g_strcmp0(method_name, "RequestConfirmation") == 0 ||
+        g_strcmp0(method_name, "RequestAuthorization") == 0 ||
+        g_strcmp0(method_name, "AuthorizeService") == 0 ||
+        g_strcmp0(method_name, "RequestPinCode") == 0 ||
+        g_strcmp0(method_name, "RequestPasskey") == 0;
+
+    if (is_auth_method && (!bt || !shell_app_is_session_active(bt->base.app))) {
+        g_dbus_method_invocation_return_dbus_error(
+            invocation,
+            "org.bluez.Error.Rejected",
+            "Bluetooth pairing and authorization rejected while session is locked");
+        return;
+    }
 
     if (g_strcmp0(method_name, "RequestConfirmation") == 0 ||
         g_strcmp0(method_name, "RequestAuthorization") == 0 ||
@@ -191,29 +209,10 @@ on_bluez_agent_call_done(GObject *source, GAsyncResult *res, gpointer user_data)
 }
 
 static void
-register_agent(BluetoothWidget *bt)
+register_agent_with_manager(BluetoothWidget *bt)
 {
-    if (bt->bus == NULL) return;
-
-    GError *error = NULL;
-    GDBusNodeInfo *node_info = g_dbus_node_info_new_for_xml(agent_introspection_xml, NULL);
-    if (!node_info) return;
-
-    bt->agent_reg_id = g_dbus_connection_register_object(
-        bt->bus,
-        AGENT_PATH,
-        node_info->interfaces[0],
-        &agent_vtable,
-        bt,
-        NULL,
-        &error);
-
-    g_dbus_node_info_unref(node_info);
-
-    if (error) {
-        g_clear_error(&error);
+    if (!bt || !bt->bus || bt->agent_reg_id == 0)
         return;
-    }
 
     g_dbus_connection_call(
         bt->bus, BLUEZ_SERVICE, "/org/bluez", BLUEZ_AGENT_MGR_IFACE,
@@ -227,6 +226,36 @@ register_agent(BluetoothWidget *bt)
         on_bluez_agent_call_done, (gpointer)"RequestDefaultAgent");
 }
 
+static void
+register_agent(BluetoothWidget *bt)
+{
+    if (bt->bus == NULL) return;
+
+    if (bt->agent_reg_id == 0) {
+        GError *error = NULL;
+        GDBusNodeInfo *node_info = g_dbus_node_info_new_for_xml(agent_introspection_xml, NULL);
+        if (!node_info) return;
+
+        bt->agent_reg_id = g_dbus_connection_register_object(
+            bt->bus,
+            AGENT_PATH,
+            node_info->interfaces[0],
+            &agent_vtable,
+            bt,
+            NULL,
+            &error);
+
+        g_dbus_node_info_unref(node_info);
+
+        if (error) {
+            g_clear_error(&error);
+            return;
+        }
+    }
+
+    register_agent_with_manager(bt);
+}
+
 static gboolean
 on_power_switch_toggled(GtkSwitch *sw G_GNUC_UNUSED, gboolean state, gpointer user_data G_GNUC_UNUSED)
 {
@@ -235,11 +264,58 @@ on_power_switch_toggled(GtkSwitch *sw G_GNUC_UNUSED, gboolean state, gpointer us
 }
 
 static void
+on_bt_proxy_call_log_done(GObject *source, GAsyncResult *res, gpointer user_data)
+{
+    const char *method = user_data;
+    g_autoptr(GError) err = NULL;
+    g_autoptr(GVariant) reply = g_dbus_proxy_call_finish(G_DBUS_PROXY(source), res, &err);
+    (void)reply;
+    if (err && !g_error_matches(err, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
+        g_debug("bluetooth: Adapter1.%s failed: %s", method ? method : "?", err->message);
+    }
+}
+
+typedef struct {
+    KajoAliveToken *tok;
+    gboolean        starting;
+} BtDiscoveryCallCtx;
+
+static void
+on_bt_discovery_call_done(GObject *source, GAsyncResult *res, gpointer user_data)
+{
+    BtDiscoveryCallCtx *ctx = user_data;
+    g_autoptr(GError) err = NULL;
+    g_autoptr(GVariant) reply = g_dbus_proxy_call_finish(G_DBUS_PROXY(source), res, &err);
+    (void)reply;
+
+    BluetoothWidget *bt = ctx ? kajo_alive_token_get(ctx->tok) : NULL;
+    if (err) {
+        if (!g_error_matches(err, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+            g_debug("bluetooth: %s failed: %s", ctx->starting ? "StartDiscovery" : "StopDiscovery", err->message);
+        if (bt) {
+            if (ctx->starting)
+                bt->is_discovering = FALSE;
+            if (bluetooth_should_refresh(bt))
+                update_bluetooth_ui(bt);
+        }
+    } else if (bt) {
+        bt->is_discovering = ctx->starting;
+        if (bluetooth_should_refresh(bt))
+            update_bluetooth_ui(bt);
+    }
+
+    if (ctx) {
+        g_clear_pointer(&ctx->tok, kajo_alive_token_unref);
+        g_free(ctx);
+    }
+}
+
+static void
 on_scan_clicked(GtkButton *btn, gpointer user_data)
 {
     (void)btn;
     BluetoothWidget *bt = user_data;
-    if (bt->adapter_proxy == NULL) return;
+    if (bt->adapter_proxy == NULL || bt->alive == NULL) return;
 
     if (!bt->is_discovering) {
         /* Set Discovery Filter to Active Dual-Mode (BR/EDR + LE) */
@@ -250,17 +326,23 @@ on_scan_clicked(GtkButton *btn, gpointer user_data)
 
         g_dbus_proxy_call(bt->adapter_proxy, "SetDiscoveryFilter",
                           g_variant_new("(@a{sv})", filter),
-                          G_DBUS_CALL_FLAGS_NONE, -1, NULL, NULL, NULL);
+                          G_DBUS_CALL_FLAGS_NONE, 5000, bt->cancellable,
+                          on_bt_proxy_call_log_done, (gpointer)"SetDiscoveryFilter");
 
+        BtDiscoveryCallCtx *ctx = g_new0(BtDiscoveryCallCtx, 1);
+        ctx->tok = kajo_alive_token_ref(bt->alive);
+        ctx->starting = TRUE;
         g_dbus_proxy_call(bt->adapter_proxy, "StartDiscovery", NULL,
-                          G_DBUS_CALL_FLAGS_NONE, -1, NULL, NULL, NULL);
-        bt->is_discovering = TRUE;
+                          G_DBUS_CALL_FLAGS_NONE, 5000, bt->cancellable,
+                          on_bt_discovery_call_done, ctx);
     } else {
+        BtDiscoveryCallCtx *ctx = g_new0(BtDiscoveryCallCtx, 1);
+        ctx->tok = kajo_alive_token_ref(bt->alive);
+        ctx->starting = FALSE;
         g_dbus_proxy_call(bt->adapter_proxy, "StopDiscovery", NULL,
-                          G_DBUS_CALL_FLAGS_NONE, -1, NULL, NULL, NULL);
-        bt->is_discovering = FALSE;
+                          G_DBUS_CALL_FLAGS_NONE, 5000, bt->cancellable,
+                          on_bt_discovery_call_done, ctx);
     }
-    update_bluetooth_ui(bt);
 }
 
 static void
@@ -679,16 +761,13 @@ bluetooth_sync_om_signals(BluetoothWidget *bt)
     if (should_listen && bt->om_signals_blocked) {
         if (bt->om_added_id != 0)
             g_signal_handler_unblock(bt->object_manager, bt->om_added_id);
-        if (bt->om_removed_id != 0)
-            g_signal_handler_unblock(bt->object_manager, bt->om_removed_id);
         if (bt->om_props_id != 0)
             g_signal_handler_unblock(bt->object_manager, bt->om_props_id);
         bt->om_signals_blocked = FALSE;
     } else if (!should_listen && !bt->om_signals_blocked) {
         if (bt->om_added_id != 0)
             g_signal_handler_block(bt->object_manager, bt->om_added_id);
-        if (bt->om_removed_id != 0)
-            g_signal_handler_block(bt->object_manager, bt->om_removed_id);
+        /* Never block om_removed_id so adapter removal during lock/suspend is never missed */
         if (bt->om_props_id != 0)
             g_signal_handler_block(bt->object_manager, bt->om_props_id);
         bt->om_signals_blocked = TRUE;
@@ -873,7 +952,8 @@ on_popover_visibility_changed(GObject *gobject, GParamSpec *pspec, gpointer user
         /* Popover closed: stop active discovery if running and release popover rows */
         if (bt->is_discovering && bt->adapter_proxy != NULL) {
             g_dbus_proxy_call(bt->adapter_proxy, "StopDiscovery", NULL,
-                              G_DBUS_CALL_FLAGS_NONE, -1, NULL, NULL, NULL);
+                              G_DBUS_CALL_FLAGS_NONE, 5000, NULL,
+                              on_bt_proxy_call_log_done, (gpointer)"StopDiscovery");
             bt->is_discovering = FALSE;
         }
         bluetooth_clear_popover_rows(bt);
@@ -886,6 +966,31 @@ on_popover_visibility_changed(GObject *gobject, GParamSpec *pspec, gpointer user
             update_bluetooth_ui(bt);
         }
     }
+}
+
+static void
+on_bt_om_name_owner_changed(GObject    *object,
+                            GParamSpec *pspec G_GNUC_UNUSED,
+                            gpointer    user_data)
+{
+    BluetoothWidget *bt = user_data;
+    if (!bt || bt->disabled)
+        return;
+
+    g_clear_object(&bt->adapter_proxy);
+    g_autofree gchar *owner =
+        g_dbus_object_manager_client_get_name_owner(G_DBUS_OBJECT_MANAGER_CLIENT(object));
+    if (!owner) {
+        bt->is_powered = FALSE;
+        bt->is_discovering = FALSE;
+        if (bluetooth_should_refresh(bt))
+            update_bluetooth_ui(bt);
+        return;
+    }
+
+    register_agent(bt);
+    if (bluetooth_should_refresh(bt))
+        refresh_bluetooth_state(bt);
 }
 
 static void
@@ -915,6 +1020,8 @@ on_bt_om_ready(GObject *source G_GNUC_UNUSED, GAsyncResult *res, gpointer user_d
                                          G_CALLBACK(on_object_removed), bt);
     bt->om_props_id = g_signal_connect(bt->object_manager, "interface-proxy-properties-changed",
                                        G_CALLBACK(on_interface_proxy_properties_changed), bt);
+    bt->om_owner_id = g_signal_connect(bt->object_manager, "notify::name-owner",
+                                       G_CALLBACK(on_bt_om_name_owner_changed), bt);
     bt->om_signals_blocked = FALSE;
     bluetooth_sync_om_signals(bt);
     if (bluetooth_should_refresh(bt)) {
@@ -973,6 +1080,22 @@ refresh_bluetooth_state(BluetoothWidget *bt)
                 bt->cancellable, on_bt_om_ready, kajo_alive_token_ref(bt->alive));
         }
         return;
+    }
+
+    /* Validate cached adapter_proxy against live object_manager so a replaced
+     * post-suspend/resume hci0 adapter never stays stale. */
+    if (bt->adapter_proxy != NULL) {
+        const gchar *cached_path = g_dbus_proxy_get_object_path(bt->adapter_proxy);
+        GDBusInterface *live_iface = cached_path
+            ? g_dbus_object_manager_get_interface(bt->object_manager, cached_path, BLUEZ_ADAPTER_INTERFACE)
+            : NULL;
+        if (live_iface == NULL || G_DBUS_PROXY(live_iface) != bt->adapter_proxy) {
+            g_clear_object(&bt->adapter_proxy);
+            if (live_iface)
+                bt->adapter_proxy = G_DBUS_PROXY(live_iface);
+        } else {
+            g_object_unref(live_iface);
+        }
     }
 
     if (bt->adapter_proxy == NULL) {
@@ -1244,14 +1367,28 @@ bluetooth_widget_destroy(ShellWidget *widget)
     clear_list_box(bt->discovered_list_box);
     g_clear_pointer(&bt->device_rows, g_hash_table_unref);
 
+    if (bt->is_discovering && bt->adapter_proxy != NULL) {
+        g_dbus_proxy_call(bt->adapter_proxy, "StopDiscovery", NULL,
+                          G_DBUS_CALL_FLAGS_NONE, 3000, NULL,
+                          on_bt_proxy_call_log_done, (gpointer)"StopDiscovery");
+        bt->is_discovering = FALSE;
+    }
+
     if (bt->agent_reg_id > 0 && bt->bus != NULL) {
+        g_dbus_connection_call(
+            bt->bus, BLUEZ_SERVICE, "/org/bluez", BLUEZ_AGENT_MGR_IFACE,
+            "UnregisterAgent", g_variant_new("(o)", AGENT_PATH),
+            NULL, G_DBUS_CALL_FLAGS_NONE, 3000, NULL,
+            on_bluez_agent_call_done, (gpointer)"UnregisterAgent");
         g_dbus_connection_unregister_object(bt->bus, bt->agent_reg_id);
+        bt->agent_reg_id = 0;
     }
     if (bt->object_manager != NULL) {
         g_signal_handlers_disconnect_by_data(bt->object_manager, bt);
         bt->om_added_id = 0;
         bt->om_removed_id = 0;
         bt->om_props_id = 0;
+        bt->om_owner_id = 0;
         bt->om_signals_blocked = FALSE;
         g_object_unref(bt->object_manager);
         bt->object_manager = NULL;
@@ -1311,7 +1448,6 @@ bluetooth_widget_set_active(ShellWidget *widget, gboolean active)
     if (bt == NULL)
         return;
 
-    gboolean was_active = bt->panel_active;
     bt->panel_active = active ? TRUE : FALSE;
 
     shell_widget_apply_mode_visibility(widget->mode, bt->icon_img, bt->label);
@@ -1325,7 +1461,7 @@ bluetooth_widget_set_active(ShellWidget *widget, gboolean active)
         return;
     }
 
-    if (bt->panel_active && !was_active) {
+    if (bt->panel_active) {
         refresh_bluetooth_state(bt);
     }
 }

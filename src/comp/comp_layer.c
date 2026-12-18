@@ -15,6 +15,7 @@
 #include <wlr/types/wlr_output_layout.h>
 #include <wlr/types/wlr_scene.h>
 #include <wlr/types/wlr_seat.h>
+#include <wlr/types/wlr_session_lock_v1.h>
 #include <wlr/types/wlr_xdg_shell.h>
 
 typedef struct {
@@ -67,8 +68,12 @@ static struct wlr_scene_tree *
 layer_tree_for_surface(CompServer *s, const struct wlr_layer_surface_v1 *lsurf,
                        enum zwlr_layer_shell_v1_layer layer)
 {
-    if (s->locked && s->tree_lock && is_osk_layer_surface(lsurf))
+    if (s->locked && s->tree_lock && is_osk_layer_surface(lsurf) &&
+        s->active_lock && s->active_lock->resource && lsurf && lsurf->resource &&
+        wl_resource_get_client(lsurf->resource) ==
+            wl_resource_get_client(s->active_lock->resource)) {
         return s->tree_lock;
+    }
     return layer_tree_for(s, layer);
 }
 
@@ -253,7 +258,7 @@ comp_layer_arrange(CompServer *s)
 
     CompLayerSurface *cls;
     wl_list_for_each(cls, &s->layer_surfaces, link) {
-        if (cls->follows_primary && primary_wo)
+        if (cls->follows_primary)
             cls->lsurf->output = primary_wo;
         struct wlr_output *lo = cls->lsurf->output;
         bool on_disabled_output = (!cls->follows_primary && lo && !lo->enabled);
@@ -521,10 +526,25 @@ handle_layer_destroy(void *owner, void *data)
     CompLayerSurface *cls = owner;
     CompServer *s = cls->server;
     (void)data;
-    if (s->exclusive_layer_surface == cls->lsurf->surface)
+    bool had_excl = (s->exclusive_layer_surface == cls->lsurf->surface);
+    if (had_excl)
         s->exclusive_layer_surface = NULL;
     talloc_free(cls);
     comp_layer_arrange(s);
+    if (had_excl && !s->exclusive_layer_surface)
+        comp_server_restore_keyboard_focus(s);
+}
+
+void
+comp_layer_clear_output(CompServer *s, struct wlr_output *wo)
+{
+    if (!s || !wo)
+        return;
+    CompLayerSurface *cls;
+    wl_list_for_each(cls, &s->layer_surfaces, link) {
+        if (cls->lsurf && cls->lsurf->output == wo)
+            cls->lsurf->output = NULL;
+    }
 }
 
 static void

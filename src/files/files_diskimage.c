@@ -211,6 +211,16 @@ finish_mounted(GTask *task, const char *mount_path)
 }
 
 static void
+on_autoclear_already_mounted_done(GObject *src, GAsyncResult *res, gpointer user_data)
+{
+    g_autofree char *loop_path = user_data;
+    g_autoptr(GError) err = NULL;
+    g_autoptr(GVariant) ret = g_dbus_connection_call_finish(G_DBUS_CONNECTION(src), res, &err);
+    if (err)
+        g_warning("SetAutoclear failed on already-mounted loop %s: %s", loop_path, err->message);
+}
+
+static void
 on_mounted(GObject *src, GAsyncResult *res, gpointer user_data)
 {
     GTask *task = user_data;
@@ -219,11 +229,21 @@ on_mounted(GObject *src, GAsyncResult *res, gpointer user_data)
     g_autoptr(GVariant) ret = g_dbus_connection_call_finish(G_DBUS_CONNECTION(src), res, &err);
     if (!ret) {
         g_autofree char *remote = g_dbus_error_get_remote_error(err);
-        if (g_strcmp0(remote, "org.freedesktop.UDisks2.Error.AlreadyMounted") == 0 &&
-            op->polls++ < POLL_MAX) {
-            g_clear_error(&err);
-            list_objects(task); /* picks the existing mount point up */
-            return;
+        if (g_strcmp0(remote, "org.freedesktop.UDisks2.Error.AlreadyMounted") == 0) {
+            /* The device is already mounted: set autoclear now so cancelling during
+             * GetManagedObjects retry does not invoke Loop.Delete (DeviceBusy) and leak it. */
+            if (op->created_loop && op->loop_path && op->bus) {
+                op->created_loop = FALSE;
+                g_dbus_connection_call(op->bus, UDISKS_NAME, op->loop_path, IFACE_LOOP, "SetAutoclear",
+                                       g_variant_new_parsed("(true, @a{sv} {})"), NULL,
+                                       G_DBUS_CALL_FLAGS_NONE, -1, NULL,
+                                       on_autoclear_already_mounted_done, g_strdup(op->loop_path));
+            }
+            if (op->polls++ < POLL_MAX) {
+                g_clear_error(&err);
+                list_objects(task); /* picks the existing mount point up */
+                return;
+            }
         }
         g_dbus_error_strip_remote_error(err);
         fail(task, err);

@@ -102,15 +102,129 @@ files_window_sync_status_bar_layout(KajoFilesWindow *self)
         gtk_widget_set_visible(self->status_right_label, !has_ops);
 }
 
+static void
+files_window_apply_capacity_bar(KajoFilesWindow *self)
+{
+    if (!self || self->disposing || !self->status_right_label)
+        return;
+
+    gboolean is_network = files_window_is_virtual_network(self);
+    gboolean is_archive = files_window_is_read_only_archive(self);
+    gboolean is_recent  = files_window_is_virtual_recent(self);
+    gboolean is_trash   = files_window_is_virtual_trash(self);
+
+    if (self->fs_info_valid && self->fs_total_bytes > 0 &&
+        !is_network && !is_archive && !is_recent && !is_trash) {
+        g_autofree char *free_s = kajo_files_format_size(self->fs_free_bytes, FALSE);
+        g_autofree char *tot_s = kajo_files_format_size(self->fs_total_bytes, FALSE);
+        g_autofree char *right = g_strdup_printf("FREE: %s / %s", free_s, tot_s);
+        gtk_label_set_text(GTK_LABEL(self->status_right_label), right);
+
+        guint64 used_b = (self->fs_total_bytes > self->fs_free_bytes)
+            ? (self->fs_total_bytes - self->fs_free_bytes) : 0;
+        double frac = (double)used_b / (double)self->fs_total_bytes;
+        if (self->fs_usage_bar)
+            gtk_level_bar_set_value(GTK_LEVEL_BAR(self->fs_usage_bar), CLAMP(frac, 0.0, 1.0));
+        self->has_fs_usage = TRUE;
+        files_window_sync_status_bar_layout(self);
+        return;
+    }
+
+    const char *lbl = "GVFS VIRTUAL FS";
+    if (is_archive)      lbl = "READ-ONLY ARCHIVE";
+    else if (is_network) lbl = "NETWORK DISCOVERY";
+    else if (is_recent)  lbl = "RECENT FILES";
+    else if (is_trash)   lbl = "TRASH";
+
+    gtk_label_set_text(GTK_LABEL(self->status_right_label), lbl);
+    self->has_fs_usage = FALSE;
+    files_window_sync_status_bar_layout(self);
+}
+
+typedef struct {
+    GWeakRef ref;
+    guint64  gen;
+} WindowGenCtx;
+
+static void
+on_fs_info_ready(GObject *source, GAsyncResult *res, gpointer user_data)
+{
+    WindowGenCtx *ctx = user_data;
+    g_autoptr(KajoFilesWindow) self = g_weak_ref_get(&ctx->ref);
+    guint64 gen = ctx->gen;
+    g_weak_ref_clear(&ctx->ref);
+    g_free(ctx);
+
+    g_autoptr(GError) error = NULL;
+    g_autoptr(GFileInfo) fs_info = g_file_query_filesystem_info_finish(G_FILE(source), res, &error);
+    if (!self || self->disposing || gen != self->fs_info_gen)
+        return;
+
+    if (fs_info && g_file_info_has_attribute(fs_info, G_FILE_ATTRIBUTE_FILESYSTEM_SIZE)) {
+        guint64 total_b = g_file_info_get_attribute_uint64(fs_info, G_FILE_ATTRIBUTE_FILESYSTEM_SIZE);
+        guint64 free_b = g_file_info_get_attribute_uint64(fs_info, G_FILE_ATTRIBUTE_FILESYSTEM_FREE);
+        if (total_b > 0) {
+            self->fs_total_bytes = total_b;
+            self->fs_free_bytes = free_b;
+            self->fs_info_valid = TRUE;
+            files_window_apply_capacity_bar(self);
+            return;
+        }
+    }
+
+    self->fs_info_valid = FALSE;
+    self->fs_total_bytes = 0;
+    self->fs_free_bytes = 0;
+    files_window_apply_capacity_bar(self);
+}
+
+static void
+files_window_refresh_fs_info_async(KajoFilesWindow *self)
+{
+    if (!self || self->disposing)
+        return;
+
+    if (self->fs_info_cancel) {
+        g_cancellable_cancel(self->fs_info_cancel);
+        g_clear_object(&self->fs_info_cancel);
+    }
+    guint64 gen = ++self->fs_info_gen;
+    self->fs_info_valid = FALSE;
+    self->fs_total_bytes = 0;
+    self->fs_free_bytes = 0;
+
+    gboolean is_virtual = !self->current_dir ||
+                          files_window_is_read_only_archive(self) ||
+                          files_window_is_virtual_network(self) ||
+                          files_window_is_virtual_recent(self) ||
+                          files_window_is_virtual_trash(self);
+    if (is_virtual) {
+        files_window_apply_capacity_bar(self);
+        return;
+    }
+
+    self->fs_info_cancel = g_cancellable_new();
+    WindowGenCtx *ctx = g_new0(WindowGenCtx, 1);
+    g_weak_ref_init(&ctx->ref, self);
+    ctx->gen = gen;
+    g_file_query_filesystem_info_async(
+        self->current_dir,
+        G_FILE_ATTRIBUTE_FILESYSTEM_SIZE "," G_FILE_ATTRIBUTE_FILESYSTEM_FREE,
+        G_PRIORITY_LOW,
+        self->fs_info_cancel,
+        on_fs_info_ready,
+        ctx
+    );
+}
+
 void
 files_window_update_status_and_capacity_bar(KajoFilesWindow *self)
 {
-    if (!self) return;
+    if (!self || self->disposing) return;
 
     guint total_vis = self->visible_items ? self->visible_items->len : 0;
     guint dirs = 0, files = 0;
     gboolean is_network = files_window_is_virtual_network(self);
-    gboolean is_archive = files_window_is_read_only_archive(self);
 
     for (guint i = 0; i < total_vis; i++) {
         KajoFileItem *it = g_ptr_array_index(self->visible_items, i);
@@ -159,43 +273,13 @@ files_window_update_status_and_capacity_bar(KajoFilesWindow *self)
         }
     }
 
-    if (self->current_dir && !is_network && !is_archive) {
-        g_autoptr(GFileInfo) fs_info = g_file_query_filesystem_info(
-            self->current_dir,
-            G_FILE_ATTRIBUTE_FILESYSTEM_SIZE "," G_FILE_ATTRIBUTE_FILESYSTEM_FREE,
-            NULL,
-            NULL
-        );
-        if (fs_info && g_file_info_has_attribute(fs_info, G_FILE_ATTRIBUTE_FILESYSTEM_SIZE)) {
-            guint64 total_b = g_file_info_get_attribute_uint64(fs_info, G_FILE_ATTRIBUTE_FILESYSTEM_SIZE);
-            guint64 free_b = g_file_info_get_attribute_uint64(fs_info, G_FILE_ATTRIBUTE_FILESYSTEM_FREE);
-            if (total_b > 0) {
-                g_autofree char *free_s = kajo_files_format_size(free_b, FALSE);
-                g_autofree char *tot_s = kajo_files_format_size(total_b, FALSE);
-                g_autofree char *right = g_strdup_printf("FREE: %s / %s", free_s, tot_s);
-                gtk_label_set_text(GTK_LABEL(self->status_right_label), right);
-
-                double frac = (double)(total_b - free_b) / (double)total_b;
-                gtk_level_bar_set_value(GTK_LEVEL_BAR(self->fs_usage_bar), CLAMP(frac, 0.0, 1.0));
-                self->has_fs_usage = TRUE;
-                files_window_sync_status_bar_layout(self);
-                return;
-            }
-        }
-    }
-
-    gtk_label_set_text(
-        GTK_LABEL(self->status_right_label),
-        is_archive ? "READ-ONLY ARCHIVE" : (is_network ? "NETWORK DISCOVERY" : "GVFS VIRTUAL FS")
-    );
-    self->has_fs_usage = FALSE;
-    files_window_sync_status_bar_layout(self);
+    files_window_apply_capacity_bar(self);
 }
 
 void
 files_window_begin_op(KajoFilesWindow *self, const char *status_msg)
 {
-    if (!self) return;
+    if (!self || self->disposing) return;
     self->active_ops_count++;
     g_clear_pointer(&self->op_detail_wide, g_free);
     g_clear_pointer(&self->op_detail_narrow, g_free);
@@ -544,6 +628,31 @@ files_window_is_virtual_network(const KajoFilesWindow *self)
     return g_file_has_uri_scheme(self->current_dir, "network");
 }
 
+gboolean
+files_window_is_virtual_recent(const KajoFilesWindow *self)
+{
+    if (!self || !self->current_dir)
+        return FALSE;
+    return g_file_has_uri_scheme(self->current_dir, "recent");
+}
+
+gboolean
+files_window_is_virtual_trash(const KajoFilesWindow *self)
+{
+    if (!self || !self->current_dir)
+        return FALSE;
+    return g_file_has_uri_scheme(self->current_dir, "trash");
+}
+
+gboolean
+files_window_is_read_only_location(const KajoFilesWindow *self)
+{
+    return files_window_is_read_only_archive(self) ||
+           files_window_is_virtual_network(self) ||
+           files_window_is_virtual_recent(self) ||
+           files_window_is_virtual_trash(self);
+}
+
 void
 files_window_set_image_for_item(GtkImage *img, const KajoFileItem *item)
 {
@@ -763,12 +872,26 @@ build_prompt_banner(KajoFilesWindow *self)
 void
 files_window_show_inline_prompt(KajoFilesWindow *self, InlinePromptKind kind)
 {
-    if (!self) return;
-    if (files_window_is_read_only_archive(self) &&
+    if (!self || self->disposing) return;
+    gboolean is_archive = files_window_is_read_only_archive(self);
+    gboolean is_network = files_window_is_virtual_network(self);
+    gboolean is_recent  = files_window_is_virtual_recent(self);
+    gboolean is_trash   = files_window_is_virtual_trash(self);
+    if ((is_archive || is_network || is_recent) &&
         (kind == PROMPT_MKDIR || kind == PROMPT_NEW_FILE ||
          kind == PROMPT_RENAME || kind == PROMPT_DELETE_PERM ||
          kind == PROMPT_COMPRESS)) {
-        files_window_set_status_message(self, "Archive view is read-only", TRUE);
+        files_window_set_status_message(
+            self,
+            is_archive ? "Archive view is read-only"
+                       : (is_network ? "Network view is read-only" : "Recent Files view is read-only"),
+            TRUE);
+        return;
+    }
+    if (is_trash &&
+        (kind == PROMPT_MKDIR || kind == PROMPT_NEW_FILE ||
+         kind == PROMPT_RENAME || kind == PROMPT_COMPRESS)) {
+        files_window_set_status_message(self, "Cannot create, rename, or compress items inside Trash", TRUE);
         return;
     }
     self->active_prompt = kind;
@@ -1126,11 +1249,12 @@ on_dir_monitor_changed(GFileMonitor *monitor G_GNUC_UNUSED,
 static void
 on_directory_enumerated(GPtrArray *items, GError *error, gpointer user_data)
 {
-    GWeakRef *wr = user_data;
-    g_autoptr(KajoFilesWindow) self = g_weak_ref_get(wr);
-    g_weak_ref_clear(wr);
-    g_free(wr);
-    if (!self) {
+    WindowGenCtx *ctx = user_data;
+    g_autoptr(KajoFilesWindow) self = g_weak_ref_get(&ctx->ref);
+    guint64 gen = ctx->gen;
+    g_weak_ref_clear(&ctx->ref);
+    g_free(ctx);
+    if (!self || self->disposing || gen != self->enum_gen) {
         if (items)
             g_ptr_array_unref(items);
         return;
@@ -1265,21 +1389,27 @@ files_window_start_enumeration(KajoFilesWindow *self, gboolean cancel_in_flight)
         g_clear_object(&self->enum_cancel);
     }
     self->enum_cancel = g_cancellable_new();
+    guint64 gen = ++self->enum_gen;
     self->enum_in_flight = TRUE;
     self->reload_pending = FALSE;
     g_set_object(&self->enum_target_dir, self->current_dir);
 
     gboolean is_archive = files_window_is_read_only_archive(self);
     gboolean is_network = files_window_is_virtual_network(self);
-    gboolean read_only = is_archive || is_network;
+    gboolean read_only = files_window_is_read_only_location(self);
     files_window_ensure_dir_monitor(self, is_archive);
+    files_window_refresh_fs_info_async(self);
 
     gtk_widget_set_sensitive(self->btn_new_folder, !read_only);
     gtk_widget_set_sensitive(self->btn_new_file, !read_only);
     gtk_widget_set_sensitive(self->btn_paste, !read_only && kajo_files_clipboard_has_files());
     if (is_network && self->active_ops_count == 0)
         files_window_set_status_message(self, "Scanning local network...", FALSE);
-    kajo_files_enumerate_async(self->current_dir, self->enum_cancel, on_directory_enumerated, files_window_op_weak_new(self));
+
+    WindowGenCtx *ctx = g_new0(WindowGenCtx, 1);
+    g_weak_ref_init(&ctx->ref, self);
+    ctx->gen = gen;
+    kajo_files_enumerate_async(self->current_dir, self->enum_cancel, on_directory_enumerated, ctx);
 }
 
 void
@@ -1383,9 +1513,11 @@ on_sidebar_status(const char *msg, gboolean is_error, gpointer user_data)
 void
 files_window_trash_selected_item(KajoFilesWindow *self)
 {
-    if (!self) return;
-    if (files_window_is_read_only_archive(self)) {
-        files_window_set_status_message(self, "Archive view is read-only", TRUE);
+    if (!self || self->disposing) return;
+    if (files_window_is_read_only_archive(self) ||
+        files_window_is_virtual_network(self) ||
+        files_window_is_virtual_recent(self)) {
+        files_window_set_status_message(self, "Cannot move items to Trash from this read-only location", TRUE);
         return;
     }
 
@@ -1581,6 +1713,16 @@ kajo_files_window_dispose(GObject *object)
 
     /* Phase 1: cancel timers/cancellables, unparent popovers, and detach
      * plain-C subviews while GTK4 template widgets are still alive. */
+    self->disposing = TRUE;
+    self->pending_breadcrumb_scroll_end = FALSE;
+    self->enum_gen++;
+    self->bc_pop_gen++;
+    self->fs_info_gen++;
+    if (self->breadcrumb_scroll) {
+        GtkAdjustment *hadj = gtk_scrolled_window_get_hadjustment(self->breadcrumb_scroll);
+        if (hadj)
+            g_signal_handlers_disconnect_by_data(hadj, self);
+    }
     if (self->monitor_debounce_id > 0) {
         g_source_remove(self->monitor_debounce_id);
         self->monitor_debounce_id = 0;
@@ -1597,6 +1739,10 @@ kajo_files_window_dispose(GObject *object)
     if (self->enum_cancel) {
         g_cancellable_cancel(self->enum_cancel);
         g_clear_object(&self->enum_cancel);
+    }
+    if (self->fs_info_cancel) {
+        g_cancellable_cancel(self->fs_info_cancel);
+        g_clear_object(&self->fs_info_cancel);
     }
     if (self->ops_cancel) {
         g_cancellable_cancel(self->ops_cancel);
@@ -1634,12 +1780,25 @@ kajo_files_window_dispose(GObject *object)
     }
 
     G_OBJECT_CLASS(kajo_files_window_parent_class)->dispose(object);
+
+    /* Defense-in-depth: ensure no idle/timer was re-armed during Phase 2 widget teardown. */
+    files_window_stop_op_pulse(self);
+    if (self->breadcrumb_scroll_idle_id > 0) {
+        g_source_remove(self->breadcrumb_scroll_idle_id);
+        self->breadcrumb_scroll_idle_id = 0;
+    }
 }
 
 static void
 kajo_files_window_finalize(GObject *object)
 {
     KajoFilesWindow *self = KAJO_FILES_WINDOW(object);
+
+    files_window_stop_op_pulse(self);
+    if (self->breadcrumb_scroll_idle_id > 0) {
+        g_source_remove(self->breadcrumb_scroll_idle_id);
+        self->breadcrumb_scroll_idle_id = 0;
+    }
 
     /* Phase 3: free detached plain-C subviews after widget teardown completes. */
     g_clear_pointer(&self->bc_pop_target_uri, g_free);
@@ -1822,7 +1981,7 @@ files_window_dnd_get_drag_files(KajoFileItem *anchor_item, gpointer user_data)
 {
     KajoFilesWindow *self = KAJO_FILES_WINDOW(user_data);
     GPtrArray *out = g_ptr_array_new_with_free_func(g_object_unref);
-    if (!self || !anchor_item)
+    if (!self || self->disposing || !anchor_item)
         return out;
 
     const char *anchor_uri = kajo_file_item_get_uri(anchor_item);
@@ -1859,7 +2018,7 @@ GFile *
 files_window_dnd_get_current_dir(gpointer user_data)
 {
     KajoFilesWindow *self = KAJO_FILES_WINDOW(user_data);
-    return (self && self->current_dir) ? g_object_ref(self->current_dir) : NULL;
+    return (self && !self->disposing && self->current_dir) ? g_object_ref(self->current_dir) : NULL;
 }
 
 gboolean
@@ -1870,7 +2029,7 @@ files_window_dnd_execute_drop(GPtrArray     *files,
 {
     KajoFilesWindow *self = KAJO_FILES_WINDOW(user_data);
     gboolean is_trash = FALSE;
-    if (!self || !kajo_files_dnd_can_drop_files(files, dest_dir, &is_trash))
+    if (!self || self->disposing || !kajo_files_dnd_can_drop_files(files, dest_dir, &is_trash))
         return FALSE;
 
     if (is_trash) {

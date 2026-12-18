@@ -16,6 +16,7 @@
 #include <talloc.h>
 #include <time.h>
 #include <wlr/backend.h>
+#include <wlr/backend/session.h>
 #include <wlr/render/wlr_renderer.h>
 #include <wlr/types/wlr_cursor.h>
 #include <wlr/types/wlr_drm_lease_v1.h>
@@ -123,21 +124,42 @@ select_primary_output(const CompServer *s)
     if (!s || wl_list_empty(&s->outputs))
         return NULL;
 
+    bool skip_internal = false;
+    if (s->lid_closed) {
+        CompOutput *o;
+        wl_list_for_each(o, &s->outputs, link) {
+            if (o->wlr_output && !is_internal_panel_name(o->wlr_output->name)) {
+                skip_internal = true;
+                break;
+            }
+        }
+    }
+
     if (s->config) {
         for (size_t i = 0; i < s->config->n_outputs; i++) {
             const char *match = s->config->outputs[i].match;
             CompOutput *o;
             wl_list_for_each(o, &s->outputs, link) {
-                if (o->wlr_output && output_matches_rule(o->wlr_output, match))
+                if (o->wlr_output &&
+                    !(skip_internal && is_internal_panel_name(o->wlr_output->name)) &&
+                    output_matches_rule(o->wlr_output, match)) {
                     return o;
+                }
             }
         }
     }
 
     CompOutput *o;
-    wl_list_for_each(o, &s->outputs, link) {
-        if (o->wlr_output && is_internal_panel_name(o->wlr_output->name))
-            return o;
+    if (!skip_internal) {
+        wl_list_for_each(o, &s->outputs, link) {
+            if (o->wlr_output && is_internal_panel_name(o->wlr_output->name))
+                return o;
+        }
+    } else {
+        wl_list_for_each(o, &s->outputs, link) {
+            if (o->wlr_output && !is_internal_panel_name(o->wlr_output->name))
+                return o;
+        }
     }
 
     return wl_container_of(s->outputs.next, o, link);
@@ -296,6 +318,10 @@ apply_or_test_output_config(CompServer *s, struct wlr_output_configuration_v1 *c
             struct wlr_output *wo = head->state.output;
             CompOutput *o = find_comp_output(s, wo);
             if (!head->state.enabled) {
+                if (o) {
+                    o->pending_lock_present = false;
+                    o->lock_presented       = false;
+                }
                 if (wlr_output_layout_get(s->output_layout, wo)) {
                     wlr_output_layout_remove(s->output_layout, wo);
                     if (o)
@@ -317,6 +343,8 @@ apply_or_test_output_config(CompServer *s, struct wlr_output_configuration_v1 *c
         }
         comp_output_update_vrr(s);
         sync_primary_output_devices(s);
+        if (s->locked)
+            comp_lock_idle_notify_output_presented(s);
     }
 
     if (ok)
@@ -456,9 +484,19 @@ handle_present(void *owner, void *data)
     const struct wlr_output_event_present *ev = data;
     if (!o->pending_lock_present)
         return;
-    if (ev && !ev->presented)
-        return;
     o->pending_lock_present = false;
+    if (ev && !ev->presented) {
+        if (o->server && o->server->locked) {
+            if (o->wlr_output && o->wlr_output->enabled) {
+                if (!o->server->session || o->server->session->active)
+                    wlr_output_schedule_frame(o->wlr_output);
+            } else {
+                comp_lock_idle_notify_output_presented(o->server);
+            }
+        }
+        return;
+    }
+    o->lock_presented = true;
     if (o->server && o->server->locked)
         comp_lock_idle_notify_output_presented(o->server);
 }
@@ -479,7 +517,9 @@ handle_frame(void *owner, void *data)
 
     comp_window_tick_frame(s, now_s);
     bool ov_animating = comp_overview_tick_frame(s, now_s);
+    uint32_t seq_before = o->wlr_output->commit_seq;
     comp_output_update_hdr_auto(s);
+    bool hdr_committed = (o->wlr_output->commit_seq != seq_before);
     bool fx_animating = comp_fx_output_prepare(o, now_s);
 
     struct wlr_scene_output_state_options scene_opts = {
@@ -488,29 +528,68 @@ handle_frame(void *owner, void *data)
     const struct wlr_scene_output_state_options *opts_ptr =
         scene_opts.color_transform ? &scene_opts : NULL;
 
-    bool lock_active = s->locked;
-    bool committed = false;
-    if (!lock_active && comp_window_focused_wants_tearing(s) &&
-        wlr_scene_output_needs_frame(o->scene_output)) {
-        struct wlr_output_state st;
-        wlr_output_state_init(&st);
-        if (wlr_scene_output_build_state(o->scene_output, &st, opts_ptr)) {
-            st.tearing_page_flip = true;
-            if (!wlr_output_test_state(o->wlr_output, &st))
-                st.tearing_page_flip = false;
-            committed = wlr_output_commit_state(o->wlr_output, &st);
-        }
-        wlr_output_state_finish(&st);
-    } else {
-        committed = wlr_scene_output_commit(o->scene_output, opts_ptr);
+    bool session_active = (!s->session || s->session->active);
+    bool vrr_desired = false;
+    bool need_vrr_change = false;
+    if (o->vrr_dirty && session_active) {
+        bool wants = comp_window_focused_wants_vrr(s);
+        s->last_wants_vrr = wants;
+        vrr_desired = (o->vrr_policy == COMP_VRR_ON) ||
+                      (o->vrr_policy == COMP_VRR_ON_DEMAND && wants);
+        bool current = (o->wlr_output->adaptive_sync_status == WLR_OUTPUT_ADAPTIVE_SYNC_ENABLED);
+        need_vrr_change = (vrr_desired != current) && !(vrr_desired && o->vrr_unsupported);
+        if (!need_vrr_change)
+            o->vrr_dirty = false;
     }
+
+    bool lock_active = s->locked;
+    bool committed = hdr_committed;
+    if (!hdr_committed) {
+        bool want_tearing = !lock_active && comp_window_focused_wants_tearing(s) &&
+                            wlr_scene_output_needs_frame(o->scene_output);
+        if (want_tearing || need_vrr_change) {
+            struct wlr_output_state st;
+            wlr_output_state_init(&st);
+            if (wlr_scene_output_build_state(o->scene_output, &st, opts_ptr)) {
+                if (want_tearing) {
+                    st.tearing_page_flip = true;
+                    if (!wlr_output_test_state(o->wlr_output, &st))
+                        st.tearing_page_flip = false;
+                }
+                if (need_vrr_change) {
+                    wlr_output_state_set_adaptive_sync_enabled(&st, vrr_desired);
+                    if (!wlr_output_test_state(o->wlr_output, &st)) {
+                        if (vrr_desired)
+                            o->vrr_unsupported = true;
+                        st.committed &= ~(uint32_t)WLR_OUTPUT_STATE_ADAPTIVE_SYNC_ENABLED;
+                        o->vrr_dirty = false;
+                    }
+                }
+                committed = wlr_output_commit_state(o->wlr_output, &st);
+                if (committed && need_vrr_change) {
+                    if (vrr_desired && (st.committed & WLR_OUTPUT_STATE_ADAPTIVE_SYNC_ENABLED))
+                        o->vrr_unsupported = false;
+                    o->vrr_dirty = false;
+                }
+            }
+            wlr_output_state_finish(&st);
+        } else {
+            committed = wlr_scene_output_commit(o->scene_output, opts_ptr);
+        }
+    }
+    bool actually_committed = (o->wlr_output->commit_seq != seq_before);
     if (committed)
         wlr_scene_output_send_frame_done(o->scene_output, &now);
-    if (lock_active) {
-        if (committed)
+    if (lock_active && !o->lock_presented) {
+        if (actually_committed) {
             o->pending_lock_present = true;
-        else
+        } else if (!committed) {
+            if (o->wlr_output->enabled && session_active)
+                wlr_output_schedule_frame(o->wlr_output);
+        } else {
+            o->lock_presented = true;
             comp_lock_idle_notify_output_presented(s);
+        }
     }
 
     bool animating = comp_motion_is_animating(s->motion, now_s);
@@ -518,7 +597,7 @@ handle_frame(void *owner, void *data)
         uint32_t msec = (uint32_t)(now.tv_sec * 1000 + now.tv_nsec / 1000000);
         comp_input_refresh_pointer_focus(s, msec);
     }
-    if (animating || fx_animating || ov_animating)
+    if (animating || fx_animating || ov_animating || (o->vrr_dirty && session_active))
         wlr_output_schedule_frame(o->wlr_output);
     o->was_animating = animating;
 }
@@ -545,12 +624,16 @@ handle_destroy(void *owner, void *data)
     CompServer *s = o->server;
     (void)data;
     wlr_log(WLR_INFO, "output %s removed", o->wlr_output ? o->wlr_output->name : "unknown");
+    if (s && o->wlr_output)
+        comp_layer_clear_output(s, o->wlr_output);
     talloc_free(o);   /* unlinks all listeners and the list link */
     if (!s || !s->scene)
         return;
     /* Spec §3.13 OUT3: select replacement output (if any) and transfer workspaces intact */
     comp_output_apply_config(s);
     comp_output_post_change(s);
+    if (s->locked)
+        comp_lock_idle_notify_output_presented(s);
 }
 
 _Static_assert((int)COMP_TRANSFORM_NORMAL      == (int)WL_OUTPUT_TRANSFORM_NORMAL &&
@@ -578,6 +661,7 @@ comp_output_update_vrr(CompServer *s)
         return;
     bool wants = comp_window_focused_wants_vrr(s);
     s->last_wants_vrr = wants;
+    bool session_active = (!s->session || s->session->active);
     CompOutput *o;
     wl_list_for_each(o, &s->outputs, link) {
         struct wlr_output *wo = o->wlr_output;
@@ -586,18 +670,13 @@ comp_output_update_vrr(CompServer *s)
         bool desired = (o->vrr_policy == COMP_VRR_ON) ||
                        (o->vrr_policy == COMP_VRR_ON_DEMAND && wants);
         bool current = (wo->adaptive_sync_status == WLR_OUTPUT_ADAPTIVE_SYNC_ENABLED);
-        if (desired == current || (desired && o->vrr_unsupported))
+        if (desired == current || (desired && o->vrr_unsupported)) {
+            o->vrr_dirty = false;
             continue;
-        struct wlr_output_state st;
-        wlr_output_state_init(&st);
-        wlr_output_state_set_adaptive_sync_enabled(&st, desired);
-        if (wlr_output_test_state(wo, &st) && wlr_output_commit_state(wo, &st)) {
-            if (desired)
-                o->vrr_unsupported = false;
-        } else if (desired) {
-            o->vrr_unsupported = true;
         }
-        wlr_output_state_finish(&st);
+        o->vrr_dirty = true;
+        if (session_active)
+            wlr_output_schedule_frame(wo);
     }
 }
 
@@ -767,6 +846,7 @@ try_test_and_commit_with_format(CompOutput *o, const struct wlr_output_mode *mod
             scene_opts.color_transform ? &scene_opts : NULL;
         if (!wlr_scene_output_build_state(o->scene_output, &st, opts_ptr)) {
             o->hdr_active = prev_hdr_active;
+            (void)comp_fx_output_prepare(o, now_s);
             wlr_output_state_finish(&st);
             return false;
         }
@@ -776,6 +856,8 @@ try_test_and_commit_with_format(CompOutput *o, const struct wlr_output_mode *mod
     wlr_output_state_finish(&st);
     if (!ok) {
         o->hdr_active = prev_hdr_active;
+        if ((want_hdr || set_img_desc) && o->scene_output)
+            (void)comp_fx_output_prepare(o, comp_now_sec());
         return false;
     }
     if (want_hdr) {
@@ -893,9 +975,15 @@ commit_output_cascade(CompOutput *o, const char *mode_str, double scale,
         req_mode = wlr_output_preferred_mode(wo);
     }
 
+    bool session_active = (!s->session || s->session->active);
     bool want_vrr = (o->vrr_policy == COMP_VRR_ON) ||
                     (o->vrr_policy == COMP_VRR_ON_DEMAND && comp_window_focused_wants_vrr(s));
-    int vrr_arg = want_vrr ? 1 : -1;
+    bool need_vrr_off = !want_vrr &&
+                        (vrr_policy >= 0 ||
+                         wo->adaptive_sync_status == WLR_OUTPUT_ADAPTIVE_SYNC_ENABLED);
+    int vrr_arg = want_vrr ? 1 : (need_vrr_off ? 0 : -1);
+    int fallback_vrr = (need_vrr_off ||
+                        wo->adaptive_sync_status == WLR_OUTPUT_ADAPTIVE_SYNC_ENABLED) ? 0 : -1;
 
     /* Step 1: Full requested state (with HDR10 if requested) */
     if (try_test_and_commit(o, req_mode, req_w, req_h, req_mhz, scale, transform, vrr_arg, want_hdr)) {
@@ -908,17 +996,21 @@ commit_output_cascade(CompOutput *o, const char *mode_str, double scale,
 
     /* Step 2: Step down VRR -> "off" (keep HDR10 if requested) */
     if (want_vrr && try_test_and_commit(o, req_mode, req_w, req_h, req_mhz, scale, transform, 0, want_hdr)) {
-        o->vrr_policy      = COMP_VRR_OFF;
-        o->vrr_unsupported = true;
-        stepped_down       = true;
+        if (session_active) {
+            o->vrr_policy      = COMP_VRR_OFF;
+            o->vrr_unsupported = true;
+        }
+        stepped_down = true;
         goto out_ok;
     }
 
     /* Step 3: Step down HDR10 -> SDR 8-bit at the requested mode */
     if (want_hdr && try_test_and_commit(o, req_mode, req_w, req_h, req_mhz, scale, transform, vrr_arg, false)) {
-        o->hdr_kms_rejected = true;
-        o->hdr_reason       = "kms_rejected";
-        stepped_down        = true;
+        if (session_active) {
+            o->hdr_kms_rejected = true;
+            o->hdr_reason       = "kms_rejected";
+        }
+        stepped_down = true;
         goto out_ok;
     }
 
@@ -937,8 +1029,8 @@ commit_output_cascade(CompOutput *o, const char *mode_str, double scale,
             if (!cand)
                 break;
             ceil_mhz = cand->refresh;
-            if (try_test_and_commit(o, cand, 0, 0, 0, scale, transform, -1, false)) {
-                if (want_hdr) {
+            if (try_test_and_commit(o, cand, 0, 0, 0, scale, transform, fallback_vrr, false)) {
+                if (want_hdr && session_active) {
                     o->hdr_kms_rejected = true;
                     o->hdr_reason       = "kms_rejected";
                 }
@@ -950,8 +1042,8 @@ commit_output_cascade(CompOutput *o, const char *mode_str, double scale,
 
     /* Step 5: Step down to preferred mode (SDR) */
     const struct wlr_output_mode *pm = wlr_output_preferred_mode(wo);
-    if (pm && try_test_and_commit(o, pm, 0, 0, 0, scale, transform, -1, false)) {
-        if (want_hdr) {
+    if (pm && try_test_and_commit(o, pm, 0, 0, 0, scale, transform, fallback_vrr, false)) {
+        if (want_hdr && session_active) {
             o->hdr_kms_rejected = true;
             o->hdr_reason       = "kms_rejected";
         }
@@ -960,8 +1052,8 @@ commit_output_cascade(CompOutput *o, const char *mode_str, double scale,
     }
 
     /* Step 6: Apply scale/transform on current mode (SDR) */
-    if (try_test_and_commit(o, NULL, 0, 0, 0, scale, transform, -1, false)) {
-        if (want_hdr) {
+    if (try_test_and_commit(o, NULL, 0, 0, 0, scale, transform, fallback_vrr, false)) {
+        if (want_hdr && session_active) {
             o->hdr_kms_rejected = true;
             o->hdr_reason       = "kms_rejected";
         }
@@ -1013,6 +1105,8 @@ handle_hdr_auto_timer(void *data)
     if (!o || !o->server || !o->wlr_output)
         return 0;
     o->hdr_auto_timer_armed = false;
+    if (o->server->session && !o->server->session->active)
+        return 0;
     if (!o->wlr_output->enabled || o->hdr_policy != COMP_HDR_AUTO || !o->hdr_active)
         return 0;
     if (comp_window_has_visible_hdr_surface(o->server))
@@ -1021,6 +1115,9 @@ handle_hdr_auto_timer(void *data)
     if (try_test_and_commit(o, NULL, 0, 0, 0, -1.0, -1, -1, false)) {
         log_and_notify_hdr_transition(o);
         comp_ipc_emit_outputs(o->server);
+    } else if (o->hdr_auto_timer) {
+        wl_event_source_timer_update(o->hdr_auto_timer, 2000);
+        o->hdr_auto_timer_armed = true;
     }
     return 0;
 }
@@ -1029,6 +1126,8 @@ void
 comp_output_update_hdr_auto(CompServer *s)
 {
     if (!s || wl_list_empty(&s->outputs))
+        return;
+    if (s->session && !s->session->active)
         return;
 
     bool have_hdr_surface = false;
@@ -1270,6 +1369,11 @@ handle_new_output(void *owner, void *data)
         !comp_listen(o, &wo->events.destroy, handle_destroy)) {
         talloc_free(o);
         return;
+    }
+
+    if (s->locked) {
+        comp_fx_output_set_capture_blocked(wo, true);
+        o->lock_presented = false;
     }
 
     comp_output_apply_config(s);

@@ -447,6 +447,11 @@ static void on_im_unavailable(void *data, struct zwp_input_method_v2 *im) {
         zwp_input_method_v2_destroy(self->im);
         self->im = NULL;
     }
+    self->im_active = FALSE;
+    self->pending_im_active = FALSE;
+    if (self->visible && !self->manual_pinned) {
+        shell_osk_hide(self);
+    }
 }
 
 static const struct zwp_input_method_v2_listener im_listener = {

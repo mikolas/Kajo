@@ -140,6 +140,7 @@ struct _KajoFilesWindow {
     GtkWidget *bc_pop_hdr_lbl;
     GtkWidget *bc_pop_list_box;
     GCancellable *bc_pop_cancel;
+    guint64 bc_pop_gen;
     char *bc_pop_target_uri;
     gboolean pending_breadcrumb_scroll_end;
     guint breadcrumb_scroll_idle_id;
@@ -153,6 +154,12 @@ struct _KajoFilesWindow {
     GFile *monitored_dir;
     GFile *enum_target_dir;
     GCancellable *enum_cancel;
+    guint64 enum_gen;
+    GCancellable *fs_info_cancel;
+    guint64 fs_info_gen;
+    guint64 fs_total_bytes;
+    guint64 fs_free_bytes;
+    gboolean fs_info_valid;
     GCancellable *ops_cancel;
     guint active_ops_count;
     guint op_pulse_timer_id;
@@ -170,6 +177,7 @@ struct _KajoFilesWindow {
     GListStore *visible_store; /* Recycling view model backing GridView & ListView */
     GtkMultiSelection *selection_model;
     gboolean suppress_selection_sync;
+    gboolean disposing;
     gboolean template_disposed;
     GHashTable *nested_archive_origin; /* preview-cache archive path -> outer archive:// folder URI */
     char *last_mount_attempt_uri; /* guards against infinite NOT_MOUNTED retry loops */
@@ -211,6 +219,9 @@ void files_window_views_connect_toolbar_signals(KajoFilesWindow *self);
 /* Helpers shared across the window modules (defined in files_window.c unless noted). */
 gboolean files_window_is_read_only_archive(const KajoFilesWindow *self);
 gboolean files_window_is_virtual_network(const KajoFilesWindow *self);
+gboolean files_window_is_virtual_recent(const KajoFilesWindow *self);
+gboolean files_window_is_virtual_trash(const KajoFilesWindow *self);
+gboolean files_window_is_read_only_location(const KajoFilesWindow *self);
 void     files_window_set_image_for_item(GtkImage *img, const KajoFileItem *item);
 void     files_window_activate_file_item(KajoFilesWindow *self, KajoFileItem *item);
 void     files_window_set_selected_item_by_index(KajoFilesWindow *self, int idx);

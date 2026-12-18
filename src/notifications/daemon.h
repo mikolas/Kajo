@@ -24,6 +24,7 @@ typedef struct {
 typedef void (*NotificationHistoryCallback)(ShellNotificationDaemon *daemon, gpointer user_data);
 
 ShellNotificationDaemon *shell_notification_daemon_new(void);
+ShellNotificationDaemon *shell_notification_daemon_new_for_connection(GDBusConnection *connection);
 void                     shell_notification_daemon_destroy(ShellNotificationDaemon *daemon);
 
 const GPtrArray         *shell_notification_daemon_get_history(ShellNotificationDaemon *daemon);

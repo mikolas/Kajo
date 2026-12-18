@@ -66,6 +66,18 @@ static void power_update_uptime(PowerWidget *pw)
 
 /* --- Actions --- */
 
+static void
+on_power_logind_reply(GObject *source, GAsyncResult *res, gpointer user_data)
+{
+    const char *method = user_data;
+    g_autoptr(GError) err = NULL;
+    g_autoptr(GVariant) reply = g_dbus_proxy_call_finish(G_DBUS_PROXY(source), res, &err);
+    (void)reply;
+    if (err && !g_error_matches(err, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
+        g_warning("power: login1.%s failed: %s", method ? method : "?", err->message);
+    }
+}
+
 static void power_call_logind(PowerWidget *pw, const char *method)
 {
     if (!pw->logind_proxy) {
@@ -77,7 +89,7 @@ static void power_call_logind(PowerWidget *pw, const char *method)
                       method,
                       g_variant_new("(b)", TRUE),
                       G_DBUS_CALL_FLAGS_NONE,
-                      -1, NULL, NULL, NULL);
+                      10000, NULL, on_power_logind_reply, (gpointer)method);
 }
 
 static void power_show_main(PowerWidget *pw);
@@ -152,7 +164,8 @@ static void on_lock_clicked(GtkButton *btn G_GNUC_UNUSED, gpointer user_data)
         shell_app_lock_session(pw->base.app);
     } else if (pw && pw->logind_proxy) {
         g_dbus_proxy_call(pw->logind_proxy, "LockSessions", NULL,
-                          G_DBUS_CALL_FLAGS_NONE, -1, NULL, NULL, NULL);
+                          G_DBUS_CALL_FLAGS_NONE, 10000, NULL,
+                          on_power_logind_reply, (gpointer)"LockSessions");
     }
 }
 

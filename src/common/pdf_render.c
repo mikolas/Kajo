@@ -70,11 +70,32 @@ kajo_pdf_render_page_scaled(PopplerDocument            *doc,
 
     double out_pw = (rot == 90 || rot == 270) ? ph : pw;
     double out_ph = (rot == 90 || rot == 270) ? pw : ph;
-    int w = MAX(1, (int)(out_pw * clamped_scale + 0.5));
-    int h = MAX(1, (int)(out_ph * clamped_scale + 0.5));
+
+    const double max_dim = 8192.0;
+    double max_side = MAX(out_pw, out_ph);
+    if (max_side * clamped_scale > max_dim)
+        clamped_scale = max_dim / max_side;
+
+    int w = CLAMP((int)(out_pw * clamped_scale + 0.5), 1, 8192);
+    int h = CLAMP((int)(out_ph * clamped_scale + 0.5), 1, 8192);
 
     cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);
+    if (!surface || cairo_surface_status(surface) != CAIRO_STATUS_SUCCESS) {
+        if (surface)
+            cairo_surface_destroy(surface);
+        g_object_unref(page);
+        G_UNLOCK(pdf_render_lock);
+        return NULL;
+    }
     cairo_t *cr = cairo_create(surface);
+    if (!cr || cairo_status(cr) != CAIRO_STATUS_SUCCESS) {
+        if (cr)
+            cairo_destroy(cr);
+        cairo_surface_destroy(surface);
+        g_object_unref(page);
+        G_UNLOCK(pdf_render_lock);
+        return NULL;
+    }
 
     /* Render onto white background first (for DARK mode we tone-invert before drawing highlights). */
     if (tone == KAJO_PDF_TONE_SEPIA) {
@@ -143,8 +164,17 @@ kajo_pdf_render_page_scaled(PopplerDocument            *doc,
     cairo_destroy(cr);
     cairo_surface_flush(surface);
 
+    if (cairo_surface_status(surface) != CAIRO_STATUS_SUCCESS) {
+        cairo_surface_destroy(surface);
+        return NULL;
+    }
+
     int stride = cairo_image_surface_get_stride(surface);
     const unsigned char *data = cairo_image_surface_get_data(surface);
+    if (!data || stride <= 0) {
+        cairo_surface_destroy(surface);
+        return NULL;
+    }
     GBytes *bytes = g_bytes_new(data, (gsize)stride * (gsize)h);
 
 #if G_BYTE_ORDER == G_LITTLE_ENDIAN
@@ -163,16 +193,23 @@ kajo_pdf_render_page_scaled(PopplerDocument            *doc,
 GdkTexture *
 kajo_pdf_render_page_texture(PopplerDocument *doc, int page_index, int target_height)
 {
-    if (!doc || page_index < 0 || page_index >= poppler_document_get_n_pages(doc))
-        return NULL;
-
-    PopplerPage *page = poppler_document_get_page(doc, page_index);
-    if (!page)
+    if (!doc || page_index < 0)
         return NULL;
 
     double pw = 0.0, ph = 0.0;
-    poppler_page_get_size(page, &pw, &ph);
-    g_object_unref(page);
+    G_LOCK(pdf_render_lock);
+    if (page_index >= poppler_document_get_n_pages(doc)) {
+        G_UNLOCK(pdf_render_lock);
+        return NULL;
+    }
+
+    PopplerPage *page = poppler_document_get_page(doc, page_index);
+    if (page) {
+        poppler_page_get_size(page, &pw, &ph);
+        g_object_unref(page);
+    }
+    G_UNLOCK(pdf_render_lock);
+
     if (pw <= 1.0 || ph <= 1.0)
         return NULL;
 

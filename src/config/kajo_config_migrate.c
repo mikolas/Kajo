@@ -2,6 +2,7 @@
 #include "kajo_config_schema.h"
 #include <glib/gstdio.h>
 #include <json-glib/json-glib.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <sys/file.h>
 #include <unistd.h>
@@ -497,7 +498,14 @@ kajo_config_migrate_legacy_json(const char *config_dir)
     g_autofree gchar *lock_path = g_build_filename(config_dir, ".migrate.lock", NULL);
     int lock_fd = open(lock_path, O_CREAT | O_RDWR, 0600);
     if (lock_fd >= 0) {
-        flock(lock_fd, LOCK_EX);
+        while (flock(lock_fd, LOCK_EX) < 0) {
+            if (errno == EINTR)
+                continue;
+            g_warning("Config migration: failed to acquire lock '%s': %s",
+                      lock_path, g_strerror(errno));
+            close(lock_fd);
+            return FALSE;
+        }
     }
 
     g_autofree gchar *theme_path = g_build_filename(config_dir, KAJO_CFG_FILE_THEME, NULL);

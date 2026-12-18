@@ -118,6 +118,17 @@ resolve_type_description(const char *content_type,
     return g_strdup(content_type);
 }
 
+static char *
+safe_utf8_casefold(const char *str)
+{
+    if (!str)
+        return NULL;
+    if (g_utf8_validate(str, -1, NULL))
+        return g_utf8_casefold(str, -1);
+    g_autofree char *valid = g_utf8_make_valid(str, -1);
+    return g_utf8_casefold(valid, -1);
+}
+
 KajoFileItem *
 kajo_file_item_new_from_info(GFile *parent_dir, GFileInfo *info)
 {
@@ -135,9 +146,9 @@ kajo_file_item_new_from_info(GFile *parent_dir, GFileInfo *info)
     if (!disp || disp[0] == '\0') disp = name;
 
     self->name = g_strdup(name);
-    self->display_name = g_strdup(disp);
-    self->name_folded = g_utf8_casefold(self->name, -1);
-    self->display_folded = g_utf8_casefold(self->display_name, -1);
+    self->display_name = g_utf8_make_valid(disp, -1);
+    self->name_folded = safe_utf8_casefold(self->name);
+    self->display_folded = safe_utf8_casefold(self->display_name);
     self->collate_key = g_utf8_collate_key_for_filename(
         self->display_folded ? self->display_folded : self->display_name, -1
     );
@@ -229,9 +240,9 @@ kajo_file_item_new_manual(GFile *file,
     }
 
     self->name = g_strdup(name ? name : "item");
-    self->display_name = g_strdup(display_name ? display_name : self->name);
-    self->name_folded = g_utf8_casefold(self->name, -1);
-    self->display_folded = g_utf8_casefold(self->display_name, -1);
+    self->display_name = g_utf8_make_valid(display_name ? display_name : self->name, -1);
+    self->name_folded = safe_utf8_casefold(self->name);
+    self->display_folded = safe_utf8_casefold(self->display_name);
     self->collate_key = g_utf8_collate_key_for_filename(
         self->display_folded ? self->display_folded : self->display_name, -1
     );
@@ -263,9 +274,9 @@ kajo_file_item_new_network_location(const char *display_name,
     self->uri = g_strdup(target_uri);
     self->target_uri = g_strdup(target_uri);
     self->name = g_strdup(label);
-    self->display_name = g_strdup(label);
-    self->name_folded = g_utf8_casefold(self->name, -1);
-    self->display_folded = g_utf8_casefold(self->display_name, -1);
+    self->display_name = g_utf8_make_valid(label, -1);
+    self->name_folded = safe_utf8_casefold(self->name);
+    self->display_folded = safe_utf8_casefold(self->display_name);
     self->collate_key = g_utf8_collate_key_for_filename(
         self->display_folded ? self->display_folded : self->display_name, -1
     );
@@ -759,7 +770,7 @@ kajo_file_item_matches_filter(const KajoFileItem *item,
     if (!search_query || search_query[0] == '\0')
         return TRUE;
 
-    g_autofree char *q_folded = g_utf8_casefold(search_query, -1);
+    g_autofree char *q_folded = safe_utf8_casefold(search_query);
     const char *q = q_folded ? q_folded : search_query;
 
     if (item->display_folded && strstr(item->display_folded, q) != NULL)

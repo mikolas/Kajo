@@ -81,6 +81,9 @@ typedef struct CompScreenshot {
     bool                      shutting_down;
     ScreenshotJobResult      *res_head;
     ScreenshotJobResult      *res_tail;
+
+    /* Active non-blocking clipboard PNG pipe writers */
+    struct wl_list            pipe_writers;
 } CompScreenshot;
 
 /* Overlay scene UI, PNG writer & clipboard helpers implemented in comp_screenshot_ui.c */
@@ -89,6 +92,7 @@ void comp_screenshot_update_selection_scene(CompScreenshot *ss);
 bool comp_screenshot_setup_overlay(CompScreenshot *ss, const struct wlr_box *obox,
                                    uint8_t *pixels, int phys_w, int phys_h, double scale);
 void comp_screenshot_close_overlay(CompScreenshot *ss);
+void comp_screenshot_cleanup_pipe_writers(CompScreenshot *ss);
 void comp_screenshot_dispatch_worker(CompServer *s, uint8_t *owned_argb, int width, int height);
 int  comp_screenshot_handle_worker_notify_fd(int fd, uint32_t mask, void *data);
 

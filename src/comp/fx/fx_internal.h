@@ -182,6 +182,9 @@ void fx_glass_surface_clear_targets(CompFxSurface *fx);
 void fx_glass_system_invalidate_all(CompFxSystem *sys);
 bool fx_glass_prepare_output(CompFxSystem *sys, struct CompOutput *output,
                              CompFxOutputTrack *track, double now_s);
+void fx_glass_draw_screenshot(CompFxSystem *sys, CompFxSurface *fx,
+                              struct wlr_scene_output *source_so,
+                              const struct wlr_kfx_render_ctx *shot_ctx);
 
 bool fx_transition_init_shaders(CompFxSystem *sys);
 void fx_transition_destroy_shaders(CompFxSystem *sys);

@@ -681,6 +681,9 @@ kajo_player_mpv_new(GtkGLArea *gl_area,
             mpv_observe_property(self->mpv, PROP_CHAPTER_LIST, "chapter-list", MPV_FORMAT_NODE);
 
             mpv_set_wakeup_callback(self->mpv, on_mpv_wakeup, self);
+        } else {
+            mpv_terminate_destroy(self->mpv);
+            self->mpv = NULL;
         }
     }
 

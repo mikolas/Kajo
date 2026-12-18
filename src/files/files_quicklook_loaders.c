@@ -60,11 +60,15 @@ on_ql_image_ready(GObject *source G_GNUC_UNUSED,
                   GAsyncResult *res,
                   gpointer user_data)
 {
-    g_autoptr(KajoAliveToken) tok = user_data;
+    KajoQlGenCtx *ctx = user_data;
+    KajoQuickLook *self = kajo_alive_token_get(ctx->alive);
+    guint64 gen = ctx->gen;
+    kajo_ql_gen_ctx_free(ctx);
+
     g_autoptr(GError) error = NULL;
     g_autoptr(GdkTexture) tex = g_task_propagate_pointer(G_TASK(res), &error);
-    KajoQuickLook *self = kajo_alive_token_get(tok);
-    if (!self || g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED) ||
+    if (!self || gen != self->preview_gen ||
+        g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED) ||
         !self->ql_picture || !self->ql_img_info_lbl)
         return;
 
@@ -91,13 +95,16 @@ on_ql_image_ready(GObject *source G_GNUC_UNUSED,
 static void
 on_text_bytes_ready(GObject *source, GAsyncResult *res, gpointer user_data)
 {
-    g_autoptr(KajoAliveToken) tok = user_data;
+    KajoQlGenCtx *ctx = user_data;
+    KajoQuickLook *self = kajo_alive_token_get(ctx->alive);
+    guint64 gen = ctx->gen;
+    kajo_ql_gen_ctx_free(ctx);
+
     g_autoptr(GError) error = NULL;
     g_autoptr(GBytes) bytes = g_input_stream_read_bytes_finish(G_INPUT_STREAM(source), res, &error);
-    g_input_stream_close(G_INPUT_STREAM(source), NULL, NULL);
+    g_input_stream_close_async(G_INPUT_STREAM(source), G_PRIORITY_DEFAULT, NULL, NULL, NULL);
 
-    KajoQuickLook *self = kajo_alive_token_get(tok);
-    if (!self || !self->ql_text_buf)
+    if (!self || gen != self->preview_gen || !self->ql_text_buf)
         return;
 
     if (error) {
@@ -121,16 +128,25 @@ on_text_bytes_ready(GObject *source, GAsyncResult *res, gpointer user_data)
 static void
 on_text_open_ready(GObject *source, GAsyncResult *res, gpointer user_data)
 {
-    g_autoptr(KajoAliveToken) tok = user_data;
+    KajoQlGenCtx *ctx = user_data;
+    KajoQuickLook *self = kajo_alive_token_get(ctx->alive);
+    guint64 gen = ctx->gen;
+    kajo_ql_gen_ctx_free(ctx);
+
     g_autoptr(GError) error = NULL;
     g_autoptr(GFileInputStream) stream = g_file_read_finish(G_FILE(source), res, &error);
 
-    KajoQuickLook *self = kajo_alive_token_get(tok);
-    if (!self)
+    if (!self || gen != self->preview_gen) {
+        if (stream)
+            g_input_stream_close_async(G_INPUT_STREAM(stream), G_PRIORITY_DEFAULT, NULL, NULL, NULL);
         return;
+    }
 
-    if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+    if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
+        if (stream)
+            g_input_stream_close_async(G_INPUT_STREAM(stream), G_PRIORITY_DEFAULT, NULL, NULL, NULL);
         return;
+    }
 
     if (!stream) {
         if (self->ql_text_buf)
@@ -144,16 +160,19 @@ on_text_open_ready(GObject *source, GAsyncResult *res, gpointer user_data)
         G_PRIORITY_DEFAULT,
         self->preview_cancel,
         on_text_bytes_ready,
-        kajo_alive_token_ref(self->alive)
+        kajo_ql_gen_ctx_new(self->alive, gen)
     );
 }
 
 static void
 on_folder_preview_enum_ready(GPtrArray *items, GError *error, gpointer user_data)
 {
-    g_autoptr(KajoAliveToken) tok = user_data;
-    KajoQuickLook *self = kajo_alive_token_get(tok);
-    if (!self) {
+    KajoQlGenCtx *ctx = user_data;
+    KajoQuickLook *self = kajo_alive_token_get(ctx->alive);
+    guint64 gen = ctx->gen;
+    kajo_ql_gen_ctx_free(ctx);
+
+    if (!self || gen != self->preview_gen) {
         if (items)
             g_ptr_array_unref(items);
         return;
@@ -270,6 +289,107 @@ populate_quicklook_info_card(KajoQuickLook *self, KajoFileItem *item)
     gtk_label_set_text(GTK_LABEL(self->ql_info_details_lbl), details);
 }
 
+typedef struct {
+    PopplerDocument *doc;
+    int              n_pages;
+    GdkTexture      *first_page_tex;
+} QlPdfOpenResult;
+
+static void
+ql_pdf_open_result_free(gpointer data)
+{
+    QlPdfOpenResult *r = data;
+    if (!r) return;
+    g_clear_object(&r->doc);
+    g_clear_object(&r->first_page_tex);
+    g_free(r);
+}
+
+static void
+ql_pdf_open_thread_cb(GTask *task,
+                      gpointer source_object,
+                      gpointer task_data G_GNUC_UNUSED,
+                      GCancellable *cancellable)
+{
+    GFile *file = G_FILE(source_object);
+    GError *err = NULL;
+
+    if (g_cancellable_set_error_if_cancelled(cancellable, &err)) {
+        g_task_return_error(task, err);
+        return;
+    }
+
+    PopplerDocument *doc = poppler_document_new_from_gfile(file, NULL, cancellable, &err);
+    if (!doc) {
+        g_task_return_error(task, err ? err : g_error_new_literal(G_IO_ERROR, G_IO_ERROR_FAILED, "PDF open failed"));
+        return;
+    }
+
+    int n_pages = poppler_document_get_n_pages(doc);
+    GdkTexture *tex = (n_pages > 0) ? kajo_pdf_render_page_texture(doc, 0, 720) : NULL;
+
+    if (g_cancellable_set_error_if_cancelled(cancellable, &err)) {
+        g_clear_object(&tex);
+        g_object_unref(doc);
+        g_task_return_error(task, err);
+        return;
+    }
+
+    QlPdfOpenResult *out = g_new0(QlPdfOpenResult, 1);
+    out->doc = doc;
+    out->n_pages = n_pages;
+    out->first_page_tex = tex;
+    g_task_return_pointer(task, out, ql_pdf_open_result_free);
+}
+
+static void
+on_ql_pdf_open_ready(GObject *source G_GNUC_UNUSED,
+                     GAsyncResult *res,
+                     gpointer user_data)
+{
+    KajoQlGenCtx *ctx = user_data;
+    KajoQuickLook *self = kajo_alive_token_get(ctx->alive);
+    guint64 gen = ctx->gen;
+    kajo_ql_gen_ctx_free(ctx);
+
+    g_autoptr(GError) error = NULL;
+    QlPdfOpenResult *out = g_task_propagate_pointer(G_TASK(res), &error);
+    if (!self || gen != self->preview_gen ||
+        g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
+        ql_pdf_open_result_free(out);
+        return;
+    }
+
+    if (!out || !out->doc) {
+        ql_pdf_open_result_free(out);
+        if (self->current_item)
+            populate_quicklook_info_card(self, self->current_item);
+        return;
+    }
+
+    g_clear_object(&self->pdf_doc);
+    self->pdf_doc = g_steal_pointer(&out->doc);
+    self->pdf_n_pages = out->n_pages;
+    self->pdf_page_idx = 0;
+
+    if (self->ql_pdf_picture && out->first_page_tex)
+        gtk_picture_set_paintable(GTK_PICTURE(self->ql_pdf_picture), GDK_PAINTABLE(out->first_page_tex));
+
+    g_autofree char *pg_txt = g_strdup_printf(
+        "PDF DOCUMENT  •  PAGE %d / %d",
+        self->pdf_n_pages > 0 ? 1 : 0,
+        self->pdf_n_pages
+    );
+    if (self->ql_pdf_page_lbl)
+        gtk_label_set_text(GTK_LABEL(self->ql_pdf_page_lbl), pg_txt);
+    if (self->ql_pdf_prev_btn)
+        gtk_widget_set_sensitive(self->ql_pdf_prev_btn, FALSE);
+    if (self->ql_pdf_next_btn)
+        gtk_widget_set_sensitive(self->ql_pdf_next_btn, self->pdf_n_pages > 1);
+
+    ql_pdf_open_result_free(out);
+}
+
 static void
 populate_quicklook_modal_file(KajoQuickLook *self, KajoFileItem *item, GFile *file)
 {
@@ -280,18 +400,21 @@ populate_quicklook_modal_file(KajoQuickLook *self, KajoFileItem *item, GFile *fi
                          (g_str_has_prefix(ctype, "video/") || g_str_has_prefix(ctype, "audio/")));
     g_autofree char *sz_str = kajo_files_format_size(kajo_file_item_get_size(item), is_dir);
 
-    /* 2. PDF Document Preview (Poppler) */
+    /* 2. PDF Document Preview (Async Poppler off main thread) */
     if ((ctype && g_strcmp0(ctype, "application/pdf") == 0) ||
         (name && g_str_has_suffix(name, ".pdf"))) {
-        g_autoptr(GError) pdf_err = NULL;
-        self->pdf_doc = poppler_document_new_from_gfile(file, NULL, NULL, &pdf_err);
-        if (self->pdf_doc) {
-            self->pdf_n_pages = poppler_document_get_n_pages(self->pdf_doc);
-            self->pdf_page_idx = 0;
-            gtk_stack_set_visible_child_name(GTK_STACK(self->ql_stack), "pdf");
-            kajo_ql_update_pdf_page(self);
-            return;
-        }
+        gtk_stack_set_visible_child_name(GTK_STACK(self->ql_stack), "pdf");
+        if (self->ql_pdf_page_lbl)
+            gtk_label_set_text(GTK_LABEL(self->ql_pdf_page_lbl), "Loading PDF...");
+        if (self->ql_pdf_prev_btn)
+            gtk_widget_set_sensitive(self->ql_pdf_prev_btn, FALSE);
+        if (self->ql_pdf_next_btn)
+            gtk_widget_set_sensitive(self->ql_pdf_next_btn, FALSE);
+
+        g_autoptr(GTask) task = g_task_new(file, self->preview_cancel, on_ql_pdf_open_ready,
+                                           kajo_ql_gen_ctx_new(self->alive, self->preview_gen));
+        g_task_run_in_thread(task, ql_pdf_open_thread_cb);
+        return;
     }
 
     /* 3. Image Preview (single async off-thread decode) */
@@ -303,7 +426,8 @@ populate_quicklook_modal_file(KajoQuickLook *self, KajoFileItem *item, GFile *fi
         meta->type_desc = g_strdup(kajo_file_item_get_type_description(item));
         meta->size_str = g_strdup(sz_str);
 
-        g_autoptr(GTask) task = g_task_new(file, self->preview_cancel, on_ql_image_ready, kajo_alive_token_ref(self->alive));
+        g_autoptr(GTask) task = g_task_new(file, self->preview_cancel, on_ql_image_ready,
+                                           kajo_ql_gen_ctx_new(self->alive, self->preview_gen));
         g_task_set_task_data(task, meta, quicklook_image_task_data_free);
         g_task_run_in_thread(task, ql_image_decode_thread_cb);
         return;
@@ -328,7 +452,8 @@ populate_quicklook_modal_file(KajoQuickLook *self, KajoFileItem *item, GFile *fi
     if (kajo_files_is_text_or_code(ctype, name)) {
         gtk_stack_set_visible_child_name(GTK_STACK(self->ql_stack), "text");
         gtk_text_buffer_set_text(self->ql_text_buf, "Loading preview...", -1);
-        g_file_read_async(file, G_PRIORITY_DEFAULT, self->preview_cancel, on_text_open_ready, kajo_alive_token_ref(self->alive));
+        g_file_read_async(file, G_PRIORITY_DEFAULT, self->preview_cancel, on_text_open_ready,
+                          kajo_ql_gen_ctx_new(self->alive, self->preview_gen));
         return;
     }
 
@@ -339,9 +464,12 @@ populate_quicklook_modal_file(KajoQuickLook *self, KajoFileItem *item, GFile *fi
 static void
 on_ql_archive_temp_ready(GFile *temp_file, GError *error, gpointer user_data)
 {
-    g_autoptr(KajoAliveToken) tok = user_data;
-    KajoQuickLook *self = kajo_alive_token_get(tok);
-    if (!self)
+    KajoQlGenCtx *ctx = user_data;
+    KajoQuickLook *self = kajo_alive_token_get(ctx->alive);
+    guint64 gen = ctx->gen;
+    kajo_ql_gen_ctx_free(ctx);
+
+    if (!self || gen != self->preview_gen)
         return;
 
     if (error && g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
@@ -384,6 +512,7 @@ populate_quicklook_modal(KajoQuickLook *self)
         g_clear_object(&self->preview_cancel);
     }
     self->preview_cancel = g_cancellable_new();
+    self->preview_gen++;
 
     kajo_ql_clear_preview_state(self);
 
@@ -402,7 +531,8 @@ populate_quicklook_modal(KajoQuickLook *self)
     if (is_dir) {
         gtk_stack_set_visible_child_name(GTK_STACK(self->ql_stack), "folder");
         gtk_label_set_text(GTK_LABEL(self->ql_folder_summary_lbl), "Scanning folder...");
-        kajo_files_enumerate_async(file, self->preview_cancel, on_folder_preview_enum_ready, kajo_alive_token_ref(self->alive));
+        kajo_files_enumerate_async(file, self->preview_cancel, on_folder_preview_enum_ready,
+                                   kajo_ql_gen_ctx_new(self->alive, self->preview_gen));
         return;
     }
 
@@ -415,7 +545,7 @@ populate_quicklook_modal(KajoQuickLook *self)
             item_uri,
             self->preview_cancel,
             on_ql_archive_temp_ready,
-            kajo_alive_token_ref(self->alive)
+            kajo_ql_gen_ctx_new(self->alive, self->preview_gen)
         );
         return;
     }
@@ -513,11 +643,15 @@ on_insp_image_thumb_ready(GObject *source G_GNUC_UNUSED,
                           GAsyncResult *res,
                           gpointer user_data)
 {
-    g_autoptr(KajoAliveToken) tok = user_data;
+    KajoQlGenCtx *ctx = user_data;
+    KajoQuickLook *self = kajo_alive_token_get(ctx->alive);
+    guint64 gen = ctx->gen;
+    kajo_ql_gen_ctx_free(ctx);
+
     g_autoptr(GError) error = NULL;
     g_autoptr(GdkTexture) tex = g_task_propagate_pointer(G_TASK(res), &error);
-    KajoQuickLook *self = kajo_alive_token_get(tok);
-    if (!self || !tex || g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+    if (!self || gen != self->insp_thumb_gen || !tex ||
+        g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
         return;
 
     if (self->insp_picture && self->insp_preview_stack) {
@@ -558,11 +692,15 @@ on_insp_pdf_thumb_ready(GObject *source G_GNUC_UNUSED,
                         GAsyncResult *res,
                         gpointer user_data)
 {
-    g_autoptr(KajoAliveToken) tok = user_data;
+    KajoQlGenCtx *ctx = user_data;
+    KajoQuickLook *self = kajo_alive_token_get(ctx->alive);
+    guint64 gen = ctx->gen;
+    kajo_ql_gen_ctx_free(ctx);
+
     g_autoptr(GError) error = NULL;
     g_autoptr(GdkTexture) tex = g_task_propagate_pointer(G_TASK(res), &error);
-    KajoQuickLook *self = kajo_alive_token_get(tok);
-    if (!self || !tex || g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+    if (!self || gen != self->insp_thumb_gen || !tex ||
+        g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
         return;
 
     if (self->insp_picture && self->insp_preview_stack) {
@@ -576,6 +714,7 @@ kajo_quicklook_set_item(KajoQuickLook *self, KajoFileItem *item, GFile *current_
 {
     g_return_if_fail(self != NULL);
 
+    self->insp_thumb_gen++;
     if (self->insp_thumb_cancel) {
         g_cancellable_cancel(self->insp_thumb_cancel);
         g_clear_object(&self->insp_thumb_cancel);
@@ -637,6 +776,8 @@ kajo_quicklook_set_item(KajoQuickLook *self, KajoFileItem *item, GFile *current_
         gtk_widget_set_visible(self->insp_btn_exec, FALSE);
         gtk_widget_set_sensitive(self->insp_btn_rename, FALSE);
         gtk_widget_set_sensitive(self->insp_btn_trash, FALSE);
+        if (kajo_quicklook_is_visible(self))
+            kajo_quicklook_hide(self);
         return;
     }
 
@@ -677,7 +818,8 @@ kajo_quicklook_set_item(KajoQuickLook *self, KajoFileItem *item, GFile *current_
             self->insp_thumb_cancel = g_cancellable_new();
             int scale = self->insp_picture ? gtk_widget_get_scale_factor(self->insp_picture) : 1;
             int max_px = CLAMP(scale, 1, 2) * QUICKLOOK_INSP_THUMB_BASE_PX;
-            g_autoptr(GTask) task = g_task_new(file, self->insp_thumb_cancel, on_insp_image_thumb_ready, kajo_alive_token_ref(self->alive));
+            g_autoptr(GTask) task = g_task_new(file, self->insp_thumb_cancel, on_insp_image_thumb_ready,
+                                               kajo_ql_gen_ctx_new(self->alive, self->insp_thumb_gen));
             g_task_set_task_data(task, GINT_TO_POINTER(max_px), NULL);
             g_task_run_in_thread(task, insp_image_thumb_thread_cb);
         }
@@ -687,7 +829,8 @@ kajo_quicklook_set_item(KajoQuickLook *self, KajoFileItem *item, GFile *current_
         gtk_stack_set_visible_child_name(GTK_STACK(self->insp_preview_stack), "icon");
         if (file) {
             self->insp_thumb_cancel = g_cancellable_new();
-            g_autoptr(GTask) task = g_task_new(file, self->insp_thumb_cancel, on_insp_pdf_thumb_ready, kajo_alive_token_ref(self->alive));
+            g_autoptr(GTask) task = g_task_new(file, self->insp_thumb_cancel, on_insp_pdf_thumb_ready,
+                                               kajo_ql_gen_ctx_new(self->alive, self->insp_thumb_gen));
             g_task_run_in_thread(task, insp_pdf_thumb_thread_cb);
         }
     } else {
@@ -748,6 +891,7 @@ kajo_quicklook_hide(KajoQuickLook *self)
     if (!self || !self->ql_backdrop)
         return;
 
+    self->preview_gen++;
     if (self->preview_cancel) {
         g_cancellable_cancel(self->preview_cancel);
         g_clear_object(&self->preview_cancel);
