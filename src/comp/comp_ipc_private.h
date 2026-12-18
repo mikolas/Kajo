@@ -42,6 +42,7 @@ struct CompIpcState {
     int                     listen_fd;
     struct wl_event_source *listen_ev;
     bool                    has_socket_stat;
+    bool                    uses_fallback_dir;
     dev_t                   socket_dev;
     ino_t                   socket_ino;
     struct wl_list          clients;        /* CompIpcClient.link */
