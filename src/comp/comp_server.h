@@ -501,6 +501,7 @@ void   comp_input_apply_config(CompServer *server);
 void   comp_input_map_devices_to_output(CompServer *server, struct wlr_output *output);
 void   comp_input_add_keyboard_device(CompServer *server, struct wlr_input_device *dev);
 void     comp_input_update_capabilities(CompServer *server);
+void     comp_input_disarm_all_repeats(CompServer *server);
 void     comp_input_refresh_pointer_focus(CompServer *server, uint32_t time_msec);
 uint32_t comp_input_mods_from_wlr(uint32_t wlr_mods);
 bool     comp_input_switch_keyboard_layout(CompServer *server, int idx);

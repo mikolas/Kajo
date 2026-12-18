@@ -12,9 +12,10 @@ export WLR_BACKENDS=headless WLR_RENDERER="${WLR_RENDERER:-pixman}" WLR_LIBINPUT
 export KAJO_COMP_NO_XWAYLAND=1
 export KAJO_DEFAULTS_DIR="$(cd "$(dirname "$0")/../../data/defaults" && pwd)"
 unset WAYLAND_DISPLAY DISPLAY WAYLAND_SOCKET KAJO_COMP_SOCKET NIRI_SOCKET KAJO_CONFIG_DIR
-# Private runtime dir so the test never touches the user's live sockets
+# Private runtime/state dirs so the test never touches the user's live sockets or session logs
 RT="$(mktemp -d)"
 export XDG_RUNTIME_DIR="$RT"
+export XDG_STATE_HOME="$RT/state"
 trap 'rm -rf "$RT"' EXIT
 
 check() { # name expected actual

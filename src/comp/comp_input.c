@@ -85,6 +85,17 @@ keyboard_disarm_repeat(CompKeyboard *k)
         wl_event_source_timer_update(k->repeat_timer, 0);
 }
 
+void
+comp_input_disarm_all_repeats(CompServer *s)
+{
+    if (!s)
+        return;
+    CompKeyboard *k;
+    wl_list_for_each(k, &s->keyboards, link) {
+        keyboard_disarm_repeat(k);
+    }
+}
+
 static int
 handle_keyboard_repeat_timer(void *data)
 {

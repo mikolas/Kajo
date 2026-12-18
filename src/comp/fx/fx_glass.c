@@ -45,24 +45,36 @@ glass_resolve_style(const CompFxSystem *sys, const CompFxSurface *fx)
     return sys ? sys->cfg.glass.style : COMP_FX_GLASS_FROSTED;
 }
 
+#define GLASS_TARGET_BUCKET_ALIGN 64
+
 static bool
 ensure_pooled_target(CompFxSystem *sys, struct wlr_renderer *r,
-                     struct wlr_kfx_target **slot, int req_w, int req_h)
+                     struct wlr_kfx_target **slot, int req_w, int req_h,
+                     bool *out_replaced)
 {
+    int bw = (req_w + GLASS_TARGET_BUCKET_ALIGN - 1) & ~(GLASS_TARGET_BUCKET_ALIGN - 1);
+    int bh = (req_h + GLASS_TARGET_BUCKET_ALIGN - 1) & ~(GLASS_TARGET_BUCKET_ALIGN - 1);
+    if (bw < GLASS_TARGET_BUCKET_ALIGN) bw = GLASS_TARGET_BUCKET_ALIGN;
+    if (bh < GLASS_TARGET_BUCKET_ALIGN) bh = GLASS_TARGET_BUCKET_ALIGN;
+
     if (*slot) {
         int cur_w = 0, cur_h = 0;
         wlr_kfx_target_get_size(*slot, &cur_w, &cur_h);
         uint64_t cur_area = (cur_w > 0 && cur_h > 0) ? (uint64_t)cur_w * (uint64_t)cur_h : 0;
-        uint64_t req_area = (req_w > 0 && req_h > 0) ? (uint64_t)req_w * (uint64_t)req_h : 0;
-        if (cur_w < req_w || cur_h < req_h ||
-            cur_w > req_w + 256 || cur_h > req_h + 256 ||
+        uint64_t req_area = (uint64_t)bw * (uint64_t)bh;
+        if (cur_w < bw || cur_h < bh ||
+            cur_w > bw + 256 || cur_h > bh + 256 ||
             req_area * 2 < cur_area) {
             fx_target_release(sys, *slot);
             *slot = NULL;
+            if (out_replaced)
+                *out_replaced = true;
         }
     }
     if (!*slot) {
         *slot = wlr_kfx_target_acquire(r, req_w, req_h);
+        if (out_replaced)
+            *out_replaced = true;
         if (!*slot)
             return false;
     }
@@ -330,16 +342,27 @@ recompute_glass_target(CompFxSystem *sys,
     if (req_w < 1) req_w = 1;
     if (req_h < 1) req_h = 1;
 
-    if (!ensure_pooled_target(sys, r, &go->target, req_w, req_h))
+    bool target_replaced = false;
+    if (!ensure_pooled_target(sys, r, &go->target, req_w, req_h, &target_replaced)) {
+        if (target_replaced)
+            go->valid = false;
         return false;
+    }
 
     if (dual) {
-        if (!ensure_pooled_target(sys, r, &go->aux_target, req_w, req_h))
+        if (!ensure_pooled_target(sys, r, &go->aux_target, req_w, req_h, &target_replaced)) {
+            if (target_replaced)
+                go->valid = false;
             return false;
+        }
     } else if (go->aux_target) {
         fx_target_release(sys, go->aux_target);
         go->aux_target = NULL;
+        target_replaced = true;
     }
+
+    if (target_replaced)
+        go->valid = false;
 
     struct wlr_scene_node *boundary = NULL;
     if (is_xray && sys->server && sys->server->tree_tiled) {
@@ -357,6 +380,10 @@ recompute_glass_target(CompFxSystem *sys,
     struct wlr_box t0_src = {0};
     if (!wlr_kfx_scene_output_render_below(so, boundary, sample_logical_box,
                                            capture_dst, ds, &t0_src)) {
+        return false;
+    }
+    if (dual && (t0_src.width <= 0 || t0_src.height <= 0)) {
+        go->valid = false;
         return false;
     }
     go->t0_src_box       = t0_src;
@@ -484,8 +511,10 @@ recompute_glass_target(CompFxSystem *sys,
             if (levels[i])
                 fx_target_release(sys, levels[i]);
         }
-        if (!ok)
+        if (!ok) {
+            go->valid = false;
             return false;
+        }
     }
 
     go->built_style = style;

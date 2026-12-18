@@ -226,6 +226,14 @@ handle_new_session_lock(void *owner, void *data)
     s->locked      = true;
     s->active_lock = lock;
     comp_overview_close_immediate(s);
+    comp_switcher_cancel(s);
+    comp_screenshot_cancel(s);
+    comp_window_end_grab(s);
+    comp_input_disarm_all_repeats(s);
+    s->xwayland_or_focus = NULL;
+    comp_protocols_check_pointer_constraint(s, NULL);
+    if (s->seat)
+        wlr_seat_pointer_clear_focus(s->seat);
     comp_window_destroy_capture_sources(s);
     comp_lock_idle_reconfigure_output(s);
     comp_layer_arrange(s);
@@ -366,9 +374,13 @@ handle_output_power_set_mode(void *owner, void *data)
 
     struct wlr_output_state st;
     wlr_output_state_init(&st);
-    wlr_output_state_set_enabled(&st, ev->mode == ZWLR_OUTPUT_POWER_V1_MODE_ON);
-    if (wlr_output_test_state(ev->output, &st))
-        wlr_output_commit_state(ev->output, &st);
+    bool enable = (ev->mode == ZWLR_OUTPUT_POWER_V1_MODE_ON);
+    wlr_output_state_set_enabled(&st, enable);
+    if (wlr_output_test_state(ev->output, &st) &&
+        wlr_output_commit_state(ev->output, &st) &&
+        enable) {
+        wlr_output_schedule_frame(ev->output);
+    }
     wlr_output_state_finish(&st);
 }
 

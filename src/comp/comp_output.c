@@ -479,7 +479,9 @@ handle_frame(void *owner, void *data)
 
     comp_window_tick_frame(s, now_s);
     bool ov_animating = comp_overview_tick_frame(s, now_s);
+    uint32_t seq_before_hdr = o->wlr_output->commit_seq;
     comp_output_update_hdr_auto(s);
+    bool hdr_committed = (o->wlr_output->commit_seq != seq_before_hdr);
     bool fx_animating = comp_fx_output_prepare(o, now_s);
 
     struct wlr_scene_output_state_options scene_opts = {
@@ -489,20 +491,22 @@ handle_frame(void *owner, void *data)
         scene_opts.color_transform ? &scene_opts : NULL;
 
     bool lock_active = s->locked;
-    bool committed = false;
-    if (!lock_active && comp_window_focused_wants_tearing(s) &&
-        wlr_scene_output_needs_frame(o->scene_output)) {
-        struct wlr_output_state st;
-        wlr_output_state_init(&st);
-        if (wlr_scene_output_build_state(o->scene_output, &st, opts_ptr)) {
-            st.tearing_page_flip = true;
-            if (!wlr_output_test_state(o->wlr_output, &st))
-                st.tearing_page_flip = false;
-            committed = wlr_output_commit_state(o->wlr_output, &st);
+    bool committed = hdr_committed;
+    if (!hdr_committed) {
+        if (!lock_active && comp_window_focused_wants_tearing(s) &&
+            wlr_scene_output_needs_frame(o->scene_output)) {
+            struct wlr_output_state st;
+            wlr_output_state_init(&st);
+            if (wlr_scene_output_build_state(o->scene_output, &st, opts_ptr)) {
+                st.tearing_page_flip = true;
+                if (!wlr_output_test_state(o->wlr_output, &st))
+                    st.tearing_page_flip = false;
+                committed = wlr_output_commit_state(o->wlr_output, &st);
+            }
+            wlr_output_state_finish(&st);
+        } else {
+            committed = wlr_scene_output_commit(o->scene_output, opts_ptr);
         }
-        wlr_output_state_finish(&st);
-    } else {
-        committed = wlr_scene_output_commit(o->scene_output, opts_ptr);
     }
     if (committed)
         wlr_scene_output_send_frame_done(o->scene_output, &now);
