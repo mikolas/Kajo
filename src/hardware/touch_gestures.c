@@ -271,6 +271,73 @@ shell_touch_tracker_feed_event(ShellTouchTracker *tracker,
 
 /* --- Wayland wl_output Transform Listener --- */
 
+typedef struct {
+    ShellTouchGestures *owner;
+    uint32_t            global_name;
+    uint32_t            version;
+    struct wl_output   *wl_output;
+    gchar              *name;
+    gboolean            has_transform;
+    int32_t             rotation_deg;
+} TouchOutputEntry;
+
+static gboolean
+touch_output_is_internal_name(const gchar *name)
+{
+    if (!name || !*name)
+        return FALSE;
+    return g_str_has_prefix(name, "eDP") ||
+           g_str_has_prefix(name, "DSI") ||
+           g_str_has_prefix(name, "LVDS");
+}
+
+static void
+touch_output_entry_free(gpointer data)
+{
+    TouchOutputEntry *entry = data;
+    if (!entry)
+        return;
+    if (entry->wl_output) {
+        if (entry->version >= WL_OUTPUT_RELEASE_SINCE_VERSION)
+            wl_output_release(entry->wl_output);
+        else
+            wl_output_destroy(entry->wl_output);
+        entry->wl_output = NULL;
+    }
+    g_free(entry->name);
+    g_free(entry);
+}
+
+static void
+touch_gestures_sync_output_rotation(ShellTouchGestures *self)
+{
+    if (!self || !self->wl_outputs)
+        return;
+
+    TouchOutputEntry *picked = NULL;
+    for (guint i = 0; i < self->wl_outputs->len; i++) {
+        TouchOutputEntry *entry = g_ptr_array_index(self->wl_outputs, i);
+        if (!entry || !entry->has_transform)
+            continue;
+        if (touch_output_is_internal_name(entry->name)) {
+            picked = entry;
+            break;
+        }
+        if (!picked)
+            picked = entry;
+    }
+
+    if (picked) {
+        self->has_wl_transform = TRUE;
+        self->wl_rotation_deg = picked->rotation_deg;
+        shell_touch_tracker_set_rotation(&self->tracker, picked->rotation_deg);
+    } else {
+        self->has_wl_transform = FALSE;
+        self->wl_rotation_deg = 0;
+        shell_touch_tracker_set_rotation(&self->tracker, 0);
+    }
+}
+
 static void
 on_output_geometry(void *data,
                    struct wl_output *wl_output G_GNUC_UNUSED,
@@ -283,8 +350,8 @@ on_output_geometry(void *data,
                    const char *model G_GNUC_UNUSED,
                    int32_t transform)
 {
-    ShellTouchGestures *self = data;
-    if (!self) return;
+    TouchOutputEntry *entry = data;
+    if (!entry || !entry->owner) return;
 
     int32_t deg = 0;
     switch (transform) {
@@ -305,9 +372,9 @@ on_output_geometry(void *data,
             break;
     }
 
-    self->has_wl_transform = TRUE;
-    self->wl_rotation_deg = deg;
-    shell_touch_tracker_set_rotation(&self->tracker, deg);
+    entry->has_transform = TRUE;
+    entry->rotation_deg = deg;
+    touch_gestures_sync_output_rotation(entry->owner);
 }
 
 static void
@@ -323,8 +390,16 @@ on_output_scale(void *data G_GNUC_UNUSED, struct wl_output *wl_output G_GNUC_UNU
                 int32_t factor G_GNUC_UNUSED) {}
 
 static void
-on_output_name(void *data G_GNUC_UNUSED, struct wl_output *wl_output G_GNUC_UNUSED,
-               const char *name G_GNUC_UNUSED) {}
+on_output_name(void *data, struct wl_output *wl_output G_GNUC_UNUSED,
+               const char *name)
+{
+    TouchOutputEntry *entry = data;
+    if (!entry || !entry->owner) return;
+
+    g_free(entry->name);
+    entry->name = g_strdup(name);
+    touch_gestures_sync_output_rotation(entry->owner);
+}
 
 static void
 on_output_description(void *data G_GNUC_UNUSED, struct wl_output *wl_output G_GNUC_UNUSED,
@@ -350,16 +425,34 @@ on_registry_global(void *data, struct wl_registry *registry,
         uint32_t bind_ver = version < 4 ? version : 4;
         struct wl_output *out = wl_registry_bind(registry, name, &wl_output_interface, bind_ver);
         if (out) {
-            wl_output_add_listener(out, &output_listener, self);
-            g_ptr_array_add(self->wl_outputs, out);
+            TouchOutputEntry *entry = g_new0(TouchOutputEntry, 1);
+            entry->owner = self;
+            entry->global_name = name;
+            entry->version = bind_ver;
+            entry->wl_output = out;
+            wl_output_add_listener(out, &output_listener, entry);
+            g_ptr_array_add(self->wl_outputs, entry);
         }
     }
 }
 
 static void
-on_registry_global_remove(void *data G_GNUC_UNUSED,
+on_registry_global_remove(void *data,
                           struct wl_registry *registry G_GNUC_UNUSED,
-                          uint32_t name G_GNUC_UNUSED) {}
+                          uint32_t name)
+{
+    ShellTouchGestures *self = data;
+    if (!self || !self->wl_outputs) return;
+
+    for (guint i = 0; i < self->wl_outputs->len; i++) {
+        TouchOutputEntry *entry = g_ptr_array_index(self->wl_outputs, i);
+        if (entry && entry->global_name == name) {
+            g_ptr_array_remove_index(self->wl_outputs, i);
+            touch_gestures_sync_output_rotation(self);
+            return;
+        }
+    }
+}
 
 static const struct wl_registry_listener registry_listener = {
     .global        = on_registry_global,
@@ -370,6 +463,8 @@ static void
 dispatch_touch_gesture(ShellTouchGestures *self, ShellTouchGestureType gesture)
 {
     if (!self || !self->app || gesture == TOUCH_GESTURE_NONE) return;
+
+    if (!shell_app_is_session_active(self->app)) return;
 
     const KajoShellCfg *cfg = shell_app_get_config(self->app);
     if (!cfg || !cfg->touch_gestures_enabled) return;
@@ -417,6 +512,10 @@ on_evdev_readable(gint fd, GIOCondition condition, gpointer user_data)
 
     if (condition & (G_IO_ERR | G_IO_HUP | G_IO_NVAL)) {
         self->watch_id = 0;
+        if (self->fd >= 0) {
+            close(self->fd);
+            self->fd = -1;
+        }
         return G_SOURCE_REMOVE;
     }
 
@@ -508,7 +607,7 @@ shell_touch_gestures_new(ShellApp *app)
 {
     ShellTouchGestures *self = g_new0(ShellTouchGestures, 1);
     self->app = app;
-    self->wl_outputs = g_ptr_array_new();
+    self->wl_outputs = g_ptr_array_new_with_free_func(touch_output_entry_free);
     self->fd = -1;
 
     if (shell_compositor_is_kajo_comp()) {
@@ -561,10 +660,6 @@ shell_touch_gestures_destroy(ShellTouchGestures *self)
         self->fd = -1;
     }
     if (self->wl_outputs) {
-        for (guint i = 0; i < self->wl_outputs->len; i++) {
-            struct wl_output *out = g_ptr_array_index(self->wl_outputs, i);
-            if (out) wl_output_destroy(out);
-        }
         g_ptr_array_free(self->wl_outputs, TRUE);
         self->wl_outputs = NULL;
     }

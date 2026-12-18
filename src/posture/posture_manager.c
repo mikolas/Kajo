@@ -27,6 +27,7 @@ struct _ShellPostureManager {
     gboolean           active;
     GDBusProxy        *sensor_proxy;
     gulong             sensor_sig_id;
+    gulong             sensor_owner_sig_id;
     gboolean           accel_claimed;
     gchar             *last_transform;
     KajoAliveToken    *alive;
@@ -52,6 +53,38 @@ write_inhibit_paths(GPtrArray *paths, gboolean inhibit)
     }
 }
 
+static gchar *
+detect_internal_output_name(void)
+{
+    GdkDisplay *display = gdk_display_get_default();
+    if (!display)
+        return NULL;
+
+    GListModel *monitors = gdk_display_get_monitors(display);
+    if (!monitors)
+        return NULL;
+
+    guint n = g_list_model_get_n_items(monitors);
+    gchar *fallback = NULL;
+    for (guint i = 0; i < n; i++) {
+        g_autoptr(GdkMonitor) mon = g_list_model_get_item(monitors, i);
+        if (!mon)
+            continue;
+        const gchar *conn = gdk_monitor_get_connector(mon);
+        if (!conn || !*conn)
+            continue;
+        if (g_str_has_prefix(conn, "eDP") ||
+            g_str_has_prefix(conn, "DSI") ||
+            g_str_has_prefix(conn, "LVDS")) {
+            g_free(fallback);
+            return g_strdup(conn);
+        }
+        if (!fallback)
+            fallback = g_strdup(conn);
+    }
+    return fallback;
+}
+
 static void
 apply_niri_transform(ShellPostureManager *self, const gchar *transform)
 {
@@ -63,7 +96,8 @@ apply_niri_transform(ShellPostureManager *self, const gchar *transform)
     g_free(self->last_transform);
     self->last_transform = g_strdup(transform);
 
-    shell_compositor_set_output_transform("eDP-1", transform);
+    g_autofree gchar *output_name = detect_internal_output_name();
+    shell_compositor_set_output_transform(output_name, transform);
 }
 
 static const gchar *
@@ -247,6 +281,31 @@ on_sensor_proxy_properties_changed(GDBusProxy *proxy G_GNUC_UNUSED,
 }
 
 static void
+on_sensor_proxy_name_owner_changed(GObject    *object,
+                                   GParamSpec *pspec G_GNUC_UNUSED,
+                                   gpointer    user_data)
+{
+    ShellPostureManager *self = (ShellPostureManager *)user_data;
+    if (!self || !self->sensor_proxy)
+        return;
+
+    /* Reset claim tracking whenever iio-sensor-proxy disappears or restarts */
+    self->accel_claimed = FALSE;
+
+    g_autofree gchar *owner = g_dbus_proxy_get_name_owner(G_DBUS_PROXY(object));
+    if (!owner || !self->active)
+        return;
+
+    if (self->state == SHELL_POSTURE_FOLDED) {
+        const KajoShellCfg *cfg = shell_app_get_config(self->app);
+        if (cfg && cfg->posture_auto_rotate) {
+            set_accel_claimed(self, TRUE);
+            update_folded_orientation(self);
+        }
+    }
+}
+
+static void
 on_sensor_proxy_ready(GObject      *source G_GNUC_UNUSED,
                       GAsyncResult *res,
                       gpointer      user_data)
@@ -264,6 +323,10 @@ on_sensor_proxy_ready(GObject      *source G_GNUC_UNUSED,
             g_signal_handler_disconnect(self->sensor_proxy, self->sensor_sig_id);
             self->sensor_sig_id = 0;
         }
+        if (self->sensor_owner_sig_id > 0) {
+            g_signal_handler_disconnect(self->sensor_proxy, self->sensor_owner_sig_id);
+            self->sensor_owner_sig_id = 0;
+        }
         g_clear_object(&self->sensor_proxy);
     }
     self->sensor_proxy = g_steal_pointer(&proxy);
@@ -271,8 +334,12 @@ on_sensor_proxy_ready(GObject      *source G_GNUC_UNUSED,
                                            "g-properties-changed",
                                            G_CALLBACK(on_sensor_proxy_properties_changed),
                                            self);
+    self->sensor_owner_sig_id = g_signal_connect(self->sensor_proxy,
+                                                 "notify::g-name-owner",
+                                                 G_CALLBACK(on_sensor_proxy_name_owner_changed),
+                                                 self);
 
-    if (self->state == SHELL_POSTURE_FOLDED) {
+    if (self->active && self->state == SHELL_POSTURE_FOLDED) {
         const KajoShellCfg *cfg = shell_app_get_config(self->app);
         if (cfg && cfg->posture_auto_rotate) {
             set_accel_claimed(self, TRUE);
@@ -341,20 +408,41 @@ shell_posture_manager_set_active(ShellPostureManager *self, gboolean active)
         return;
 
     active = !!active;
-    if (self->active == active)
+    if (self->active == active) {
+        if (active) {
+            /* On system wake / VT resume where active was already TRUE, clear cached
+             * transform so orientation is re-applied to recreated DRM outputs. */
+            g_clear_pointer(&self->last_transform, g_free);
+            if (self->state == SHELL_POSTURE_FOLDED)
+                update_folded_orientation(self);
+        }
         return;
+    }
 
     self->active = active;
+    const ShellHwCaps *caps = shell_hw_caps_get(FALSE);
 
     if (!active) {
         if (self->timer_id > 0) {
             g_source_remove(self->timer_id);
             self->timer_id = 0;
         }
+        set_accel_claimed(self, FALSE);
+        /* Always un-inhibit physical input devices when locking/blanking so unfolding
+         * to type a password on the lock screen never leaves keyboard/touchpad dead. */
+        if (caps) {
+            write_inhibit_paths(caps->kbd_inhibit_paths, FALSE);
+            write_inhibit_paths(caps->touchpad_inhibit_paths, FALSE);
+            write_inhibit_paths(caps->touchscreen_inhibit_paths, FALSE);
+        }
         return;
     }
 
-    const ShellHwCaps *caps = shell_hw_caps_get(FALSE);
+    /* Clear cached transform and posture state so unlock/wake re-applies both
+     * input inhibition and display orientation cleanly. */
+    g_clear_pointer(&self->last_transform, g_free);
+    self->state = SHELL_POSTURE_UNKNOWN;
+
     if (caps && caps->has_hinge_sensor) {
         posture_tick(self);
         if (self->timer_id == 0) {
@@ -414,6 +502,10 @@ shell_posture_manager_destroy(ShellPostureManager *self)
         if (self->sensor_sig_id > 0) {
             g_signal_handler_disconnect(self->sensor_proxy, self->sensor_sig_id);
             self->sensor_sig_id = 0;
+        }
+        if (self->sensor_owner_sig_id > 0) {
+            g_signal_handler_disconnect(self->sensor_proxy, self->sensor_owner_sig_id);
+            self->sensor_owner_sig_id = 0;
         }
         g_clear_object(&self->sensor_proxy);
     }

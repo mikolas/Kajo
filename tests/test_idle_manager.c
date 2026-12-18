@@ -29,7 +29,7 @@ shell_screensaver_start(ShellScreensaver *self G_GNUC_UNUSED)
 }
 
 void
-shell_screensaver_stop(ShellScreensaver *self G_GNUC_UNUSED)
+shell_screensaver_stop(ShellScreensaver *self G_GNUC_UNUSED, gboolean wake_dpms G_GNUC_UNUSED)
 {
 }
 

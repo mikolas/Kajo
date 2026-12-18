@@ -1,4 +1,5 @@
 #include "widget.h"
+#include "../common/kajo_widget_detach.h"
 #include "../notifications/daemon.h"
 #include "../compositor/compositor.h"
 #include "../shell.h"
@@ -217,15 +218,13 @@ rebuild_notification_cards(NotificationsWidget *nw)
         gtk_widget_set_halign(sum_lbl, GTK_ALIGN_START);
         gtk_label_set_wrap(GTK_LABEL(sum_lbl), TRUE);
 
-        /* Body */
-        GtkWidget *body_lbl = gtk_label_new(item->body ? item->body : "");
-        gtk_widget_add_css_class(body_lbl, "row-subtitle");
-        gtk_widget_set_halign(body_lbl, GTK_ALIGN_START);
-        gtk_label_set_wrap(GTK_LABEL(body_lbl), TRUE);
-
         gtk_box_append(GTK_BOX(vbox), hdr_box);
         gtk_box_append(GTK_BOX(vbox), sum_lbl);
         if (item->body && *item->body) {
+            GtkWidget *body_lbl = gtk_label_new(item->body);
+            gtk_widget_add_css_class(body_lbl, "row-subtitle");
+            gtk_widget_set_halign(body_lbl, GTK_ALIGN_START);
+            gtk_label_set_wrap(GTK_LABEL(body_lbl), TRUE);
             gtk_box_append(GTK_BOX(vbox), body_lbl);
         }
 
@@ -369,11 +368,7 @@ notifications_widget_destroy(ShellWidget *widget)
     NotificationsWidget *nw = (NotificationsWidget *)widget;
     if (nw) {
         if (nw->popover)
-            g_signal_handlers_disconnect_by_data(nw->popover, nw);
-        if (nw->clear_btn)
-            g_signal_handlers_disconnect_by_data(nw->clear_btn, nw);
-        if (nw->settings_btn)
-            g_signal_handlers_disconnect_by_data(nw->settings_btn, nw);
+            kajo_widget_disconnect_tree_by_data(nw->popover, nw);
         if (nw->base.app && shell_app_get_notification_daemon(nw->base.app)) {
             shell_notification_daemon_remove_callbacks(
                 shell_app_get_notification_daemon(nw->base.app), nw);
@@ -414,6 +409,17 @@ notifications_widget_disable(ShellWidget *widget)
     }
 }
 
+static void
+notifications_widget_on_config_changed(ShellWidget *widget)
+{
+    NotificationsWidget *nw = (NotificationsWidget *)widget;
+    if (!nw)
+        return;
+    if (nw->icon_img)
+        gtk_image_set_pixel_size(GTK_IMAGE(nw->icon_img), shell_widget_get_icon_size(widget));
+    update_notification_badge(nw);
+}
+
 const ShellWidgetClass notifications_widget_class = {
     .id = "notifications",
     .name = "Notification Center",
@@ -422,4 +428,5 @@ const ShellWidgetClass notifications_widget_class = {
     .get_widget = notifications_widget_get_widget,
     .enable = notifications_widget_enable,
     .disable = notifications_widget_disable,
+    .on_config_changed = notifications_widget_on_config_changed,
 };

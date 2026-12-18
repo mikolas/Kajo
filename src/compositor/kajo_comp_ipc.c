@@ -117,6 +117,224 @@ kajo_comp_ipc_quit(void)
     return kajo_comp_ipc_send_action(COMP_IPC_ACT_QUIT);
 }
 
+static gboolean
+parse_lock_state_response(const gchar *resp, gboolean *out_locked)
+{
+    if (!resp || !*resp)
+        return FALSE;
+
+    g_autoptr(JsonParser) parser = json_parser_new();
+    if (!json_parser_load_from_data(parser, resp, -1, NULL))
+        return FALSE;
+
+    JsonNode *root = json_parser_get_root(parser);
+    if (!root || !JSON_NODE_HOLDS_OBJECT(root))
+        return FALSE;
+
+    JsonObject *ro = json_node_get_object(root);
+    if (!ro)
+        return FALSE;
+
+    JsonObject *ok_o = NULL;
+    if (json_object_has_member(ro, "ok") && !json_object_get_null_member(ro, "ok")) {
+        JsonNode *n = json_object_get_member(ro, "ok");
+        if (n && JSON_NODE_HOLDS_OBJECT(n))
+            ok_o = json_node_get_object(n);
+    } else if (json_object_has_member(ro, "Ok") && !json_object_get_null_member(ro, "Ok")) {
+        JsonNode *n = json_object_get_member(ro, "Ok");
+        if (n && JSON_NODE_HOLDS_OBJECT(n))
+            ok_o = json_node_get_object(n);
+    }
+    if (!ok_o)
+        return FALSE;
+
+    if (json_object_has_member(ok_o, "locked")) {
+        if (out_locked)
+            *out_locked = json_object_get_boolean_member(ok_o, "locked");
+        return TRUE;
+    }
+    if (json_object_has_member(ok_o, "Locked")) {
+        if (out_locked)
+            *out_locked = json_object_get_boolean_member(ok_o, "Locked");
+        return TRUE;
+    }
+    return FALSE;
+}
+
+gboolean
+kajo_comp_ipc_get_lock_state(gboolean *out_locked)
+{
+    if (out_locked)
+        *out_locked = FALSE;
+
+    g_autofree gchar *resp = kajo_comp_ipc_send_request(
+        "{\"" COMP_IPC_KEY_CMD "\":\"get-lock-state\"}");
+    if (!resp)
+        return FALSE;
+
+    return parse_lock_state_response(resp, out_locked);
+}
+
+static void
+get_lock_state_thread_func(GTask        *task,
+                           gpointer      source_object G_GNUC_UNUSED,
+                           gpointer      task_data G_GNUC_UNUSED,
+                           GCancellable *cancellable)
+{
+    if (g_task_return_error_if_cancelled(task))
+        return;
+
+    gboolean locked = FALSE;
+    if (!kajo_comp_ipc_get_lock_state(&locked)) {
+        g_task_return_new_error(task,
+                                G_IO_ERROR,
+                                G_IO_ERROR_FAILED,
+                                "kajo-comp get-lock-state query failed");
+        return;
+    }
+    if (g_task_return_error_if_cancelled(task))
+        return;
+
+    g_task_return_boolean(task, locked);
+}
+
+void
+kajo_comp_ipc_get_lock_state_async(GCancellable        *cancellable,
+                                   GAsyncReadyCallback  callback,
+                                   gpointer             user_data)
+{
+    GTask *task = g_task_new(NULL, cancellable, callback, user_data);
+    g_task_run_in_thread(task, get_lock_state_thread_func);
+    g_object_unref(task);
+}
+
+gboolean
+kajo_comp_ipc_get_lock_state_finish(GAsyncResult *res,
+                                    gboolean     *out_locked,
+                                    GError      **error)
+{
+    g_return_val_if_fail(g_task_is_valid(res, NULL), FALSE);
+    GError *local_err = NULL;
+    gboolean locked = g_task_propagate_boolean(G_TASK(res), &local_err);
+    if (local_err) {
+        g_propagate_error(error, local_err);
+        if (out_locked)
+            *out_locked = FALSE;
+        return FALSE;
+    }
+    if (out_locked)
+        *out_locked = locked;
+    return TRUE;
+}
+
+/* --- Non-blocking cached/coalesced HDR brightness state --- */
+
+static GMutex   g_hdr_cache_lock;
+static gboolean g_hdr_cache_valid      = FALSE;
+static gboolean g_hdr_cache_active     = FALSE;
+static gdouble  g_hdr_cache_brightness = 1.0;
+
+static gboolean g_hdr_write_in_flight  = FALSE;
+static gboolean g_hdr_write_pending    = FALSE;
+static gchar   *g_hdr_pending_output   = NULL;
+static gdouble  g_hdr_pending_val      = 1.0;
+
+void
+kajo_comp_ipc_update_cached_hdr_brightness(gboolean valid,
+                                           gboolean hdr_active,
+                                           gdouble  brightness)
+{
+    g_mutex_lock(&g_hdr_cache_lock);
+    g_hdr_cache_valid = valid;
+    if (valid) {
+        g_hdr_cache_active = hdr_active;
+        if (isfinite(brightness))
+            g_hdr_cache_brightness = CLAMP(brightness, 0.05, 1.0);
+        else
+            g_hdr_cache_brightness = 1.0;
+    } else {
+        g_hdr_cache_active = FALSE;
+        g_hdr_cache_brightness = 1.0;
+    }
+    g_mutex_unlock(&g_hdr_cache_lock);
+}
+
+gboolean
+kajo_comp_ipc_get_cached_hdr_brightness(gboolean *out_hdr_active,
+                                        gdouble  *out_brightness)
+{
+    g_mutex_lock(&g_hdr_cache_lock);
+    gboolean valid = g_hdr_cache_valid;
+    if (valid) {
+        if (out_hdr_active)
+            *out_hdr_active = g_hdr_cache_active;
+        if (out_brightness)
+            *out_brightness = g_hdr_cache_brightness;
+    } else {
+        if (out_hdr_active)
+            *out_hdr_active = FALSE;
+        if (out_brightness)
+            *out_brightness = 1.0;
+    }
+    g_mutex_unlock(&g_hdr_cache_lock);
+    return valid;
+}
+
+static void
+hdr_brightness_write_thread_func(GTask        *task,
+                                 gpointer      source_object G_GNUC_UNUSED,
+                                 gpointer      task_data G_GNUC_UNUSED,
+                                 GCancellable *cancellable G_GNUC_UNUSED)
+{
+    for (;;) {
+        g_mutex_lock(&g_hdr_cache_lock);
+        if (!g_hdr_write_pending) {
+            g_hdr_write_in_flight = FALSE;
+            g_mutex_unlock(&g_hdr_cache_lock);
+            break;
+        }
+        gchar *output_name = g_steal_pointer(&g_hdr_pending_output);
+        gdouble val = g_hdr_pending_val;
+        g_hdr_write_pending = FALSE;
+        g_mutex_unlock(&g_hdr_cache_lock);
+
+        (void)kajo_comp_ipc_set_output_brightness(output_name, val);
+        g_free(output_name);
+    }
+
+    g_task_return_boolean(task, TRUE);
+}
+
+void
+kajo_comp_ipc_set_output_brightness_async(const gchar *output_name,
+                                          gdouble      brightness)
+{
+    if (!isfinite(brightness))
+        return;
+
+    gdouble clamped = CLAMP(brightness, 0.05, 1.0);
+    gboolean launch = FALSE;
+
+    g_mutex_lock(&g_hdr_cache_lock);
+    if (g_hdr_cache_valid && g_hdr_cache_active)
+        g_hdr_cache_brightness = clamped;
+    g_free(g_hdr_pending_output);
+    g_hdr_pending_output = (output_name && *output_name) ? g_strdup(output_name) : NULL;
+    g_hdr_pending_val = clamped;
+    g_hdr_write_pending = TRUE;
+    if (!g_hdr_write_in_flight) {
+        g_hdr_write_in_flight = TRUE;
+        launch = TRUE;
+    }
+    g_mutex_unlock(&g_hdr_cache_lock);
+
+    if (launch) {
+        GTask *task = g_task_new(NULL, NULL, NULL, NULL);
+        g_task_run_in_thread(task, hdr_brightness_write_thread_func);
+        g_object_unref(task);
+    }
+}
+
 gboolean
 kajo_comp_ipc_get_primary_hdr_brightness(gboolean *out_hdr_active,
                                          gdouble  *out_brightness)

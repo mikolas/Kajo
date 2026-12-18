@@ -2,8 +2,64 @@
 #include "kajo_config_keys.h"
 #include <gio/gio.h>
 #include <glib/gstdio.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <math.h>
 #include <string.h>
+#include <sys/file.h>
+#include <unistd.h>
+
+static gboolean
+comp_lock_acquire(const char *dir, const char *filename, int *out_fd, GError **error)
+{
+    if (out_fd)
+        *out_fd = -1;
+    g_autofree gchar *lock_name = g_strdup_printf(".%s.lock", filename);
+    g_autofree gchar *lock_path = g_build_filename(dir, lock_name, NULL);
+    int fd = open(lock_path, O_CREAT | O_RDWR, 0600);
+    if (fd < 0) {
+        g_set_error(error, G_FILE_ERROR, g_file_error_from_errno(errno),
+                    "Failed to open lock file '%s': %s", lock_path, g_strerror(errno));
+        return FALSE;
+    }
+    while (flock(fd, LOCK_EX) < 0) {
+        if (errno == EINTR)
+            continue;
+        g_set_error(error, G_FILE_ERROR, g_file_error_from_errno(errno),
+                    "Failed to lock '%s': %s", lock_path, g_strerror(errno));
+        close(fd);
+        return FALSE;
+    }
+    if (out_fd)
+        *out_fd = fd;
+    return TRUE;
+}
+
+static void
+comp_lock_release(int fd)
+{
+    if (fd >= 0) {
+        flock(fd, LOCK_UN);
+        close(fd);
+    }
+}
+
+static gboolean
+comp_write_validated_toml(const char *path, const GString *doc, GError **error)
+{
+    if (!path || !doc)
+        return FALSE;
+    toml_result_t r = toml_parse(doc->str, (int)doc->len);
+    if (!r.ok) {
+        g_set_error(error, G_FILE_ERROR, G_FILE_ERROR_FAILED,
+                    "Refusing to write invalid TOML to '%s': %s",
+                    path, r.errmsg[0] ? r.errmsg : "syntax error");
+        toml_free(r);
+        return FALSE;
+    }
+    toml_free(r);
+    return g_file_set_contents(path, doc->str, (gssize)doc->len, error);
+}
 
 static gboolean
 ns_pattern_matches_id(const char *pat, const char *ns_id)
@@ -313,7 +369,10 @@ typedef struct {
     gboolean has_shadow;
     gboolean shadow;
     gboolean has_popup_opacity;
+    gboolean popup_opacity_custom;
     int      opacity_pct;
+    int      popup_opacity_pct;
+    GString *extra_lines;
 } ManagedLayerProps;
 
 static void
@@ -322,15 +381,130 @@ init_default_managed_layer_props(const char *ns_id, ManagedLayerProps *p)
     if (!p)
         return;
     memset(p, 0, sizeof(*p));
-    p->opacity_pct       = 100;
-    p->has_popup_opacity = TRUE;
-    p->has_blur          = TRUE;
-    p->blur              = TRUE;
-    p->has_blur_popups   = TRUE;
-    p->blur_popups       = TRUE;
+    p->opacity_pct          = 100;
+    p->popup_opacity_pct    = 100;
+    p->has_popup_opacity    = TRUE;
+    p->popup_opacity_custom = FALSE;
+    p->has_blur             = TRUE;
+    p->blur                 = TRUE;
+    p->has_blur_popups      = TRUE;
+    p->blur_popups          = TRUE;
     if (g_strcmp0(ns_id, "kajo") == 0) {
         p->has_xray = TRUE;
         p->xray     = TRUE;
+    }
+}
+
+static gboolean
+is_managed_layer_rule_key(const char *key, size_t len)
+{
+    static const char *const keys[] = {
+        COMP_KEY_NAMESPACE,
+        "match_namespace",
+        COMP_KEY_OPACITY,
+        COMP_KEY_POPUP_OPACITY,
+        COMP_KEY_BLUR,
+        COMP_KEY_BLUR_POPUPS,
+        COMP_KEY_XRAY,
+        COMP_KEY_SHADOW,
+    };
+    for (size_t i = 0; i < G_N_ELEMENTS(keys); i++) {
+        if (strlen(keys[i]) == len && strncmp(keys[i], key, len) == 0)
+            return TRUE;
+    }
+    return FALSE;
+}
+
+static void
+collect_extra_lines_from_layer_block(const char *block_str, size_t block_len, ManagedLayerProps *p)
+{
+    if (!block_str || block_len == 0 || !p)
+        return;
+
+    size_t pos = 0;
+    while (pos < block_len) {
+        const char *nl = memchr(block_str + pos, '\n', block_len - pos);
+        size_t line_end = nl ? (size_t)(nl - block_str) : block_len;
+        size_t next_pos = nl ? (line_end + 1) : block_len;
+        size_t len = line_end - pos;
+        if (len > 0 && block_str[pos + len - 1] == '\r')
+            len--;
+
+        size_t i = 0;
+        while (i < len && (block_str[pos + i] == ' ' || block_str[pos + i] == '\t'))
+            i++;
+        /* Skip blank lines and the [[layer_rule]] header line */
+        if (i >= len || block_str[pos + i] == '[') {
+            pos = next_pos;
+            continue;
+        }
+
+        /* Check if this is a managed key = value line */
+        size_t kstart = i;
+        while (i < len && block_str[pos + i] != '=' &&
+               block_str[pos + i] != ' ' && block_str[pos + i] != '\t' &&
+               block_str[pos + i] != '#') {
+            i++;
+        }
+        size_t kend = i;
+        while (i < len && (block_str[pos + i] == ' ' || block_str[pos + i] == '\t'))
+            i++;
+        if (i < len && block_str[pos + i] == '=' &&
+            is_managed_layer_rule_key(block_str + pos + kstart, kend - kstart)) {
+            pos = next_pos;
+            continue;
+        }
+
+        if (!p->extra_lines)
+            p->extra_lines = g_string_new(NULL);
+        g_string_append_len(p->extra_lines, block_str + pos, (gssize)len);
+        g_string_append_c(p->extra_lines, '\n');
+        pos = next_pos;
+    }
+}
+
+static void
+collect_managed_layer_extra_lines(const char        *doc,
+                                  const char *const *ns_ids,
+                                  ManagedLayerProps *props,
+                                  size_t             n_ns)
+{
+    if (!doc || !*doc || !ns_ids || !props || n_ns == 0)
+        return;
+
+    size_t len = strlen(doc);
+    size_t block_start = 0;
+    size_t pos = 0;
+
+    while (pos <= len) {
+        const char *nl = (pos < len) ? memchr(doc + pos, '\n', len - pos) : NULL;
+        size_t line_end = nl ? (size_t)(nl - doc) : len;
+        size_t next_pos = nl ? (line_end + 1) : (len + 1);
+
+        size_t i = pos;
+        while (i < line_end && (doc[i] == ' ' || doc[i] == '\t'))
+            i++;
+        gboolean is_hdr = (i < line_end && doc[i] == '[');
+
+        if ((is_hdr && pos > block_start) || pos == len) {
+            size_t blen = pos - block_start;
+            if (blen > 0) {
+                g_autofree gchar *tmp = g_strndup(doc + block_start, blen);
+                toml_result_t r = toml_parse(tmp, (int)blen);
+                if (r.ok) {
+                    toml_datum_t arr = toml_get(r.toptab, COMP_SEC_LAYER_RULE);
+                    if (arr.type == TOML_ARRAY && arr.u.arr.size == 1) {
+                        for (size_t k = 0; k < n_ns; k++) {
+                            if (layer_table_matches_ns_id(arr.u.arr.elem[0], ns_ids[k]))
+                                collect_extra_lines_from_layer_block(doc + block_start, blen, &props[k]);
+                        }
+                    }
+                }
+                toml_free(r);
+            }
+            block_start = pos;
+        }
+        pos = next_pos;
     }
 }
 
@@ -364,12 +538,25 @@ apply_layer_rules_doc_to_props(const char        *doc,
                 toml_datum_t op_v = toml_get(lr, COMP_KEY_OPACITY);
                 double op_val = (op_v.type == TOML_FP64) ? op_v.u.fp64
                               : ((op_v.type == TOML_INT64) ? (double)op_v.u.int64 : -1.0);
-                if (op_val >= 0.0 && op_val <= 1.0)
-                    props[k].opacity_pct = (int)(op_val * 100.0 + 0.5);
+                gboolean has_op = (op_val >= 0.0 && op_val <= 1.0);
+                int op_pct = has_op ? (int)(op_val * 100.0 + 0.5) : props[k].opacity_pct;
 
                 toml_datum_t pop_v = toml_get(lr, COMP_KEY_POPUP_OPACITY);
-                if (pop_v.type == TOML_FP64 || pop_v.type == TOML_INT64)
+                double pop_val = (pop_v.type == TOML_FP64) ? pop_v.u.fp64
+                               : ((pop_v.type == TOML_INT64) ? (double)pop_v.u.int64 : -1.0);
+                gboolean has_pop = (pop_val >= 0.0 && pop_val <= 1.0);
+
+                if (has_op) {
+                    props[k].opacity_pct = op_pct;
+                    if (!has_pop && !props[k].popup_opacity_custom)
+                        props[k].popup_opacity_pct = op_pct;
+                }
+                if (has_pop) {
+                    int pop_pct = (int)(pop_val * 100.0 + 0.5);
                     props[k].has_popup_opacity = TRUE;
+                    props[k].popup_opacity_pct = pop_pct;
+                    props[k].popup_opacity_custom = (pop_pct != props[k].opacity_pct);
+                }
 
                 toml_datum_t bl_v = toml_get(lr, COMP_KEY_BLUR);
                 if (bl_v.type == TOML_BOOLEAN) {
@@ -412,8 +599,12 @@ append_managed_layer_rules(GString                 *rules_doc,
         g_string_append(rules_doc, "\n[[" COMP_SEC_LAYER_RULE "]]\n" COMP_KEY_NAMESPACE " = [");
         kajo_toml_append_quoted_string(rules_doc, pat);
         g_string_append_printf(rules_doc, "]\n" COMP_KEY_OPACITY " = %s\n", op_buf);
-        if (props[i].has_popup_opacity)
-            g_string_append_printf(rules_doc, COMP_KEY_POPUP_OPACITY " = %s\n", op_buf);
+        if (props[i].has_popup_opacity) {
+            char pop_buf[32];
+            int pop_pct = CLAMP(props[i].popup_opacity_pct, 0, 100);
+            g_ascii_formatd(pop_buf, sizeof(pop_buf), "%.2f", (double)pop_pct / 100.0);
+            g_string_append_printf(rules_doc, COMP_KEY_POPUP_OPACITY " = %s\n", pop_buf);
+        }
         if (props[i].has_blur)
             g_string_append_printf(rules_doc, COMP_KEY_BLUR " = %s\n",
                                    props[i].blur ? "true" : "false");
@@ -426,6 +617,8 @@ append_managed_layer_rules(GString                 *rules_doc,
         if (props[i].has_shadow)
             g_string_append_printf(rules_doc, COMP_KEY_SHADOW " = %s\n",
                                    props[i].shadow ? "true" : "false");
+        if (props[i].extra_lines && props[i].extra_lines->len > 0)
+            g_string_append_len(rules_doc, props[i].extra_lines->str, (gssize)props[i].extra_lines->len);
     }
 }
 
@@ -437,6 +630,10 @@ comp_save_managed_layer_rules(const char        *dir,
                               size_t             n_ns,
                               GError           **error)
 {
+    int lock_fd = -1;
+    if (!comp_lock_acquire(dir, COMP_CFG_FILE_RULES, &lock_fd, error))
+        return FALSE;
+
     g_autofree gchar *rules_path = g_build_filename(dir, COMP_CFG_FILE_RULES, NULL);
     g_autofree gchar *def_rules_path = kajo_config_find_default_file(COMP_CFG_FILE_RULES);
     g_autofree gchar *def_rules_str = NULL;
@@ -452,9 +649,13 @@ comp_save_managed_layer_rules(const char        *dir,
         init_default_managed_layer_props(ns_ids[i], &props[i]);
     apply_layer_rules_doc_to_props(def_rules_str, ns_ids, props, n_ns);
     apply_layer_rules_doc_to_props(rules_existing, ns_ids, props, n_ns);
+    collect_managed_layer_extra_lines(rules_existing, ns_ids, props, n_ns);
     for (size_t i = 0; i < n_ns; i++) {
-        if (ns_opacity_pct)
+        if (ns_opacity_pct) {
             props[i].opacity_pct = CLAMP(ns_opacity_pct[i], 0, 100);
+            if (!props[i].popup_opacity_custom)
+                props[i].popup_opacity_pct = props[i].opacity_pct;
+        }
         if (ns_xray) {
             props[i].has_xray = TRUE;
             props[i].xray     = ns_xray[i] ? TRUE : FALSE;
@@ -463,8 +664,14 @@ comp_save_managed_layer_rules(const char        *dir,
 
     GString *rules_doc = strip_managed_layer_rules_from_doc(rules_existing, ns_ids, n_ns);
     append_managed_layer_rules(rules_doc, ns_ids, props, n_ns);
-    gboolean ok = g_file_set_contents(rules_path, rules_doc->str, (gssize)rules_doc->len, error);
+    for (size_t i = 0; i < n_ns; i++) {
+        if (props[i].extra_lines)
+            g_string_free(props[i].extra_lines, TRUE);
+    }
+
+    gboolean ok = comp_write_validated_toml(rules_path, rules_doc, error);
     g_string_free(rules_doc, TRUE);
+    comp_lock_release(lock_fd);
     return ok;
 }
 
@@ -476,33 +683,7 @@ kajo_config_comp_save_layout_and_layers(const char        *config_dir,
                                         size_t             n_ns,
                                         GError           **error)
 {
-    g_autofree gchar *dir = comp_ensure_config_dir(config_dir, error);
-    if (!dir)
-        return FALSE;
-
-    /* 1. Patch [layout].gap_px in comp.toml in place (seeded from defaults/comp.toml if new) */
-    g_autofree gchar *comp_path = NULL;
-    GString *comp_doc = comp_load_doc_with_default(
-        dir, COMP_CFG_FILE_COMP, "# comp.toml — Kajo Compositor Configuration\n", &comp_path);
-    g_autofree gchar *gap_rhs = g_strdup_printf("%d", CLAMP(gap_px, 0, 200));
-    kajo_toml_patch_or_insert_scalar(comp_doc, COMP_SEC_LAYOUT, COMP_KEY_GAP_PX, gap_rhs);
-    gboolean ok_comp = g_file_set_contents(comp_path, comp_doc->str, (gssize)comp_doc->len, error);
-    g_string_free(comp_doc, TRUE);
-    if (!ok_comp)
-        return FALSE;
-
-    /* 2. Update [[layer_rule]] blocks in rules.toml while preserving [[rule]] blocks and blur/xray flags */
-    if (ns_ids && ns_opacity_pct && n_ns > 0) {
-        if (!comp_save_managed_layer_rules(dir, ns_ids, ns_opacity_pct, NULL, n_ns, error))
-            return FALSE;
-    }
-
-    /* Remove legacy conf.d/40-layer-rules.toml written by older versions */
-    g_autofree gchar *legacy_dropin = g_build_filename(dir, COMP_CFG_DIR_CONFD, "40-layer-rules.toml", NULL);
-    if (g_file_test(legacy_dropin, G_FILE_TEST_EXISTS))
-        g_unlink(legacy_dropin);
-
-    return TRUE;
+    return kajo_config_comp_save_all(config_dir, gap_px, NULL, ns_ids, ns_opacity_pct, NULL, n_ns, error);
 }
 
 static gboolean
@@ -837,6 +1018,209 @@ kajo_config_comp_read_effects(const char         *config_dir,
     return TRUE;
 }
 
+static gboolean
+comp_doc_has_overview_epsilon(const GString *comp_doc)
+{
+    if (!comp_doc || comp_doc->len == 0)
+        return FALSE;
+    toml_result_t r = toml_parse(comp_doc->str, (int)comp_doc->len);
+    gboolean has_eps = FALSE;
+    if (r.ok) {
+        toml_datum_t anim = toml_get(r.toptab, COMP_SEC_ANIMATIONS);
+        if (anim.type == TOML_TABLE) {
+            toml_datum_t ov = toml_get(anim, COMP_SEC_ANIM_OVERVIEW);
+            if (ov.type == TOML_TABLE && toml_get(ov, COMP_KEY_EPSILON).type != TOML_UNKNOWN)
+                has_eps = TRUE;
+        }
+    }
+    toml_free(r);
+    return has_eps;
+}
+
+static void
+comp_patch_effects_in_doc(GString *comp_doc, const KajoCompEffectsCfg *fx)
+{
+    gboolean had_overview_epsilon = comp_doc_has_overview_epsilon(comp_doc);
+
+    g_autofree gchar *bpx_rhs = g_strdup_printf("%d", CLAMP(fx->border_px, 0, 32));
+    kajo_toml_patch_or_insert_scalar(comp_doc, COMP_SEC_LAYOUT, COMP_KEY_BORDER_PX, bpx_rhs);
+
+    kajo_toml_patch_or_insert_scalar(comp_doc, COMP_SEC_EFFECTS, COMP_KEY_DITHER,
+                                     fx->dither_enabled ? "true" : "false");
+
+    GString *cf_rhs = g_string_new(NULL);
+    kajo_toml_append_quoted_string(cf_rhs, fx->color_filter[0] ? fx->color_filter : "none");
+    kajo_toml_patch_or_insert_scalar(comp_doc, COMP_SEC_EFFECTS, COMP_KEY_COLOR_FILTER,
+                                     cf_rhs->str);
+    g_string_free(cf_rhs, TRUE);
+
+    char num_buf[32];
+    int str_pct = CLAMP(fx->color_filter_strength_pct, 0, 100);
+    g_ascii_formatd(num_buf, sizeof(num_buf), "%.2f", (double)str_pct / 100.0);
+    kajo_toml_patch_or_insert_scalar(comp_doc, COMP_SEC_EFFECTS, COMP_KEY_COLOR_FILTER_STRENGTH,
+                                     num_buf);
+
+    g_autofree gchar *temp_rhs = g_strdup_printf("%d", CLAMP(fx->night_light_temperature, 1500, 6500));
+    kajo_toml_patch_or_insert_scalar(comp_doc, COMP_SEC_EFFECTS, COMP_KEY_NIGHT_LIGHT_TEMPERATURE,
+                                     temp_rhs);
+
+    const char *sec_glass = COMP_SEC_EFFECTS "." COMP_SEC_FX_GLASS;
+    kajo_toml_patch_or_insert_scalar(comp_doc, sec_glass,
+                                     COMP_KEY_ENABLED, fx->glass_enabled ? "true" : "false");
+    g_autofree gchar *gp_rhs = g_strdup_printf("%d", CLAMP(fx->glass_passes, 1, 6));
+    kajo_toml_patch_or_insert_scalar(comp_doc, sec_glass, COMP_KEY_PASSES, gp_rhs);
+    g_ascii_formatd(num_buf, sizeof(num_buf), "%.2f", CLAMP(fx->glass_offset, 0.5, 8.0));
+    kajo_toml_patch_or_insert_scalar(comp_doc, sec_glass, COMP_KEY_OFFSET, num_buf);
+    g_ascii_formatd(num_buf, sizeof(num_buf), "%.2f", (double)CLAMP(fx->glass_brightness_pct, 50, 150) / 100.0);
+    kajo_toml_patch_or_insert_scalar(comp_doc, sec_glass, COMP_KEY_BRIGHTNESS, num_buf);
+    g_ascii_formatd(num_buf, sizeof(num_buf), "%.2f", (double)CLAMP(fx->glass_saturation_pct, 50, 200) / 100.0);
+    kajo_toml_patch_or_insert_scalar(comp_doc, sec_glass, COMP_KEY_SATURATION, num_buf);
+    if (kajo_config_is_valid_hex_color(fx->glass_tint)) {
+        GString *gt_rhs = g_string_new(NULL);
+        kajo_toml_append_quoted_string(gt_rhs, fx->glass_tint);
+        kajo_toml_patch_or_insert_scalar(comp_doc, sec_glass, COMP_KEY_TINT, gt_rhs->str);
+        g_string_free(gt_rhs, TRUE);
+    }
+    g_ascii_formatd(num_buf, sizeof(num_buf), "%.2f", (double)CLAMP(fx->glass_tint_alpha_pct, 0, 100) / 100.0);
+    kajo_toml_patch_or_insert_scalar(comp_doc, sec_glass, COMP_KEY_TINT_ALPHA, num_buf);
+    {
+        GString *gs_rhs = g_string_new(NULL);
+        kajo_toml_append_quoted_string(gs_rhs, fx->glass_style[0] ? fx->glass_style : "frosted");
+        kajo_toml_patch_or_insert_scalar(comp_doc, sec_glass, COMP_KEY_STYLE, gs_rhs->str);
+        g_string_free(gs_rhs, TRUE);
+    }
+    g_ascii_formatd(num_buf, sizeof(num_buf), "%.2f", (double)CLAMP(fx->glass_refraction_pct, 0, 200) / 100.0);
+    kajo_toml_patch_or_insert_scalar(comp_doc, sec_glass, COMP_KEY_REFRACTION, num_buf);
+    g_ascii_formatd(num_buf, sizeof(num_buf), "%.2f", (double)CLAMP(fx->glass_dispersion_pct, 0, 100) / 100.0);
+    kajo_toml_patch_or_insert_scalar(comp_doc, sec_glass, COMP_KEY_DISPERSION, num_buf);
+    g_ascii_formatd(num_buf, sizeof(num_buf), "%.1f", (double)CLAMP(fx->glass_bevel_px, 2, 64));
+    kajo_toml_patch_or_insert_scalar(comp_doc, sec_glass, COMP_KEY_BEVEL_PX, num_buf);
+    g_ascii_formatd(num_buf, sizeof(num_buf), "%.2f", (double)CLAMP(fx->glass_specular_pct, 0, 200) / 100.0);
+    kajo_toml_patch_or_insert_scalar(comp_doc, sec_glass, COMP_KEY_SPECULAR, num_buf);
+    g_ascii_formatd(num_buf, sizeof(num_buf), "%.2f", (double)CLAMP(fx->glass_grain_pct, 0, 100) / 100.0);
+    kajo_toml_patch_or_insert_scalar(comp_doc, sec_glass, COMP_KEY_GRAIN, num_buf);
+    g_ascii_formatd(num_buf, sizeof(num_buf), "%.1f", (double)CLAMP(fx->glass_flute_px, 4, 64));
+    kajo_toml_patch_or_insert_scalar(comp_doc, sec_glass, COMP_KEY_FLUTE_PX, num_buf);
+    {
+        GString *fa_rhs = g_string_new(NULL);
+        kajo_toml_append_quoted_string(fa_rhs, fx->glass_flute_axis[0] ? fx->glass_flute_axis : "vertical");
+        kajo_toml_patch_or_insert_scalar(comp_doc, sec_glass, COMP_KEY_FLUTE_AXIS, fa_rhs->str);
+        g_string_free(fa_rhs, TRUE);
+    }
+
+    const char *sec_shadow = COMP_SEC_EFFECTS "." COMP_SEC_FX_SHADOW;
+    kajo_toml_patch_or_insert_scalar(comp_doc, sec_shadow,
+                                     COMP_KEY_ENABLED, fx->shadow_enabled ? "true" : "false");
+    g_ascii_formatd(num_buf, sizeof(num_buf), "%.2f", (double)CLAMP(fx->shadow_strength_pct, 0, 200) / 100.0);
+    kajo_toml_patch_or_insert_scalar(comp_doc, sec_shadow, COMP_KEY_STRENGTH, num_buf);
+    g_ascii_formatd(num_buf, sizeof(num_buf), "%.2f", (double)CLAMP(fx->shadow_unfocused_scale_pct, 0, 200) / 100.0);
+    kajo_toml_patch_or_insert_scalar(comp_doc, sec_shadow, COMP_KEY_UNFOCUSED_SCALE, num_buf);
+
+    const char *sec_dim = COMP_SEC_EFFECTS "." COMP_SEC_FX_DIM;
+    kajo_toml_patch_or_insert_scalar(comp_doc, sec_dim,
+                                     COMP_KEY_ENABLED, fx->dim_enabled ? "true" : "false");
+    g_ascii_formatd(num_buf, sizeof(num_buf), "%.2f", (double)CLAMP(fx->dim_opacity_pct, 0, 100) / 100.0);
+    kajo_toml_patch_or_insert_scalar(comp_doc, sec_dim, COMP_KEY_OPACITY, num_buf);
+
+    const char *sec_tr = COMP_SEC_EFFECTS "." COMP_SEC_FX_TRANSITIONS;
+    GString *tr_rhs = g_string_new(NULL);
+    kajo_toml_append_quoted_string(tr_rhs, fx->open_preset[0] ? fx->open_preset : "default");
+    kajo_toml_patch_or_insert_scalar(comp_doc, sec_tr, COMP_KEY_OPEN_PRESET, tr_rhs->str);
+    g_autofree gchar *od_rhs = g_strdup_printf("%d", CLAMP(fx->open_duration_ms > 0 ? fx->open_duration_ms : 150, 50, 2000));
+    kajo_toml_patch_or_insert_scalar(comp_doc, sec_tr, COMP_KEY_OPEN_DURATION_MS, od_rhs);
+    g_string_truncate(tr_rhs, 0);
+    kajo_toml_append_quoted_string(tr_rhs, fx->open_curve[0] ? fx->open_curve : "ease-out-expo");
+    kajo_toml_patch_or_insert_scalar(comp_doc, sec_tr, COMP_KEY_OPEN_CURVE, tr_rhs->str);
+    g_string_truncate(tr_rhs, 0);
+    kajo_toml_append_quoted_string(tr_rhs, fx->close_preset[0] ? fx->close_preset : "default");
+    kajo_toml_patch_or_insert_scalar(comp_doc, sec_tr, COMP_KEY_CLOSE_PRESET, tr_rhs->str);
+    g_autofree gchar *cd_rhs = g_strdup_printf("%d", CLAMP(fx->close_duration_ms > 0 ? fx->close_duration_ms : 200, 50, 2000));
+    kajo_toml_patch_or_insert_scalar(comp_doc, sec_tr, COMP_KEY_CLOSE_DURATION_MS, cd_rhs);
+    g_string_truncate(tr_rhs, 0);
+    kajo_toml_append_quoted_string(tr_rhs, fx->close_curve[0] ? fx->close_curve : "ease-out-quad");
+    kajo_toml_patch_or_insert_scalar(comp_doc, sec_tr, COMP_KEY_CLOSE_CURVE, tr_rhs->str);
+    g_string_truncate(tr_rhs, 0);
+    kajo_toml_append_quoted_string(tr_rhs, fx->resize_preset[0] ? fx->resize_preset : "default");
+    kajo_toml_patch_or_insert_scalar(comp_doc, sec_tr, COMP_KEY_RESIZE_PRESET, tr_rhs->str);
+    g_string_free(tr_rhs, TRUE);
+
+    const char *sec_ov = COMP_SEC_ANIMATIONS "." COMP_SEC_ANIM_OVERVIEW;
+    GString *ov_rhs = g_string_new(NULL);
+    kajo_toml_append_quoted_string(ov_rhs, fx->overview_preset[0] ? fx->overview_preset : "spring-bounce");
+    kajo_toml_patch_or_insert_scalar(comp_doc, sec_ov, COMP_KEY_PRESET, ov_rhs->str);
+    g_string_truncate(ov_rhs, 0);
+    kajo_toml_append_quoted_string(ov_rhs, fx->overview_mode[0] ? fx->overview_mode : "spring");
+    kajo_toml_patch_or_insert_scalar(comp_doc, sec_ov, COMP_KEY_MODE, ov_rhs->str);
+    g_ascii_formatd(num_buf, sizeof(num_buf), "%.2f",
+                    CLAMP(fx->overview_damping_ratio > 0.0 ? fx->overview_damping_ratio : 0.62, 0.35, 1.30));
+    kajo_toml_patch_or_insert_scalar(comp_doc, sec_ov, COMP_KEY_DAMPING_RATIO, num_buf);
+    g_ascii_formatd(num_buf, sizeof(num_buf), "%.1f",
+                    CLAMP(fx->overview_stiffness > 0.0 ? fx->overview_stiffness : 380.0, 150.0, 900.0));
+    kajo_toml_patch_or_insert_scalar(comp_doc, sec_ov, COMP_KEY_STIFFNESS, num_buf);
+    if (!had_overview_epsilon)
+        kajo_toml_patch_or_insert_scalar(comp_doc, sec_ov, COMP_KEY_EPSILON, "0.0005");
+    g_string_truncate(ov_rhs, 0);
+    kajo_toml_append_quoted_string(ov_rhs, fx->overview_curve[0] ? fx->overview_curve : "ease-out-back");
+    kajo_toml_patch_or_insert_scalar(comp_doc, sec_ov, COMP_KEY_CURVE, ov_rhs->str);
+    g_autofree gchar *ov_dur_rhs = g_strdup_printf("%d", CLAMP(fx->overview_duration_ms, 0, 2000));
+    kajo_toml_patch_or_insert_scalar(comp_doc, sec_ov, COMP_KEY_DURATION_MS, ov_dur_rhs);
+    g_ascii_formatd(num_buf, sizeof(num_buf), "%.2f",
+                    (double)CLAMP(fx->overview_close_bounce_pct, 0, 100) / 100.0);
+    kajo_toml_patch_or_insert_scalar(comp_doc, sec_ov, COMP_KEY_CLOSE_BOUNCE_GAIN, num_buf);
+    g_string_free(ov_rhs, TRUE);
+}
+
+gboolean
+kajo_config_comp_save_all(const char               *config_dir,
+                          int                       gap_px,
+                          const KajoCompEffectsCfg *fx,
+                          const char *const        *ns_ids,
+                          const int                *ns_opacity_pct,
+                          const gboolean           *ns_xray,
+                          size_t                    n_ns,
+                          GError                  **error)
+{
+    g_autofree gchar *dir = comp_ensure_config_dir(config_dir, error);
+    if (!dir)
+        return FALSE;
+
+    if (gap_px >= 0 || fx != NULL) {
+        int lock_fd = -1;
+        if (!comp_lock_acquire(dir, COMP_CFG_FILE_COMP, &lock_fd, error))
+            return FALSE;
+
+        g_autofree gchar *comp_path = NULL;
+        GString *comp_doc = comp_load_doc_with_default(
+            dir, COMP_CFG_FILE_COMP, "# comp.toml — Kajo Compositor Configuration\n", &comp_path);
+
+        if (gap_px >= 0) {
+            g_autofree gchar *gap_rhs = g_strdup_printf("%d", CLAMP(gap_px, 0, 200));
+            kajo_toml_patch_or_insert_scalar(comp_doc, COMP_SEC_LAYOUT, COMP_KEY_GAP_PX, gap_rhs);
+        }
+        if (fx)
+            comp_patch_effects_in_doc(comp_doc, fx);
+
+        gboolean ok_comp = comp_write_validated_toml(comp_path, comp_doc, error);
+        g_string_free(comp_doc, TRUE);
+        comp_lock_release(lock_fd);
+        if (!ok_comp)
+            return FALSE;
+    }
+
+    if (ns_ids && n_ns > 0 && (ns_opacity_pct || ns_xray)) {
+        if (!comp_save_managed_layer_rules(dir, ns_ids, ns_opacity_pct, ns_xray, n_ns, error))
+            return FALSE;
+    }
+
+    if (gap_px >= 0) {
+        g_autofree gchar *legacy_dropin = g_build_filename(dir, COMP_CFG_DIR_CONFD, "40-layer-rules.toml", NULL);
+        if (g_file_test(legacy_dropin, G_FILE_TEST_EXISTS))
+            g_unlink(legacy_dropin);
+    }
+
+    return TRUE;
+}
+
 gboolean
 kajo_config_comp_save_effects(const char               *config_dir,
                               const KajoCompEffectsCfg *fx,
@@ -845,153 +1229,7 @@ kajo_config_comp_save_effects(const char               *config_dir,
                               size_t                    n_ns,
                               GError                  **error)
 {
-    g_autofree gchar *dir = comp_ensure_config_dir(config_dir, error);
-    if (!dir)
-        return FALSE;
-
-    if (fx) {
-        g_autofree gchar *comp_path = NULL;
-        GString *comp_doc = comp_load_doc_with_default(
-            dir, COMP_CFG_FILE_COMP, "# comp.toml — Kajo Compositor Configuration\n", &comp_path);
-
-        g_autofree gchar *bpx_rhs = g_strdup_printf("%d", CLAMP(fx->border_px, 0, 32));
-        kajo_toml_patch_or_insert_scalar(comp_doc, COMP_SEC_LAYOUT, COMP_KEY_BORDER_PX, bpx_rhs);
-
-        kajo_toml_patch_or_insert_scalar(comp_doc, COMP_SEC_EFFECTS, COMP_KEY_DITHER,
-                                         fx->dither_enabled ? "true" : "false");
-
-        GString *cf_rhs = g_string_new(NULL);
-        kajo_toml_append_quoted_string(cf_rhs, fx->color_filter[0] ? fx->color_filter : "none");
-        kajo_toml_patch_or_insert_scalar(comp_doc, COMP_SEC_EFFECTS, COMP_KEY_COLOR_FILTER,
-                                         cf_rhs->str);
-        g_string_free(cf_rhs, TRUE);
-
-        char num_buf[32];
-        int str_pct = CLAMP(fx->color_filter_strength_pct, 0, 100);
-        g_ascii_formatd(num_buf, sizeof(num_buf), "%.2f", (double)str_pct / 100.0);
-        kajo_toml_patch_or_insert_scalar(comp_doc, COMP_SEC_EFFECTS, COMP_KEY_COLOR_FILTER_STRENGTH,
-                                         num_buf);
-
-        g_autofree gchar *temp_rhs = g_strdup_printf("%d", CLAMP(fx->night_light_temperature, 1500, 6500));
-        kajo_toml_patch_or_insert_scalar(comp_doc, COMP_SEC_EFFECTS, COMP_KEY_NIGHT_LIGHT_TEMPERATURE,
-                                         temp_rhs);
-
-        const char *sec_glass = COMP_SEC_EFFECTS "." COMP_SEC_FX_GLASS;
-        kajo_toml_patch_or_insert_scalar(comp_doc, sec_glass,
-                                         COMP_KEY_ENABLED, fx->glass_enabled ? "true" : "false");
-        g_autofree gchar *gp_rhs = g_strdup_printf("%d", CLAMP(fx->glass_passes, 1, 6));
-        kajo_toml_patch_or_insert_scalar(comp_doc, sec_glass, COMP_KEY_PASSES, gp_rhs);
-        g_ascii_formatd(num_buf, sizeof(num_buf), "%.2f", CLAMP(fx->glass_offset, 0.5, 8.0));
-        kajo_toml_patch_or_insert_scalar(comp_doc, sec_glass, COMP_KEY_OFFSET, num_buf);
-        g_ascii_formatd(num_buf, sizeof(num_buf), "%.2f", (double)CLAMP(fx->glass_brightness_pct, 50, 150) / 100.0);
-        kajo_toml_patch_or_insert_scalar(comp_doc, sec_glass, COMP_KEY_BRIGHTNESS, num_buf);
-        g_ascii_formatd(num_buf, sizeof(num_buf), "%.2f", (double)CLAMP(fx->glass_saturation_pct, 50, 200) / 100.0);
-        kajo_toml_patch_or_insert_scalar(comp_doc, sec_glass, COMP_KEY_SATURATION, num_buf);
-        if (kajo_config_is_valid_hex_color(fx->glass_tint)) {
-            GString *gt_rhs = g_string_new(NULL);
-            kajo_toml_append_quoted_string(gt_rhs, fx->glass_tint);
-            kajo_toml_patch_or_insert_scalar(comp_doc, sec_glass, COMP_KEY_TINT, gt_rhs->str);
-            g_string_free(gt_rhs, TRUE);
-        }
-        g_ascii_formatd(num_buf, sizeof(num_buf), "%.2f", (double)CLAMP(fx->glass_tint_alpha_pct, 0, 100) / 100.0);
-        kajo_toml_patch_or_insert_scalar(comp_doc, sec_glass, COMP_KEY_TINT_ALPHA, num_buf);
-        {
-            GString *gs_rhs = g_string_new(NULL);
-            kajo_toml_append_quoted_string(gs_rhs, fx->glass_style[0] ? fx->glass_style : "frosted");
-            kajo_toml_patch_or_insert_scalar(comp_doc, sec_glass, COMP_KEY_STYLE, gs_rhs->str);
-            g_string_free(gs_rhs, TRUE);
-        }
-        g_ascii_formatd(num_buf, sizeof(num_buf), "%.2f", (double)CLAMP(fx->glass_refraction_pct, 0, 200) / 100.0);
-        kajo_toml_patch_or_insert_scalar(comp_doc, sec_glass, COMP_KEY_REFRACTION, num_buf);
-        g_ascii_formatd(num_buf, sizeof(num_buf), "%.2f", (double)CLAMP(fx->glass_dispersion_pct, 0, 100) / 100.0);
-        kajo_toml_patch_or_insert_scalar(comp_doc, sec_glass, COMP_KEY_DISPERSION, num_buf);
-        g_ascii_formatd(num_buf, sizeof(num_buf), "%.1f", (double)CLAMP(fx->glass_bevel_px, 2, 64));
-        kajo_toml_patch_or_insert_scalar(comp_doc, sec_glass, COMP_KEY_BEVEL_PX, num_buf);
-        g_ascii_formatd(num_buf, sizeof(num_buf), "%.2f", (double)CLAMP(fx->glass_specular_pct, 0, 200) / 100.0);
-        kajo_toml_patch_or_insert_scalar(comp_doc, sec_glass, COMP_KEY_SPECULAR, num_buf);
-        g_ascii_formatd(num_buf, sizeof(num_buf), "%.2f", (double)CLAMP(fx->glass_grain_pct, 0, 100) / 100.0);
-        kajo_toml_patch_or_insert_scalar(comp_doc, sec_glass, COMP_KEY_GRAIN, num_buf);
-        g_ascii_formatd(num_buf, sizeof(num_buf), "%.1f", (double)CLAMP(fx->glass_flute_px, 4, 64));
-        kajo_toml_patch_or_insert_scalar(comp_doc, sec_glass, COMP_KEY_FLUTE_PX, num_buf);
-        {
-            GString *fa_rhs = g_string_new(NULL);
-            kajo_toml_append_quoted_string(fa_rhs, fx->glass_flute_axis[0] ? fx->glass_flute_axis : "vertical");
-            kajo_toml_patch_or_insert_scalar(comp_doc, sec_glass, COMP_KEY_FLUTE_AXIS, fa_rhs->str);
-            g_string_free(fa_rhs, TRUE);
-        }
-
-        const char *sec_shadow = COMP_SEC_EFFECTS "." COMP_SEC_FX_SHADOW;
-        kajo_toml_patch_or_insert_scalar(comp_doc, sec_shadow,
-                                         COMP_KEY_ENABLED, fx->shadow_enabled ? "true" : "false");
-        g_ascii_formatd(num_buf, sizeof(num_buf), "%.2f", (double)CLAMP(fx->shadow_strength_pct, 0, 200) / 100.0);
-        kajo_toml_patch_or_insert_scalar(comp_doc, sec_shadow, COMP_KEY_STRENGTH, num_buf);
-        g_ascii_formatd(num_buf, sizeof(num_buf), "%.2f", (double)CLAMP(fx->shadow_unfocused_scale_pct, 0, 200) / 100.0);
-        kajo_toml_patch_or_insert_scalar(comp_doc, sec_shadow, COMP_KEY_UNFOCUSED_SCALE, num_buf);
-
-        const char *sec_dim = COMP_SEC_EFFECTS "." COMP_SEC_FX_DIM;
-        kajo_toml_patch_or_insert_scalar(comp_doc, sec_dim,
-                                         COMP_KEY_ENABLED, fx->dim_enabled ? "true" : "false");
-        g_ascii_formatd(num_buf, sizeof(num_buf), "%.2f", (double)CLAMP(fx->dim_opacity_pct, 0, 100) / 100.0);
-        kajo_toml_patch_or_insert_scalar(comp_doc, sec_dim, COMP_KEY_OPACITY, num_buf);
-
-        const char *sec_tr = COMP_SEC_EFFECTS "." COMP_SEC_FX_TRANSITIONS;
-        GString *tr_rhs = g_string_new(NULL);
-        kajo_toml_append_quoted_string(tr_rhs, fx->open_preset[0] ? fx->open_preset : "default");
-        kajo_toml_patch_or_insert_scalar(comp_doc, sec_tr, COMP_KEY_OPEN_PRESET, tr_rhs->str);
-        g_autofree gchar *od_rhs = g_strdup_printf("%d", CLAMP(fx->open_duration_ms > 0 ? fx->open_duration_ms : 150, 50, 2000));
-        kajo_toml_patch_or_insert_scalar(comp_doc, sec_tr, COMP_KEY_OPEN_DURATION_MS, od_rhs);
-        g_string_truncate(tr_rhs, 0);
-        kajo_toml_append_quoted_string(tr_rhs, fx->open_curve[0] ? fx->open_curve : "ease-out-expo");
-        kajo_toml_patch_or_insert_scalar(comp_doc, sec_tr, COMP_KEY_OPEN_CURVE, tr_rhs->str);
-        g_string_truncate(tr_rhs, 0);
-        kajo_toml_append_quoted_string(tr_rhs, fx->close_preset[0] ? fx->close_preset : "default");
-        kajo_toml_patch_or_insert_scalar(comp_doc, sec_tr, COMP_KEY_CLOSE_PRESET, tr_rhs->str);
-        g_autofree gchar *cd_rhs = g_strdup_printf("%d", CLAMP(fx->close_duration_ms > 0 ? fx->close_duration_ms : 200, 50, 2000));
-        kajo_toml_patch_or_insert_scalar(comp_doc, sec_tr, COMP_KEY_CLOSE_DURATION_MS, cd_rhs);
-        g_string_truncate(tr_rhs, 0);
-        kajo_toml_append_quoted_string(tr_rhs, fx->close_curve[0] ? fx->close_curve : "ease-out-quad");
-        kajo_toml_patch_or_insert_scalar(comp_doc, sec_tr, COMP_KEY_CLOSE_CURVE, tr_rhs->str);
-        g_string_truncate(tr_rhs, 0);
-        kajo_toml_append_quoted_string(tr_rhs, fx->resize_preset[0] ? fx->resize_preset : "default");
-        kajo_toml_patch_or_insert_scalar(comp_doc, sec_tr, COMP_KEY_RESIZE_PRESET, tr_rhs->str);
-        g_string_free(tr_rhs, TRUE);
-
-        const char *sec_ov = COMP_SEC_ANIMATIONS "." COMP_SEC_ANIM_OVERVIEW;
-        GString *ov_rhs = g_string_new(NULL);
-        kajo_toml_append_quoted_string(ov_rhs, fx->overview_preset[0] ? fx->overview_preset : "spring-bounce");
-        kajo_toml_patch_or_insert_scalar(comp_doc, sec_ov, COMP_KEY_PRESET, ov_rhs->str);
-        g_string_truncate(ov_rhs, 0);
-        kajo_toml_append_quoted_string(ov_rhs, fx->overview_mode[0] ? fx->overview_mode : "spring");
-        kajo_toml_patch_or_insert_scalar(comp_doc, sec_ov, COMP_KEY_MODE, ov_rhs->str);
-        g_ascii_formatd(num_buf, sizeof(num_buf), "%.2f",
-                        CLAMP(fx->overview_damping_ratio > 0.0 ? fx->overview_damping_ratio : 0.62, 0.35, 1.30));
-        kajo_toml_patch_or_insert_scalar(comp_doc, sec_ov, COMP_KEY_DAMPING_RATIO, num_buf);
-        g_ascii_formatd(num_buf, sizeof(num_buf), "%.1f",
-                        CLAMP(fx->overview_stiffness > 0.0 ? fx->overview_stiffness : 380.0, 150.0, 900.0));
-        kajo_toml_patch_or_insert_scalar(comp_doc, sec_ov, COMP_KEY_STIFFNESS, num_buf);
-        kajo_toml_patch_or_insert_scalar(comp_doc, sec_ov, COMP_KEY_EPSILON, "0.0005");
-        g_string_truncate(ov_rhs, 0);
-        kajo_toml_append_quoted_string(ov_rhs, fx->overview_curve[0] ? fx->overview_curve : "ease-out-back");
-        kajo_toml_patch_or_insert_scalar(comp_doc, sec_ov, COMP_KEY_CURVE, ov_rhs->str);
-        g_autofree gchar *ov_dur_rhs = g_strdup_printf("%d", CLAMP(fx->overview_duration_ms, 0, 2000));
-        kajo_toml_patch_or_insert_scalar(comp_doc, sec_ov, COMP_KEY_DURATION_MS, ov_dur_rhs);
-        g_ascii_formatd(num_buf, sizeof(num_buf), "%.2f",
-                        (double)CLAMP(fx->overview_close_bounce_pct, 0, 100) / 100.0);
-        kajo_toml_patch_or_insert_scalar(comp_doc, sec_ov, COMP_KEY_CLOSE_BOUNCE_GAIN, num_buf);
-        g_string_free(ov_rhs, TRUE);
-
-        gboolean ok_comp = g_file_set_contents(comp_path, comp_doc->str, (gssize)comp_doc->len, error);
-        g_string_free(comp_doc, TRUE);
-        if (!ok_comp)
-            return FALSE;
-    }
-
-    if (ns_ids && ns_xray && n_ns > 0) {
-        if (!comp_save_managed_layer_rules(dir, ns_ids, NULL, ns_xray, n_ns, error))
-            return FALSE;
-    }
-
-    return TRUE;
+    return kajo_config_comp_save_all(config_dir, -1, fx, ns_ids, NULL, ns_xray, n_ns, error);
 }
 
 static gboolean
@@ -1008,6 +1246,10 @@ comp_save_comp_hex_scalar(const char *config_dir,
     if (!dir)
         return FALSE;
 
+    int lock_fd = -1;
+    if (!comp_lock_acquire(dir, COMP_CFG_FILE_COMP, &lock_fd, error))
+        return FALSE;
+
     g_autofree gchar *comp_path = NULL;
     GString *comp_doc = comp_load_doc_with_default(dir, COMP_CFG_FILE_COMP, "", &comp_path);
     GString *rhs = g_string_new(NULL);
@@ -1015,8 +1257,9 @@ comp_save_comp_hex_scalar(const char *config_dir,
     kajo_toml_patch_or_insert_scalar(comp_doc, section, key, rhs->str);
     g_string_free(rhs, TRUE);
 
-    gboolean ok = g_file_set_contents(comp_path, comp_doc->str, (gssize)comp_doc->len, error);
+    gboolean ok = comp_write_validated_toml(comp_path, comp_doc, error);
     g_string_free(comp_doc, TRUE);
+    comp_lock_release(lock_fd);
     return ok;
 }
 
@@ -1107,6 +1350,10 @@ kajo_config_comp_save_output_rule(const char *config_dir,
     if (!dir)
         return FALSE;
 
+    int lock_fd = -1;
+    if (!comp_lock_acquire(dir, COMP_CFG_FILE_OUTPUTS, &lock_fd, error))
+        return FALSE;
+
     g_autofree gchar *outputs_path = g_build_filename(dir, COMP_CFG_FILE_OUTPUTS, NULL);
     g_autofree gchar *existing = NULL;
     (void)g_file_get_contents(outputs_path, &existing, NULL, NULL);
@@ -1128,9 +1375,30 @@ kajo_config_comp_save_output_rule(const char *config_dir,
     if (hdr_peak_nits >= 100 && hdr_peak_nits <= 10000)
         g_string_append_printf(out_s, "%s = %d\n", COMP_KEY_HDR_PEAK_NITS, hdr_peak_nits);
 
-    gboolean ok = g_file_set_contents(outputs_path, out_s->str, (gssize)out_s->len, error);
+    gboolean ok = comp_write_validated_toml(outputs_path, out_s, error);
     g_string_free(out_s, TRUE);
+    comp_lock_release(lock_fd);
     return ok;
+}
+
+typedef struct {
+    int      value;
+    gboolean accept_zero;
+} SdrWhiteReadCtx;
+
+static void
+visit_sdr_white_nits_table(toml_datum_t tab, gpointer user_data)
+{
+    SdrWhiteReadCtx *ctx = (SdrWhiteReadCtx *)user_data;
+    if (tab.type != TOML_TABLE)
+        return;
+    toml_datum_t fx = toml_get(tab, COMP_SEC_EFFECTS);
+    double dv = 0.0;
+    if (fx.type == TOML_TABLE &&
+        toml_datum_as_double(toml_get(fx, COMP_KEY_SDR_WHITE_NITS), &dv) &&
+        ((ctx->accept_zero && dv == 0.0) || (dv >= 80.0 && dv <= 1000.0))) {
+        ctx->value = (int)(dv + 0.5);
+    }
 }
 
 int
@@ -1139,24 +1407,38 @@ kajo_config_comp_read_sdr_white_nits(const char *config_dir)
     g_autofree gchar *dir = (config_dir && *config_dir)
         ? g_strdup(config_dir)
         : kajo_config_resolve_user_dir();
-    GString *comp_doc = comp_load_doc_with_default(dir, COMP_CFG_FILE_COMP, "", NULL);
 
-    int result = 203;
-    if (comp_doc->len > 0) {
-        toml_result_t r = toml_parse(comp_doc->str, (int)comp_doc->len);
-        if (r.ok) {
-            toml_datum_t fx = toml_get(r.toptab, COMP_SEC_EFFECTS);
-            double dv = 0.0;
-            if (fx.type == TOML_TABLE &&
-                toml_datum_as_double(toml_get(fx, COMP_KEY_SDR_WHITE_NITS), &dv) &&
-                dv >= 80.0 && dv <= 1000.0) {
-                result = (int)(dv + 0.5);
-            }
+    SdrWhiteReadCtx ctx = { .value = 203, .accept_zero = FALSE };
+
+    /* Shipped defaults use 0.0 as a placeholder for the 203 cd/m^2 ITU-R BT.2408 default. */
+    g_autofree gchar *def_comp = kajo_config_find_default_file(COMP_CFG_FILE_COMP);
+    comp_visit_toml_file(def_comp, visit_sdr_white_nits_table, &ctx);
+
+    /* User comp.toml and conf.d drop-ins may explicitly set 0.0 (auto) or 80..1000. */
+    ctx.accept_zero = TRUE;
+    g_autofree gchar *usr_comp = g_build_filename(dir, COMP_CFG_FILE_COMP, NULL);
+    comp_visit_toml_file(usr_comp, visit_sdr_white_nits_table, &ctx);
+
+    g_autofree gchar *confd_dir = g_build_filename(dir, COMP_CFG_DIR_CONFD, NULL);
+    GDir *d = g_dir_open(confd_dir, 0, NULL);
+    if (d) {
+        GPtrArray *names = g_ptr_array_new_with_free_func(g_free);
+        const gchar *name = NULL;
+        while ((name = g_dir_read_name(d)) != NULL) {
+            if (name[0] != '.' && g_str_has_suffix(name, COMP_CFG_EXT_TOML))
+                g_ptr_array_add(names, g_strdup(name));
         }
-        toml_free(r);
+        g_dir_close(d);
+        g_ptr_array_sort(names, cmp_str_ptrs);
+        for (guint i = 0; i < names->len; i++) {
+            const gchar *fn = (const gchar *)g_ptr_array_index(names, i);
+            g_autofree gchar *p = g_build_filename(confd_dir, fn, NULL);
+            comp_visit_toml_file(p, visit_sdr_white_nits_table, &ctx);
+        }
+        g_ptr_array_free(names, TRUE);
     }
-    g_string_free(comp_doc, TRUE);
-    return result;
+
+    return ctx.value;
 }
 
 gboolean
@@ -1174,13 +1456,18 @@ kajo_config_comp_save_sdr_white_nits(const char *config_dir,
     if (!dir)
         return FALSE;
 
+    int lock_fd = -1;
+    if (!comp_lock_acquire(dir, COMP_CFG_FILE_COMP, &lock_fd, error))
+        return FALSE;
+
     g_autofree gchar *comp_path = NULL;
     GString *comp_doc = comp_load_doc_with_default(dir, COMP_CFG_FILE_COMP, "", &comp_path);
     char val_buf[32];
     snprintf(val_buf, sizeof(val_buf), "%d.0", sdr_white_nits);
     kajo_toml_patch_or_insert_scalar(comp_doc, COMP_SEC_EFFECTS, COMP_KEY_SDR_WHITE_NITS, val_buf);
 
-    gboolean ok = g_file_set_contents(comp_path, comp_doc->str, (gssize)comp_doc->len, error);
+    gboolean ok = comp_write_validated_toml(comp_path, comp_doc, error);
     g_string_free(comp_doc, TRUE);
+    comp_lock_release(lock_fd);
     return ok;
 }

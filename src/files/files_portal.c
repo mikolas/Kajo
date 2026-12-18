@@ -130,10 +130,12 @@ extract_bytestring(GVariant *v)
 {
     if (!v)
         return NULL;
-    if (g_variant_is_of_type(v, G_VARIANT_TYPE_BYTESTRING)) {
-        const char *s = g_variant_get_bytestring(v);
+    if (g_variant_is_of_type(v, G_VARIANT_TYPE_STRING)) {
+        const char *s = g_variant_get_string(v, NULL);
         return (s && s[0] != '\0') ? g_strdup(s) : NULL;
     }
+    if (!g_variant_is_of_type(v, G_VARIANT_TYPE_BYTESTRING))
+        return NULL;
     gsize len = 0;
     const char *raw = g_variant_get_fixed_array(v, &len, 1);
     if (!raw || len == 0)
@@ -392,7 +394,8 @@ kajo_portal_filter_matches_item(const KajoPortalFilter *filter,
 
     const char *name = kajo_file_item_get_name(item);
     const char *ctype = kajo_file_item_get_content_type(item);
-    g_autofree char *name_lo = name ? g_utf8_casefold(name, -1) : NULL;
+    g_autofree char *name_valid = name ? g_utf8_make_valid(name, -1) : NULL;
+    g_autofree char *name_lo = name_valid ? g_utf8_casefold(name_valid, -1) : NULL;
 
     for (guint i = 0; i < filter->rules->len; i++) {
         const KajoPortalFilterRule *rule = g_ptr_array_index(filter->rules, i);
@@ -404,7 +407,8 @@ kajo_portal_filter_matches_item(const KajoPortalFilter *filter,
             if (g_strcmp0(rule->pattern, "*") == 0)
                 return TRUE;
             if (name_lo) {
-                g_autofree char *pat_lo = g_utf8_casefold(rule->pattern, -1);
+                g_autofree char *pat_valid = g_utf8_make_valid(rule->pattern, -1);
+                g_autofree char *pat_lo = pat_valid ? g_utf8_casefold(pat_valid, -1) : NULL;
                 if (pat_lo && g_pattern_match_simple(pat_lo, name_lo))
                     return TRUE;
             }
@@ -437,12 +441,29 @@ kajo_portal_normalize_file_uri(GFile *file)
     return g_filename_to_uri(path, NULL, NULL);
 }
 
-static char *
-unique_child_path(const char *dir_path, const char *filename)
+static gboolean
+portal_path_taken(const char *path, GHashTable *reserved)
 {
-    g_autofree char *base = g_path_get_basename(filename);
+    if (!path)
+        return TRUE;
+    if (reserved && g_hash_table_contains(reserved, path))
+        return TRUE;
+    return g_file_test(path, G_FILE_TEST_EXISTS) ||
+           g_file_test(path, G_FILE_TEST_IS_SYMLINK);
+}
+
+static char *
+unique_child_path(const char *dir_path, const char *filename, GHashTable *reserved)
+{
+    g_autofree char *base = g_path_get_basename(filename ? filename : "");
+    if (base[0] == '\0' || g_strcmp0(base, "/") == 0 ||
+        g_strcmp0(base, ".") == 0 || g_strcmp0(base, "..") == 0) {
+        g_free(base);
+        base = g_strdup("file");
+    }
+
     g_autofree char *cand = g_build_filename(dir_path, base, NULL);
-    if (!g_file_test(cand, G_FILE_TEST_EXISTS))
+    if (!portal_path_taken(cand, reserved))
         return g_steal_pointer(&cand);
 
     const char *dot = strrchr(base, '.');
@@ -453,10 +474,22 @@ unique_child_path(const char *dir_path, const char *filename)
     for (int n = 1; n < 1000; n++) {
         g_autofree char *alt = g_strdup_printf("%s (%d)%s", stem, n, ext);
         g_autofree char *alt_path = g_build_filename(dir_path, alt, NULL);
-        if (!g_file_test(alt_path, G_FILE_TEST_EXISTS))
+        if (!portal_path_taken(alt_path, reserved))
             return g_steal_pointer(&alt_path);
     }
-    return g_steal_pointer(&cand);
+
+    for (int attempt = 0; attempt < 64; attempt++) {
+        g_autofree char *alt = g_strdup_printf(
+            "%s (%08x%08x)%s", stem, g_random_int(), g_random_int(), ext);
+        g_autofree char *alt_path = g_build_filename(dir_path, alt, NULL);
+        if (!portal_path_taken(alt_path, reserved))
+            return g_steal_pointer(&alt_path);
+    }
+
+    g_autofree char *fallback = g_strdup_printf(
+        "%s (%" G_GINT64_FORMAT "-%08x)%s",
+        stem, g_get_monotonic_time(), g_random_int(), ext);
+    return g_build_filename(dir_path, fallback, NULL);
 }
 
 GPtrArray *
@@ -470,11 +503,14 @@ kajo_portal_build_save_files_uris(GFile *folder, const GPtrArray *filenames)
     if (!dir_path || dir_path[0] == '\0')
         return out;
 
+    g_autoptr(GHashTable) reserved = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+
     for (guint i = 0; i < filenames->len; i++) {
         const char *fn = g_ptr_array_index(filenames, i);
         if (!fn || fn[0] == '\0')
             continue;
-        g_autofree char *target = unique_child_path(dir_path, fn);
+        g_autofree char *target = unique_child_path(dir_path, fn, reserved);
+        g_hash_table_add(reserved, g_strdup(target));
         char *uri = g_filename_to_uri(target, NULL, NULL);
         if (uri)
             g_ptr_array_add(out, uri);

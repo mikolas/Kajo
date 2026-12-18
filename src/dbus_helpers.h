@@ -49,6 +49,7 @@ void shell_dbus_bluez_device_action_async(const char *dev_path,
                                           GCancellable *cancellable,
                                           GAsyncReadyCallback callback,
                                           gpointer user_data);
+gboolean shell_dbus_bluez_device_action_finish(GAsyncResult *res, GError **error);
 
 /* NetworkManager Async Helpers (non-blocking) */
 void shell_dbus_nm_set_wireless_enabled_async(gboolean enabled);
@@ -78,6 +79,13 @@ void shell_dbus_nm_connect_ap_async(const char *ap_path,
                                     const char *passphrase,
                                     ShellNmConnectDone done,
                                     gpointer user_data);
+void shell_dbus_nm_connect_ap_cancellable_async(const char *ap_path,
+                                                const char *ssid,
+                                                ShellApSecurity security,
+                                                const char *passphrase,
+                                                GCancellable *cancellable,
+                                                ShellNmConnectDone done,
+                                                gpointer user_data);
 
 G_END_DECLS
 

@@ -45,7 +45,9 @@ typedef struct {
     GDBusProxy    *upower_proxy;
     GDBusProxy    *profiles_proxy;
     gulong         upower_signal_id;
+    gulong         upower_owner_id;
     gulong         profiles_signal_id;
+    gulong         profiles_owner_id;
     /* Backlight */
     gboolean       updating_profile;
     gboolean       updating_brightness;
@@ -94,6 +96,17 @@ static void battery_update_profile_radios(BatteryWidget *batt)
     g_variant_unref(v);
 }
 
+static void
+on_battery_set_profile_done(GObject *source, GAsyncResult *res, gpointer user_data G_GNUC_UNUSED)
+{
+    g_autoptr(GError) err = NULL;
+    g_autoptr(GVariant) reply = g_dbus_proxy_call_finish(G_DBUS_PROXY(source), res, &err);
+    (void)reply;
+    if (err && !g_error_matches(err, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
+        g_warning("battery: PowerProfiles.ActiveProfile set failed: %s", err->message);
+    }
+}
+
 static void battery_set_profile(BatteryWidget *batt, const gchar *profile)
 {
     if (!batt->profiles_proxy || batt->updating_profile)
@@ -106,7 +119,7 @@ static void battery_set_profile(BatteryWidget *batt, const gchar *profile)
                                     "ActiveProfile",
                                     g_variant_new_string(profile)),
                       G_DBUS_CALL_FLAGS_NONE,
-                      -1, NULL, NULL, NULL);
+                      5000, NULL, on_battery_set_profile_done, NULL);
 }
 
 static void on_profile_power_saver_toggled(GtkToggleButton *btn, gpointer user_data)
@@ -233,7 +246,7 @@ static void battery_update(BatteryWidget *batt)
     gchar *pct_detail = g_strdup_printf("Battery: %.0f%%", percentage);
     gtk_label_set_text(GTK_LABEL(batt->pct_label), pct_detail);
     g_free(pct_detail);
-    gtk_level_bar_set_value(GTK_LEVEL_BAR(batt->pct_bar), percentage / 100.0);
+    gtk_level_bar_set_value(GTK_LEVEL_BAR(batt->pct_bar), CLAMP(percentage / 100.0, 0.0, 1.0));
 
     /* Status */
     gchar *status_full = NULL;
@@ -299,6 +312,20 @@ static void profiles_properties_changed(GDBusProxy *proxy G_GNUC_UNUSED,
     battery_update_profile_radios((BatteryWidget *)user_data);
 }
 
+static void on_upower_name_owner_changed(GObject *object G_GNUC_UNUSED,
+                                         GParamSpec *pspec G_GNUC_UNUSED,
+                                         gpointer user_data)
+{
+    battery_update((BatteryWidget *)user_data);
+}
+
+static void on_profiles_name_owner_changed(GObject *object G_GNUC_UNUSED,
+                                           GParamSpec *pspec G_GNUC_UNUSED,
+                                           gpointer user_data)
+{
+    battery_update_profile_radios((BatteryWidget *)user_data);
+}
+
 /* --- Proxy callbacks --- */
 
 static void battery_upower_proxy_ready(GObject *source G_GNUC_UNUSED,
@@ -324,11 +351,17 @@ static void battery_upower_proxy_ready(GObject *source G_GNUC_UNUSED,
             g_signal_handler_disconnect(batt->upower_proxy, batt->upower_signal_id);
             batt->upower_signal_id = 0;
         }
+        if (batt->upower_owner_id > 0) {
+            g_signal_handler_disconnect(batt->upower_proxy, batt->upower_owner_id);
+            batt->upower_owner_id = 0;
+        }
         g_clear_object(&batt->upower_proxy);
     }
     batt->upower_proxy = g_steal_pointer(&proxy);
     batt->upower_signal_id = g_signal_connect(batt->upower_proxy, "g-properties-changed",
                                               G_CALLBACK(battery_properties_changed), batt);
+    batt->upower_owner_id = g_signal_connect(batt->upower_proxy, "notify::g-name-owner",
+                                             G_CALLBACK(on_upower_name_owner_changed), batt);
     battery_update(batt);
 }
 
@@ -355,11 +388,17 @@ static void battery_profiles_proxy_ready(GObject *source G_GNUC_UNUSED,
             g_signal_handler_disconnect(batt->profiles_proxy, batt->profiles_signal_id);
             batt->profiles_signal_id = 0;
         }
+        if (batt->profiles_owner_id > 0) {
+            g_signal_handler_disconnect(batt->profiles_proxy, batt->profiles_owner_id);
+            batt->profiles_owner_id = 0;
+        }
         g_clear_object(&batt->profiles_proxy);
     }
     batt->profiles_proxy = g_steal_pointer(&proxy);
     batt->profiles_signal_id = g_signal_connect(batt->profiles_proxy, "g-properties-changed",
                                                 G_CALLBACK(profiles_properties_changed), batt);
+    batt->profiles_owner_id = g_signal_connect(batt->profiles_proxy, "notify::g-name-owner",
+                                               G_CALLBACK(on_profiles_name_owner_changed), batt);
     battery_update_profile_radios(batt);
 }
 
@@ -616,11 +655,15 @@ static void battery_destroy(ShellWidget *widget)
     if (batt->upower_proxy) {
         if (batt->upower_signal_id > 0)
             g_signal_handler_disconnect(batt->upower_proxy, batt->upower_signal_id);
+        if (batt->upower_owner_id > 0)
+            g_signal_handler_disconnect(batt->upower_proxy, batt->upower_owner_id);
         g_object_unref(batt->upower_proxy);
     }
     if (batt->profiles_proxy) {
         if (batt->profiles_signal_id > 0)
             g_signal_handler_disconnect(batt->profiles_proxy, batt->profiles_signal_id);
+        if (batt->profiles_owner_id > 0)
+            g_signal_handler_disconnect(batt->profiles_proxy, batt->profiles_owner_id);
         g_object_unref(batt->profiles_proxy);
     }
     g_free(batt);
@@ -694,12 +737,20 @@ static void battery_disable(ShellWidget *widget)
             g_signal_handler_disconnect(batt->upower_proxy, batt->upower_signal_id);
             batt->upower_signal_id = 0;
         }
+        if (batt->upower_owner_id > 0) {
+            g_signal_handler_disconnect(batt->upower_proxy, batt->upower_owner_id);
+            batt->upower_owner_id = 0;
+        }
         g_clear_object(&batt->upower_proxy);
     }
     if (batt->profiles_proxy) {
         if (batt->profiles_signal_id > 0) {
             g_signal_handler_disconnect(batt->profiles_proxy, batt->profiles_signal_id);
             batt->profiles_signal_id = 0;
+        }
+        if (batt->profiles_owner_id > 0) {
+            g_signal_handler_disconnect(batt->profiles_proxy, batt->profiles_owner_id);
+            batt->profiles_owner_id = 0;
         }
         g_clear_object(&batt->profiles_proxy);
     }

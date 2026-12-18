@@ -1119,6 +1119,279 @@ test_comp_toml_hdr_roundtrip(void)
     rm_rf(tmpdir);
 }
 
+/* 11. P0-10: Patcher inserting into final section lacking trailing newline + comp.toml validation */
+static void
+test_toml_patch_no_trailing_newline_and_validation(void)
+{
+    g_autofree gchar *tmpdir = g_dir_make_tmp("kajo-cfg-nonl-XXXXXX", NULL);
+    g_autofree gchar *comp_path = g_build_filename(tmpdir, "comp.toml", NULL);
+
+    /* Deliberately omit trailing '\n' at EOF inside [effects] */
+    g_assert_true(g_file_set_contents(comp_path,
+        "[effects]\n"
+        "dither = true", -1, NULL));
+
+    g_autoptr(GError) err = NULL;
+    g_assert_true(kajo_config_comp_save_sdr_white_nits(tmpdir, 203, &err));
+    g_assert_no_error(err);
+
+    g_autofree gchar *after = NULL;
+    g_assert_true(g_file_get_contents(comp_path, &after, NULL, NULL));
+    toml_result_t parsed = toml_parse(after, (int)strlen(after));
+    g_assert_true(parsed.ok);
+    toml_free(parsed);
+    g_assert_nonnull(strstr(after, "dither = true\n"));
+    g_assert_cmpint(kajo_config_comp_read_sdr_white_nits(tmpdir), ==, 203);
+
+    /* Corrupt existing comp.toml syntax: comp save must refuse to write invalid TOML */
+    g_assert_true(g_file_set_contents(comp_path, "[effects\nbroken = ===", -1, NULL));
+    g_assert_false(kajo_config_comp_save_sdr_white_nits(tmpdir, 250, &err));
+    g_assert_nonnull(err);
+    g_clear_error(&err);
+
+    rm_rf(tmpdir);
+}
+
+/* 12. P1-32/33 + P2-20: sdr_white_nits=0 + conf.d overlay + preserve popup_opacity, epsilon & extra layer_rule keys */
+static void
+test_comp_sdr_zero_confd_and_preserved_fields(void)
+{
+    g_autofree gchar *tmpdir = g_dir_make_tmp("kajo-cfg-preserve-XXXXXX", NULL);
+    g_autofree gchar *comp_path = g_build_filename(tmpdir, "comp.toml", NULL);
+    g_autofree gchar *rules_path = g_build_filename(tmpdir, "rules.toml", NULL);
+    g_autofree gchar *confd_dir = g_build_filename(tmpdir, "conf.d", NULL);
+    g_mkdir_with_parents(confd_dir, 0755);
+
+    g_assert_true(g_file_set_contents(comp_path,
+        "[layout]\n"
+        "gap_px = 6\n"
+        "[effects]\n"
+        "dither = true\n"
+        "[animations.overview]\n"
+        "epsilon = 0.0025\n", -1, NULL));
+
+    g_assert_true(g_file_set_contents(rules_path,
+        "[[layer_rule]]\n"
+        "namespace = [\"^kajo$\"]\n"
+        "opacity = 0.80\n"
+        "popup_opacity = 0.95\n"
+        "blur = true\n"
+        "corner_radius = 12\n", -1, NULL));
+
+    /* sdr_white_nits = 0 (auto) round-trips cleanly */
+    g_autoptr(GError) err = NULL;
+    g_assert_true(kajo_config_comp_save_sdr_white_nits(tmpdir, 0, &err));
+    g_assert_no_error(err);
+    g_assert_cmpint(kajo_config_comp_read_sdr_white_nits(tmpdir), ==, 0);
+
+    /* conf.d overlay overrides comp.toml for sdr_white_nits */
+    g_autofree gchar *dropin = g_build_filename(confd_dir, "50-sdr.toml", NULL);
+    g_assert_true(g_file_set_contents(dropin, "[effects]\nsdr_white_nits = 310.0\n", -1, NULL));
+    g_assert_cmpint(kajo_config_comp_read_sdr_white_nits(tmpdir), ==, 310);
+
+    /* Combined save preserves custom popup_opacity, extra layer_rule keys, and overview epsilon */
+    KajoCompEffectsCfg fx = {0};
+    const char *const ns_ids[] = { "kajo" };
+    gboolean xray_in[1] = { TRUE };
+    g_assert_true(kajo_config_comp_read_effects(tmpdir, &fx, ns_ids, xray_in, 1));
+    fx.overview_duration_ms = 0;
+    g_strlcpy(fx.overview_mode, "instant", sizeof(fx.overview_mode));
+    g_strlcpy(fx.overview_preset, "instant", sizeof(fx.overview_preset));
+
+    const int new_op[1] = { 70 };
+    const gboolean new_xray[1] = { FALSE };
+    g_assert_true(kajo_config_comp_save_all(tmpdir, 12, &fx, ns_ids, new_op, new_xray, 1, &err));
+    g_assert_no_error(err);
+
+    g_autofree gchar *comp_after = NULL;
+    g_assert_true(g_file_get_contents(comp_path, &comp_after, NULL, NULL));
+    g_assert_nonnull(strstr(comp_after, "gap_px = 12"));
+    g_assert_nonnull(strstr(comp_after, "epsilon = 0.0025"));
+    g_assert_null(strstr(comp_after, "epsilon = 0.0005"));
+
+    g_autofree gchar *rules_after = NULL;
+    g_assert_true(g_file_get_contents(rules_path, &rules_after, NULL, NULL));
+    g_assert_nonnull(strstr(rules_after, "opacity = 0.70"));
+    g_assert_nonnull(strstr(rules_after, "popup_opacity = 0.95"));
+    g_assert_nonnull(strstr(rules_after, "xray = false"));
+    g_assert_nonnull(strstr(rules_after, "corner_radius = 12"));
+
+    rm_rf(tmpdir);
+}
+
+typedef struct {
+    KajoConfigStore *store;
+    gboolean         destroyed;
+} ReentrantDestroyCtx;
+
+static void
+on_reentrant_sub_destroy(gpointer data)
+{
+    ReentrantDestroyCtx *ctx = data;
+    /* Calling back into store under destroy_notify must NOT deadlock */
+    g_autoptr(KajoThemeCfgRef) snap = kajo_config_store_acquire_theme(ctx->store);
+    g_assert_nonnull(snap);
+    ctx->destroyed = TRUE;
+}
+
+static void
+noop_cfg_cb(KajoConfigStore *store G_GNUC_UNUSED,
+            KajoConfigDomain domains G_GNUC_UNUSED,
+            gpointer         user_data G_GNUC_UNUSED)
+{
+}
+
+typedef struct {
+    KajoConfigStore *store;
+    gint             calls;
+} DestroyRaceProbe;
+
+static void
+destroy_race_cb(KajoConfigStore *store,
+                KajoConfigDomain domains G_GNUC_UNUSED,
+                gpointer         user_data)
+{
+    DestroyRaceProbe *p = user_data;
+    g_autoptr(KajoThemeCfgRef) snap = kajo_config_store_acquire_theme(store);
+    g_assert_nonnull(snap);
+    g_atomic_int_inc(&p->calls);
+}
+
+/* 13. P0-11: unsubscribe() must not deadlock on re-entrant destroy_notify; destroy() safe with queued PendingNotify */
+static void
+test_store_unsubscribe_reentrant_and_destroy_pending_notify(void)
+{
+    g_autofree gchar *tmpdir = g_dir_make_tmp("kajo-cfg-lock-XXXXXX", NULL);
+    KajoConfigStore *store = kajo_config_store_new_for_dir(tmpdir);
+
+    /* (a) Re-entrant destroy_notify in unsubscribe() */
+    ReentrantDestroyCtx rctx = { .store = store, .destroyed = FALSE };
+    guint id = kajo_config_store_subscribe(
+        store, KAJO_CONFIG_DOMAIN_THEME, noop_cfg_cb, &rctx, on_reentrant_sub_destroy);
+    g_assert_cmpuint(id, !=, 0);
+    kajo_config_store_unsubscribe(store, id);
+    g_assert_true(rctx.destroyed);
+
+    /* (b) Queued cross-thread PendingNotify survives kajo_config_store_destroy() without UAF */
+    GMainContext *sub_ctx = g_main_context_new();
+    g_main_context_push_thread_default(sub_ctx);
+    DestroyRaceProbe probe = { .store = store, .calls = 0 };
+    guint id2 = kajo_config_store_subscribe(
+        store, KAJO_CONFIG_DOMAIN_THEME, destroy_race_cb, &probe, NULL);
+    g_assert_cmpuint(id2, !=, 0);
+    g_main_context_pop_thread_default(sub_ctx);
+
+    /* Update from a worker thread so notification is queued onto sub_ctx */
+    GThread *w = g_thread_new("cfg-race-writer", worker_update_theme, store);
+    g_thread_join(w);
+
+    /* Destroy store BEFORE draining sub_ctx */
+    kajo_config_store_destroy(store);
+
+    /* Drain sub_ctx: must not UAF store, and inactive subscriber callback must be skipped */
+    while (g_main_context_iteration(sub_ctx, FALSE)) {}
+    g_assert_cmpint(g_atomic_int_get(&probe.calls), ==, 0);
+
+    g_main_context_unref(sub_ctx);
+    rm_rf(tmpdir);
+}
+
+/* 14. P2-19: Quoted section headers with spaces and triple-quoted multiline strings */
+static void
+test_toml_patcher_quoted_sections_and_multiline_strings(void)
+{
+    g_autofree gchar *tmpdir = g_dir_make_tmp("kajo-cfg-quotes-XXXXXX", NULL);
+    g_autofree gchar *ide_path = g_build_filename(tmpdir, "ide.toml", NULL);
+
+    /* Quoted section [keys."my state"] must terminate previous section cleanly */
+    GString *doc = g_string_new(
+        "[editor]\n"
+        "tab_width = 4\n"
+        "[keys.\"my state\"]\n"
+        "tab_width = 99\n");
+    kajo_toml_patch_or_insert_scalar(doc, "editor", "font_size_px", "16");
+    g_assert_nonnull(strstr(doc->str, "tab_width = 4\nfont_size_px"));
+    g_assert_nonnull(strstr(doc->str, "[keys.\"my state\"]\ntab_width = 99"));
+    g_string_free(doc, TRUE);
+
+    /* Triple-quoted multiline string triggers safe .bak fallback instead of corrupting TOML */
+    const char *ml_toml =
+        "font_family = \"\"\"\n"
+        "Fira Code\"\"\"\n"
+        "tab_width = 4\n";
+    g_assert_true(g_file_set_contents(ide_path, ml_toml, -1, NULL));
+
+    const KajoDomainSchema *s = kajo_schema_get_ide();
+    g_autoptr(KajoIdeCfg) old_base = kajo_ide_cfg_new_default();
+    g_assert_true(kajo_cfg_domain_parse_toml_str(s, old_base, ml_toml, -1, FALSE, ide_path));
+    g_autoptr(KajoIdeCfg) draft = kajo_ide_cfg_copy(old_base);
+    g_free(draft->font_family);
+    draft->font_family = g_strdup("JetBrains Mono");
+
+    g_autoptr(GError) err = NULL;
+    g_test_expect_message(G_LOG_DOMAIN, G_LOG_LEVEL_WARNING, "*could not update*");
+    g_assert_true(kajo_cfg_domain_save_patched(s, old_base, draft, ml_toml, ide_path, &err));
+    g_test_assert_expected_messages();
+    g_assert_no_error(err);
+
+    g_autofree gchar *after = NULL;
+    g_assert_true(g_file_get_contents(ide_path, &after, NULL, NULL));
+    g_autoptr(KajoIdeCfg) reloaded = kajo_ide_cfg_new_default();
+    g_assert_true(kajo_cfg_domain_parse_toml_str(s, reloaded, after, -1, FALSE, ide_path));
+    g_assert_cmpstr(reloaded->font_family, ==, "JetBrains Mono");
+
+    rm_rf(tmpdir);
+}
+
+static void
+mutate_ide_wrap_true(KajoIdeCfg *draft, gpointer ud G_GNUC_UNUSED)
+{
+    draft->word_wrap = TRUE;
+}
+
+/* 15. P2-21: update_domain_generic() respects shipped KAJO_DEFAULTS_DIR when user file exists */
+static void
+test_store_update_respects_shipped_defaults_dir(void)
+{
+    g_autofree gchar *tmpdir = g_dir_make_tmp("kajo-cfg-shipdef-XXXXXX", NULL);
+    g_autofree gchar *defdir = g_build_filename(tmpdir, "defaults", NULL);
+    g_autofree gchar *usrdir = g_build_filename(tmpdir, "user", NULL);
+    g_mkdir_with_parents(defdir, 0755);
+    g_mkdir_with_parents(usrdir, 0755);
+
+    g_autofree gchar *def_ide = g_build_filename(defdir, "ide.toml", NULL);
+    g_assert_true(g_file_set_contents(def_ide, "tab_width = 8\n", -1, NULL));
+
+    g_autofree gchar *usr_ide = g_build_filename(usrdir, "ide.toml", NULL);
+    g_assert_true(g_file_set_contents(usr_ide, "# keep me\nfont_size_px = 15\n", -1, NULL));
+
+    g_autofree gchar *prev_env = g_strdup(g_getenv("KAJO_DEFAULTS_DIR"));
+    g_setenv("KAJO_DEFAULTS_DIR", defdir, TRUE);
+
+    g_autoptr(KajoConfigStore) store = kajo_config_store_new_for_dir(usrdir);
+    g_autoptr(GError) err = NULL;
+    g_assert_true(kajo_config_store_update_ide(store, mutate_ide_wrap_true, NULL, &err));
+    g_assert_no_error(err);
+
+    g_autoptr(KajoIdeCfgRef) snap = kajo_config_store_acquire_ide(store);
+    g_assert_cmpint(snap->tab_width, ==, 8);
+    g_assert_cmpint(snap->font_size_px, ==, 15);
+    g_assert_true(snap->word_wrap);
+
+    g_autofree gchar *usr_after = NULL;
+    g_assert_true(g_file_get_contents(usr_ide, &usr_after, NULL, NULL));
+    g_assert_nonnull(strstr(usr_after, "# keep me"));
+    g_autofree gchar *bak_path = g_strconcat(usr_ide, ".bak", NULL);
+    g_assert_false(g_file_test(bak_path, G_FILE_TEST_EXISTS));
+
+    if (prev_env)
+        g_setenv("KAJO_DEFAULTS_DIR", prev_env, TRUE);
+    else
+        g_unsetenv("KAJO_DEFAULTS_DIR");
+
+    rm_rf(tmpdir);
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -1138,6 +1411,11 @@ main(int argc, char *argv[])
     g_test_add_func("/config/store/subscriber-runs-on-subscriber-thread", test_subscriber_runs_on_subscriber_thread);
     g_test_add_func("/config/comp-toml-helpers/roundtrip", test_comp_toml_helpers_roundtrip);
     g_test_add_func("/config/comp-toml-helpers/hdr-roundtrip", test_comp_toml_hdr_roundtrip);
+    g_test_add_func("/config/patcher/no-trailing-newline-and-validation", test_toml_patch_no_trailing_newline_and_validation);
+    g_test_add_func("/config/comp-toml-helpers/sdr-zero-confd-and-preserved-fields", test_comp_sdr_zero_confd_and_preserved_fields);
+    g_test_add_func("/config/store/unsubscribe-reentrant-and-destroy-pending-notify", test_store_unsubscribe_reentrant_and_destroy_pending_notify);
+    g_test_add_func("/config/patcher/quoted-sections-and-multiline-strings", test_toml_patcher_quoted_sections_and_multiline_strings);
+    g_test_add_func("/config/store/update-respects-shipped-defaults-dir", test_store_update_respects_shipped_defaults_dir);
 
     return g_test_run();
 }

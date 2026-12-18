@@ -47,6 +47,9 @@ typedef void (*CompositorTouchBezelCallback)(ShellCompositor *compositor,
                                              gdouble          x_ratio,
                                              gpointer         userdata);
 
+/* Subscribe to compositor IPC connect/reconnect events */
+typedef void (*CompositorConnectedCallback)(ShellCompositor *compositor, gpointer userdata);
+
 /* Interface */
 ShellCompositor *shell_compositor_new(void);
 void             shell_compositor_destroy(ShellCompositor *compositor);
@@ -69,6 +72,7 @@ void shell_compositor_on_window_focus_changed(ShellCompositor *compositor, Compo
 void shell_compositor_on_keyboard_layout_changed(ShellCompositor *compositor, CompositorKeyboardLayoutCallback cb, gpointer userdata);
 void shell_compositor_on_windows_changed(ShellCompositor *compositor, CompositorWindowsChangedCallback cb, gpointer userdata);
 void shell_compositor_on_touch_bezel_swipe(ShellCompositor *compositor, CompositorTouchBezelCallback cb, gpointer userdata);
+void shell_compositor_on_connected(ShellCompositor *compositor, CompositorConnectedCallback cb, gpointer userdata);
 void shell_compositor_remove_callbacks(ShellCompositor *compositor, gpointer userdata);
 
 /* Focus a specific window */

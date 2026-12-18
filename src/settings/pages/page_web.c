@@ -9,7 +9,7 @@ static const char *const WEB_RAIL_MODE_LABELS[]  = { "AUTOHIDE", "COMPACT", "PIN
 static const char *const WEB_RAIL_SIDE_LABELS[]  = { "LEFT", "RIGHT", NULL };
 static const char *const WEB_TOPBAR_LABELS[]     = { "VISIBLE", "AUTOHIDE", NULL };
 static const char *const WEB_NEWTAB_LABELS[]     = { "START", "BLANK", "CUSTOM", NULL };
-static const char *const WEB_HW_LABELS[]         = { "ALWAYS", "NEVER", NULL };
+static const char *const WEB_HW_LABELS[]         = { "ALWAYS", "ON-DEMAND", "NEVER", NULL };
 static const char *const WEB_COOKIE_LABELS[]     = { "NO 3RD", "ALWAYS", "NEVER", NULL };
 static const char *const WEB_AUTOPLAY_LABELS[]   = { "MUTED", "ALLOW", "DENY", NULL };
 static const char *const WEB_SEARCH_LABELS[]     = { "DDG", "KAGI", "STARTPAGE", "BRAVE", "GOOGLE", "CUSTOM", NULL };
@@ -118,8 +118,7 @@ collect_ui_into_cfg(SettingsPageWeb *self, KajoWebCfg *out)
     out->new_tab_custom_url   = g_strdup(gtk_editable_get_text(GTK_EDITABLE(self->entry_newtab_url)));
     out->restore_session      = gtk_switch_get_active(GTK_SWITCH(self->sw_restore));
 
-    out->hardware_acceleration = (segmented_group_get_selected(self->seg_hw) == 1)
-        ? KAJO_WEB_HW_NEVER : KAJO_WEB_HW_ALWAYS;
+    out->hardware_acceleration = (KajoWebHwAccel)MIN(segmented_group_get_selected(self->seg_hw), 2u);
     out->enable_webgl          = gtk_switch_get_active(GTK_SWITCH(self->sw_webgl));
     out->smooth_scrolling      = gtk_switch_get_active(GTK_SWITCH(self->sw_smooth_scroll));
     out->suspend_idle_min      = CLAMP((int)(gtk_range_get_value(GTK_RANGE(self->scale_suspend_min)) + 0.5), 0, 240);
@@ -174,7 +173,7 @@ apply_cfg_to_ui(SettingsPageWeb *self, const KajoWebCfg *cfg)
     gtk_editable_set_text(GTK_EDITABLE(self->entry_newtab_url), cfg->new_tab_custom_url ? cfg->new_tab_custom_url : "");
     gtk_switch_set_active(GTK_SWITCH(self->sw_restore), cfg->restore_session);
 
-    segmented_group_set_selected(self->seg_hw, (cfg->hardware_acceleration == KAJO_WEB_HW_NEVER) ? 1u : 0u);
+    segmented_group_set_selected(self->seg_hw, MIN((guint)cfg->hardware_acceleration, 2u));
     gtk_switch_set_active(GTK_SWITCH(self->sw_webgl), cfg->enable_webgl);
     gtk_switch_set_active(GTK_SWITCH(self->sw_smooth_scroll), cfg->smooth_scrolling);
     gtk_range_set_value(GTK_RANGE(self->scale_suspend_min), (double)cfg->suspend_idle_min);
@@ -220,7 +219,9 @@ update_web_telemetry_and_dirty(SettingsPageWeb *self)
 
     GtkWidget *page = GTK_WIDGET(self);
     const gchar *rail_str = WEB_RAIL_MODE_LABELS[MIN((guint)cur->rail_mode, 2u)];
-    const gchar *hw_str   = (cur->hardware_acceleration == KAJO_WEB_HW_NEVER) ? "⚠ SW ONLY" : "VA-API GPU";
+    const gchar *hw_str   = (cur->hardware_acceleration == KAJO_WEB_HW_NEVER)
+        ? "⚠ SW ONLY"
+        : ((cur->hardware_acceleration == KAJO_WEB_HW_ON_DEMAND) ? "ON-DEMAND" : "VA-API GPU");
     const gchar *ab_str   = cur->adblock_enabled ? "SHIELD ON" : "SHIELD OFF";
     const gchar *srch_str = WEB_SEARCH_LABELS[MIN((guint)cur->search_engine, 5u)];
 
@@ -300,7 +301,13 @@ action_save_web(gpointer user_data)
 
     g_autoptr(KajoWebCfg) next = kajo_web_cfg_new_default();
     collect_ui_into_cfg(self, next);
-    kajo_config_store_update_web(NULL, mutate_save_web, next, NULL);
+    g_autoptr(GError) err = NULL;
+    if (!kajo_config_store_update_web(NULL, mutate_save_web, next, &err)) {
+        settings_page_set_dirty(GTK_WIDGET(self), TRUE);
+        settings_page_set_live_status(GTK_WIDGET(self), "SAVE FAILED",
+                                      err ? err->message : "Failed to save web.toml");
+        return;
+    }
 
     kajo_web_cfg_free(self->saved);
     self->saved = kajo_web_cfg_copy(next);

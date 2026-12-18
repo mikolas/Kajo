@@ -141,6 +141,23 @@ try_pam_service(const char *service_name,
     return ret;
 }
 
+static gboolean
+pam_service_exists(const char *service)
+{
+    static const char *const pam_dirs[] = {
+        "/etc/pam.d",
+        "/usr/lib/pam.d",
+        "/lib/pam.d",
+        NULL
+    };
+    for (int i = 0; pam_dirs[i] != NULL; i++) {
+        g_autofree gchar *service_path = g_build_filename(pam_dirs[i], service, NULL);
+        if (g_file_test(service_path, G_FILE_TEST_EXISTS))
+            return TRUE;
+    }
+    return FALSE;
+}
+
 static void
 pam_auth_thread_func(GTask        *task,
                      gpointer      source_object G_GNUC_UNUSED,
@@ -185,8 +202,7 @@ pam_auth_thread_func(GTask        *task,
             return;
         }
 
-        g_autofree gchar *service_path = g_build_filename("/etc/pam.d", services[i], NULL);
-        if (!g_file_test(service_path, G_FILE_TEST_EXISTS))
+        if (!pam_service_exists(services[i]))
             continue;
 
         int ret = try_pam_service(services[i], username, auth->password);

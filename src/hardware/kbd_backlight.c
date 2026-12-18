@@ -110,6 +110,48 @@ shell_kbd_backlight_get_level(void)
     return -1;
 }
 
+static void
+on_kbd_bl_set_brightness_done(GObject      *source,
+                              GAsyncResult *res,
+                              gpointer      user_data G_GNUC_UNUSED)
+{
+    g_autoptr(GError) err = NULL;
+    g_autoptr(GVariant) reply = g_dbus_connection_call_finish(G_DBUS_CONNECTION(source), res, &err);
+    (void)reply;
+    if (err && !g_error_matches(err, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
+        g_warning("kbd_backlight: UPower.KbdBacklight.SetBrightness failed: %s", err->message);
+    }
+}
+
+static void
+on_kbd_bl_bus_ready(GObject      *source G_GNUC_UNUSED,
+                    GAsyncResult *res,
+                    gpointer      user_data)
+{
+    gint clamped = GPOINTER_TO_INT(user_data);
+    g_autoptr(GError) err = NULL;
+    g_autoptr(GDBusConnection) bus = g_bus_get_finish(res, &err);
+    if (!bus) {
+        if (err && !g_error_matches(err, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+            g_warning("kbd_backlight: failed to connect to system bus: %s", err->message);
+        return;
+    }
+
+    g_dbus_connection_call(
+        bus,
+        "org.freedesktop.UPower",
+        "/org/freedesktop/UPower/KbdBacklight",
+        "org.freedesktop.UPower.KbdBacklight",
+        "SetBrightness",
+        g_variant_new("(i)", clamped),
+        NULL,
+        G_DBUS_CALL_FLAGS_NONE,
+        3000,
+        NULL,
+        on_kbd_bl_set_brightness_done,
+        NULL);
+}
+
 gboolean
 shell_kbd_backlight_set_level(gint level)
 {
@@ -143,28 +185,9 @@ shell_kbd_backlight_set_level(gint level)
                 return TRUE;
         }
 
-        /* Fallback to asynchronous UPower KbdBacklight D-Bus call */
-        GError *error = NULL;
-        GDBusConnection *bus = g_bus_get_sync(G_BUS_TYPE_SYSTEM, NULL, &error);
-        if (bus) {
-            g_dbus_connection_call(
-                bus,
-                "org.freedesktop.UPower",
-                "/org/freedesktop/UPower/KbdBacklight",
-                "org.freedesktop.UPower.KbdBacklight",
-                "SetBrightness",
-                g_variant_new("(i)", clamped),
-                NULL,
-                G_DBUS_CALL_FLAGS_NONE,
-                1000,
-                NULL,
-                NULL,
-                NULL);
-            g_object_unref(bus);
-            return TRUE;
-        }
-        g_clear_error(&error);
-        return FALSE;
+        /* Fallback to fully async UPower KbdBacklight D-Bus call with reply callback */
+        g_bus_get(G_BUS_TYPE_SYSTEM, NULL, on_kbd_bl_bus_ready, GINT_TO_POINTER(clamped));
+        return TRUE;
     }
 
     return FALSE;

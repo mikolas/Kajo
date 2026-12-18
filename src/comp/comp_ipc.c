@@ -754,6 +754,7 @@ handle_action_cmd(CompIpcClient *c, const JVal *req)
     case IPC_ACT_SCREENSHOT_CONFIRM: comp_screenshot_confirm(s); client_reply_ok(c); return;
     case IPC_ACT_SCREENSHOT_CANCEL:  comp_screenshot_cancel(s);  client_reply_ok(c); return;
     case IPC_ACT_POWER_ON_MONITORS:
+        comp_lock_idle_set_dpms_blanked(s, false);
         comp_output_apply_config(s);
         comp_server_schedule_frames(s);
         client_reply_ok(c);
@@ -766,10 +767,16 @@ handle_action_cmd(CompIpcClient *c, const JVal *req)
             struct wlr_output_state st;
             wlr_output_state_init(&st);
             wlr_output_state_set_enabled(&st, false);
-            if (wlr_output_test_state(o->wlr_output, &st))
-                wlr_output_commit_state(o->wlr_output, &st);
+            if (wlr_output_test_state(o->wlr_output, &st) &&
+                wlr_output_commit_state(o->wlr_output, &st)) {
+                o->pending_lock_present = false;
+                o->lock_presented       = false;
+            }
             wlr_output_state_finish(&st);
         }
+        comp_lock_idle_set_dpms_blanked(s, true);
+        if (s->locked)
+            comp_lock_idle_notify_output_presented(s);
         client_reply_ok(c);
         return;
     }
@@ -781,6 +788,7 @@ typedef enum {
     IPC_CMD_GET_WORKSPACES,
     IPC_CMD_GET_WINDOWS,
     IPC_CMD_GET_KEYBOARD_LAYOUTS,
+    IPC_CMD_GET_LOCK_STATE,
     IPC_CMD_DEBUG_MEM,
     IPC_CMD_SUBSCRIBE,
     IPC_CMD_ACTION,
@@ -791,6 +799,7 @@ static const struct { const char *name; CompIpcCmd cmd; } k_ipc_cmds[] = {
     { COMP_IPC_CMD_GET_WORKSPACES,       IPC_CMD_GET_WORKSPACES },
     { COMP_IPC_CMD_GET_WINDOWS,          IPC_CMD_GET_WINDOWS },
     { COMP_IPC_CMD_GET_KEYBOARD_LAYOUTS, IPC_CMD_GET_KEYBOARD_LAYOUTS },
+    { COMP_IPC_CMD_GET_LOCK_STATE,       IPC_CMD_GET_LOCK_STATE },
     { COMP_IPC_CMD_DEBUG_MEM,            IPC_CMD_DEBUG_MEM },
     { COMP_IPC_CMD_SUBSCRIBE,            IPC_CMD_SUBSCRIBE },
     { COMP_IPC_CMD_ACTION,               IPC_CMD_ACTION },
@@ -882,6 +891,15 @@ handle_client_line(CompIpcClient *c, const char *line)
 
     const char *cmd_str = jobj_str(req, COMP_IPC_KEY_CMD);
     if (!cmd_str) {
+        const char *action_str = jobj_str(req, "Action");
+        if (action_str && strcmp(action_str, "GetLockState") == 0) {
+            JsonBuf b;
+            comp_ipc_jbuf_init(&b, tmp);
+            comp_ipc_jbuf_printf(&b, "{\"Ok\":{\"Locked\":%s}}\n", s->locked ? "true" : "false");
+            client_queue_line(c, b.buf);
+            talloc_free(tmp);
+            return;
+        }
         client_reply_error(c, "missing 'cmd' field");
         talloc_free(tmp);
         return;
@@ -920,6 +938,10 @@ handle_client_line(CompIpcClient *c, const char *line)
         comp_ipc_jbuf_puts(&b, "{\"ok\":{");
         comp_ipc_append_keyboard_layouts_fields(&b, s);
         comp_ipc_jbuf_puts(&b, "}}\n");
+        client_queue_line(c, b.buf);
+        break;
+    case IPC_CMD_GET_LOCK_STATE:
+        comp_ipc_jbuf_printf(&b, "{\"ok\":{\"locked\":%s}}\n", s->locked ? "true" : "false");
         client_queue_line(c, b.buf);
         break;
     case IPC_CMD_DEBUG_MEM: {
@@ -962,7 +984,7 @@ static int
 handle_client_fd(int fd, uint32_t mask, void *data)
 {
     CompIpcClient *c = data;
-    if (mask & (WL_EVENT_HANGUP | WL_EVENT_ERROR)) {
+    if (mask & WL_EVENT_ERROR) {
         talloc_free(c);
         return 0;
     }
@@ -991,31 +1013,37 @@ handle_client_fd(int fd, uint32_t mask, void *data)
             return 0;
         }
         if (rd < 0) {
-            if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)
+            if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
                 talloc_free(c);
-            return 0;
-        }
-        c->rlen += (size_t)rd;
-        c->rbuf[c->rlen] = '\0';
+                return 0;
+            }
+        } else {
+            c->rlen += (size_t)rd;
+            c->rbuf[c->rlen] = '\0';
 
-        char *start = c->rbuf;
-        char *nl = NULL;
-        c->in_dispatch = true;
-        while (!c->closing && (nl = memchr(start, '\n', (size_t)(c->rbuf + c->rlen - start))) != NULL) {
-            *nl = '\0';
-            if (nl > start)
-                handle_client_line(c, start);
-            start = nl + 1;
+            char *start = c->rbuf;
+            char *nl = NULL;
+            c->in_dispatch = true;
+            while (!c->closing && (nl = memchr(start, '\n', (size_t)(c->rbuf + c->rlen - start))) != NULL) {
+                *nl = '\0';
+                if (nl > start)
+                    handle_client_line(c, start);
+                start = nl + 1;
+            }
+            c->in_dispatch = false;
+            if (c->closing) {
+                talloc_free(c);
+                return 0;
+            }
+            size_t rem = (size_t)(c->rbuf + c->rlen - start);
+            if (rem > 0 && start != c->rbuf)
+                memmove(c->rbuf, start, rem);
+            c->rlen = rem;
         }
-        c->in_dispatch = false;
-        if (c->closing) {
-            talloc_free(c);
-            return 0;
-        }
-        size_t rem = (size_t)(c->rbuf + c->rlen - start);
-        if (rem > 0 && start != c->rbuf)
-            memmove(c->rbuf, start, rem);
-        c->rlen = rem;
+    }
+    if (mask & WL_EVENT_HANGUP) {
+        talloc_free(c);
+        return 0;
     }
     return 0;
 }
@@ -1138,9 +1166,13 @@ bind_ipc_socket(struct CompIpcState *ipc)
         wlr_log(WLR_ERROR, "could not create IPC socket: %s", strerror(errno));
         return false;
     }
-    (void)fchmod(fd, S_IRUSR | S_IWUSR);
-    if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) < 0 || listen(fd, 16) < 0) {
-        wlr_log(WLR_ERROR, "could not bind/listen on %s: %s", ipc->socket_path, strerror(errno));
+    mode_t old_umask = umask(0077);
+    int bind_rc = bind(fd, (struct sockaddr *)&addr, sizeof(addr));
+    int bind_err = errno;
+    umask(old_umask);
+    if (bind_rc < 0 || listen(fd, 16) < 0) {
+        int err = (bind_rc < 0) ? bind_err : errno;
+        wlr_log(WLR_ERROR, "could not bind/listen on %s: %s", ipc->socket_path, strerror(err));
         close(fd);
         return false;
     }

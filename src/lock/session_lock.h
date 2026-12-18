@@ -17,6 +17,7 @@ void              shell_session_lock_activate(ShellSessionLock *self);
 void              shell_session_lock_unlock(ShellSessionLock *self);
 gboolean          shell_session_lock_is_locked(ShellSessionLock *self);
 void              shell_session_lock_set_dpms_off(ShellSessionLock *self, gboolean dpms_off);
+void              shell_session_lock_reload_config(ShellSessionLock *self);
 
 #ifdef __cplusplus
 }

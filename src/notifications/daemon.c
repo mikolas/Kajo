@@ -382,7 +382,9 @@ handle_notifications_method_call(GDBusConnection *connection,
             shell_notification_daemon_remove_item(daemon, replaces_id);
         }
 
-        if (!daemon->dnd_enabled || urgency == 2) {
+        gboolean session_active = !daemon->app_ptr ||
+                                  shell_app_is_session_active((const ShellApp *)daemon->app_ptr);
+        if (session_active && (!daemon->dnd_enabled || urgency == 2)) {
             ShellNotificationToast *toast = g_new0(ShellNotificationToast, 1);
             toast->id = id;
             toast->urgency = urgency;

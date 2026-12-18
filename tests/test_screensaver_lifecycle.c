@@ -85,7 +85,7 @@ test_external_window_destroy(void)
     g_assert_true(shell_screensaver_is_active(ss));
 
     /* Stop and destroy must not double-destroy surf->window */
-    shell_screensaver_stop(ss);
+    shell_screensaver_stop(ss, TRUE);
     g_assert_false(shell_screensaver_is_active(ss));
     g_assert_cmpuint(ss->surfaces->len, ==, 0);
     g_assert_null(ss->monitors);
@@ -209,7 +209,7 @@ test_monitor_hotplug(void)
     g_assert_true(reconnected->is_primary);
 
     /* Stop disconnects items-changed so later monitor changes do not touch ss */
-    shell_screensaver_stop(ss);
+    shell_screensaver_stop(ss, TRUE);
     g_assert_null(ss->monitors);
     g_assert_cmpuint(ss->monitors_changed_id, ==, 0);
     g_assert_cmpuint(ss->surfaces->len, ==, 0);
@@ -242,13 +242,39 @@ test_repeated_start_stop(void)
         shell_screensaver_start(ss);
         g_assert_cmpuint(ss->monitors_changed_id, ==, saved_handler_id);
 
-        shell_screensaver_stop(ss);
+        shell_screensaver_stop(ss, TRUE);
         g_assert_false(shell_screensaver_is_active(ss));
         g_assert_cmpuint(ss->surfaces->len, ==, 0);
         g_assert_null(ss->monitors);
         g_assert_cmpuint(ss->monitors_changed_id, ==, 0);
         g_assert_cmpuint(ss->tick_timer_id, ==, 0);
     }
+
+    shell_screensaver_destroy(ss);
+    drain_main_context();
+}
+
+static void
+test_stop_without_dpms_wake(void)
+{
+    g_dpms_on_calls = 0;
+    g_dpms_off_calls = 0;
+
+    ShellScreensaver *ss = shell_screensaver_new(NULL);
+    g_assert_nonnull(ss);
+
+    shell_screensaver_start(ss);
+    g_assert_true(shell_screensaver_is_active(ss));
+
+    shell_screensaver_set_dpms_off(ss, TRUE);
+    g_assert_true(ss->dpms_off);
+
+    /* Idle/suspend lock path stops screensaver with wake_dpms = FALSE:
+     * must NOT emit PowerOnMonitors and must preserve dpms_off = TRUE. */
+    shell_screensaver_stop(ss, FALSE);
+    g_assert_false(shell_screensaver_is_active(ss));
+    g_assert_true(ss->dpms_off);
+    g_assert_cmpint(g_dpms_on_calls, ==, 0);
 
     shell_screensaver_destroy(ss);
     drain_main_context();
@@ -271,6 +297,7 @@ main(int argc, char *argv[])
     g_test_add_func("/screensaver/external-window-destroy", test_external_window_destroy);
     g_test_add_func("/screensaver/monitor-hotplug", test_monitor_hotplug);
     g_test_add_func("/screensaver/repeated-start-stop", test_repeated_start_stop);
+    g_test_add_func("/screensaver/stop-without-dpms-wake", test_stop_without_dpms_wake);
 
     return g_test_run();
 }

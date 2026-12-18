@@ -40,15 +40,20 @@ typedef struct {
     bool                   show_notification;
 } ScreenshotWorkerArg;
 
+#define PNG_PIPE_WRITE_TIMEOUT_MS 10000
+
 typedef struct {
     struct wlr_data_source  base;
+    CompServer             *server;
     struct wl_event_loop   *loop;
     uint8_t                *png_bytes;
     size_t                  png_len;
 } CompPngDataSource;
 
 typedef struct {
+    struct wl_list          link;        /* CompScreenshot.pipe_writers */
     struct wl_event_source *ev_src;
+    struct wl_event_source *timeout_src;
     int                     fd;
     uint8_t                *bytes;
     size_t                  len;
@@ -57,6 +62,47 @@ typedef struct {
 
 /* ── Non-blocking wl_seat clipboard data source for image/png ── */
 
+static void
+png_pipe_writer_destroy(PngPipeWriter *pw)
+{
+    if (!pw)
+        return;
+    if (pw->ev_src) {
+        wl_event_source_remove(pw->ev_src);
+        pw->ev_src = NULL;
+    }
+    if (pw->timeout_src) {
+        wl_event_source_remove(pw->timeout_src);
+        pw->timeout_src = NULL;
+    }
+    wl_list_remove(&pw->link);
+    if (pw->fd >= 0) {
+        close(pw->fd);
+        pw->fd = -1;
+    }
+    free(pw->bytes);
+    free(pw);
+}
+
+void
+comp_screenshot_cleanup_pipe_writers(CompScreenshot *ss)
+{
+    if (!ss)
+        return;
+    PngPipeWriter *pw, *tmp;
+    wl_list_for_each_safe(pw, tmp, &ss->pipe_writers, link) {
+        png_pipe_writer_destroy(pw);
+    }
+}
+
+static int
+png_pipe_timeout(void *data)
+{
+    PngPipeWriter *pw = data;
+    png_pipe_writer_destroy(pw);
+    return 0;
+}
+
 static int
 png_pipe_writable(int fd, uint32_t mask, void *data)
 {
@@ -64,28 +110,32 @@ png_pipe_writable(int fd, uint32_t mask, void *data)
     if ((mask & (WL_EVENT_ERROR | WL_EVENT_HANGUP)) || pw->off >= pw->len)
         goto done;
 
+    bool made_progress = false;
     while (pw->off < pw->len) {
         ssize_t n = write(fd, pw->bytes + pw->off, pw->len - pw->off);
         if (n > 0) {
             pw->off += (size_t)n;
+            made_progress = true;
             continue;
         }
-        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+            if (made_progress && pw->timeout_src)
+                wl_event_source_timer_update(pw->timeout_src, PNG_PIPE_WRITE_TIMEOUT_MS);
             return 0;
+        }
         if (n < 0 && errno == EINTR)
             continue;
         break;
     }
 
-    if (pw->off < pw->len)
+    if (pw->off < pw->len) {
+        if (made_progress && pw->timeout_src)
+            wl_event_source_timer_update(pw->timeout_src, PNG_PIPE_WRITE_TIMEOUT_MS);
         return 0;
+    }
 
 done:
-    if (pw->ev_src)
-        wl_event_source_remove(pw->ev_src);
-    close(pw->fd);
-    free(pw->bytes);
-    free(pw);
+    png_pipe_writer_destroy(pw);
     return 0;
 }
 
@@ -93,7 +143,8 @@ static void
 png_data_source_send(struct wlr_data_source *wlr_src, const char *mime_type, int32_t fd)
 {
     CompPngDataSource *src = wl_container_of(wlr_src, src, base);
-    if (!src->png_bytes || src->png_len == 0 || !src->loop ||
+    CompScreenshot *ss = src->server ? src->server->screenshot : NULL;
+    if (!src->png_bytes || src->png_len == 0 || !src->loop || !ss || ss->shutting_down ||
         (strcmp(mime_type, "image/png") != 0 && strcmp(mime_type, "application/octet-stream") != 0)) {
         close(fd);
         return;
@@ -118,13 +169,16 @@ png_data_source_send(struct wlr_data_source *wlr_src, const char *mime_type, int
     pw->len = src->png_len;
     pw->off = 0;
     pw->fd  = fd;
+    wl_list_init(&pw->link);
 
     pw->ev_src = wl_event_loop_add_fd(src->loop, fd, WL_EVENT_WRITABLE, png_pipe_writable, pw);
-    if (!pw->ev_src) {
-        free(pw->bytes);
-        free(pw);
-        close(fd);
+    pw->timeout_src = wl_event_loop_add_timer(src->loop, png_pipe_timeout, pw);
+    if (!pw->ev_src || !pw->timeout_src) {
+        png_pipe_writer_destroy(pw);
+        return;
     }
+    wl_event_source_timer_update(pw->timeout_src, PNG_PIPE_WRITE_TIMEOUT_MS);
+    wl_list_insert(&ss->pipe_writers, &pw->link);
 }
 
 static void
@@ -151,18 +205,28 @@ set_clipboard_png(CompServer *s, const uint8_t *png_bytes, size_t png_len)
         return false;
 
     wlr_data_source_init(&src->base, &k_png_data_source_impl);
+    src->server    = s;
     src->loop      = s->loop;
     src->png_bytes = malloc(png_len);
     if (!src->png_bytes) {
-        free(src);
+        wlr_data_source_destroy(&src->base);
         return false;
     }
     memcpy(src->png_bytes, png_bytes, png_len);
     src->png_len = png_len;
 
+    char *mime_str = strdup("image/png");
+    if (!mime_str) {
+        wlr_data_source_destroy(&src->base);
+        return false;
+    }
     char **mime = wl_array_add(&src->base.mime_types, sizeof(char *));
-    if (mime)
-        *mime = strdup("image/png");
+    if (!mime) {
+        free(mime_str);
+        wlr_data_source_destroy(&src->base);
+        return false;
+    }
+    *mime = mime_str;
 
     wlr_seat_set_selection(s->seat, &src->base, wl_display_next_serial(s->display));
     return true;
@@ -728,6 +792,8 @@ comp_screenshot_close_overlay(CompScreenshot *ss)
     if (ss->server) {
         if (ss->server->cursor && ss->server->cursor_mgr)
             wlr_cursor_set_xcursor(ss->server->cursor, ss->server->cursor_mgr, "default");
+        if (!ss->server->locked && ss->server->scene)
+            comp_input_refresh_pointer_focus(ss->server, (uint32_t)(comp_now_sec() * 1000.0));
         comp_server_schedule_frames(ss->server);
     }
 }

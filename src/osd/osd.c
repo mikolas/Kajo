@@ -1,8 +1,10 @@
 #include "osd.h"
+#include "../shell.h"
 #include <gtk4-layer-shell.h>
 #include <stdio.h>
 
 struct _ShellOSD {
+    ShellApp  *app;
     GtkWindow *window;
     GtkWidget *card_box;
     GtkWidget *icon_img;
@@ -99,9 +101,18 @@ shell_osd_new(void)
 }
 
 void
+shell_osd_set_app(ShellOSD *osd, ShellApp *app)
+{
+    if (!osd) return;
+    osd->app = app;
+}
+
+void
 shell_osd_show_volume(ShellOSD *osd, gint percent, gboolean muted)
 {
     if (!osd) return;
+    if (osd->app && !shell_app_is_session_active(osd->app))
+        return;
 
     if (osd->timer_id != 0) {
         g_source_remove(osd->timer_id);
@@ -117,7 +128,8 @@ shell_osd_show_volume(ShellOSD *osd, gint percent, gboolean muted)
         gchar buf[32];
         snprintf(buf, sizeof(buf), "%d%%", percent);
         gtk_label_set_text(GTK_LABEL(osd->label), buf);
-        gtk_level_bar_set_value(GTK_LEVEL_BAR(osd->level_bar), (double)percent / 100.0);
+        gtk_level_bar_set_value(GTK_LEVEL_BAR(osd->level_bar),
+                                CLAMP((double)percent / 100.0, 0.0, 1.0));
     }
 
     gtk_widget_set_visible(GTK_WIDGET(osd->window), TRUE);
@@ -130,6 +142,8 @@ void
 shell_osd_show_brightness(ShellOSD *osd, gint percent)
 {
     if (!osd) return;
+    if (osd->app && !shell_app_is_session_active(osd->app))
+        return;
 
     if (osd->timer_id != 0) {
         g_source_remove(osd->timer_id);
@@ -140,7 +154,8 @@ shell_osd_show_brightness(ShellOSD *osd, gint percent)
     gchar buf[32];
     snprintf(buf, sizeof(buf), "%d%%", percent);
     gtk_label_set_text(GTK_LABEL(osd->label), buf);
-    gtk_level_bar_set_value(GTK_LEVEL_BAR(osd->level_bar), (double)percent / 100.0);
+    gtk_level_bar_set_value(GTK_LEVEL_BAR(osd->level_bar),
+                            CLAMP((double)percent / 100.0, 0.0, 1.0));
 
     gtk_widget_set_visible(GTK_WIDGET(osd->window), TRUE);
     gtk_window_present(osd->window);

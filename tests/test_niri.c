@@ -15,6 +15,7 @@
 
 static GAsyncQueue *g_requests = NULL; /* char* lines received on non-EventStream connections */
 static gint g_server_done = 0;         /* atomic: lets the EventStream handler return */
+static gint g_mock_locked = 0;         /* atomic: mock kajo-comp lock state */
 
 static const char *const kEvents[] = {
     "{\"WorkspacesChanged\":{\"workspaces\":["
@@ -49,6 +50,9 @@ static const char *const kKajoCompEvents[] = {
     "{\"event\":\"KeyboardLayoutsChanged\",\"names\":[\"English (US)\",\"Finnish\"],\"current_idx\":1}\n",
 
     "{\"event\":\"TouchBezelSwipe\",\"edge\":\"bottom\"}\n",
+
+    "{\"event\":\"OutputsChanged\",\"outputs\":[{\"name\":\"eDP-1\",\"active\":true,"
+    "\"hdr_active\":true,\"hdr_brightness\":0.630}]}\n",
 };
 
 static gpointer
@@ -86,6 +90,14 @@ handle_mock_connection(gpointer data)
     }
 
     g_async_queue_push(g_requests, g_strdup(line));
+
+    if (strstr(line, "\"cmd\":\"get-lock-state\"") != NULL) {
+        const char *reply = g_atomic_int_get(&g_mock_locked)
+            ? "{\"ok\":{\"locked\":true}}\n"
+            : "{\"ok\":{\"locked\":false}}\n";
+        g_output_stream_write_all(out, reply, strlen(reply), NULL, NULL, NULL);
+        return NULL;
+    }
 
     if (strstr(line, "\"cmd\":\"get-outputs\"") != NULL) {
         const char *reply = "{\"ok\":{\"outputs\":[{\"name\":\"eDP-1\",\"active\":true,"
@@ -467,6 +479,83 @@ test_kajo_comp_hdr_brightness_ipc(void)
     mock_niri_stop(m);
 }
 
+typedef struct {
+    GMainLoop *loop;
+    gboolean   ok;
+    gboolean   locked;
+} LockStateAsyncCtx;
+
+static void
+on_lock_state_async_done(GObject *source G_GNUC_UNUSED, GAsyncResult *res, gpointer user_data)
+{
+    LockStateAsyncCtx *ctx = user_data;
+    ctx->ok = kajo_comp_ipc_get_lock_state_finish(res, &ctx->locked, NULL);
+    g_main_loop_quit(ctx->loop);
+}
+
+static void
+test_kajo_comp_lock_state_and_hdr_cache(void)
+{
+    MockNiri *m = mock_kajo_comp_start();
+    g_assert_true(kajo_comp_ipc_available());
+
+    /* Sync query: unlocked -> locked */
+    g_atomic_int_set(&g_mock_locked, 0);
+    gboolean locked = TRUE;
+    g_assert_true(kajo_comp_ipc_get_lock_state(&locked));
+    g_assert_false(locked);
+    g_autofree char *req1 = g_async_queue_timeout_pop(g_requests, 2 * G_USEC_PER_SEC);
+    g_assert_nonnull(req1);
+    g_assert_nonnull(strstr(req1, "\"get-lock-state\""));
+
+    g_atomic_int_set(&g_mock_locked, 1);
+    g_assert_true(kajo_comp_ipc_get_lock_state(&locked));
+    g_assert_true(locked);
+    g_autofree char *req2 = g_async_queue_timeout_pop(g_requests, 2 * G_USEC_PER_SEC);
+    g_assert_nonnull(req2);
+
+    /* Async query */
+    LockStateAsyncCtx actx = { g_main_loop_new(NULL, FALSE), FALSE, FALSE };
+    kajo_comp_ipc_get_lock_state_async(NULL, on_lock_state_async_done, &actx);
+    g_main_loop_run(actx.loop);
+    g_main_loop_unref(actx.loop);
+    g_assert_true(actx.ok);
+    g_assert_true(actx.locked);
+    g_autofree char *req3 = g_async_queue_timeout_pop(g_requests, 2 * G_USEC_PER_SEC);
+    g_assert_nonnull(req3);
+
+    /* Event stream OutputsChanged populates HDR brightness cache without blocking polls */
+    kajo_comp_ipc_update_cached_hdr_brightness(FALSE, FALSE, 1.0);
+    g_autofree char *bezel_edge = NULL;
+    ShellCompositor *comp = shell_compositor_new();
+    g_assert_nonnull(comp);
+    shell_compositor_on_touch_bezel_swipe(comp, on_bezel_swipe_cb, &bezel_edge);
+
+    KcPollCtx p = { comp, g_main_loop_new(NULL, FALSE), &bezel_edge, 0 };
+    g_timeout_add(50, poll_kc_state, &p);
+    g_main_loop_run(p.loop);
+    g_main_loop_unref(p.loop);
+
+    /* Pump briefly for OutputsChanged right after TouchBezelSwipe */
+    for (int i = 0; i < 20; i++) {
+        gboolean ha = FALSE;
+        gdouble hb = 0.0;
+        if (kajo_comp_ipc_get_cached_hdr_brightness(&ha, &hb))
+            break;
+        g_main_context_iteration(NULL, FALSE);
+        g_usleep(5000);
+    }
+
+    gboolean cached_hdr = FALSE;
+    gdouble cached_br = 0.0;
+    g_assert_true(kajo_comp_ipc_get_cached_hdr_brightness(&cached_hdr, &cached_br));
+    g_assert_true(cached_hdr);
+    g_assert_cmpfloat_with_epsilon(cached_br, 0.63, 1e-4);
+
+    shell_compositor_destroy(comp);
+    mock_niri_stop(m);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -479,5 +568,6 @@ main(int argc, char **argv)
     g_test_add_func("/niri/events/stream-parsing", test_event_stream_parsing);
     g_test_add_func("/kajo-comp/ipc/actions-and-events", test_kajo_comp_actions_and_events);
     g_test_add_func("/kajo-comp/ipc/hdr-brightness", test_kajo_comp_hdr_brightness_ipc);
+    g_test_add_func("/kajo-comp/ipc/lock-state-and-hdr-cache", test_kajo_comp_lock_state_and_hdr_cache);
     return g_test_run();
 }

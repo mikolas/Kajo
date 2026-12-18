@@ -42,7 +42,7 @@ on_breadcrumb_scroll_idle(gpointer user_data)
 static void
 schedule_breadcrumb_scroll_to_end(KajoFilesWindow *self)
 {
-    if (!self || !self->pending_breadcrumb_scroll_end)
+    if (!self || self->disposing || !self->pending_breadcrumb_scroll_end)
         return;
     if (self->breadcrumb_scroll_idle_id == 0) {
         self->breadcrumb_scroll_idle_id = g_idle_add(on_breadcrumb_scroll_idle, self);
@@ -146,15 +146,21 @@ compare_bc_dir_items(gconstpointer a, gconstpointer b)
     return kajo_file_item_compare_full(ia, ib, KAJO_SORT_NAME, TRUE, TRUE);
 }
 
+typedef struct {
+    GWeakRef ref;
+    guint64  gen;
+} BcPopCtx;
+
 static void
 on_breadcrumb_subdirs_ready(GPtrArray *items, GError *error, gpointer user_data)
 {
-    GWeakRef *wr = user_data;
-    g_autoptr(KajoFilesWindow) self = g_weak_ref_get(wr);
-    g_weak_ref_clear(wr);
-    g_free(wr);
+    BcPopCtx *ctx = user_data;
+    g_autoptr(KajoFilesWindow) self = g_weak_ref_get(&ctx->ref);
+    guint64 gen = ctx->gen;
+    g_weak_ref_clear(&ctx->ref);
+    g_free(ctx);
 
-    if (!self || !self->bc_pop_list_box) {
+    if (!self || self->disposing || !self->bc_pop_list_box || gen != self->bc_pop_gen) {
         if (items) g_ptr_array_unref(items);
         return;
     }
@@ -309,9 +315,9 @@ files_window_views_init_breadcrumbs(KajoFilesWindow *self)
     if (self->breadcrumb_scroll) {
         GtkAdjustment *hadj = gtk_scrolled_window_get_hadjustment(self->breadcrumb_scroll);
         if (hadj) {
-            g_signal_connect(hadj, "changed", G_CALLBACK(on_breadcrumb_hadj_changed), self);
-            g_signal_connect(hadj, "notify::upper", G_CALLBACK(on_breadcrumb_hadj_notify), self);
-            g_signal_connect(hadj, "notify::page-size", G_CALLBACK(on_breadcrumb_hadj_notify), self);
+            g_signal_connect_object(hadj, "changed", G_CALLBACK(on_breadcrumb_hadj_changed), self, 0);
+            g_signal_connect_object(hadj, "notify::upper", G_CALLBACK(on_breadcrumb_hadj_notify), self, 0);
+            g_signal_connect_object(hadj, "notify::page-size", G_CALLBACK(on_breadcrumb_hadj_notify), self, 0);
         }
         GtkEventController *bc_scroll_ctrl = gtk_event_controller_scroll_new(GTK_EVENT_CONTROLLER_SCROLL_BOTH_AXES);
         g_signal_connect(bc_scroll_ctrl, "scroll", G_CALLBACK(on_breadcrumb_wheel_scroll), self);
@@ -348,9 +354,13 @@ open_breadcrumb_popover_for_segment(KajoFilesWindow *self,
         g_clear_object(&self->bc_pop_cancel);
     }
     self->bc_pop_cancel = g_cancellable_new();
+    guint64 gen = ++self->bc_pop_gen;
 
     g_autoptr(GFile) dir = g_file_new_for_uri(uri);
-    kajo_files_enumerate_async(dir, self->bc_pop_cancel, on_breadcrumb_subdirs_ready, files_window_op_weak_new(self));
+    BcPopCtx *ctx = g_new0(BcPopCtx, 1);
+    g_weak_ref_init(&ctx->ref, self);
+    ctx->gen = gen;
+    kajo_files_enumerate_async(dir, self->bc_pop_cancel, on_breadcrumb_subdirs_ready, ctx);
 
     graphene_point_t pt = { 0, 0 };
     if (gtk_widget_compute_point(btn, GTK_WIDGET(self->location_stack), &GRAPHENE_POINT_INIT(0, 0), &pt)) {
@@ -1166,8 +1176,8 @@ void
 on_btn_paste_clicked(GtkButton *btn G_GNUC_UNUSED, gpointer user_data)
 {
     KajoFilesWindow *self = user_data;
-    if (files_window_is_read_only_archive(self)) {
-        files_window_set_status_message(self, "Archive view is read-only", TRUE);
+    if (files_window_is_read_only_location(self)) {
+        files_window_set_status_message(self, "Cannot paste into this read-only location", TRUE);
         return;
     }
     if (self->current_dir) {

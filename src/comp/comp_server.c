@@ -19,6 +19,7 @@
 #include <time.h>
 #include <unistd.h>
 #include <wlr/backend.h>
+#include <wlr/backend/session.h>
 #include <wlr/render/allocator.h>
 #include <wlr/render/wlr_renderer.h>
 #include <wlr/types/wlr_compositor.h>
@@ -226,6 +227,10 @@ bool
 comp_server_recover_gpu(CompServer *s)
 {
     COMP_WARN_RETURN(s && s->backend, false);
+    if (s->gpu_recovery_idle) {
+        wl_event_source_remove(s->gpu_recovery_idle);
+        s->gpu_recovery_idle = NULL;
+    }
     wlr_log(WLR_ERROR, "GPU renderer lost (VK_ERROR_DEVICE_LOST); recreating renderer, allocator, and output swapchains");
 
     struct wlr_renderer *new_renderer = create_server_renderer(s);
@@ -277,11 +282,48 @@ comp_server_recover_gpu(CompServer *s)
 }
 
 static void
+handle_gpu_recovery_idle(void *data)
+{
+    CompServer *s = data;
+    if (!s)
+        return;
+    s->gpu_recovery_idle = NULL;
+    comp_server_recover_gpu(s);
+}
+
+static void
 handle_renderer_lost(void *owner, void *data)
 {
     CompServer *s = owner;
     (void)data;
-    comp_server_recover_gpu(s);
+    if (!s || !s->loop || s->gpu_recovery_idle)
+        return;
+    s->gpu_recovery_idle = wl_event_loop_add_idle(s->loop, handle_gpu_recovery_idle, s);
+}
+
+static void
+handle_session_active(void *owner, void *data)
+{
+    CompServer *s = owner;
+    (void)data;
+    if (!s || !s->session)
+        return;
+    bool active = s->session->active;
+    if (!active) {
+        comp_input_disarm_all_repeats(s);
+        comp_input_cancel_all_touches(s);
+        comp_window_end_grab(s);
+        if (s->drag_active)
+            comp_drag_end(s, (uint32_t)(comp_now_sec() * 1000.0), true);
+        comp_switcher_cancel(s);
+        comp_screenshot_cancel(s);
+        comp_lock_idle_on_session_active(s, false);
+    } else {
+        comp_lock_idle_on_session_active(s, true);
+        comp_output_update_vrr(s);
+        comp_output_update_hdr_auto(s);
+        comp_server_schedule_frames(s);
+    }
 }
 
 static int
@@ -317,6 +359,11 @@ server_destructor(CompServer *s)
         wl_event_source_remove(s->greeter_dpms_timer);
         s->greeter_dpms_timer = NULL;
     }
+    if (s->gpu_recovery_idle) {
+        wl_event_source_remove(s->gpu_recovery_idle);
+        s->gpu_recovery_idle = NULL;
+    }
+    comp_fx_transition_cancel_all(s);
     if (s->scene) {
         wlr_scene_node_destroy(&s->scene->tree.node);
         s->scene = NULL;
@@ -428,6 +475,8 @@ comp_server_create(const CompServerOptions *opts)
         wlr_log(WLR_ERROR, "could not create a backend");
         goto fail;
     }
+    if (s->session)
+        comp_listen_ctx(s->listeners, s, &s->session->events.active, handle_session_active);
     s->renderer = create_server_renderer(s);
     if (!s->renderer) {
         wlr_log(WLR_ERROR, "could not create a renderer");

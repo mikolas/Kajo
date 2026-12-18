@@ -407,8 +407,8 @@ kajo_mod_parse_protracker_samples(const guint8 *data,
     }
 }
 
-KajoModEngineKind
-kajo_mod_probe_file(const gchar *path, gchar **out_format_hint)
+static KajoModEngineKind
+probe_internal(const gchar *path, gboolean allow_disk_read, gchar **out_format_hint)
 {
     if (out_format_hint) *out_format_hint = NULL;
     if (!path || *path == '\0') return KAJO_MOD_ENGINE_NONE;
@@ -420,13 +420,15 @@ kajo_mod_probe_file(const gchar *path, gchar **out_format_hint)
 
     g_autofree gchar *lower_base = g_ascii_strdown(base, -1);
 
-    /* Read up to 1088 header bytes if the file exists on disk */
+    /* Read up to 1088 header bytes if the file exists on disk and disk probing is allowed */
     guint8 hdr[1088];
     gsize hdr_len = 0;
-    FILE *fp = fopen(path, "rb");
-    if (fp) {
-        hdr_len = fread(hdr, 1, sizeof(hdr), fp);
-        fclose(fp);
+    if (allow_disk_read) {
+        FILE *fp = fopen(path, "rb");
+        if (fp) {
+            hdr_len = fread(hdr, 1, sizeof(hdr), fp);
+            fclose(fp);
+        }
     }
 
     /* 1. Check C64 PSID/RSID magic first so C64 .sid files route to Priority 2
@@ -455,7 +457,7 @@ kajo_mod_probe_file(const gchar *path, gchar **out_format_hint)
     }
 
     /* 4. PRIORITY 1: UADE (Amiga modules, SidMon .sid, TFMX, MED, AHX, ProTracker, Eagleplayers) */
-    if (hdr_len > 0) {
+    if (allow_disk_read && hdr_len > 0) {
         gchar *uade_ext = NULL;
         if (kajo_mod_uade_probe_file(path, &uade_ext)) {
             if (out_format_hint) {
@@ -501,6 +503,18 @@ kajo_mod_probe_file(const gchar *path, gchar **out_format_hint)
     }
 
     return KAJO_MOD_ENGINE_NONE;
+}
+
+KajoModEngineKind
+kajo_mod_probe_file(const gchar *path, gchar **out_format_hint)
+{
+    return probe_internal(path, TRUE, out_format_hint);
+}
+
+KajoModEngineKind
+kajo_mod_probe_filename(const gchar *filename, gchar **out_format_hint)
+{
+    return probe_internal(filename, FALSE, out_format_hint);
 }
 
 static const KajoModEngineVTable *
@@ -618,11 +632,29 @@ kajo_mod_engine_open(const gchar            *path,
 }
 
 void
+kajo_mod_engine_attach_archive_pin(KajoModEngine            *eng,
+                                   KajoModArchiveCacheEntry *entry)
+{
+    if (!eng) {
+        kajo_mod_archive_cache_release(entry);
+        return;
+    }
+    if (eng->archive_pin) {
+        kajo_mod_archive_cache_release(eng->archive_pin);
+    }
+    eng->archive_pin = entry;
+}
+
+void
 kajo_mod_engine_free(KajoModEngine *eng)
 {
     if (!eng) return;
     if (eng->vt && eng->vt->close) {
         eng->vt->close(eng);
+    }
+    if (eng->archive_pin) {
+        kajo_mod_archive_cache_release(eng->archive_pin);
+        eng->archive_pin = NULL;
     }
     kajo_mod_metadata_clear(&eng->meta);
     g_free(eng->archive_nfo_name);
