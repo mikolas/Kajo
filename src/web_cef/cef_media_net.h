@@ -17,7 +17,8 @@ namespace kajo_web {
 MediaFetchStreamFn CreateCefMediaFetcher(CefRefPtr<CefRequestContext> ctx,
                                          std::map<std::string, std::string> captured_headers,
                                          std::string referer,
-                                         std::string user_agent);
+                                         std::string user_agent,
+                                         std::string initial_url = "");
 
 /* Exports cookies matching page_url (including HttpOnly cookies) from ctx's
  * CefCookieManager into an ephemeral 0600 Netscape cookie file for yt-dlp.

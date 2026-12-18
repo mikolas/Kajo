@@ -765,7 +765,8 @@ uint32_t MediaDownloadManager::StartProxiedStream(const ProxiedStreamRequest& re
   g_autofree gchar* ffmpeg_path = g_find_program_in_path("ffmpeg");
   if (!ffmpeg_path || req.video_uri.empty() || !fetcher) return 0;
 
-  auto proxy = std::make_shared<MediaLoopbackProxy>(std::move(fetcher));
+  auto proxy = std::make_shared<MediaLoopbackProxy>(
+      std::move(fetcher), StripUrlFragment(req.video_uri));
   if (!proxy->Start()) return 0;
 
   std::lock_guard<std::mutex> lock(mu_);
