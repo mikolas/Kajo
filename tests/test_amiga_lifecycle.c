@@ -511,7 +511,7 @@ test_amiga_cycle_cache_and_invalidation(void)
       toml_path,
       "[project]\n"
       "name = \"CycleCacheTest\"\n\n"
-      "[[targets]]\n"
+      "[[target]]\n"
       "name = \"demo\"\n"
       "kind = \"exe_dh0\"\n"
       "toolchain = \"vasm_vlink\"\n"
