@@ -28,6 +28,7 @@
 #include <wlr/types/wlr_cursor.h>
 #include <wlr/types/wlr_output.h>
 #include <wlr/types/wlr_scene.h>
+#include <wlr/types/wlr_seat.h>
 #include <wlr/types/wlr_xcursor_manager.h>
 #include <wlr/util/transform.h>
 #include <xkbcommon/xkbcommon-keysyms.h>
@@ -403,6 +404,7 @@ screenshot_destructor(CompScreenshot *ss)
         wl_event_source_remove(ss->notify_ev);
         ss->notify_ev = NULL;
     }
+    comp_screenshot_cleanup_pipe_writers(ss);
     if (ss->server && ss->server->scene)
         comp_screenshot_close_overlay(ss);
     else
@@ -443,6 +445,7 @@ comp_screenshot_init(CompServer *s)
     talloc_set_name_const(ss, "CompScreenshot");
     ss->server    = s;
     ss->notify_fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+    wl_list_init(&ss->pipe_writers);
     pthread_mutex_init(&ss->res_lock, NULL);
     pthread_cond_init(&ss->workers_done, NULL);
     talloc_set_destructor(ss, screenshot_destructor);
@@ -540,6 +543,11 @@ comp_screenshot_interactive(CompServer *s)
 
     if (comp_switcher_is_active(s))
         comp_switcher_cancel(s);
+    comp_overview_close_immediate(s);
+    comp_window_end_grab(s);
+    comp_protocols_check_pointer_constraint(s, NULL);
+    if (s->seat)
+        wlr_seat_pointer_clear_focus(s->seat);
     if (ss->active)
         comp_screenshot_close_overlay(ss);
 

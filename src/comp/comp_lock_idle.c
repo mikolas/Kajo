@@ -4,9 +4,11 @@
 #include "comp_server.h"
 
 #include "comp_log.h"
+#include "fx/comp_fx.h"
 
 #include <stdlib.h>
 #include <talloc.h>
+#include <wlr/backend/session.h>
 #include <wlr/types/wlr_compositor.h>
 #include <wlr/types/wlr_idle_inhibit_v1.h>
 #include <wlr/types/wlr_idle_notify_v1.h>
@@ -18,6 +20,31 @@
 #include <wlr/types/wlr_session_lock_v1.h>
 
 static const float k_lock_backdrop_color[4] = { 0.066667f, 0.066667f, 0.066667f, 1.0f }; /* #111111 */
+static const double k_dpms_wake_debounce_sec = 0.25;
+
+static void
+set_all_outputs_capture_blocked(CompServer *s, bool blocked)
+{
+    if (!s)
+        return;
+    CompOutput *o;
+    wl_list_for_each(o, &s->outputs, link) {
+        if (o->wlr_output)
+            comp_fx_output_set_capture_blocked(o->wlr_output, blocked);
+    }
+}
+
+static void
+reset_outputs_lock_present(CompServer *s)
+{
+    if (!s)
+        return;
+    CompOutput *o;
+    wl_list_for_each(o, &s->outputs, link) {
+        o->pending_lock_present = false;
+        o->lock_presented       = false;
+    }
+}
 
 typedef struct {
     CompServer                        *server;
@@ -71,7 +98,14 @@ comp_lock_idle_reconfigure_output(CompServer *s)
     if (s->active_lock) {
         struct wlr_session_lock_surface_v1 *lsurf;
         wl_list_for_each(lsurf, &s->active_lock->surfaces, link) {
-            wlr_session_lock_surface_v1_configure(lsurf, (uint32_t)vw, (uint32_t)vh);
+            struct wlr_box obox = {0};
+            comp_server_output_box(s, lsurf->output, &obox);
+            CompLockSurface *cls = lsurf->data;
+            if (cls && cls->scene_tree)
+                wlr_scene_node_set_position(&cls->scene_tree->node, obox.x, obox.y);
+            uint32_t w = (obox.width > 0) ? (uint32_t)obox.width : 1u;
+            uint32_t h = (obox.height > 0) ? (uint32_t)obox.height : 1u;
+            wlr_session_lock_surface_v1_configure(lsurf, w, h);
         }
     }
 }
@@ -82,8 +116,19 @@ static int
 lock_surface_destructor(CompLockSurface *cls)
 {
     CompServer *s = cls->parent_lock->server;
-    if (s->lock_surface == cls->lsurf->surface) {
+    if (cls->lsurf && cls->lsurf->data == cls)
+        cls->lsurf->data = NULL;
+    if (cls->lsurf && s->lock_surface == cls->lsurf->surface) {
         s->lock_surface = NULL;
+        if (s->locked && s->active_lock) {
+            struct wlr_session_lock_surface_v1 *other;
+            wl_list_for_each(other, &s->active_lock->surfaces, link) {
+                if (other != cls->lsurf && other->surface && other->surface->mapped) {
+                    s->lock_surface = other->surface;
+                    break;
+                }
+            }
+        }
         comp_server_restore_keyboard_focus(s);
     }
     if (s->scene && cls->scene_tree) {
@@ -124,6 +169,7 @@ handle_lock_new_surface(void *owner, void *data)
     COMP_WARN_RETURN_VOID(cls != NULL);
     cls->parent_lock = csl;
     cls->lsurf       = lsurf;
+    lsurf->data      = cls;
     talloc_set_destructor(cls, lock_surface_destructor);
 
     cls->scene_tree = wlr_scene_subsurface_tree_create(s->tree_lock, lsurf->surface);
@@ -132,9 +178,12 @@ handle_lock_new_surface(void *owner, void *data)
         return;
     }
 
-    double vw = 0.0, vh = 0.0;
-    comp_server_viewport_size(s, &vw, &vh);
-    wlr_session_lock_surface_v1_configure(lsurf, (uint32_t)vw, (uint32_t)vh);
+    struct wlr_box obox = {0};
+    comp_server_output_box(s, lsurf->output, &obox);
+    wlr_scene_node_set_position(&cls->scene_tree->node, obox.x, obox.y);
+    uint32_t w = (obox.width > 0) ? (uint32_t)obox.width : 1u;
+    uint32_t h = (obox.height > 0) ? (uint32_t)obox.height : 1u;
+    wlr_session_lock_surface_v1_configure(lsurf, w, h);
 
     if (!comp_listen(cls, &lsurf->surface->events.map, handle_lock_surface_map) ||
         !comp_listen(cls, &lsurf->events.destroy, handle_lock_surface_destroy)) {
@@ -153,6 +202,8 @@ handle_lock_unlock(void *owner, void *data)
     s->locked       = false;
     s->active_lock  = NULL;
     s->lock_surface = NULL;
+    reset_outputs_lock_present(s);
+    set_all_outputs_capture_blocked(s, false);
     if (s->lock_backdrop)
         wlr_scene_node_set_enabled(&s->lock_backdrop->node, false);
 
@@ -185,10 +236,15 @@ comp_lock_idle_notify_output_presented(CompServer *s)
     if (!s || !s->locked || !s->active_lock || !s->active_lock->data)
         return;
     CompSessionLock *csl = s->active_lock->data;
-    if (!csl->locked_sent) {
-        csl->locked_sent = true;
-        wlr_session_lock_v1_send_locked(csl->lock);
+    if (csl->locked_sent)
+        return;
+    const CompOutput *o;
+    wl_list_for_each(o, &s->outputs, link) {
+        if (o->wlr_output && o->wlr_output->enabled && !o->lock_presented)
+            return;
     }
+    csl->locked_sent = true;
+    wlr_session_lock_v1_send_locked(csl->lock);
 }
 
 static bool
@@ -221,20 +277,33 @@ handle_new_session_lock(void *owner, void *data)
     talloc_set_name_const(csl, "CompSessionLock");
     csl->server = s;
     csl->lock   = lock;
-    lock->data  = csl;
 
+    if (!comp_listen(csl, &lock->events.new_surface, handle_lock_new_surface) ||
+        !comp_listen(csl, &lock->events.unlock, handle_lock_unlock) ||
+        !comp_listen(csl, &lock->events.destroy, handle_lock_destroy)) {
+        talloc_free(csl);
+        wlr_session_lock_v1_destroy(lock);
+        return;
+    }
+
+    lock->data     = csl;
     s->locked      = true;
     s->active_lock = lock;
     comp_overview_close_immediate(s);
     comp_switcher_cancel(s);
     comp_screenshot_cancel(s);
     comp_window_end_grab(s);
+    if (s->drag_active)
+        comp_drag_end(s, (uint32_t)(comp_now_sec() * 1000.0), true);
+    comp_input_cancel_all_touches(s);
     comp_input_disarm_all_repeats(s);
     s->xwayland_or_focus = NULL;
     comp_protocols_check_pointer_constraint(s, NULL);
     if (s->seat)
         wlr_seat_pointer_clear_focus(s->seat);
     comp_window_destroy_capture_sources(s);
+    set_all_outputs_capture_blocked(s, true);
+    reset_outputs_lock_present(s);
     comp_lock_idle_reconfigure_output(s);
     comp_layer_arrange(s);
     comp_server_restore_keyboard_focus(s);
@@ -244,12 +313,6 @@ handle_new_session_lock(void *owner, void *data)
     } else {
         csl->locked_sent = true;
         wlr_session_lock_v1_send_locked(lock);
-    }
-
-    if (!comp_listen(csl, &lock->events.new_surface, handle_lock_new_surface) ||
-        !comp_listen(csl, &lock->events.unlock, handle_lock_unlock) ||
-        !comp_listen(csl, &lock->events.destroy, handle_lock_destroy)) {
-        talloc_free(csl);
     }
 }
 
@@ -267,6 +330,31 @@ greeter_dpms_timeout_ms(void)
     return 300000; /* 5 minutes (spec §6.5.2) */
 }
 
+void
+comp_lock_idle_set_dpms_blanked(CompServer *s, bool blanked)
+{
+    if (!s)
+        return;
+    s->dpms_blanked = blanked;
+    if (blanked)
+        s->dpms_blanked_at_sec = comp_now_sec();
+    else
+        s->greeter_dpms_blanked = false;
+}
+
+void
+comp_lock_idle_on_session_active(CompServer *s, bool active)
+{
+    if (!s || !active)
+        return;
+    s->greeter_dpms_blanked = false;
+    s->dpms_blanked         = false;
+    if (s->opts.greeter_mode && s->greeter_dpms_timer)
+        wl_event_source_timer_update(s->greeter_dpms_timer, greeter_dpms_timeout_ms());
+    if (s->idle_notifier && s->seat)
+        wlr_idle_notifier_v1_notify_activity(s->idle_notifier, s->seat);
+}
+
 static int
 handle_greeter_dpms_timer(void *data)
 {
@@ -274,6 +362,7 @@ handle_greeter_dpms_timer(void *data)
     if (!s || !s->opts.greeter_mode)
         return 0;
     s->greeter_dpms_blanked = true;
+    comp_lock_idle_set_dpms_blanked(s, true);
     CompOutput *o;
     wl_list_for_each(o, &s->outputs, link) {
         if (!o->wlr_output || !o->wlr_output->enabled)
@@ -281,10 +370,15 @@ handle_greeter_dpms_timer(void *data)
         struct wlr_output_state st;
         wlr_output_state_init(&st);
         wlr_output_state_set_enabled(&st, false);
-        if (wlr_output_test_state(o->wlr_output, &st))
-            wlr_output_commit_state(o->wlr_output, &st);
+        if (wlr_output_test_state(o->wlr_output, &st) &&
+            wlr_output_commit_state(o->wlr_output, &st)) {
+            o->pending_lock_present = false;
+            o->lock_presented       = false;
+        }
         wlr_output_state_finish(&st);
     }
+    if (s->locked)
+        comp_lock_idle_notify_output_presented(s);
     wlr_log(WLR_INFO, "greeter idle timeout: outputs blanked via DPMS");
     return 0;
 }
@@ -296,15 +390,18 @@ comp_lock_idle_notify_activity(CompServer *s)
         return;
     if (s->idle_notifier && s->seat)
         wlr_idle_notifier_v1_notify_activity(s->idle_notifier, s->seat);
-    if (s->opts.greeter_mode) {
-        if (s->greeter_dpms_blanked) {
+    if (s->dpms_blanked || s->greeter_dpms_blanked) {
+        bool allow_wake = s->greeter_dpms_blanked ||
+                          (comp_now_sec() - s->dpms_blanked_at_sec >= k_dpms_wake_debounce_sec);
+        if (allow_wake && (!s->session || s->session->active)) {
+            s->dpms_blanked         = false;
             s->greeter_dpms_blanked = false;
             comp_output_apply_config(s);
             comp_server_schedule_frames(s);
         }
-        if (s->greeter_dpms_timer)
-            wl_event_source_timer_update(s->greeter_dpms_timer, greeter_dpms_timeout_ms());
     }
+    if (s->opts.greeter_mode && s->greeter_dpms_timer)
+        wl_event_source_timer_update(s->greeter_dpms_timer, greeter_dpms_timeout_ms());
 }
 
 void
@@ -367,7 +464,7 @@ handle_new_inhibitor(void *owner, void *data)
 static void
 handle_output_power_set_mode(void *owner, void *data)
 {
-    (void)owner;
+    CompServer *s = owner;
     const struct wlr_output_power_v1_set_mode_event *ev = data;
     if (!ev || !ev->output)
         return;
@@ -376,12 +473,30 @@ handle_output_power_set_mode(void *owner, void *data)
     wlr_output_state_init(&st);
     bool enable = (ev->mode == ZWLR_OUTPUT_POWER_V1_MODE_ON);
     wlr_output_state_set_enabled(&st, enable);
-    if (wlr_output_test_state(ev->output, &st) &&
-        wlr_output_commit_state(ev->output, &st) &&
-        enable) {
-        wlr_output_schedule_frame(ev->output);
-    }
+    bool committed = wlr_output_test_state(ev->output, &st) &&
+                     wlr_output_commit_state(ev->output, &st);
     wlr_output_state_finish(&st);
+
+    if (!committed)
+        return;
+
+    if (enable) {
+        comp_lock_idle_set_dpms_blanked(s, false);
+        wlr_output_schedule_frame(ev->output);
+    } else if (s) {
+        CompOutput *o;
+        wl_list_for_each(o, &s->outputs, link) {
+            if (o->wlr_output == ev->output) {
+                o->pending_lock_present = false;
+                o->lock_presented       = false;
+                break;
+            }
+        }
+        if (!has_any_enabled_output(s))
+            comp_lock_idle_set_dpms_blanked(s, true);
+        if (s->locked)
+            comp_lock_idle_notify_output_presented(s);
+    }
 }
 
 void

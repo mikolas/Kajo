@@ -210,6 +210,7 @@
 #define COMP_IPC_CMD_GET_WORKSPACES       "get-workspaces"
 #define COMP_IPC_CMD_GET_WINDOWS          "get-windows"
 #define COMP_IPC_CMD_GET_KEYBOARD_LAYOUTS "get-keyboard-layouts"
+#define COMP_IPC_CMD_GET_LOCK_STATE       "get-lock-state"
 #define COMP_IPC_CMD_DEBUG_MEM            "debug-mem"
 #define COMP_IPC_CMD_SUBSCRIBE            "subscribe"
 #define COMP_IPC_CMD_ACTION               "action"

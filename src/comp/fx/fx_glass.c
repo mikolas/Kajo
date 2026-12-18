@@ -699,16 +699,25 @@ fx_glass_prepare_output(CompFxSystem *sys, struct CompOutput *output,
 }
 
 static void
-glass_draw(CompFxSystem *sys, CompFxSurface *fx,
-           const struct wlr_kfx_render_ctx *ctx)
+glass_draw_common(CompFxSystem *sys, CompFxSurface *fx,
+                  struct wlr_scene_output *source_so,
+                  const struct wlr_kfx_render_ctx *ctx,
+                  bool is_screenshot)
 {
-    if (!sys || !sys->glass_shader || !fx || !ctx || !ctx->render_pass)
+    if (!sys || !sys->glass_shader || !fx || !ctx || !ctx->render_pass || !source_so)
         return;
 
-    CompFxGlassOutput *go = find_glass_output(fx, ctx->output);
+    CompFxGlassOutput *go = find_glass_output(fx, source_so);
     if (!go || !go->valid || !go->target ||
         go->t0_src_box.width <= 0 || go->t0_src_box.height <= 0)
         return;
+
+    if (is_screenshot && source_so->output &&
+        source_so->output->transform != WL_OUTPUT_TRANSFORM_NORMAL) {
+        /* Cached glass targets are rendered in the live output's transformed buffer
+         * orientation; avoid sampling a rotated target into an unrotated screenshot. */
+        return;
+    }
 
     CompFxGlassStyle style = go->built_style;
     bool dual = comp_fx_glass_style_is_dual_input(style);
@@ -779,8 +788,33 @@ glass_draw(CompFxSystem *sys, CompFxSurface *fx,
                           t0_src_rect, tex0_w, tex0_h, ds0,
                           t1_src_rect, tex1_w, tex1_h, ds1,
                           1.0f, eff_scale, transform, &params);
-    if (ctx->output && ctx->output->output)
-        params.common.hdr_headroom = wlr_kfx_output_get_hdr_headroom(ctx->output->output);
+    if (is_screenshot) {
+        /* Recompute crop_rect in source_so's buffer space so cropped screenshots
+         * sample the live output's cached blur target at the right origin/scale. */
+        struct wlr_kfx_render_ctx src_ctx = *ctx;
+        src_ctx.output = source_so;
+        CompFxRect src_full_buf = {0};
+        if (fx_compute_slot_pass_boxes(fx, FX_SLOT_GLASS, &src_ctx,
+                                       &src_full_buf, NULL, NULL, NULL) &&
+            src_full_buf.width > 0 && src_full_buf.height > 0) {
+            float fds0 = (ds0 > 0) ? (float)ds0 : 2.0f;
+            float fds1 = (ds1 > 0) ? (float)ds1 : 2.0f;
+            params.crop_rect[0] = (float)src_full_buf.x / fds0 - (float)src0.x;
+            params.crop_rect[1] = (float)src_full_buf.y / fds0 - (float)src0.y;
+            params.crop_rect[2] = (float)src_full_buf.width / fds0;
+            params.crop_rect[3] = (float)src_full_buf.height / fds0;
+            if (tex1_w > 0 && tex1_h > 0 && src1.width > 0 && src1.height > 0) {
+                params.aux_crop_rect[0] = (float)src_full_buf.x / fds1 - (float)src1.x;
+                params.aux_crop_rect[1] = (float)src_full_buf.y / fds1 - (float)src1.y;
+                params.aux_crop_rect[2] = (float)src_full_buf.width / fds1;
+                params.aux_crop_rect[3] = (float)src_full_buf.height / fds1;
+            } else {
+                memcpy(params.aux_crop_rect, params.crop_rect, sizeof(params.aux_crop_rect));
+            }
+        }
+    }
+    if (source_so->output)
+        params.common.hdr_headroom = wlr_kfx_output_get_hdr_headroom(source_so->output);
 
     struct wlr_kfx_draw_options opts = {
         .shader     = dual ? sys->glass_dual_shader : sys->glass_shader,
@@ -792,6 +826,23 @@ glass_draw(CompFxSystem *sys, CompFxSurface *fx,
         .blend_mode = WLR_RENDER_BLEND_MODE_PREMULTIPLIED,
     };
     wlr_kfx_render_pass_add_draw(ctx->render_pass, &opts);
+}
+
+static void
+glass_draw(CompFxSystem *sys, CompFxSurface *fx,
+           const struct wlr_kfx_render_ctx *ctx)
+{
+    if (!ctx)
+        return;
+    glass_draw_common(sys, fx, ctx->output, ctx, false);
+}
+
+void
+fx_glass_draw_screenshot(CompFxSystem *sys, CompFxSurface *fx,
+                         struct wlr_scene_output *source_so,
+                         const struct wlr_kfx_render_ctx *shot_ctx)
+{
+    glass_draw_common(sys, fx, source_so, shot_ctx, true);
 }
 
 const CompFxEffectDesc k_fx_glass_desc = {

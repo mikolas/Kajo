@@ -1064,6 +1064,22 @@ comp_fx_output_get_brightness(struct wlr_output *output)
     return wlr_kfx_output_get_brightness(output);
 }
 
+void
+comp_fx_output_set_capture_blocked(struct wlr_output *output, bool blocked)
+{
+    if (!output)
+        return;
+    wlr_kfx_output_set_capture_blocked(output, blocked);
+}
+
+void
+comp_fx_transition_cancel_all(struct CompServer *server)
+{
+    if (!server || !server->fx)
+        return;
+    fx_transition_cancel_all(server->fx);
+}
+
 static struct wlr_color_transform *
 ensure_hdr_screenshot_transform(CompFxSystem *sys)
 {
@@ -1103,6 +1119,8 @@ comp_fx_screenshot_begin_hdr_pass(struct CompServer *server, struct wlr_buffer *
     double now_s = comp_now_sec();
     struct CompOutput *out;
     wl_list_for_each(out, &server->outputs, link) {
+        if (!out->wlr_output || !out->wlr_output->enabled)
+            continue;
         (void)comp_fx_output_prepare(out, now_s);
     }
 
@@ -1126,6 +1144,8 @@ comp_fx_screenshot_begin_pass(struct CompServer *server, struct wlr_buffer *buff
         double now_s = comp_now_sec();
         struct CompOutput *out;
         wl_list_for_each(out, &server->outputs, link) {
+            if (!out->wlr_output || !out->wlr_output->enabled)
+                continue;
             (void)comp_fx_output_prepare(out, now_s);
         }
     }
@@ -1213,7 +1233,7 @@ comp_fx_screenshot_render_node(struct CompServer *server,
 
     struct CompOutput *out;
     wl_list_for_each(out, &server->outputs, link) {
-        if (!out->scene_output || !out->wlr_output)
+        if (!out->scene_output || !out->wlr_output || !out->wlr_output->enabled)
             continue;
         int trans_w = 0, trans_h = 0;
         wlr_output_transformed_resolution(out->wlr_output, &trans_w, &trans_h);
@@ -1251,9 +1271,9 @@ comp_fx_screenshot_render_node(struct CompServer *server,
             .render_pass = pass,
             .dst_box     = *dst_box,
             .clip        = &clip_reg,
-            .output      = out->scene_output,
+            .output      = &dummy_so,
         };
-        desc->draw(sys, matched->surface, &ctx);
+        fx_glass_draw_screenshot(sys, matched->surface, out->scene_output, &ctx);
         pixman_region32_fini(&clip_reg);
     }
     return true;
@@ -1288,6 +1308,8 @@ bool comp_fx_output_get_hdr_caps(struct wlr_output *output, CompFxOutputHdrCaps 
 }
 float comp_fx_output_get_hdr_headroom(struct wlr_output *output) { (void)output; return 1.0f; }
 float comp_fx_output_get_sdr_white_nits(struct wlr_output *output) { (void)output; return 203.0f; }
+void comp_fx_output_set_capture_blocked(struct wlr_output *output, bool blocked) { (void)output; (void)blocked; }
+void comp_fx_transition_cancel_all(struct CompServer *server) { (void)server; }
 struct wlr_render_pass *comp_fx_screenshot_begin_pass(struct CompServer *server, struct wlr_buffer *buffer) {
     if (!server || !server->renderer || !buffer)
         return NULL;

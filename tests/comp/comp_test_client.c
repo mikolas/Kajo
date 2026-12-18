@@ -1308,6 +1308,287 @@ test_vkbd_hold(const char *mods_spec, int keycode, int hold_ms)
     return rc;
 }
 
+static int
+test_lock_hold(const char *ready_file, const char *unlock_file)
+{
+    struct wl_display *d = wl_display_connect(NULL);
+    if (!d)
+        return 3;
+
+    ShellEnv env = {0};
+    struct wl_registry *reg = wl_display_get_registry(d);
+    wl_registry_add_listener(reg, &k_shell_reg_listener, &env);
+    if (wl_display_roundtrip(d) < 0 || !env.compositor || !env.lock_mgr || !env.spb_mgr) {
+        fprintf(stderr, "comp-test-client: lock-hold missing globals\n");
+        return 1;
+    }
+
+    LockState lock_st = {0};
+    struct ext_session_lock_v1 *lock = ext_session_lock_manager_v1_lock(env.lock_mgr);
+    ext_session_lock_v1_add_listener(lock, &k_lock_listener, &lock_st);
+
+    struct wl_surface *lock_wl = NULL;
+    struct ext_session_lock_surface_v1 *lock_surf = NULL;
+    struct wp_viewport *lock_vp = NULL;
+    struct wl_buffer *buf = NULL;
+    if (env.output) {
+        lock_wl = wl_compositor_create_surface(env.compositor);
+        lock_surf = ext_session_lock_v1_get_lock_surface(lock, lock_wl, env.output);
+        ext_session_lock_surface_v1_add_listener(lock_surf, &k_lock_surf_listener, &lock_st);
+    }
+
+    for (int i = 0; i < 100 && !lock_st.locked; i++) {
+        if (i > 0) {
+            struct timespec ts = { .tv_sec = 0, .tv_nsec = 20000000L };
+            nanosleep(&ts, NULL);
+        }
+        if (wl_display_roundtrip(d) < 0)
+            return 1;
+    }
+    if (!lock_st.locked || lock_st.finished) {
+        fprintf(stderr, "comp-test-client: lock-hold did not receive locked event (locked=%d finished=%d)\n",
+                lock_st.locked, lock_st.finished);
+        return 1;
+    }
+
+    if (lock_wl && lock_st.surf_configured && env.viewporter) {
+        buf = wp_single_pixel_buffer_manager_v1_create_u32_rgba_buffer(
+            env.spb_mgr, 0x111111ffu, 0x111111ffu, 0x111111ffu, 0xffffffffu);
+        lock_vp = wp_viewporter_get_viewport(env.viewporter, lock_wl);
+        wp_viewport_set_destination(lock_vp, (int32_t)lock_st.width, (int32_t)lock_st.height);
+        wl_surface_attach(lock_wl, buf, 0, 0);
+        wl_surface_damage_buffer(lock_wl, 0, 0, 1, 1);
+        wl_surface_commit(lock_wl);
+        wl_display_roundtrip(d);
+    }
+
+    FILE *f = fopen(ready_file, "w");
+    if (f) {
+        fputs("locked\n", f);
+        fclose(f);
+    }
+
+    for (int i = 0; i < 400; i++) {
+        if (access(unlock_file, F_OK) == 0)
+            break;
+        struct timespec ts = { .tv_sec = 0, .tv_nsec = 20000000L };
+        nanosleep(&ts, NULL);
+        if (wl_display_dispatch_pending(d) < 0 || wl_display_flush(d) < 0)
+            break;
+    }
+
+    if (lock_vp)
+        wp_viewport_destroy(lock_vp);
+    if (lock_surf)
+        ext_session_lock_surface_v1_destroy(lock_surf);
+    if (lock_wl)
+        wl_surface_destroy(lock_wl);
+    if (buf)
+        wl_buffer_destroy(buf);
+    ext_session_lock_v1_unlock_and_destroy(lock);
+    wl_display_roundtrip(d);
+
+    if (env.viewporter) wp_viewporter_destroy(env.viewporter);
+    wp_single_pixel_buffer_manager_v1_destroy(env.spb_mgr);
+    ext_session_lock_manager_v1_destroy(env.lock_mgr);
+    if (env.layer_shell) zwlr_layer_shell_v1_destroy(env.layer_shell);
+    if (env.wm_base) xdg_wm_base_destroy(env.wm_base);
+    if (env.output) wl_output_destroy(env.output);
+    wl_compositor_destroy(env.compositor);
+    wl_registry_destroy(reg);
+    wl_display_disconnect(d);
+    return 0;
+}
+
+typedef struct {
+    ShellEnv            shell;
+    struct wl_seat     *seat;
+    struct wl_keyboard *kbd;
+    struct wl_surface  *focused;
+} ExclFocusEnv;
+
+static void
+excl_kbd_keymap(void *data, struct wl_keyboard *kbd, uint32_t fmt, int32_t fd, uint32_t size)
+{
+    (void)data; (void)kbd; (void)fmt; (void)size;
+    close(fd);
+}
+
+static void
+excl_kbd_enter(void *data, struct wl_keyboard *kbd, uint32_t serial,
+               struct wl_surface *surface, struct wl_array *keys)
+{
+    (void)kbd; (void)serial; (void)keys;
+    ExclFocusEnv *e = data;
+    e->focused = surface;
+}
+
+static void
+excl_kbd_leave(void *data, struct wl_keyboard *kbd, uint32_t serial, struct wl_surface *surface)
+{
+    (void)kbd; (void)serial;
+    ExclFocusEnv *e = data;
+    if (e->focused == surface)
+        e->focused = NULL;
+}
+
+static void
+excl_kbd_key(void *data, struct wl_keyboard *kbd, uint32_t serial,
+             uint32_t time, uint32_t key, uint32_t state)
+{
+    (void)data; (void)kbd; (void)serial; (void)time; (void)key; (void)state;
+}
+
+static void
+excl_kbd_modifiers(void *data, struct wl_keyboard *kbd, uint32_t serial,
+                   uint32_t dep, uint32_t lat, uint32_t lck, uint32_t grp)
+{
+    (void)data; (void)kbd; (void)serial; (void)dep; (void)lat; (void)lck; (void)grp;
+}
+
+static void
+excl_kbd_repeat(void *data, struct wl_keyboard *kbd, int32_t rate, int32_t delay)
+{
+    (void)data; (void)kbd; (void)rate; (void)delay;
+}
+
+static const struct wl_keyboard_listener k_excl_kbd_listener = {
+    excl_kbd_keymap,
+    excl_kbd_enter,
+    excl_kbd_leave,
+    excl_kbd_key,
+    excl_kbd_modifiers,
+    excl_kbd_repeat,
+};
+
+static void
+excl_seat_caps(void *data, struct wl_seat *seat, uint32_t caps)
+{
+    ExclFocusEnv *e = data;
+    if ((caps & WL_SEAT_CAPABILITY_KEYBOARD) && !e->kbd) {
+        e->kbd = wl_seat_get_keyboard(seat);
+        wl_keyboard_add_listener(e->kbd, &k_excl_kbd_listener, e);
+    }
+}
+
+static void
+excl_seat_name(void *data, struct wl_seat *seat, const char *name)
+{
+    (void)data; (void)seat; (void)name;
+}
+
+static const struct wl_seat_listener k_excl_seat_listener = {
+    excl_seat_caps,
+    excl_seat_name,
+};
+
+static void
+on_excl_global(void *data, struct wl_registry *reg, uint32_t name, const char *iface, uint32_t ver)
+{
+    ExclFocusEnv *e = data;
+    on_shell_global(&e->shell, reg, name, iface, ver);
+    if (strcmp(iface, wl_seat_interface.name) == 0 && !e->seat) {
+        e->seat = wl_registry_bind(reg, name, &wl_seat_interface, ver < 7 ? ver : 7);
+        wl_seat_add_listener(e->seat, &k_excl_seat_listener, e);
+    }
+}
+
+static const struct wl_registry_listener k_excl_reg_listener = { on_excl_global, on_global_remove };
+
+static int
+test_layer_excl_destroy(void)
+{
+    struct wl_display *d = wl_display_connect(NULL);
+    if (!d)
+        return 3;
+
+    ExclFocusEnv env = {0};
+    struct wl_registry *reg = wl_display_get_registry(d);
+    wl_registry_add_listener(reg, &k_excl_reg_listener, &env);
+    if (wl_display_roundtrip(d) < 0 || wl_display_roundtrip(d) < 0 ||
+        !env.shell.compositor || !env.shell.wm_base || !env.shell.layer_shell ||
+        !env.shell.spb_mgr || !env.seat) {
+        fprintf(stderr, "comp-test-client: layer-excl-destroy missing globals\n");
+        return 1;
+    }
+
+    struct wl_buffer *buf = wp_single_pixel_buffer_manager_v1_create_u32_rgba_buffer(
+        env.shell.spb_mgr, 0x223344ffu, 0x223344ffu, 0x223344ffu, 0xffffffffu);
+
+    TestWin win = {0};
+    win.surface = wl_compositor_create_surface(env.shell.compositor);
+    win.xdg_surface = xdg_wm_base_get_xdg_surface(env.shell.wm_base, win.surface);
+    xdg_surface_add_listener(win.xdg_surface, &k_xdg_surf_listener, &win);
+    win.toplevel = xdg_surface_get_toplevel(win.xdg_surface);
+    xdg_toplevel_add_listener(win.toplevel, &k_toplevel_listener, &win);
+    wl_surface_commit(win.surface);
+    if (wl_display_roundtrip(d) < 0 || !win.configured)
+        return 1;
+    wl_surface_attach(win.surface, buf, 0, 0);
+    wl_surface_damage_buffer(win.surface, 0, 0, 1, 1);
+    wl_surface_commit(win.surface);
+    if (wl_display_roundtrip(d) < 0 || wl_display_roundtrip(d) < 0)
+        return 1;
+
+    if (env.kbd && env.focused != win.surface) {
+        fprintf(stderr, "comp-test-client: window did not receive initial keyboard focus\n");
+        return 1;
+    }
+
+    LayerState lst = {0};
+    struct wl_surface *lsurf_wl = wl_compositor_create_surface(env.shell.compositor);
+    struct zwlr_layer_surface_v1 *lsurf = zwlr_layer_shell_v1_get_layer_surface(
+        env.shell.layer_shell, lsurf_wl, NULL, ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY, "kajo-launcher");
+    zwlr_layer_surface_v1_add_listener(lsurf, &k_layer_surf_listener, &lst);
+    zwlr_layer_surface_v1_set_size(lsurf, 200, 100);
+    zwlr_layer_surface_v1_set_keyboard_interactivity(
+        lsurf, ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_EXCLUSIVE);
+    wl_surface_commit(lsurf_wl);
+    if (wl_display_roundtrip(d) < 0 || !lst.configured)
+        return 1;
+    wl_surface_attach(lsurf_wl, buf, 0, 0);
+    wl_surface_damage_buffer(lsurf_wl, 0, 0, 1, 1);
+    wl_surface_commit(lsurf_wl);
+    if (wl_display_roundtrip(d) < 0 || wl_display_roundtrip(d) < 0)
+        return 1;
+
+    if (env.kbd && env.focused != lsurf_wl) {
+        fprintf(stderr, "comp-test-client: exclusive layer surface did not acquire keyboard focus\n");
+        return 1;
+    }
+
+    /* Destroy exclusive layer surface directly without unmapping first (#18 P1-12) */
+    zwlr_layer_surface_v1_destroy(lsurf);
+    wl_surface_destroy(lsurf_wl);
+    if (wl_display_roundtrip(d) < 0 || wl_display_roundtrip(d) < 0)
+        return 1;
+
+    int rc = 0;
+    if (env.kbd && env.focused != win.surface) {
+        fprintf(stderr, "comp-test-client: keyboard focus was not restored after exclusive layer destroy\n");
+        rc = 1;
+    }
+
+    xdg_toplevel_destroy(win.toplevel);
+    xdg_surface_destroy(win.xdg_surface);
+    wl_surface_destroy(win.surface);
+    wl_buffer_destroy(buf);
+    wl_display_roundtrip(d);
+
+    if (env.kbd) wl_keyboard_destroy(env.kbd);
+    wl_seat_destroy(env.seat);
+    if (env.shell.viewporter) wp_viewporter_destroy(env.shell.viewporter);
+    wp_single_pixel_buffer_manager_v1_destroy(env.shell.spb_mgr);
+    if (env.shell.lock_mgr) ext_session_lock_manager_v1_destroy(env.shell.lock_mgr);
+    zwlr_layer_shell_v1_destroy(env.shell.layer_shell);
+    xdg_wm_base_destroy(env.shell.wm_base);
+    if (env.shell.output) wl_output_destroy(env.shell.output);
+    wl_compositor_destroy(env.shell.compositor);
+    wl_registry_destroy(reg);
+    wl_display_disconnect(d);
+    return rc;
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -1335,8 +1616,12 @@ main(int argc, char *argv[])
         return test_rogue(argv[2]);
     if (argc == 5 && strcmp(argv[1], "vkbd-hold") == 0)
         return test_vkbd_hold(argv[2], atoi(argv[3]), atoi(argv[4]));
+    if (argc == 4 && strcmp(argv[1], "lock-hold") == 0)
+        return test_lock_hold(argv[2], argv[3]);
+    if (argc == 2 && strcmp(argv[1], "layer-excl-destroy") == 0)
+        return test_layer_excl_destroy();
     if (argc == 2 && strcmp(argv[1], "shell") == 0)
         return test_shell();
-    fprintf(stderr, "usage: %s globals IFACE... | churn N | windows N | hold N FILE | fx-layer ... | fx-win ... | rogue FILE | vkbd-hold MODS KEYCODE HOLD_MS | shell\n", argv[0]);
+    fprintf(stderr, "usage: %s globals IFACE... | churn N | windows N | hold N FILE | fx-layer ... | fx-win ... | rogue FILE | vkbd-hold MODS KEYCODE HOLD_MS | lock-hold READY UNLOCK | layer-excl-destroy | shell\n", argv[0]);
     return 2;
 }

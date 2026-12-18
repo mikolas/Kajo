@@ -167,6 +167,8 @@ comp_drag_end(CompServer *s, uint32_t time_msec, bool cancel)
 {
     if (!s || !s->drag_active)
         return;
+    if (s->locked)
+        cancel = true;
     if (s->drag_axis == COMP_MOTION_DRAG_NONE) {   /* never locked: nothing moved */
         drag_reset(s);
         return;
