@@ -125,6 +125,7 @@ struct _KajoPlayerWindow {
     int current_width;
     int pending_width;
     guint resize_idle_id;
+    gulong surface_width_handler_id;
     gboolean is_medium;
     gboolean is_narrow;
     gboolean is_compact;

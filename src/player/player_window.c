@@ -218,7 +218,7 @@ static void
 on_window_fullscreened_notify(GObject *obj, GParamSpec *pspec G_GNUC_UNUSED, gpointer user_data)
 {
     KajoPlayerWindow *self = user_data;
-    if (self->syncing_fullscreen)
+    if (self->template_disposed || self->syncing_fullscreen)
         return;
 
     gboolean compositor_fs = gtk_window_is_fullscreen(GTK_WINDOW(obj));
@@ -389,6 +389,8 @@ static void
 on_mpv_state_changed(const KajoMpvState *state, KajoMpvDirtyFlags dirty, gpointer user_data)
 {
     KajoPlayerWindow *self = user_data;
+    if (self->template_disposed)
+        return;
 
     if (dirty & KAJO_MPV_DIRTY_PLAYBACK) {
         if (state && state->eof_reached && !self->last_eof_reached && !self->loop_enabled) {
@@ -1056,7 +1058,7 @@ sync_queue_drawer_mode(KajoPlayerWindow *self)
 static void
 update_responsive_width(KajoPlayerWindow *self, int width)
 {
-    if (!self || width <= 0)
+    if (!self || self->template_disposed || width <= 0)
         return;
 
     gboolean narrow  = (width < 768);
@@ -1148,7 +1150,7 @@ on_resize_idle(gpointer user_data)
 {
     KajoPlayerWindow *self = user_data;
     self->resize_idle_id = 0;
-    if (self->pending_width > 0)
+    if (!self->template_disposed && self->pending_width > 0)
         update_responsive_width(self, self->pending_width);
     return G_SOURCE_REMOVE;
 }
@@ -1157,6 +1159,8 @@ static void
 on_surface_width_changed(GdkSurface *surface, GParamSpec *pspec G_GNUC_UNUSED, gpointer user_data)
 {
     KajoPlayerWindow *self = user_data;
+    if (self->template_disposed)
+        return;
     int width = gdk_surface_get_width(surface);
     if (width <= 0)
         return;
@@ -1170,9 +1174,16 @@ static void
 on_window_realize(GtkWidget *widget, gpointer user_data G_GNUC_UNUSED)
 {
     KajoPlayerWindow *self = KAJO_PLAYER_WINDOW(widget);
+    if (self->template_disposed)
+        return;
     GdkSurface *surface = gtk_native_get_surface(GTK_NATIVE(widget));
     if (surface) {
-        g_signal_connect_object(surface, "notify::width", G_CALLBACK(on_surface_width_changed), self, 0);
+        if (self->surface_width_handler_id > 0 &&
+            g_signal_handler_is_connected(surface, self->surface_width_handler_id)) {
+            g_signal_handler_disconnect(surface, self->surface_width_handler_id);
+        }
+        self->surface_width_handler_id = g_signal_connect_object(
+            surface, "notify::width", G_CALLBACK(on_surface_width_changed), self, 0);
         int width = gdk_surface_get_width(surface);
         if (width > 0)
             update_responsive_width(self, width);
@@ -1188,6 +1199,12 @@ kajo_player_window_dispose(GObject *object)
 
     /* Phase 1: cancel timers, stop MPRIS, and detach subviews while template
      * widgets (including video_gl_area and queue_listbox) are still alive. */
+    GdkSurface *surface = gtk_native_get_surface(GTK_NATIVE(self));
+    if (surface && self->surface_width_handler_id > 0 &&
+        g_signal_handler_is_connected(surface, self->surface_width_handler_id)) {
+        g_signal_handler_disconnect(surface, self->surface_width_handler_id);
+    }
+    self->surface_width_handler_id = 0;
     if (self->resize_idle_id > 0) {
         g_source_remove(self->resize_idle_id);
         self->resize_idle_id = 0;
@@ -1212,6 +1229,18 @@ kajo_player_window_dispose(GObject *object)
     /* Phase 2: dispose template widgets and chain up to parent dispose. */
     if (!self->template_disposed) {
         self->template_disposed = TRUE;
+        if (self->btn_speed) {
+            gtk_menu_button_set_popover(GTK_MENU_BUTTON(self->btn_speed), NULL);
+            gtk_menu_button_set_child(GTK_MENU_BUTTON(self->btn_speed), NULL);
+        }
+        if (self->btn_subs) {
+            gtk_menu_button_set_popover(GTK_MENU_BUTTON(self->btn_subs), NULL);
+            gtk_menu_button_set_child(GTK_MENU_BUTTON(self->btn_subs), NULL);
+        }
+        if (self->btn_audio) {
+            gtk_menu_button_set_popover(GTK_MENU_BUTTON(self->btn_audio), NULL);
+            gtk_menu_button_set_child(GTK_MENU_BUTTON(self->btn_audio), NULL);
+        }
         gtk_window_set_child(GTK_WINDOW(self), NULL);
         gtk_widget_dispose_template(GTK_WIDGET(self), KAJO_TYPE_PLAYER_WINDOW);
     }
