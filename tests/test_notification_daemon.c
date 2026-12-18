@@ -23,6 +23,12 @@ shell_app_get_compositor(ShellApp *self G_GNUC_UNUSED)
     return NULL;
 }
 
+gboolean
+shell_app_is_session_active(const ShellApp *self G_GNUC_UNUSED)
+{
+    return TRUE;
+}
+
 void
 shell_compositor_focus_app(ShellCompositor *compositor G_GNUC_UNUSED,
                            const gchar     *app_name G_GNUC_UNUSED,
@@ -496,8 +502,10 @@ int
 main(int argc, char *argv[])
 {
     g_setenv("GTK_A11Y", "none", FALSE);
+    g_setenv("GIO_USE_VFS", "local", TRUE);
     g_setenv("GIO_USE_PORTALS", "0", FALSE);
     g_setenv("GTK_USE_PORTAL", "0", FALSE);
+    g_unsetenv("DBUS_SESSION_BUS_ADDRESS");
 
     g_test_init(&argc, &argv, NULL);
 
