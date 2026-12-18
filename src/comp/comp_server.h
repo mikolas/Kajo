@@ -524,6 +524,7 @@ bool        comp_ipc_init(CompServer *server);
 void        comp_ipc_finish(CompServer *server);
 void        comp_ipc_ensure_socket(CompServer *server);
 const char *comp_ipc_socket_path(const CompServer *server);
+bool        comp_ipc_fallback_runtime_dir(char *buf, size_t cap, bool create);
 char *comp_server_resolve_config_dir(void *talloc_ctx, const CompServerOptions *opts);
 bool comp_server_reload_config(CompServer *server);
 void comp_ipc_emit_workspaces(CompServer *server);

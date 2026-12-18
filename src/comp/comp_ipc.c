@@ -1098,6 +1098,50 @@ handle_ipc_accept(int fd, uint32_t mask, void *data)
 
 /* ───────────────────────── IPC Socket Lifecycle ───────────────────────── */
 
+bool
+comp_ipc_fallback_runtime_dir(char *buf, size_t cap, bool create)
+{
+    if (!buf || cap == 0) {
+        errno = EINVAL;
+        return false;
+    }
+
+    uid_t uid = getuid();
+    int n = snprintf(buf, cap, "/tmp/kajo-runtime-%u", (unsigned)uid);
+    if (n <= 0 || (size_t)n >= cap) {
+        errno = ENAMETOOLONG;
+        return false;
+    }
+
+    if (create) {
+        mode_t old_umask = umask(0077);
+        int mk_rc = mkdir(buf, 0700);
+        int mk_err = errno;
+        umask(old_umask);
+        if (mk_rc < 0 && mk_err != EEXIST) {
+            errno = mk_err;
+            return false;
+        }
+    }
+
+    struct stat st;
+    if (lstat(buf, &st) < 0)
+        return false;
+    if (S_ISLNK(st.st_mode)) {
+        errno = ELOOP;
+        return false;
+    }
+    if (!S_ISDIR(st.st_mode)) {
+        errno = ENOTDIR;
+        return false;
+    }
+    if (st.st_uid != uid || (st.st_mode & 07777) != 0700) {
+        errno = EACCES;
+        return false;
+    }
+    return true;
+}
+
 static int
 ipc_state_destructor(struct CompIpcState *ipc)
 {
@@ -1116,7 +1160,8 @@ ipc_state_destructor(struct CompIpcState *ipc)
     }
     if (ipc->socket_path && *ipc->socket_path && ipc->has_socket_stat) {
         struct stat st;
-        if (stat(ipc->socket_path, &st) == 0 &&
+        if (lstat(ipc->socket_path, &st) == 0 &&
+            S_ISSOCK(st.st_mode) &&
             st.st_dev == ipc->socket_dev && st.st_ino == ipc->socket_ino) {
             unlink(ipc->socket_path);
         }
@@ -1131,6 +1176,15 @@ bind_ipc_socket(struct CompIpcState *ipc)
     if (!ipc || !ipc->server || !ipc->socket_path || !*ipc->socket_path)
         return false;
 
+    if (ipc->uses_fallback_dir) {
+        char fallback_dir[128];
+        if (!comp_ipc_fallback_runtime_dir(fallback_dir, sizeof(fallback_dir), true)) {
+            wlr_log(WLR_ERROR, "IPC fallback runtime dir %s is unsafe or unavailable: %s",
+                    fallback_dir, strerror(errno));
+            return false;
+        }
+    }
+
     struct sockaddr_un addr = {0};
     addr.sun_family = AF_UNIX;
     if (strlen(ipc->socket_path) >= sizeof(addr.sun_path)) {
@@ -1140,11 +1194,23 @@ bind_ipc_socket(struct CompIpcState *ipc)
     strncpy(addr.sun_path, ipc->socket_path, sizeof(addr.sun_path) - 1);
 
     struct stat existing_st;
-    if (stat(ipc->socket_path, &existing_st) == 0) {
+    if (lstat(ipc->socket_path, &existing_st) == 0) {
+        if (S_ISLNK(existing_st.st_mode)) {
+            wlr_log(WLR_ERROR,
+                    "IPC socket path %s is a symlink; refusing to bind",
+                    ipc->socket_path);
+            return false;
+        }
+        if (!S_ISSOCK(existing_st.st_mode)) {
+            wlr_log(WLR_ERROR,
+                    "IPC socket path %s exists and is not a socket; refusing to unlink",
+                    ipc->socket_path);
+            return false;
+        }
         bool is_self = (ipc->listen_fd >= 0 && ipc->has_socket_stat &&
                         existing_st.st_dev == ipc->socket_dev &&
                         existing_st.st_ino == ipc->socket_ino);
-        if (!is_self && S_ISSOCK(existing_st.st_mode)) {
+        if (!is_self) {
             int probe_fd = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
             if (probe_fd >= 0) {
                 int rc = connect(probe_fd, (struct sockaddr *)&addr, sizeof(addr));
@@ -1158,7 +1224,15 @@ bind_ipc_socket(struct CompIpcState *ipc)
                 }
             }
         }
-        unlink(ipc->socket_path);
+        if (unlink(ipc->socket_path) < 0) {
+            wlr_log(WLR_ERROR, "could not unlink stale IPC socket %s: %s",
+                    ipc->socket_path, strerror(errno));
+            return false;
+        }
+    } else if (errno != ENOENT) {
+        wlr_log(WLR_ERROR, "could not lstat IPC socket path %s: %s",
+                ipc->socket_path, strerror(errno));
+        return false;
     }
 
     int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
@@ -1179,7 +1253,7 @@ bind_ipc_socket(struct CompIpcState *ipc)
     (void)chmod(ipc->socket_path, S_IRUSR | S_IWUSR);
 
     struct stat bound_st;
-    if (stat(ipc->socket_path, &bound_st) == 0) {
+    if (lstat(ipc->socket_path, &bound_st) == 0 && S_ISSOCK(bound_st.st_mode)) {
         ipc->socket_dev      = bound_st.st_dev;
         ipc->socket_ino      = bound_st.st_ino;
         ipc->has_socket_stat = true;
@@ -1214,7 +1288,7 @@ comp_ipc_ensure_socket(CompServer *s)
         return;
     struct stat path_st;
     if (s->ipc->listen_fd >= 0 && s->ipc->has_socket_stat &&
-        stat(s->ipc->socket_path, &path_st) == 0 &&
+        lstat(s->ipc->socket_path, &path_st) == 0 &&
         S_ISSOCK(path_st.st_mode) &&
         path_st.st_dev == s->ipc->socket_dev &&
         path_st.st_ino == s->ipc->socket_ino) {
@@ -1262,15 +1336,24 @@ comp_ipc_init(CompServer *s)
     const char *xdg_run  = getenv("XDG_RUNTIME_DIR");
     if (env_sock && *env_sock) {
         ipc->socket_path = talloc_strdup(ipc, env_sock);
-    } else if (s->nested_at_startup) {
-        if (xdg_run && *xdg_run)
+    } else if (xdg_run && *xdg_run) {
+        if (s->nested_at_startup)
             ipc->socket_path = talloc_asprintf(ipc, "%s/kajo-comp-%d.sock", xdg_run, (int)getpid());
         else
-            ipc->socket_path = talloc_asprintf(ipc, "/tmp/kajo-comp-%d-%d.sock", (int)getuid(), (int)getpid());
-    } else if (xdg_run && *xdg_run) {
-        ipc->socket_path = talloc_asprintf(ipc, "%s/%s", xdg_run, COMP_IPC_SOCK_NAME);
+            ipc->socket_path = talloc_asprintf(ipc, "%s/%s", xdg_run, COMP_IPC_SOCK_NAME);
     } else {
-        ipc->socket_path = talloc_asprintf(ipc, "/tmp/kajo-comp-%d.sock", (int)getuid());
+        char fallback_dir[128];
+        if (!comp_ipc_fallback_runtime_dir(fallback_dir, sizeof(fallback_dir), true)) {
+            wlr_log(WLR_ERROR,
+                    "refusing to bind IPC socket: fallback runtime dir %s failed verification: %s",
+                    fallback_dir, strerror(errno));
+            return false;
+        }
+        ipc->uses_fallback_dir = true;
+        if (s->nested_at_startup)
+            ipc->socket_path = talloc_asprintf(ipc, "%s/kajo-comp-%d.sock", fallback_dir, (int)getpid());
+        else
+            ipc->socket_path = talloc_asprintf(ipc, "%s/%s", fallback_dir, COMP_IPC_SOCK_NAME);
     }
 
     if (!ipc->socket_path)
