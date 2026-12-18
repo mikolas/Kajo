@@ -463,12 +463,26 @@ on_avahi_scan_timeout(gpointer user_data)
     return G_SOURCE_REMOVE;
 }
 
-static void
-on_avahi_cancelled(GCancellable *cancellable G_GNUC_UNUSED, gpointer user_data)
+static gboolean
+on_avahi_quit_idle(gpointer user_data)
 {
     GMainLoop *loop = user_data;
     if (loop)
         g_main_loop_quit(loop);
+    return G_SOURCE_REMOVE;
+}
+
+static void
+on_avahi_cancelled(GCancellable *cancellable G_GNUC_UNUSED, gpointer user_data)
+{
+    GMainLoop *loop = user_data;
+    if (!loop)
+        return;
+    GMainContext *ctx = g_main_loop_get_context(loop);
+    GSource *idle = g_idle_source_new();
+    g_source_set_callback(idle, on_avahi_quit_idle, g_main_loop_ref(loop), (GDestroyNotify)g_main_loop_unref);
+    g_source_attach(idle, ctx);
+    g_source_unref(idle);
 }
 
 static void
@@ -704,7 +718,8 @@ discover_avahi_services_sync(GPtrArray    *items,
         if (cancellable)
             cancel_hid = g_cancellable_connect(cancellable, G_CALLBACK(on_avahi_cancelled), loop, NULL);
 
-        g_main_loop_run(loop);
+        if (!g_cancellable_is_cancelled(cancellable))
+            g_main_loop_run(loop);
 
         if (cancellable && cancel_hid > 0)
             g_cancellable_disconnect(cancellable, cancel_hid);

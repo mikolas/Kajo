@@ -60,16 +60,33 @@ kajo_files_op_mkdir_async(GFile *parent_dir,
 /* ─── Create Empty File ─── */
 
 static void
+on_create_file_closed(GObject *source, GAsyncResult *res, gpointer user_data)
+{
+    SimpleOpData *d = user_data;
+    GError *error = NULL;
+    gboolean closed = g_output_stream_close_finish(G_OUTPUT_STREAM(source), res, &error);
+
+    if (d->callback)
+        d->callback(closed, closed ? d->success_msg : NULL, error, d->user_data);
+
+    g_clear_error(&error);
+    simple_op_data_free(d);
+}
+
+static void
 on_create_file_ready(GObject *source, GAsyncResult *res, gpointer user_data)
 {
     SimpleOpData *d = user_data;
     GError *error = NULL;
     g_autoptr(GFileOutputStream) stream = g_file_create_finish(G_FILE(source), res, &error);
-    if (stream)
-        g_output_stream_close(G_OUTPUT_STREAM(stream), NULL, NULL);
+    if (stream) {
+        g_output_stream_close_async(G_OUTPUT_STREAM(stream), G_PRIORITY_DEFAULT, NULL,
+                                    on_create_file_closed, d);
+        return;
+    }
 
     if (d->callback)
-        d->callback(stream != NULL, stream ? d->success_msg : NULL, error, d->user_data);
+        d->callback(FALSE, NULL, error, d->user_data);
 
     g_clear_error(&error);
     simple_op_data_free(d);
@@ -478,12 +495,47 @@ prescan_transfer_total_bytes(GPtrArray *files,
 }
 
 static gboolean
+is_same_or_descendant_dir(GFile *src, GFile *dest_dir)
+{
+    if (!src || !dest_dir)
+        return FALSE;
+    if (g_file_equal(src, dest_dir) || g_file_has_prefix(dest_dir, src))
+        return TRUE;
+
+    g_autofree char *src_path = g_file_get_path(src);
+    g_autofree char *dst_path = g_file_get_path(dest_dir);
+    if (src_path && dst_path) {
+        GStatBuf st;
+        if (g_lstat(src_path, &st) == 0 && S_ISDIR(st.st_mode)) {
+            g_autofree char *src_real = kajo_files_resolve_real_path(src_path);
+            g_autofree char *dst_real = kajo_files_resolve_real_path(dst_path);
+            if (src_real && dst_real) {
+                gsize slen = strlen(src_real);
+                while (slen > 1 && src_real[slen - 1] == '/')
+                    slen--;
+                if (strncmp(dst_real, src_real, slen) == 0 &&
+                    (dst_real[slen] == '\0' || dst_real[slen] == '/')) {
+                    return TRUE;
+                }
+            }
+        }
+    }
+    return FALSE;
+}
+
+static gboolean
 copy_file_recursive_sync(GFile *src,
                          GFile *dst,
                          GCancellable *cancellable,
                          TransferProgressTracker *tracker,
                          GError **error)
 {
+    if (is_same_or_descendant_dir(src, dst)) {
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
+                            "Cannot copy a folder into itself or a subfolder");
+        return FALSE;
+    }
+
     g_autoptr(GFileInfo) info = g_file_query_info(
         src,
         G_FILE_ATTRIBUTE_STANDARD_TYPE "," G_FILE_ATTRIBUTE_STANDARD_SIZE,
@@ -553,6 +605,21 @@ copy_file_recursive_sync(GFile *src,
     return ok;
 }
 
+static gboolean
+file_exists_nofollow(GFile *file)
+{
+    if (!file)
+        return FALSE;
+    g_autoptr(GFileInfo) info = g_file_query_info(
+        file,
+        G_FILE_ATTRIBUTE_STANDARD_TYPE,
+        G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS,
+        NULL,
+        NULL
+    );
+    return info != NULL;
+}
+
 GFile *
 files_ops_resolve_unique_dest_child(GFile *dest_dir, const char *requested_name)
 {
@@ -566,7 +633,7 @@ files_ops_resolve_unique_dest_child(GFile *dest_dir, const char *requested_name)
     }
     const char *base_name = safe_name;
     GFile *candidate = g_file_get_child(dest_dir, base_name);
-    if (!g_file_query_exists(candidate, NULL))
+    if (!file_exists_nofollow(candidate))
         return candidate;
 
     g_object_unref(candidate);
@@ -603,12 +670,24 @@ files_ops_resolve_unique_dest_child(GFile *dest_dir, const char *requested_name)
             ? g_strdup_printf("%s (copy)%s", stem, ext)
             : g_strdup_printf("%s (copy %d)%s", stem, i, ext);
         candidate = g_file_get_child(dest_dir, try_name);
-        if (!g_file_query_exists(candidate, NULL))
+        if (!file_exists_nofollow(candidate))
             return candidate;
         g_object_unref(candidate);
     }
 
-    return g_file_get_child(dest_dir, base_name);
+    for (int attempt = 0; attempt < 64; attempt++) {
+        g_autofree char *try_name = g_strdup_printf(
+            "%s (copy %08x%08x)%s", stem, g_random_int(), g_random_int(), ext);
+        candidate = g_file_get_child(dest_dir, try_name);
+        if (!file_exists_nofollow(candidate))
+            return candidate;
+        g_object_unref(candidate);
+    }
+
+    g_autofree char *fallback_name = g_strdup_printf(
+        "%s (copy %" G_GINT64_FORMAT "-%08x)%s",
+        stem, g_get_monotonic_time(), g_random_int(), ext);
+    return g_file_get_child(dest_dir, fallback_name);
 }
 
 /* ─── Batch File Operations (Trash, Delete, Restore, Copy/Move) ─── */
@@ -627,10 +706,16 @@ typedef struct {
     GPtrArray *restore_paths;  /* char* array for batch restore */
     GFile *dest_dir;           /* for transfer */
     gboolean is_move;
+    gboolean clear_cut_clipboard_on_success;
+    guint64 clipboard_gen;
     TransferProgressGate *progress_gate;
     KajoFileOpCallback callback;
     gpointer user_data;
 } BatchOpContext;
+
+/* Used only in headless tests where gdk_display_get_default() == NULL */
+static char *g_headless_clip_payload = NULL;
+static guint64 g_clipboard_set_gen = 0;
 
 static void
 batch_op_context_free(BatchOpContext *ctx)
@@ -808,6 +893,18 @@ batch_op_worker(GTask *task,
                 continue;
             }
 
+            if (is_same_or_descendant_dir(src, ctx->dest_dir)) {
+                g_free(tracker.current_name);
+                g_free(tracker.source_dir_uri);
+                g_free(tracker.dest_dir_uri);
+                g_task_return_new_error(
+                    task, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
+                    "Cannot %s '%s' into itself or a subfolder",
+                    ctx->is_move ? "move" : "copy", base
+                );
+                return;
+            }
+
             g_autoptr(GFile) dst = NULL;
             if (ctx->is_move) {
                 g_autoptr(GFile) exact_dst = g_file_get_child(ctx->dest_dir, base);
@@ -883,6 +980,17 @@ on_batch_task_done(GObject *source G_GNUC_UNUSED, GAsyncResult *res, gpointer us
 
     /* Stop any queued progress idles before invoking the completion callback. */
     transfer_progress_gate_finish_on_main(ctx->progress_gate);
+
+    /* Clear cut clipboard only after a successful transfer so failed/cancelled pastes keep cut items. */
+    if (msg != NULL && ctx->clear_cut_clipboard_on_success &&
+        ctx->clipboard_gen == g_clipboard_set_gen) {
+        g_clear_pointer(&g_headless_clip_payload, g_free);
+        GdkDisplay *display = gdk_display_get_default();
+        if (display) {
+            GdkClipboard *clipboard = gdk_display_get_clipboard(display);
+            gdk_clipboard_set_content(clipboard, NULL);
+        }
+    }
 
     if (ctx->callback)
         ctx->callback(msg != NULL, msg, error, ctx->user_data);
@@ -1008,6 +1116,37 @@ kajo_files_op_restore_from_trash_async(GPtrArray *items,
     g_task_run_in_thread(task, batch_op_worker);
 }
 
+static void
+files_op_transfer_internal_async(GPtrArray *source_files,
+                                 GFile *dest_dir,
+                                 gboolean is_move,
+                                 gboolean clear_cut_clipboard_on_success,
+                                 guint64 clipboard_gen,
+                                 GCancellable *cancellable,
+                                 KajoFileOpProgressCallback progress_cb,
+                                 gpointer progress_user_data,
+                                 GDestroyNotify progress_destroy,
+                                 KajoFileOpCallback callback,
+                                 gpointer user_data)
+{
+    g_return_if_fail(G_IS_FILE(dest_dir));
+
+    BatchOpContext *ctx = g_new0(BatchOpContext, 1);
+    ctx->kind = BATCH_OP_TRANSFER;
+    ctx->files = files_ops_clone_gfile_array(source_files);
+    ctx->dest_dir = g_object_ref(dest_dir);
+    ctx->is_move = is_move;
+    ctx->clear_cut_clipboard_on_success = clear_cut_clipboard_on_success;
+    ctx->clipboard_gen = clipboard_gen;
+    ctx->progress_gate = transfer_progress_gate_new(progress_cb, progress_user_data, progress_destroy);
+    ctx->callback = callback;
+    ctx->user_data = user_data;
+
+    g_autoptr(GTask) task = g_task_new(NULL, cancellable, on_batch_task_done, ctx);
+    g_task_set_task_data(task, ctx, NULL);
+    g_task_run_in_thread(task, batch_op_worker);
+}
+
 void
 kajo_files_op_transfer_with_progress_async(GPtrArray *source_files,
                                            GFile *dest_dir,
@@ -1019,20 +1158,9 @@ kajo_files_op_transfer_with_progress_async(GPtrArray *source_files,
                                            KajoFileOpCallback callback,
                                            gpointer user_data)
 {
-    g_return_if_fail(G_IS_FILE(dest_dir));
-
-    BatchOpContext *ctx = g_new0(BatchOpContext, 1);
-    ctx->kind = BATCH_OP_TRANSFER;
-    ctx->files = files_ops_clone_gfile_array(source_files);
-    ctx->dest_dir = g_object_ref(dest_dir);
-    ctx->is_move = is_move;
-    ctx->progress_gate = transfer_progress_gate_new(progress_cb, progress_user_data, progress_destroy);
-    ctx->callback = callback;
-    ctx->user_data = user_data;
-
-    g_autoptr(GTask) task = g_task_new(NULL, cancellable, on_batch_task_done, ctx);
-    g_task_set_task_data(task, ctx, NULL);
-    g_task_run_in_thread(task, batch_op_worker);
+    files_op_transfer_internal_async(
+        source_files, dest_dir, is_move, FALSE, 0, cancellable,
+        progress_cb, progress_user_data, progress_destroy, callback, user_data);
 }
 
 void
@@ -1051,9 +1179,6 @@ kajo_files_op_transfer_async(GPtrArray *source_files,
 
 #define CLIPBOARD_READ_CHUNK_BYTES (64 * 1024)
 #define CLIPBOARD_MAX_TOTAL_BYTES  (4 * 1024 * 1024)
-
-/* Used only in headless tests where gdk_display_get_default() == NULL */
-static char *g_headless_clip_payload = NULL;
 
 static gboolean
 is_supported_clipboard_uri_scheme(const char *scheme)
@@ -1138,6 +1263,7 @@ kajo_files_parse_clipboard_data(const char *mime_type,
 void
 kajo_files_clipboard_set(GPtrArray *files, gboolean is_cut)
 {
+    g_clipboard_set_gen++;
     g_clear_pointer(&g_headless_clip_payload, g_free);
 
     g_autoptr(GPtrArray) gfiles = files_ops_clone_gfile_array(files);
@@ -1227,7 +1353,7 @@ on_clipboard_chunk_read(GObject *source, GAsyncResult *res, gpointer user_data)
     g_autoptr(GBytes) chunk = g_input_stream_read_bytes_finish(G_INPUT_STREAM(source), res, &error);
 
     if (!chunk) {
-        g_input_stream_close(G_INPUT_STREAM(source), NULL, NULL);
+        g_input_stream_close_async(G_INPUT_STREAM(source), G_PRIORITY_DEFAULT, NULL, NULL, NULL);
         if (pctx->callback)
             pctx->callback(FALSE, NULL, error, pctx->user_data);
         g_clear_error(&error);
@@ -1238,7 +1364,7 @@ on_clipboard_chunk_read(GObject *source, GAsyncResult *res, gpointer user_data)
     gsize chunk_len = 0;
     const guint8 *chunk_data = g_bytes_get_data(chunk, &chunk_len);
     if (chunk_len > 0 && !kajo_files_clipboard_buffer_append(pctx->buf, chunk_data, chunk_len)) {
-        g_input_stream_close(G_INPUT_STREAM(source), NULL, NULL);
+        g_input_stream_close_async(G_INPUT_STREAM(source), G_PRIORITY_DEFAULT, NULL, NULL, NULL);
         if (pctx->callback) {
             g_autoptr(GError) err = g_error_new_literal(
                 G_IO_ERROR, G_IO_ERROR_MESSAGE_TOO_LARGE,
@@ -1261,7 +1387,7 @@ on_clipboard_chunk_read(GObject *source, GAsyncResult *res, gpointer user_data)
         return;
     }
 
-    g_input_stream_close(G_INPUT_STREAM(source), NULL, NULL);
+    g_input_stream_close_async(G_INPUT_STREAM(source), G_PRIORITY_DEFAULT, NULL, NULL, NULL);
 
     gboolean is_move = FALSE;
     g_autoptr(GPtrArray) files = NULL;
@@ -1283,19 +1409,12 @@ on_clipboard_chunk_read(GObject *source, GAsyncResult *res, gpointer user_data)
         return;
     }
 
-    /* When pasting a Cut operation, clear the clipboard so a second Ctrl+V cannot re-move stale paths */
-    if (is_move) {
-        GdkDisplay *display = gdk_display_get_default();
-        if (display) {
-            GdkClipboard *clipboard = gdk_display_get_clipboard(display);
-            gdk_clipboard_set_content(clipboard, NULL);
-        }
-    }
-
-    kajo_files_op_transfer_with_progress_async(
+    files_op_transfer_internal_async(
         files,
         pctx->dest_dir,
         is_move,
+        is_move,
+        g_clipboard_set_gen,
         pctx->cancellable,
         pctx->progress_cb,
         g_steal_pointer(&pctx->progress_user_data),
@@ -1377,10 +1496,8 @@ kajo_files_clipboard_paste_with_progress_async(GFile *dest_dir,
                 strlen(g_headless_clip_payload),
                 &files,
                 &is_move)) {
-            if (is_move)
-                g_clear_pointer(&g_headless_clip_payload, g_free);
-            kajo_files_op_transfer_with_progress_async(
-                files, dest_dir, is_move, cancellable,
+            files_op_transfer_internal_async(
+                files, dest_dir, is_move, is_move, g_clipboard_set_gen, cancellable,
                 progress_cb, progress_user_data, progress_destroy,
                 callback, user_data);
             return;
@@ -1430,6 +1547,7 @@ kajo_files_copy_items_paths_to_clipboard(GPtrArray *items)
         return NULL;
     }
 
+    g_clipboard_set_gen++;
     g_clear_pointer(&g_headless_clip_payload, g_free);
 
     GdkDisplay *display = gdk_display_get_default();
@@ -1535,19 +1653,19 @@ kajo_files_open_item_default(KajoFileItem *item, GtkWindow *parent G_GNUC_UNUSED
 {
     if (!item) return;
     const char *uri = kajo_file_item_get_target_uri(item);
-    if (!uri) uri = kajo_file_item_get_uri(item);
-    if (!uri) return;
+    if (!uri || uri[0] == '\0') uri = kajo_file_item_get_uri(item);
+    if (!uri || uri[0] == '\0') return;
 
     g_autoptr(GError) err = NULL;
     if (g_app_info_launch_default_for_uri(uri, NULL, &err))
         return;
 
     const char *ctype = kajo_file_item_get_content_type(item);
-    GFile *file = kajo_file_item_get_file(item);
-    if (ctype && file) {
+    g_autoptr(GFile) launch_file = g_file_new_for_uri(uri);
+    if (ctype && launch_file) {
         g_autoptr(GAppInfo) app = g_app_info_get_default_for_type(ctype, FALSE);
         if (app) {
-            GList *files = g_list_append(NULL, file);
+            GList *files = g_list_append(NULL, launch_file);
             gboolean ok = g_app_info_launch(app, files, NULL, NULL);
             g_list_free(files);
             if (ok) return;
@@ -1556,7 +1674,7 @@ kajo_files_open_item_default(KajoFileItem *item, GtkWindow *parent G_GNUC_UNUSED
 
     g_autofree char *xdg_open = g_find_program_in_path("xdg-open");
     if (xdg_open) {
-        g_autofree char *local_path = file ? g_file_get_path(file) : NULL;
+        g_autofree char *local_path = launch_file ? g_file_get_path(launch_file) : NULL;
         const char *argv[] = { xdg_open, local_path ? local_path : uri, NULL };
         kajo_spawn_detached_argv(NULL, argv, NULL, NULL);
     }

@@ -138,7 +138,8 @@ on_ctx_item_pin_clicked(GtkButton *btn G_GNUC_UNUSED, gpointer user_data)
 {
     KajoFilesWindow *self = user_data;
     close_context_menu(self);
-    if (!self->selected_item || !kajo_file_item_is_dir(self->selected_item))
+    if (!self->selected_item || !kajo_file_item_is_dir(self->selected_item) ||
+        files_window_is_read_only_location(self))
         return;
 
     const char *uri = kajo_file_item_get_uri(self->selected_item);
@@ -166,13 +167,7 @@ on_ctx_bg_pin_clicked(GtkButton *btn G_GNUC_UNUSED, gpointer user_data)
 {
     KajoFilesWindow *self = user_data;
     close_context_menu(self);
-    if (!self->current_dir ||
-        files_window_is_read_only_archive(self) ||
-        files_window_is_virtual_network(self))
-        return;
-
-    g_autofree char *scheme = g_file_get_uri_scheme(self->current_dir);
-    if (g_strcmp0(scheme, "trash") == 0)
+    if (!self->current_dir || files_window_is_read_only_location(self))
         return;
 
     g_autofree char *uri = g_file_get_uri(self->current_dir);
@@ -212,7 +207,7 @@ on_ctx_copy_clicked(GtkButton *btn G_GNUC_UNUSED, gpointer user_data)
     g_autoptr(GPtrArray) sel_items = files_window_get_selected_items(self);
     if (!sel_items || sel_items->len == 0) return;
     kajo_files_clipboard_set(sel_items, FALSE);
-    gtk_widget_set_sensitive(self->btn_paste, !files_window_is_read_only_archive(self));
+    gtk_widget_set_sensitive(self->btn_paste, !files_window_is_read_only_location(self));
     g_autofree char *msg = g_strdup_printf("Copied %u item(s) to clipboard", sel_items->len);
     files_window_set_status_message(self, msg, FALSE);
 }
@@ -222,8 +217,8 @@ on_ctx_cut_clicked(GtkButton *btn G_GNUC_UNUSED, gpointer user_data)
 {
     KajoFilesWindow *self = user_data;
     close_context_menu(self);
-    if (files_window_is_read_only_archive(self)) {
-        files_window_set_status_message(self, "Archive view is read-only", TRUE);
+    if (files_window_is_read_only_location(self)) {
+        files_window_set_status_message(self, "Cannot cut items from this read-only location", TRUE);
         return;
     }
     g_autoptr(GPtrArray) sel_items = files_window_get_selected_items(self);
@@ -731,13 +726,10 @@ open_context_menu_at(KajoFilesWindow *self, KajoFileItem *item, int x, int y)
 
     gtk_stack_set_visible_child_name(GTK_STACK(self->ctx_stack), "main");
 
-    gboolean is_trash = FALSE;
+    gboolean is_trash = files_window_is_virtual_trash(self);
+    gboolean is_recent = files_window_is_virtual_recent(self);
     gboolean is_archive = files_window_is_read_only_archive(self);
     gboolean is_network = files_window_is_virtual_network(self);
-    if (self->current_dir) {
-        g_autofree char *scheme = g_file_get_uri_scheme(self->current_dir);
-        is_trash = (g_strcmp0(scheme, "trash") == 0);
-    }
 
     if (item) {
         g_autoptr(GPtrArray) sel_items = files_window_get_selected_items(self);
@@ -764,23 +756,23 @@ open_context_menu_at(KajoFilesWindow *self, KajoFileItem *item, int x, int y)
         gtk_widget_set_visible(self->ctx_bg_box, FALSE);
 
         gtk_widget_set_visible(self->ctx_btn_open, !multi);
-        gtk_widget_set_visible(self->ctx_btn_open_with, !multi && !is_dir && !is_archive && !is_virtual_remote);
+        gtk_widget_set_visible(self->ctx_btn_open_with, !multi && !is_dir && !is_archive && !is_trash && !is_virtual_remote);
         gtk_widget_set_visible(self->ctx_btn_quicklook, !multi && !is_virtual_remote);
-        gtk_widget_set_visible(self->ctx_btn_extract, !multi && !is_dir && !is_archive && !is_virtual_remote && kajo_files_is_archive(ctype, name));
-        gtk_widget_set_visible(self->ctx_btn_compress, !is_trash && !is_archive && !is_virtual_remote);
-        gtk_widget_set_visible(self->ctx_btn_item_terminal, !multi && is_dir && !is_archive && !is_virtual_remote);
+        gtk_widget_set_visible(self->ctx_btn_extract, !multi && !is_dir && !is_archive && !is_trash && !is_recent && !is_virtual_remote && kajo_files_is_archive(ctype, name));
+        gtk_widget_set_visible(self->ctx_btn_compress, !is_trash && !is_archive && !is_recent && !is_virtual_remote);
+        gtk_widget_set_visible(self->ctx_btn_item_terminal, !multi && is_dir && !is_archive && !is_trash && !is_recent && !is_virtual_remote);
         gtk_widget_set_visible(self->ctx_btn_item_newwin, !multi && (is_dir || is_mountable));
-        gboolean can_pin = (!multi && is_dir && !is_archive && !is_trash && !is_virtual_remote);
+        gboolean can_pin = (!multi && is_dir && !is_archive && !is_trash && !is_recent && !is_virtual_remote);
         gtk_widget_set_visible(self->ctx_btn_pin, can_pin);
         if (can_pin) {
             gboolean pinned = kajo_files_pinned_contains_uri(kajo_file_item_get_uri(item));
             set_ctx_action_button_label(self->ctx_btn_pin, pinned ? "Unpin from Sidebar" : "Pin to Sidebar");
         }
         gtk_widget_set_visible(self->ctx_btn_restore_trash, is_trash);
-        gtk_widget_set_sensitive(self->ctx_btn_cut, !is_archive && !is_trash && !is_virtual_remote);
-        gtk_widget_set_visible(self->ctx_btn_rename, !multi && !is_archive && !is_trash && !is_virtual_remote);
-        gtk_widget_set_visible(self->ctx_btn_move_trash, !is_trash && !is_archive && !is_virtual_remote);
-        gtk_widget_set_visible(self->ctx_btn_delete_perm, !is_archive && !is_virtual_remote);
+        gtk_widget_set_sensitive(self->ctx_btn_cut, !is_archive && !is_trash && !is_recent && !is_virtual_remote);
+        gtk_widget_set_visible(self->ctx_btn_rename, !multi && !is_archive && !is_trash && !is_recent && !is_virtual_remote);
+        gtk_widget_set_visible(self->ctx_btn_move_trash, !is_trash && !is_archive && !is_recent && !is_virtual_remote);
+        gtk_widget_set_visible(self->ctx_btn_delete_perm, !is_archive && !is_recent && !is_virtual_remote);
     } else {
         g_autofree char *base = NULL;
         if (is_archive && self->current_dir) {
@@ -795,21 +787,32 @@ open_context_menu_at(KajoFilesWindow *self, KajoFileItem *item, int x, int y)
             }
         } else if (is_network) {
             base = g_strdup("NETWORK");
+        } else if (is_recent) {
+            base = g_strdup("RECENT FILES");
+        } else if (is_trash) {
+            base = g_strdup("TRASH");
         } else if (self->current_dir) {
             base = g_file_get_basename(self->current_dir);
         }
-        gtk_image_set_from_icon_name(GTK_IMAGE(self->ctx_hdr_icon),
-            is_archive ? "package-x-generic" : (is_network ? "network-workgroup-symbolic" : "folder"));
+
+        const char *bg_icon = "folder";
+        const char *bg_badge = "DIR";
+        if (is_archive)      { bg_icon = "package-x-generic"; bg_badge = "ARCHIVE"; }
+        else if (is_network) { bg_icon = "network-workgroup-symbolic"; bg_badge = "LAN"; }
+        else if (is_recent)  { bg_icon = "document-open-recent-symbolic"; bg_badge = "RECENT"; }
+        else if (is_trash)   { bg_icon = "user-trash"; bg_badge = "TRASH"; }
+
+        gtk_image_set_from_icon_name(GTK_IMAGE(self->ctx_hdr_icon), bg_icon);
         gtk_label_set_text(GTK_LABEL(self->ctx_hdr_title_lbl), base ? base : "CURRENT FOLDER");
-        gtk_label_set_text(GTK_LABEL(self->ctx_hdr_badge_lbl),
-            is_archive ? "ARCHIVE" : (is_network ? "LAN" : "DIR"));
+        gtk_label_set_text(GTK_LABEL(self->ctx_hdr_badge_lbl), bg_badge);
 
         gtk_widget_set_visible(self->ctx_item_box, FALSE);
         gtk_widget_set_visible(self->ctx_bg_box, TRUE);
-        gtk_widget_set_sensitive(self->ctx_btn_bg_mkdir, !is_archive && !is_trash && !is_network);
-        gtk_widget_set_sensitive(self->ctx_btn_bg_new_file, !is_archive && !is_trash && !is_network);
-        gtk_widget_set_sensitive(self->ctx_btn_bg_paste, !is_archive && !is_trash && !is_network && kajo_files_clipboard_has_files());
-        gboolean can_pin_cur = (!is_archive && !is_trash && !is_network && self->current_dir != NULL);
+        gboolean read_only = is_archive || is_trash || is_network || is_recent;
+        gtk_widget_set_sensitive(self->ctx_btn_bg_mkdir, !read_only);
+        gtk_widget_set_sensitive(self->ctx_btn_bg_new_file, !read_only);
+        gtk_widget_set_sensitive(self->ctx_btn_bg_paste, !read_only && kajo_files_clipboard_has_files());
+        gboolean can_pin_cur = (!read_only && self->current_dir != NULL);
         gtk_widget_set_visible(self->ctx_btn_bg_pin, can_pin_cur);
         if (can_pin_cur) {
             g_autofree char *cur_uri = g_file_get_uri(self->current_dir);

@@ -21,7 +21,11 @@ struct _KajoQuickLook {
     GFile *current_dir;
     KajoAliveToken *alive;
     GCancellable *preview_cancel;
+    guint64 preview_gen;
+    GCancellable *pdf_page_cancel;
+    guint64 pdf_page_gen;
     GCancellable *insp_thumb_cancel;
+    guint64 insp_thumb_gen;
 
     /* Active PDF Document for Multi-Page Quick Look */
     PopplerDocument *pdf_doc;
@@ -80,6 +84,28 @@ struct _KajoQuickLook {
     gulong ql_surf_h_id;
     gboolean ql_compact;
 };
+
+typedef struct {
+    KajoAliveToken *alive;
+    guint64         gen;
+} KajoQlGenCtx;
+
+static inline KajoQlGenCtx *
+kajo_ql_gen_ctx_new(KajoAliveToken *alive, guint64 gen)
+{
+    KajoQlGenCtx *ctx = g_new0(KajoQlGenCtx, 1);
+    ctx->alive = kajo_alive_token_ref(alive);
+    ctx->gen = gen;
+    return ctx;
+}
+
+static inline void
+kajo_ql_gen_ctx_free(KajoQlGenCtx *ctx)
+{
+    if (!ctx) return;
+    g_clear_pointer(&ctx->alive, kajo_alive_token_unref);
+    g_free(ctx);
+}
 
 void kajo_ql_cancel_media_idle_teardown(KajoQuickLook *self);
 void kajo_ql_schedule_media_idle_teardown(KajoQuickLook *self);
