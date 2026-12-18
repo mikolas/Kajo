@@ -2320,6 +2320,246 @@ test_kfx_pool_timer_shrink_and_ds_cache(void)
 #endif
 }
 
+static void
+test_z_ordered_pending_damage(void)
+{
+#if defined(WLR_HAS_KFX) && WLR_HAS_KFX
+    setenv("WLR_BACKENDS", "headless", 1);
+    setenv("WLR_RENDERER", "vulkan", 1);
+
+    struct wl_display *dpy = wl_display_create();
+    g_assert_nonnull(dpy);
+    struct wl_event_loop *loop = wl_display_get_event_loop(dpy);
+    struct wlr_backend *backend = wlr_headless_backend_create(loop);
+    g_assert_nonnull(backend);
+    struct wlr_renderer *renderer = wlr_renderer_autocreate(backend);
+    if (!renderer || !wlr_renderer_is_vk(renderer)) {
+        g_error("Headless Vulkan renderer required for comp-fx-scene (KAJO_REQUIRE_VULKAN)");
+    }
+    struct wlr_allocator *alloc = wlr_allocator_autocreate(backend, renderer);
+    g_assert_nonnull(alloc);
+    struct wlr_output *wo = wlr_headless_add_output(backend, 1280, 720);
+    g_assert_nonnull(wo);
+    g_assert_true(wlr_output_init_render(wo, alloc, renderer));
+    struct wlr_output_state init_ost;
+    wlr_output_state_init(&init_ost);
+    wlr_output_state_set_enabled(&init_ost, true);
+    wlr_output_state_set_custom_mode(&init_ost, 1280, 720, 0);
+    g_assert_true(wlr_output_commit_state(wo, &init_ost));
+    wlr_output_state_finish(&init_ost);
+    g_assert_true(wlr_backend_start(backend));
+
+    struct wlr_scene *scene = wlr_scene_create();
+    g_assert_nonnull(scene);
+    struct wlr_output_layout *layout = wlr_output_layout_create(dpy);
+    struct wlr_scene_output_layout *scene_layout = wlr_scene_attach_output_layout(scene, layout);
+    struct wlr_output_layout_output *lo = wlr_output_layout_add_auto(layout, wo);
+    struct wlr_scene_output *so = wlr_scene_output_create(scene, wo);
+    wlr_scene_output_layout_add_output(scene_layout, lo, so);
+
+    CompConfig *cfg = comp_config_new_defaults(COMP_MOD_SUPER);
+    g_assert_nonnull(cfg);
+    cfg->fx.enabled = true;
+    cfg->fx.glass.enabled = true;
+    cfg->fx.glass.max_recompute_hz = 0;
+
+    CompServer srv = {
+        .display   = dpy,
+        .loop      = loop,
+        .backend   = backend,
+        .renderer  = renderer,
+        .allocator = alloc,
+        .scene     = scene,
+        .config    = cfg,
+    };
+    wl_list_init(&srv.outputs);
+
+    CompOutput out = {
+        .server       = &srv,
+        .wlr_output   = wo,
+        .scene_output = so,
+    };
+    wl_list_insert(&srv.outputs, &out.link);
+
+    g_assert_true(comp_fx_init(&srv));
+    g_assert_true(comp_fx_is_active(&srv));
+    comp_fx_config_apply(&srv, cfg);
+
+    /* Static background and a dynamic node below the glass surfaces. */
+    const float bg_col[4] = { 0.1f, 0.2f, 0.3f, 1.0f };
+    struct wlr_scene_rect *bg_rect = wlr_scene_rect_create(&scene->tree, 1280, 720, bg_col);
+    g_assert_nonnull(bg_rect);
+
+    const float under_col[4] = { 0.2f, 0.6f, 0.2f, 1.0f };
+    struct wlr_scene_rect *under_rect = wlr_scene_rect_create(&scene->tree, 120, 120, under_col);
+    g_assert_nonnull(under_rect);
+    wlr_scene_node_set_position(&under_rect->node, 220, 180);
+
+    /* Lower glass surface: a window with rule_blur = true at (200, 150) 300x200. */
+    struct wlr_scene_tree *win_tree = wlr_scene_tree_create(&scene->tree);
+    g_assert_nonnull(win_tree);
+    wlr_scene_node_set_position(&win_tree->node, 200, 150);
+
+    const struct wlr_drm_format_set *tex_fmts =
+        wlr_renderer_get_texture_formats(renderer, alloc->buffer_caps);
+    const struct wlr_drm_format *fmt_argb =
+        wlr_drm_format_set_get(tex_fmts, DRM_FORMAT_ARGB8888);
+    if (!fmt_argb)
+        fmt_argb = wlr_drm_format_set_get(tex_fmts, DRM_FORMAT_XRGB8888);
+    g_assert_nonnull(fmt_argb);
+    struct wlr_buffer *win_buf = wlr_allocator_create_buffer(alloc, 300, 200, fmt_argb);
+    g_assert_nonnull(win_buf);
+    struct wlr_scene_buffer *win_sbuf = wlr_scene_buffer_create(win_tree, win_buf);
+    g_assert_nonnull(win_sbuf);
+
+    CompFxSurface *fx_win = comp_fx_surface_create(&srv, win_tree, COMP_FX_SURFACE_WINDOW);
+    g_assert_nonnull(fx_win);
+    CompFxSurfaceState win_st = {
+        .outer_box     = { .x = 0, .y = 0, .width = 300, .height = 200 },
+        .surface_box   = { .x = 0, .y = 0, .width = 300, .height = 200 },
+        .shadow_below  = &win_sbuf->node,
+        .dim_above     = &win_sbuf->node,
+        .is_floating   = true,
+        .is_focused    = true,
+        .has_rule_blur = true,
+        .rule_blur     = true,
+        .mapped        = true,
+    };
+    comp_fx_surface_sync(fx_win, &win_st);
+
+    /* Upper glass surface: a popup overlapping the right half of win_tree at (420, 180) 240x160.
+     * Note: under_rect at (220..340, 180..300) is outside pop_tree's sample_box,
+     * while win_tree's glass_box (200..500, 150..350) overlaps pop_tree! */
+    struct wlr_scene_tree *pop_tree = wlr_scene_tree_create(&scene->tree);
+    g_assert_nonnull(pop_tree);
+    wlr_scene_node_set_position(&pop_tree->node, 420, 180);
+    const float pop_col[4] = { 0.15f, 0.15f, 0.2f, 0.8f };
+    struct wlr_scene_rect *pop_rect = wlr_scene_rect_create(pop_tree, 240, 160, pop_col);
+    g_assert_nonnull(pop_rect);
+
+    CompFxSurface *fx_pop = comp_fx_surface_create(&srv, pop_tree, COMP_FX_SURFACE_POPUP);
+    g_assert_nonnull(fx_pop);
+    CompFxSurfaceState pop_st = {
+        .outer_box    = { .x = 0, .y = 0, .width = 240, .height = 160 },
+        .surface_box  = { .x = 0, .y = 0, .width = 240, .height = 160 },
+        .shadow_below = &pop_rect->node,
+        .dim_above    = &pop_rect->node,
+        .is_floating  = true,
+        .is_focused   = true,
+        .mapped       = true,
+    };
+    comp_fx_surface_sync(fx_pop, &pop_st);
+
+    /* Overlay node strictly ABOVE both glass surfaces (e.g., tooltip or cursor). */
+    const float ov_col[4] = { 0.9f, 0.8f, 0.1f, 1.0f };
+    struct wlr_scene_rect *overlay_rect = wlr_scene_rect_create(&scene->tree, 80, 40, ov_col);
+    g_assert_nonnull(overlay_rect);
+    wlr_scene_node_set_position(&overlay_rect->node, 250, 200);
+
+    /* Initial frame computes both glass surfaces once. */
+    comp_fx_output_prepare(&out, 10.0);
+    g_assert_true(wlr_scene_output_commit(so, NULL));
+    uint64_t win_r = comp_fx_surface_get_glass_recomputes(fx_win);
+    uint64_t pop_r = comp_fx_surface_get_glass_recomputes(fx_pop);
+    g_assert_cmpuint(win_r, ==, 1);
+    g_assert_cmpuint(pop_r, ==, 1);
+
+    /* 1. Own-surface partial buffer damage inside win_sbuf (10x10 cursor blink at local 10,10):
+     *    - Zero recomputes for fx_win (damage is on win_sbuf above fx_win's boundary).
+     *    - Output pending damage stays confined to the 10x10 sub-rectangle, NOT expanded to glass_box. */
+    pixman_region32_t small_dmg;
+    pixman_region32_init_rect(&small_dmg, 10, 10, 10, 10);
+    wlr_scene_buffer_set_buffer_with_damage(win_sbuf, win_buf, &small_dmg);
+    pixman_region32_fini(&small_dmg);
+
+    comp_fx_output_prepare(&out, 11.0);
+    g_assert_cmpuint(comp_fx_surface_get_glass_recomputes(fx_win), ==, win_r);
+    /* Verify output damage is present at (210,160) 10x10, and NOT present at (400,300) inside glass_box. */
+    struct wlr_box inner_hit = { .x = 210, .y = 160, .width = 10, .height = 10 };
+    struct wlr_box inner_clean = { .x = 400, .y = 300, .width = 20, .height = 20 };
+    g_assert_true(wlr_kfx_scene_output_damage_intersects(so, &inner_hit));
+    g_assert_false(wlr_kfx_scene_output_damage_intersects(so, &inner_clean));
+    g_assert_true(wlr_scene_output_commit(so, NULL));
+
+    /* 2. Own-surface damage on popup (pop_rect): zero recomputes for BOTH fx_pop and fx_win. */
+    const float pop_col2[4] = { 0.25f, 0.2f, 0.3f, 0.8f };
+    wlr_scene_rect_set_color(pop_rect, pop_col2);
+    comp_fx_output_prepare(&out, 12.0);
+    g_assert_true(wlr_scene_output_commit(so, NULL));
+    g_assert_cmpuint(comp_fx_surface_get_glass_recomputes(fx_win), ==, win_r);
+    g_assert_cmpuint(comp_fx_surface_get_glass_recomputes(fx_pop), ==, pop_r);
+
+    /* 3. Above-surface damage (overlay_rect color change & move over both glass surfaces):
+     *    zero recomputes for BOTH fx_win and fx_pop. */
+    const float ov_col2[4] = { 0.1f, 0.9f, 0.9f, 1.0f };
+    wlr_scene_rect_set_color(overlay_rect, ov_col2);
+    wlr_scene_node_set_position(&overlay_rect->node, 430, 210);
+    comp_fx_output_prepare(&out, 13.0);
+    g_assert_true(wlr_scene_output_commit(so, NULL));
+    g_assert_cmpuint(comp_fx_surface_get_glass_recomputes(fx_win), ==, win_r);
+    g_assert_cmpuint(comp_fx_surface_get_glass_recomputes(fx_pop), ==, pop_r);
+
+    /* 4. Below-surface damage on under_rect (strictly under fx_win, NOT directly under fx_pop):
+     *    - fx_win recomputes immediately and attributes its glass_box damage to fx_win's glass anchor.
+     *    - fx_pop (overlapping fx_win's glass_box) ALSO recomputes on the same frame!
+     *    - A second prepare before commit does NOT re-trigger fx_win or fx_pop! */
+    const float under_col2[4] = { 0.8f, 0.2f, 0.2f, 1.0f };
+    wlr_scene_rect_set_color(under_rect, under_col2);
+    comp_fx_output_prepare(&out, 14.0);
+    g_assert_cmpuint(comp_fx_surface_get_glass_recomputes(fx_win), ==, win_r + 1);
+    g_assert_cmpuint(comp_fx_surface_get_glass_recomputes(fx_pop), ==, pop_r + 1);
+    /* Verify fx_win's own glass anchor damage does not re-trigger fx_win itself. */
+    g_assert_false(wlr_kfx_scene_output_damage_intersects_below(
+        so, &fx_win->slots[FX_SLOT_SHADOW].anchor->node,
+        &(struct wlr_box){ .x = 420, .y = 180, .width = 80, .height = 80 }));
+    g_assert_true(wlr_scene_output_commit(so, NULL));
+    win_r++;
+    pop_r++;
+
+    /* 5. Moving a node below within sample_box triggers immediate recompute. */
+    wlr_scene_node_set_position(&under_rect->node, 230, 190);
+    comp_fx_output_prepare(&out, 15.0);
+    g_assert_true(wlr_scene_output_commit(so, NULL));
+    g_assert_cmpuint(comp_fx_surface_get_glass_recomputes(fx_win), ==, win_r + 1);
+    g_assert_cmpuint(comp_fx_surface_get_glass_recomputes(fx_pop), ==, pop_r + 1);
+    win_r++;
+    pop_r++;
+
+    /* 6. Disabling a node below within sample_box triggers immediate recompute. */
+    wlr_scene_node_set_enabled(&under_rect->node, false);
+    comp_fx_output_prepare(&out, 16.0);
+    g_assert_true(wlr_scene_output_commit(so, NULL));
+    g_assert_cmpuint(comp_fx_surface_get_glass_recomputes(fx_win), ==, win_r + 1);
+    g_assert_cmpuint(comp_fx_surface_get_glass_recomputes(fx_pop), ==, pop_r + 1);
+    win_r++;
+    pop_r++;
+
+    /* 7. Own-surface damage on lower window in the overlap region with upper popup:
+     *    - fx_win does NOT recompute (own surface).
+     *    - fx_pop DOES recompute (win_sbuf is strictly below fx_pop). */
+    pixman_region32_t overlap_dmg;
+    pixman_region32_init_rect(&overlap_dmg, 240, 40, 40, 40); /* layout (440, 190) -> inside pop_tree */
+    wlr_scene_buffer_set_buffer_with_damage(win_sbuf, win_buf, &overlap_dmg);
+    pixman_region32_fini(&overlap_dmg);
+    comp_fx_output_prepare(&out, 17.0);
+    g_assert_true(wlr_scene_output_commit(so, NULL));
+    g_assert_cmpuint(comp_fx_surface_get_glass_recomputes(fx_win), ==, win_r);
+    g_assert_cmpuint(comp_fx_surface_get_glass_recomputes(fx_pop), ==, pop_r + 1);
+
+    comp_fx_surface_destroy(fx_pop);
+    comp_fx_surface_destroy(fx_win);
+    comp_fx_finish(&srv);
+    wl_list_remove(&out.link);
+    wlr_scene_node_destroy(&scene->tree.node);
+    wlr_buffer_drop(win_buf);
+    wlr_allocator_destroy(alloc);
+    wlr_renderer_destroy(renderer);
+    wlr_backend_destroy(backend);
+    wl_display_destroy(dpy);
+    comp_config_free(cfg);
+#endif
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -2338,5 +2578,7 @@ main(int argc, char *argv[])
                     test_pixman_fallback);
     g_test_add_func("/comp/fx/pool-timer-shrink-and-ds-cache",
                     test_kfx_pool_timer_shrink_and_ds_cache);
+    g_test_add_func("/comp/fx/z-ordered-pending-damage",
+                    test_z_ordered_pending_damage);
     return g_test_run();
 }

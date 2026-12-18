@@ -282,6 +282,22 @@ div_ceil_i32(int a, int b)
     return q;
 }
 
+static struct wlr_scene_node *
+glass_resolve_boundary_node(const CompFxSystem *sys,
+                            const CompFxSurface *fx,
+                            bool is_xray)
+{
+    if (!sys || !fx)
+        return NULL;
+    if (is_xray && sys->server && sys->server->tree_tiled)
+        return &sys->server->tree_tiled->node;
+    if (fx->slots[FX_SLOT_SHADOW].anchor && fx->slots[FX_SLOT_SHADOW].enabled)
+        return &fx->slots[FX_SLOT_SHADOW].anchor->node;
+    if (fx->slots[FX_SLOT_GLASS].anchor)
+        return &fx->slots[FX_SLOT_GLASS].anchor->node;
+    return NULL;
+}
+
 static bool
 recompute_glass_target(CompFxSystem *sys,
                        CompFxSurface *fx,
@@ -364,14 +380,7 @@ recompute_glass_target(CompFxSystem *sys,
     if (target_replaced)
         go->valid = false;
 
-    struct wlr_scene_node *boundary = NULL;
-    if (is_xray && sys->server && sys->server->tree_tiled) {
-        boundary = &sys->server->tree_tiled->node;
-    } else if (fx->slots[FX_SLOT_SHADOW].anchor && fx->slots[FX_SLOT_SHADOW].enabled) {
-        boundary = &fx->slots[FX_SLOT_SHADOW].anchor->node;
-    } else if (fx->slots[FX_SLOT_GLASS].anchor) {
-        boundary = &fx->slots[FX_SLOT_GLASS].anchor->node;
-    }
+    struct wlr_scene_node *boundary = glass_resolve_boundary_node(sys, fx, is_xray);
     if (!boundary)
         return false;
 
@@ -568,6 +577,9 @@ prepare_glass_surface_on_output(CompFxSystem *sys,
                         go->last_logical_box.width != glass_box.width ||
                         go->last_logical_box.height != glass_box.height;
     bool is_xray = fx->state.has_rule_xray && fx->state.rule_xray;
+    struct wlr_scene_node *boundary = glass_resolve_boundary_node(sys, fx, is_xray);
+    if (!boundary)
+        return;
     bool need_recompute = false;
 
     if (is_xray) {
@@ -575,7 +587,7 @@ prepare_glass_surface_on_output(CompFxSystem *sys,
         if (geom_changed || go->built_bg_serial != track->bg_serial)
             need_recompute = true;
     } else {
-        if (wlr_kfx_scene_output_damage_intersects(so, &sample_box))
+        if (wlr_kfx_scene_output_damage_intersects_below(so, boundary, &sample_box))
             go->dirty_pending = true;
         bool damaged = go->dirty_pending;
         if (!geom_changed && damaged && sys->cfg.glass.max_recompute_hz > 0 &&
@@ -597,7 +609,9 @@ prepare_glass_surface_on_output(CompFxSystem *sys,
             go->last_logical_box = glass_box;
             go->built_bg_serial  = track->bg_serial;
             go->last_recompute_s = now_s;
-            wlr_kfx_scene_output_damage_box(so, &glass_box);
+            struct wlr_scene_node *glass_node =
+                fx->slots[FX_SLOT_GLASS].anchor ? &fx->slots[FX_SLOT_GLASS].anchor->node : NULL;
+            wlr_kfx_scene_output_damage_node_box(so, glass_node, &glass_box);
         }
     }
 }
