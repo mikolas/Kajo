@@ -6,15 +6,24 @@
 #include <archive_entry.h>
 #include <cairo.h>
 #include <gdk-pixbuf/gdk-pixbuf.h>
+#include <math.h>
 #include <string.h>
 
-static void on_ql_mpv_state_changed(const KajoMpvState *st, gpointer user_data);
+static void on_ql_mpv_state_changed(const KajoMpvState *st,
+                                    KajoMpvDirtyFlags dirty,
+                                    gpointer user_data);
 
 static void
 reset_media_controls(KajoQuickLook *self)
 {
     if (!self)
         return;
+
+    self->ql_media_ui_initialized = FALSE;
+    self->ql_last_playing = FALSE;
+    self->ql_last_pos_sec = -1;
+    self->ql_last_dur_sec = -1;
+    self->ql_last_seek_frac = -1.0;
 
     if (self->ql_media_play_btn)
         gtk_button_set_label(GTK_BUTTON(self->ql_media_play_btn), "▶");
@@ -158,29 +167,49 @@ format_ql_media_time(gint64 usec)
 }
 
 static void
-on_ql_mpv_state_changed(const KajoMpvState *st, gpointer user_data)
+on_ql_mpv_state_changed(const KajoMpvState *st,
+                        KajoMpvDirtyFlags dirty,
+                        gpointer user_data)
 {
     KajoQuickLook *self = user_data;
     if (!self || !st) return;
 
-    if (self->ql_media_play_btn)
+    gboolean init = !self->ql_media_ui_initialized;
+
+    if (self->ql_media_play_btn &&
+        (init || ((dirty & KAJO_MPV_DIRTY_PLAYBACK) && st->playing != self->ql_last_playing))) {
+        self->ql_last_playing = st->playing;
         gtk_button_set_label(GTK_BUTTON(self->ql_media_play_btn), st->playing ? "⏸" : "▶");
-
-    if (self->ql_media_seek_scale) {
-        self->ql_updating_seek = TRUE;
-        double frac = (st->duration_usec > 0)
-            ? CLAMP((double)st->position_usec / (double)st->duration_usec, 0.0, 1.0)
-            : 0.0;
-        gtk_range_set_value(GTK_RANGE(self->ql_media_seek_scale), frac);
-        self->ql_updating_seek = FALSE;
     }
 
-    if (self->ql_media_time_lbl) {
-        g_autofree char *pos_s = format_ql_media_time(st->position_usec);
-        g_autofree char *dur_s = format_ql_media_time(st->duration_usec);
-        g_autofree char *lbl = g_strdup_printf("%s / %s", pos_s, dur_s);
-        gtk_label_set_text(GTK_LABEL(self->ql_media_time_lbl), lbl);
+    if (dirty & (KAJO_MPV_DIRTY_POSITION | KAJO_MPV_DIRTY_PLAYBACK) || init) {
+        if (self->ql_media_seek_scale) {
+            double frac = (st->duration_usec > 0)
+                ? CLAMP((double)st->position_usec / (double)st->duration_usec, 0.0, 1.0)
+                : 0.0;
+            if (init || fabs(frac - self->ql_last_seek_frac) > 1e-4) {
+                self->ql_last_seek_frac = frac;
+                self->ql_updating_seek = TRUE;
+                gtk_range_set_value(GTK_RANGE(self->ql_media_seek_scale), frac);
+                self->ql_updating_seek = FALSE;
+            }
+        }
+
+        if (self->ql_media_time_lbl) {
+            gint64 pos_sec = MAX(0, st->position_usec) / G_USEC_PER_SEC;
+            gint64 dur_sec = MAX(0, st->duration_usec) / G_USEC_PER_SEC;
+            if (init || pos_sec != self->ql_last_pos_sec || dur_sec != self->ql_last_dur_sec) {
+                self->ql_last_pos_sec = pos_sec;
+                self->ql_last_dur_sec = dur_sec;
+                g_autofree char *pos_s = format_ql_media_time(st->position_usec);
+                g_autofree char *dur_s = format_ql_media_time(st->duration_usec);
+                g_autofree char *lbl = g_strdup_printf("%s / %s", pos_s, dur_s);
+                gtk_label_set_text(GTK_LABEL(self->ql_media_time_lbl), lbl);
+            }
+        }
     }
+
+    self->ql_media_ui_initialized = TRUE;
 }
 
 static void
@@ -201,6 +230,7 @@ on_ql_media_seek_value_changed(GtkRange *range, gpointer user_data)
     gint64 dur = kajo_player_mpv_get_duration_usec(self->ql_mpv);
     if (dur > 0) {
         double frac = CLAMP(gtk_range_get_value(range), 0.0, 1.0);
+        self->ql_last_seek_frac = frac;
         kajo_player_mpv_seek_absolute_usec(self->ql_mpv, (gint64)(frac * (double)dur));
     }
 }

@@ -69,24 +69,38 @@ player_popovers_rebuild_tracks_ui(KajoPlayerWindow *self)
     const KajoMpvState *st = kajo_player_mpv_get_state(self->mpv);
     guint new_hash = compute_tracks_hash(st);
 
-    /* Update Subtitle Delay & Scale Labels */
+    /* Update Subtitle Delay, Scale, Audio Delay & Speed Labels only when changed */
     if (st) {
         int sub_ms = (int)round(st->sub_delay_sec * 1000.0);
-        g_autofree char *s_del = g_strdup_printf("%+d ms", sub_ms);
-        gtk_label_set_text(GTK_LABEL(self->sub_delay_lbl), sub_ms == 0 ? "0 ms" : s_del);
+        if (!self->controls_ui_initialized || sub_ms != self->last_sub_delay_ms) {
+            self->last_sub_delay_ms = sub_ms;
+            g_autofree char *s_del = g_strdup_printf("%+d ms", sub_ms);
+            gtk_label_set_text(GTK_LABEL(self->sub_delay_lbl), sub_ms == 0 ? "0 ms" : s_del);
+        }
 
         int scale_pct = (int)round(st->sub_scale * 100.0);
-        g_autofree char *s_scl = g_strdup_printf("%d%%", scale_pct);
-        gtk_label_set_text(GTK_LABEL(self->sub_scale_lbl), s_scl);
+        if (!self->controls_ui_initialized || scale_pct != self->last_sub_scale_pct) {
+            self->last_sub_scale_pct = scale_pct;
+            g_autofree char *s_scl = g_strdup_printf("%d%%", scale_pct);
+            gtk_label_set_text(GTK_LABEL(self->sub_scale_lbl), s_scl);
+        }
 
         int aud_ms = (int)round(st->audio_delay_sec * 1000.0);
-        g_autofree char *a_del = g_strdup_printf("%+d ms", aud_ms);
-        gtk_label_set_text(GTK_LABEL(self->audio_delay_lbl), aud_ms == 0 ? "0 ms" : a_del);
+        if (!self->controls_ui_initialized || aud_ms != self->last_audio_delay_ms) {
+            self->last_audio_delay_ms = aud_ms;
+            g_autofree char *a_del = g_strdup_printf("%+d ms", aud_ms);
+            gtk_label_set_text(GTK_LABEL(self->audio_delay_lbl), aud_ms == 0 ? "0 ms" : a_del);
+        }
 
-        g_autofree char *spd_btn = g_strdup_printf("%.2g×", st->speed);
-        gtk_menu_button_set_label(GTK_MENU_BUTTON(self->btn_speed), spd_btn);
-        g_autofree char *spd_bdg = g_strdup_printf("[ %.2f× ]", st->speed);
-        gtk_label_set_text(GTK_LABEL(self->speed_badge_lbl), spd_bdg);
+        if (!self->controls_ui_initialized || fabs(st->speed - self->last_speed) > 1e-6) {
+            self->last_speed = st->speed;
+            g_autofree char *spd_btn = g_strdup_printf("%.2g×", st->speed);
+            gtk_menu_button_set_label(GTK_MENU_BUTTON(self->btn_speed), spd_btn);
+            g_autofree char *spd_bdg = g_strdup_printf("[ %.2f× ]", st->speed);
+            gtk_label_set_text(GTK_LABEL(self->speed_badge_lbl), spd_bdg);
+        }
+
+        self->controls_ui_initialized = TRUE;
     }
 
     if (new_hash == self->last_tracks_hash)

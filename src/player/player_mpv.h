@@ -65,7 +65,21 @@ typedef struct {
     const char *error_message;
 } KajoMpvState;
 
-typedef void (*KajoMpvStateChangedFunc)(const KajoMpvState *state, gpointer user_data);
+typedef enum {
+    KAJO_MPV_DIRTY_NONE        = 0,
+    KAJO_MPV_DIRTY_POSITION    = 1u << 0,
+    KAJO_MPV_DIRTY_PLAYBACK    = 1u << 1,
+    KAJO_MPV_DIRTY_STREAM_META = 1u << 2,
+    KAJO_MPV_DIRTY_TRACKS      = 1u << 3,
+    KAJO_MPV_DIRTY_CHAPTERS    = 1u << 4,
+    KAJO_MPV_DIRTY_CONTROLS    = 1u << 5,
+    KAJO_MPV_DIRTY_TELEMETRY   = 1u << 6,
+    KAJO_MPV_DIRTY_ALL         = (1u << 7) - 1u,
+} KajoMpvDirtyFlags;
+
+typedef void (*KajoMpvStateChangedFunc)(const KajoMpvState *state,
+                                        KajoMpvDirtyFlags dirty,
+                                        gpointer user_data);
 
 /* Pure helper for formatting human-readable track labels */
 char *kajo_mpv_track_format_label(const KajoMpvTrack *track);
