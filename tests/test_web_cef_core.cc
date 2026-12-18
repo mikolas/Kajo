@@ -14,9 +14,12 @@
 #include <glib/gstdio.h>
 #include <json-glib/json-glib.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
+#include <cstdlib>
 #include <cstring>
 #include <functional>
 #include <map>
@@ -1355,6 +1358,245 @@ static void test_media_dl_cancel_race_and_cancellable(void) {
   g_rmdir(tmp_dir);
 }
 
+static void test_media_dl_ytdlp_path_confinement_and_args(void) {
+  g_autofree gchar* tmp_dir = g_dir_make_tmp("kajo-cef-ytdlp-sec-XXXXXX", nullptr);
+  g_assert_nonnull(tmp_dir);
+  g_autofree gchar* bin_dir = g_build_filename(tmp_dir, "bin", nullptr);
+  g_autofree gchar* dl_dir = g_build_filename(tmp_dir, "downloads", nullptr);
+  g_autofree gchar* outside_dir = g_build_filename(tmp_dir, "outside", nullptr);
+  g_autofree gchar* dl_link = g_build_filename(tmp_dir, "downloads_link", nullptr);
+  g_assert_cmpint(g_mkdir_with_parents(bin_dir, 0700), ==, 0);
+  g_assert_cmpint(g_mkdir_with_parents(dl_dir, 0700), ==, 0);
+  g_assert_cmpint(g_mkdir_with_parents(outside_dir, 0700), ==, 0);
+  g_assert_cmpint(::symlink(dl_dir, dl_link), ==, 0);
+
+  g_autofree gchar* outside_canary = g_build_filename(outside_dir, "canary.txt", nullptr);
+  g_assert_true(g_file_set_contents(outside_canary, "precious-canary", -1, nullptr));
+
+  g_autofree gchar* evil_symlink = g_build_filename(dl_dir, "evil_link.mp4", nullptr);
+  g_assert_cmpint(::symlink(outside_canary, evil_symlink), ==, 0);
+
+  g_autofree gchar* valid_file = g_build_filename(dl_dir, "valid.mp4", nullptr);
+  g_assert_true(g_file_set_contents(valid_file, "video-payload", -1, nullptr));
+  g_autofree gchar* valid_via_link = g_build_filename(dl_link, "valid.mp4", nullptr);
+
+  g_autofree gchar* partial_file = g_build_filename(dl_dir, "partial.mp4", nullptr);
+  g_assert_true(g_file_set_contents(partial_file, "partial-data", -1, nullptr));
+
+  g_autofree gchar* args_out = g_build_filename(tmp_dir, "ytdlp_args.txt", nullptr);
+  g_autofree gchar* cfg_file = g_build_filename(tmp_dir, "ytdlp_cfg.sh", nullptr);
+  g_autofree gchar* fake_ytdlp = g_build_filename(bin_dir, "yt-dlp", nullptr);
+  const std::string stub_script =
+      std::string("#!/bin/sh\n. \"") + cfg_file + "\"\n"
+      "if [ -n \"${KAJO_TEST_ARGS_OUT:-}\" ]; then\n"
+      "  printf '%s\\n' \"$@\" > \"$KAJO_TEST_ARGS_OUT\"\n"
+      "fi\n"
+      "case \"${KAJO_TEST_MODE:-}\" in\n"
+      "  stderr_fail)\n"
+      "    printf 'WARNING: remote extractor metadata line\\nKAJO_FINAL_PATH:%s\\nERROR: simulated failure\\n' \"$KAJO_TEST_TARGET\" >&2\n"
+      "    exit 1\n"
+      "    ;;\n"
+      "  stderr_ok)\n"
+      "    printf 'WARNING: remote extractor metadata line\\nKAJO_FINAL_PATH:%s\\n' \"$KAJO_TEST_TARGET\" >&2\n"
+      "    exit 0\n"
+      "    ;;\n"
+      "  stdout_fail)\n"
+      "    printf 'KAJO_FINAL_PATH:%s\\n' \"$KAJO_TEST_TARGET\"\n"
+      "    exit 1\n"
+      "    ;;\n"
+      "  stdout_ok)\n"
+      "    printf 'KAJO_FINAL_PATH:%s\\n' \"$KAJO_TEST_TARGET\"\n"
+      "    exit 0\n"
+      "    ;;\n"
+      "  probe_ok)\n"
+      "    printf '{\"title\":\"Probe Title\",\"formats\":[{\"format_id\":\"18\",\"ext\":\"mp4\",\"height\":360,\"width\":640,\"vcodec\":\"avc1\",\"acodec\":\"mp4a\"}]}\\n'\n"
+      "    exit 0\n"
+      "    ;;\n"
+      "esac\n"
+      "exit 1\n";
+  g_assert_true(g_file_set_contents(fake_ytdlp, stub_script.c_str(), -1, nullptr));
+  g_assert_cmpint(g_chmod(fake_ytdlp, 0755), ==, 0);
+
+  const char* orig_path_env = g_getenv("PATH");
+  const std::string orig_path = orig_path_env ? orig_path_env : "";
+  const std::string test_path = std::string(bin_dir) + (orig_path.empty() ? "" : (":" + orig_path));
+  g_assert_true(g_setenv("PATH", test_path.c_str(), TRUE));
+
+  auto write_cfg = [&](const char* mode, const char* target, const char* record_args) {
+    std::string cfg = std::string("KAJO_TEST_MODE='") + mode + "'\n";
+    cfg += std::string("KAJO_TEST_TARGET='") + (target ? target : "") + "'\n";
+    cfg += std::string("KAJO_TEST_ARGS_OUT='") + (record_args ? record_args : "") + "'\n";
+    g_assert_true(g_file_set_contents(cfg_file, cfg.c_str(), -1, nullptr));
+  };
+
+  {
+    std::mutex mu;
+    std::condition_variable cv;
+    std::map<uint32_t, ChromeDownloadView> final_views;
+    MediaDownloadManager mgr([&mu, &cv, &final_views](const ChromeDownloadView& v) {
+      if (!v.in_progress) {
+        std::lock_guard<std::mutex> lock(mu);
+        final_views[v.id] = v;
+        cv.notify_all();
+      }
+    });
+
+    auto run_case = [&](const char* mode, const char* target, const char* ddir,
+                        const char* url, const char* record_args) -> ChromeDownloadView {
+      write_cfg(mode, target, record_args);
+      const uint32_t id = mgr.StartYtDlp(url, "TestVideo", ddir, "KajoTest/1.0");
+      g_assert_cmpuint(id, >, 0);
+      std::unique_lock<std::mutex> lock(mu);
+      const bool done = cv.wait_for(lock, std::chrono::seconds(5), [&]() {
+        return final_views.find(id) != final_views.end();
+      });
+      g_assert_true(done);
+      return final_views[id];
+    };
+
+    /* 1. Spoofed KAJO_FINAL_PATH on stderr with exit 1 must not delete outside canary. */
+    ChromeDownloadView v1 = run_case("stderr_fail", outside_canary, dl_dir,
+                                     "https://example.invalid/video", nullptr);
+    g_assert_false(v1.complete);
+    g_assert_true(v1.canceled);
+    g_assert_cmpstr(v1.full_path.c_str(), ==, "");
+    g_assert_cmpstr(v1.error_message.c_str(), ==, "ERROR: simulated failure");
+    g_assert_true(g_file_test(outside_canary, G_FILE_TEST_EXISTS));
+
+    /* 2. Spoofed KAJO_FINAL_PATH on stderr with exit 0 must not register outside canary. */
+    ChromeDownloadView v2 = run_case("stderr_ok", outside_canary, dl_dir,
+                                     "https://example.invalid/video", nullptr);
+    g_assert_false(v2.complete);
+    g_assert_true(v2.canceled);
+    g_assert_cmpstr(v2.full_path.c_str(), ==, "");
+    g_assert_true(g_file_test(outside_canary, G_FILE_TEST_EXISTS));
+
+    /* 3. Spoofed KAJO_FINAL_PATH on stdout with exit 1/0 must not delete or register outside canary. */
+    ChromeDownloadView v3 = run_case("stdout_fail", outside_canary, dl_dir,
+                                     "https://example.invalid/video", nullptr);
+    g_assert_false(v3.complete);
+    g_assert_cmpstr(v3.full_path.c_str(), ==, "");
+    g_assert_true(g_file_test(outside_canary, G_FILE_TEST_EXISTS));
+
+    ChromeDownloadView v4 = run_case("stdout_ok", outside_canary, dl_dir,
+                                     "https://example.invalid/video", nullptr);
+    g_assert_false(v4.complete);
+    g_assert_cmpstr(v4.full_path.c_str(), ==, "");
+    g_assert_true(g_file_test(outside_canary, G_FILE_TEST_EXISTS));
+
+    /* 4. Symlink inside dl_dir pointing outside must be rejected on both fail and ok. */
+    ChromeDownloadView v5 = run_case("stdout_fail", evil_symlink, dl_dir,
+                                     "https://example.invalid/video", nullptr);
+    g_assert_false(v5.complete);
+    g_assert_cmpstr(v5.full_path.c_str(), ==, "");
+    struct stat lst{};
+    g_assert_cmpint(::lstat(evil_symlink, &lst), ==, 0);
+    g_assert_true(S_ISLNK(lst.st_mode));
+    g_assert_true(g_file_test(outside_canary, G_FILE_TEST_EXISTS));
+
+    ChromeDownloadView v6 = run_case("stdout_ok", evil_symlink, dl_dir,
+                                     "https://example.invalid/video", nullptr);
+    g_assert_false(v6.complete);
+    g_assert_cmpstr(v6.full_path.c_str(), ==, "");
+    g_assert_true(g_file_test(outside_canary, G_FILE_TEST_EXISTS));
+
+    /* 5. Valid regular file inside symlinked download dir succeeds and passes -- before URL. */
+    ChromeDownloadView v7 = run_case("stdout_ok", valid_via_link, dl_link,
+                                     "https://example.invalid/video", args_out);
+    char* expected_real = ::realpath(valid_file, nullptr);
+    g_assert_nonnull(expected_real);
+    g_assert_true(v7.complete);
+    g_assert_false(v7.canceled);
+    g_assert_cmpstr(v7.full_path.c_str(), ==, expected_real);
+    g_assert_cmpstr(v7.filename.c_str(), ==, "valid.mp4");
+    g_assert_cmpint(v7.received_bytes, >, 0);
+    std::free(expected_real);
+
+    g_autofree gchar* dl_args_txt = nullptr;
+    g_assert_true(g_file_get_contents(args_out, &dl_args_txt, nullptr, nullptr));
+    g_assert_nonnull(strstr(dl_args_txt, "\n--\nhttps://example.invalid/video\n"));
+
+    /* 6. Valid regular file inside dl_dir IS cleaned up on failure. */
+    ChromeDownloadView v8 = run_case("stdout_fail", partial_file, dl_dir,
+                                     "https://example.invalid/video", nullptr);
+    g_assert_false(v8.complete);
+    g_assert_false(g_file_test(partial_file, G_FILE_TEST_EXISTS));
+
+    /* 7. Non-http(s) URLs and option-like inputs are rejected by StartYtDlp and ProbeYtDlpAsync. */
+    g_assert_cmpuint(mgr.StartYtDlp("file:///etc/passwd", "Bad", dl_dir, ""), ==, 0);
+    g_assert_cmpuint(mgr.StartYtDlp("--exec=id", "Bad", dl_dir, ""), ==, 0);
+
+    bool bad_probe_called = false;
+    bool bad_probe_ok = true;
+    mgr.ProbeYtDlpAsync("file:///etc/passwd", "", "", "",
+                        [&](bool ok, std::string, std::vector<YtDlpFormatOption>, std::string err) {
+                          bad_probe_called = true;
+                          bad_probe_ok = ok;
+                          g_assert_false(err.empty());
+                        });
+    g_assert_true(bad_probe_called);
+    g_assert_false(bad_probe_ok);
+
+    bad_probe_called = false;
+    bad_probe_ok = true;
+    mgr.ProbeYtDlpAsync("--exec=id", "", "", "",
+                        [&](bool ok, std::string, std::vector<YtDlpFormatOption>, std::string) {
+                          bad_probe_called = true;
+                          bad_probe_ok = ok;
+                        });
+    g_assert_true(bad_probe_called);
+    g_assert_false(bad_probe_ok);
+
+    /* 8. ProbeYtDlpAsync passes -- immediately before page_url for valid https:// URLs. */
+    write_cfg("probe_ok", "", args_out);
+    bool probe_done = false;
+    bool probe_ok = false;
+    std::string probe_title;
+    std::string probe_err;
+    mgr.ProbeYtDlpAsync("https://example.invalid/probe", "", "", "",
+                        [&](bool ok, std::string title, std::vector<YtDlpFormatOption>, std::string err) {
+                          std::lock_guard<std::mutex> lock(mu);
+                          probe_ok = ok;
+                          probe_title = std::move(title);
+                          probe_err = std::move(err);
+                          probe_done = true;
+                          cv.notify_all();
+                        });
+    {
+      std::unique_lock<std::mutex> lock(mu);
+      g_assert_true(cv.wait_for(lock, std::chrono::seconds(5), [&]() { return probe_done; }));
+    }
+    if (!probe_ok) {
+      g_test_message("probe_ok failed with error: %s", probe_err.c_str());
+    }
+    g_assert_true(probe_ok);
+    g_assert_cmpstr(probe_title.c_str(), ==, "Probe Title");
+
+    g_autofree gchar* probe_args_txt = nullptr;
+    g_assert_true(g_file_get_contents(args_out, &probe_args_txt, nullptr, nullptr));
+    g_assert_nonnull(strstr(probe_args_txt, "\n--\nhttps://example.invalid/probe\n"));
+  }
+
+  if (orig_path_env) {
+    g_setenv("PATH", orig_path.c_str(), TRUE);
+  } else {
+    g_unsetenv("PATH");
+  }
+
+  g_unlink(args_out);
+  g_unlink(cfg_file);
+  g_unlink(fake_ytdlp);
+  g_unlink(valid_file);
+  g_unlink(partial_file);
+  g_unlink(evil_symlink);
+  g_unlink(outside_canary);
+  g_unlink(dl_link);
+  g_rmdir(bin_dir);
+  g_rmdir(dl_dir);
+  g_rmdir(outside_dir);
+  g_rmdir(tmp_dir);
+}
+
 static void test_notify_bridge_start_stop_stress(void) {
   const gint64 t0 = g_get_monotonic_time();
   WebNotificationBridge bridge(
@@ -2013,6 +2255,7 @@ int main(int argc, char** argv) {
   g_test_add_func("/web_cef/core/popup_policy_snapshot", test_popup_policy_snapshot_concurrency);
   g_test_add_func("/web_cef/core/callback_gate_teardown", test_callback_gate_teardown);
   g_test_add_func("/web_cef/core/media_dl_cancel_race", test_media_dl_cancel_race_and_cancellable);
+  g_test_add_func("/web_cef/core/media_dl_ytdlp_security", test_media_dl_ytdlp_path_confinement_and_args);
   g_test_add_func("/web_cef/core/notify_bridge_stress", test_notify_bridge_start_stop_stress);
   g_test_add_func("/web_cef/core/loopback_proxy_stress", test_loopback_proxy_start_stop_stress);
   g_test_add_func("/web_cef/core/chrome_state_scopes", test_chrome_state_store_shared_snapshot_and_scopes);
