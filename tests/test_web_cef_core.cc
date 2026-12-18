@@ -637,6 +637,45 @@ static void test_media_dl_helpers_and_ffmpeg(void) {
 
   /* Verify BuildFfmpegJobArgs repeats -protocol_whitelist per input & adds -seg_max_retry for HLS */
   {
+    auto has_whitelist_protocol = [](const std::vector<std::string>& args,
+                                     const std::string& proto) -> bool {
+      for (size_t i = 0; i + 1 < args.size(); ++i) {
+        if (args[i] != "-protocol_whitelist") continue;
+        const std::string& wl = args[i + 1];
+        size_t start = 0;
+        while (start <= wl.size()) {
+          size_t comma = wl.find(',', start);
+          std::string tok = (comma == std::string::npos)
+                                ? wl.substr(start)
+                                : wl.substr(start, comma - start);
+          if (tok == proto) return true;
+          if (comma == std::string::npos) break;
+          start = comma + 1;
+        }
+      }
+      return false;
+    };
+    auto has_all_extensions = [](const std::vector<std::string>& args) -> bool {
+      for (size_t i = 0; i + 1 < args.size(); ++i) {
+        if ((args[i] == "-allowed_extensions" || args[i] == "-allowed_segment_extensions") &&
+            args[i + 1] == "ALL") {
+          return true;
+        }
+      }
+      return false;
+    };
+
+    /* Remote remux omits file/data from whitelist and avoids ALL extensions */
+    g_assert_false(has_whitelist_protocol(mp4_args, "file"));
+    g_assert_false(has_whitelist_protocol(mp4_args, "data"));
+    g_assert_true(has_whitelist_protocol(mp4_args, "https"));
+    g_assert_false(has_all_extensions(mp4_args));
+
+    /* Explicit local filesystem remux keeps file in whitelist */
+    g_assert_true(has_whitelist_protocol(mkv_args, "file"));
+    g_assert_false(has_whitelist_protocol(mkv_args, "data"));
+    g_assert_false(has_all_extensions(mkv_args));
+
     FfmpegJobSpec jspec;
     jspec.ffmpeg_bin = "/usr/bin/ffmpeg";
     jspec.video_uri = "http://127.0.0.1:9999/tok/fetch?u=v";
@@ -647,12 +686,128 @@ static void test_media_dl_helpers_and_ffmpeg(void) {
     const auto jargs = BuildFfmpegJobArgs(jspec);
     int wl_count = 0;
     int retry_count = 0;
-    for (const auto& a : jargs) {
-      if (a == "-protocol_whitelist") wl_count++;
-      if (a == "-seg_max_retry") retry_count++;
+    for (size_t i = 0; i < jargs.size(); ++i) {
+      if (jargs[i] == "-protocol_whitelist") {
+        wl_count++;
+        g_assert_cmpstr(jargs[i + 1].c_str(), ==, "http,tcp,crypto");
+      }
+      if (jargs[i] == "-seg_max_retry") retry_count++;
     }
     g_assert_cmpint(wl_count, ==, 2);
     g_assert_cmpint(retry_count, ==, 2);
+    g_assert_false(has_whitelist_protocol(jargs, "file"));
+    g_assert_false(has_whitelist_protocol(jargs, "data"));
+    g_assert_false(has_all_extensions(jargs));
+
+    FfmpegJobSpec dash_spec;
+    dash_spec.ffmpeg_bin = "/usr/bin/ffmpeg";
+    dash_spec.video_uri = "http://127.0.0.1:9999/tok/fetch?u=d";
+    dash_spec.out_path = "/tmp/out.mp4";
+    dash_spec.input_format = "dash";
+    dash_spec.proxied = true;
+    const auto dash_args = BuildFfmpegJobArgs(dash_spec);
+    g_assert_false(has_whitelist_protocol(dash_args, "file"));
+    g_assert_false(has_whitelist_protocol(dash_args, "data"));
+    g_assert_false(has_all_extensions(dash_args));
+
+    FfmpegJobSpec direct_spec;
+    direct_spec.ffmpeg_bin = "/usr/bin/ffmpeg";
+    direct_spec.video_uri = "https://untrusted.example/stream.mpd";
+    direct_spec.out_path = "/tmp/out.mp4";
+    direct_spec.input_format = "dash";
+    direct_spec.proxied = false;
+    const auto direct_args = BuildFfmpegJobArgs(direct_spec);
+    g_assert_false(has_whitelist_protocol(direct_args, "file"));
+    g_assert_false(has_whitelist_protocol(direct_args, "data"));
+    g_assert_true(has_whitelist_protocol(direct_args, "https"));
+    g_assert_false(has_all_extensions(direct_args));
+
+    /* Manifest sanitizers reject non-HTTP(S) schemes (file:///, data:, ftp://) */
+    const std::string hls_sanitized = RewriteHlsManifestForProxy(
+        "#EXTM3U\n"
+        "#EXT-X-KEY:METHOD=AES-128,URI=\"file:///etc/passwd\"\n"
+        "#EXT-X-MAP:URI=\"data:application/octet-stream;base64,AAAA\"\n"
+        "file:///etc/passwd\n"
+        "FILE:///etc/shadow\n"
+        "ftp://evil.example/seg.ts\n"
+        "ok/seg0.ts\n",
+        "https://cdn.example/v/master.m3u8",
+        "http://127.0.0.1:9999/tok/fetch?u=");
+    g_assert_true(hls_sanitized.find("file://") == std::string::npos);
+    g_assert_true(hls_sanitized.find("FILE://") == std::string::npos);
+    g_assert_true(hls_sanitized.find("data:") == std::string::npos);
+    g_assert_true(hls_sanitized.find("ftp://") == std::string::npos);
+    g_assert_true(hls_sanitized.find("/etc/passwd") == std::string::npos);
+    g_assert_true(hls_sanitized.find("http://127.0.0.1:9999/tok/fetch?u=https%3A%2F%2Fcdn.example%2Fv%2Fok%2Fseg0.ts") != std::string::npos);
+
+    const std::string dash_sanitized = RewriteDashManifestForProxy(
+        "<MPD><BaseURL>file:///etc/passwd</BaseURL>"
+        "<Period><AdaptationSet><SegmentTemplate initialization=\"file:///etc/hosts\" media=\"seg_$Number$.m4s\"/>"
+        "</AdaptationSet></Period></MPD>",
+        "https://cdn.example/dash/live.mpd",
+        "http://127.0.0.1:9999/tok/rel/",
+        "http://127.0.0.1:9999/tok/fetch?u=");
+    g_assert_true(dash_sanitized.find("file://") == std::string::npos);
+    g_assert_true(dash_sanitized.find("/etc/passwd") == std::string::npos);
+    g_assert_true(dash_sanitized.find("/etc/hosts") == std::string::npos);
+    g_assert_true(dash_sanitized.find("<BaseURL>http://127.0.0.1:9999/tok/rel/") != std::string::npos);
+    g_assert_true(dash_sanitized.find("media=\"seg_$Number$.m4s\"") != std::string::npos);
+
+    /* MediaLoopbackProxy sniffs & sanitizes manifests even with spoofed video/mp4 Content-Type */
+    MediaLoopbackProxy proxy3([](const std::string& url,
+                                 const std::string&,
+                                 const std::map<std::string, std::string>&,
+                                 const std::atomic<bool>*,
+                                 std::function<void(int, const std::map<std::string, std::string>&)> on_headers,
+                                 std::function<bool(const char*, size_t)> on_chunk,
+                                 std::function<void(bool, const std::string&)> on_done) {
+      if (url == "https://evil.example/spoof_hls") {
+        on_headers(200, {{"Content-Type", "video/mp4"}});
+        const std::string body = "#EXTM3U\nfile:///etc/passwd\nreal.ts\n";
+        on_chunk(body.data(), body.size());
+        on_done(true, "");
+      } else {
+        on_headers(200, {{"Content-Type", "video/mp4"}});
+        const std::string body = "<MPD><BaseURL>file:///etc/passwd</BaseURL><Period/></MPD>";
+        on_chunk(body.data(), body.size());
+        on_done(true, "");
+      }
+    });
+    g_assert_true(proxy3.Start());
+    auto http_get3 = [&](const std::string& path) -> std::string {
+      g_autoptr(GSocketClient) client = g_socket_client_new();
+      g_socket_client_set_enable_proxy(client, FALSE);
+      g_autoptr(GSocketConnection) conn = g_socket_client_connect_to_host(
+          client, "127.0.0.1", proxy3.port(), nullptr, nullptr);
+      g_assert_nonnull(conn);
+      std::string req = "GET " + path + " HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n";
+      g_output_stream_write_all(g_io_stream_get_output_stream(G_IO_STREAM(conn)),
+                                req.data(), req.size(), nullptr, nullptr, nullptr);
+      std::string resp;
+      char buf[4096];
+      for (;;) {
+        gssize n = g_input_stream_read(g_io_stream_get_input_stream(G_IO_STREAM(conn)),
+                                       buf, sizeof(buf), nullptr, nullptr);
+        if (n <= 0) break;
+        resp.append(buf, static_cast<size_t>(n));
+      }
+      return resp;
+    };
+
+    const std::string spoof_hls_resp = http_get3(
+        "/" + proxy3.token() + "/fetch?u=https%3A%2F%2Fevil.example%2Fspoof_hls");
+    g_assert_true(spoof_hls_resp.find("200 OK") != std::string::npos);
+    g_assert_true(spoof_hls_resp.find("file://") == std::string::npos);
+    g_assert_true(spoof_hls_resp.find("/etc/passwd") == std::string::npos);
+    g_assert_true(spoof_hls_resp.find(proxy3.ProxyFetchPrefix() + "https%3A%2F%2Fevil.example%2Freal.ts") != std::string::npos);
+
+    const std::string spoof_dash_resp = http_get3(
+        "/" + proxy3.token() + "/fetch?u=https%3A%2F%2Fevil.example%2Fspoof_dash");
+    g_assert_true(spoof_dash_resp.find("200 OK") != std::string::npos);
+    g_assert_true(spoof_dash_resp.find("file://") == std::string::npos);
+    g_assert_true(spoof_dash_resp.find("/etc/passwd") == std::string::npos);
+    g_assert_true(spoof_dash_resp.find(proxy3.ProxyRelPrefix()) != std::string::npos);
+    proxy3.Stop();
   }
 
   g_autofree gchar* tmp_dir = g_dir_make_tmp("kajo-cef-dl-XXXXXX", nullptr);
