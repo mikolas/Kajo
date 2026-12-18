@@ -58,6 +58,7 @@ struct PrivacyWidget {
     GHashTable *video_watches;
     guint       cam_debounce_id;
     guint       cam_fallback_timer_id;
+    gboolean    cam_fallback_wanted;
     gboolean    cam_scan_in_flight;
     gboolean    cam_scan_pending;
 
@@ -333,7 +334,8 @@ static gboolean
 on_alsa_fallback_timer(gpointer user_data)
 {
     PrivacyWidget *priv = user_data;
-    if (!priv || !priv->enabled || priv->pa_connected) {
+    if (!priv || !priv->enabled || priv->pa_connected ||
+        !shell_app_is_session_active(priv->base.app)) {
         if (priv)
             priv->alsa_fallback_timer_id = 0;
         return G_SOURCE_REMOVE;
@@ -345,7 +347,8 @@ on_alsa_fallback_timer(gpointer user_data)
 static void
 privacy_start_alsa_fallback(PrivacyWidget *priv)
 {
-    if (!priv || !priv->enabled || priv->pa_connected)
+    if (!priv || !priv->enabled || priv->pa_connected ||
+        !shell_app_is_session_active(priv->base.app))
         return;
     if (priv->alsa_fallback_timer_id == 0) {
         priv->alsa_fallback_timer_id = g_timeout_add_seconds(
@@ -518,7 +521,7 @@ static gboolean
 on_cam_fallback_timer(gpointer user_data)
 {
     PrivacyWidget *priv = user_data;
-    if (!priv || !priv->enabled) {
+    if (!priv || !priv->enabled || !shell_app_is_session_active(priv->base.app)) {
         if (priv)
             priv->cam_fallback_timer_id = 0;
         return G_SOURCE_REMOVE;
@@ -528,9 +531,21 @@ on_cam_fallback_timer(gpointer user_data)
 }
 
 static void
+privacy_stop_cam_fallback(PrivacyWidget *priv)
+{
+    if (priv && priv->cam_fallback_timer_id != 0) {
+        g_source_remove(priv->cam_fallback_timer_id);
+        priv->cam_fallback_timer_id = 0;
+    }
+}
+
+static void
 privacy_start_cam_fallback(PrivacyWidget *priv)
 {
     if (!priv || !priv->enabled)
+        return;
+    priv->cam_fallback_wanted = TRUE;
+    if (!shell_app_is_session_active(priv->base.app))
         return;
     if (priv->cam_fallback_timer_id == 0) {
         priv->cam_fallback_timer_id = g_timeout_add_seconds(
@@ -966,6 +981,25 @@ privacy_widget_disable(ShellWidget *widget)
     privacy_widget_stop_monitors(priv);
 }
 
+static void
+privacy_widget_set_active(ShellWidget *widget, gboolean active G_GNUC_UNUSED)
+{
+    PrivacyWidget *priv = (PrivacyWidget *)widget;
+    if (!priv || !priv->enabled)
+        return;
+
+    if (!shell_app_is_session_active(widget->app)) {
+        privacy_stop_alsa_fallback(priv);
+        privacy_stop_cam_fallback(priv);
+        return;
+    }
+
+    if (!priv->pa_connected)
+        privacy_start_alsa_fallback(priv);
+    if (priv->cam_fallback_wanted)
+        privacy_start_cam_fallback(priv);
+}
+
 const ShellWidgetClass privacy_widget_class = {
     .id = "privacy",
     .name = "Privacy Indicators",
@@ -974,4 +1008,5 @@ const ShellWidgetClass privacy_widget_class = {
     .get_widget = privacy_widget_get_widget,
     .enable = privacy_widget_enable,
     .disable = privacy_widget_disable,
+    .set_active = privacy_widget_set_active,
 };

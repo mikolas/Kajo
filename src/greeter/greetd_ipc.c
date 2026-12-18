@@ -32,8 +32,15 @@ connect_greetd_socket(const gchar  *socket_path,
 
     g_autoptr(GSocketAddress) addr = g_unix_socket_address_new(path);
     g_autoptr(GSocketClient) client = g_socket_client_new();
+    g_socket_client_set_timeout(client, 30);
 
-    return g_socket_client_connect(client, G_SOCKET_CONNECTABLE(addr), cancellable, error);
+    GSocketConnection *conn = g_socket_client_connect(client, G_SOCKET_CONNECTABLE(addr), cancellable, error);
+    if (conn) {
+        GSocket *sock = g_socket_connection_get_socket(conn);
+        if (sock)
+            g_socket_set_timeout(sock, 30);
+    }
+    return conn;
 }
 
 static GreetdResponse *
@@ -276,12 +283,23 @@ greetd_auth_job_free(gpointer data)
 }
 
 static void
-cancel_greetd_session_quiet(GSocketConnection *conn)
+cancel_greetd_session_quiet(GSocketConnection *conn, GCancellable *cancellable)
 {
     if (!conn)
         return;
+    if (cancellable && g_cancellable_is_cancelled(cancellable))
+        return;
+
+    GSocket *sock = g_socket_connection_get_socket(conn);
+    guint prev_timeout = sock ? g_socket_get_timeout(sock) : 0;
+    if (sock)
+        g_socket_set_timeout(sock, 2);
+
     g_autoptr(GreetdResponse) resp = send_and_receive_on_connection(
-        conn, "{\"type\":\"cancel_session\"}", NULL, NULL);
+        conn, "{\"type\":\"cancel_session\"}", cancellable, NULL);
+
+    if (sock)
+        g_socket_set_timeout(sock, prev_timeout);
 }
 
 static void
@@ -314,7 +332,7 @@ greetd_auth_worker_thread(GTask        *task,
         if (resp->auth_message_type == GREETD_AUTH_MESSAGE_SECRET ||
             resp->auth_message_type == GREETD_AUTH_MESSAGE_VISIBLE) {
             if (supplied_password) {
-                cancel_greetd_session_quiet(conn);
+                cancel_greetd_session_quiet(conn, cancellable);
                 g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_PERMISSION_DENIED,
                                         "Additional authentication prompt required: %s",
                                         resp->auth_message ? resp->auth_message : "");
@@ -339,7 +357,7 @@ greetd_auth_worker_thread(GTask        *task,
         }
 
         if (!resp) {
-            cancel_greetd_session_quiet(conn);
+            cancel_greetd_session_quiet(conn, cancellable);
             g_task_return_error(task, error);
             return;
         }
@@ -347,14 +365,14 @@ greetd_auth_worker_thread(GTask        *task,
 
     if (resp->type == GREETD_RESPONSE_ERROR) {
         gchar *desc = g_strdup(resp->error_description ? resp->error_description : "Authentication failed");
-        cancel_greetd_session_quiet(conn);
+        cancel_greetd_session_quiet(conn, cancellable);
         g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_PERMISSION_DENIED, "%s", desc);
         g_free(desc);
         return;
     }
 
     if (resp->type != GREETD_RESPONSE_SUCCESS) {
-        cancel_greetd_session_quiet(conn);
+        cancel_greetd_session_quiet(conn, cancellable);
         g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_FAILED,
                                 "Unexpected greetd state during authentication");
         return;
@@ -366,14 +384,14 @@ greetd_auth_worker_thread(GTask        *task,
     g_clear_pointer(&resp, greetd_response_free);
     resp = send_and_receive_on_connection(conn, start_json, cancellable, &error);
     if (!resp) {
-        cancel_greetd_session_quiet(conn);
+        cancel_greetd_session_quiet(conn, cancellable);
         g_task_return_error(task, error);
         return;
     }
 
     if (resp->type == GREETD_RESPONSE_ERROR) {
         gchar *desc = g_strdup(resp->error_description ? resp->error_description : "Failed to start session");
-        cancel_greetd_session_quiet(conn);
+        cancel_greetd_session_quiet(conn, cancellable);
         g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_FAILED, "%s", desc);
         g_free(desc);
         return;

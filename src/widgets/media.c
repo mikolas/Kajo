@@ -59,6 +59,7 @@ typedef struct {
     /* Real PulseAudio Live PCM Monitor Stream */
     ShellPaConn       pa;
     pa_stream        *pa_stream_rec;
+    guint             stream_reconnect_id;
     float             live_pcm_buffer[512];
     float             live_pcm_l[512];
     float             live_pcm_r[512];
@@ -600,6 +601,19 @@ refresh_media_state(MediaWidget *media)
         media->cancellable, on_mpris_list_names_ready, ctx);
 }
 
+static gchar *
+utf8_truncate_chars(const gchar *str, gsize max_chars)
+{
+    if (!str)
+        return g_strdup("");
+    g_autofree gchar *valid = g_utf8_make_valid(str, -1);
+    glong len = g_utf8_strlen(valid, -1);
+    if (len <= (glong)max_chars)
+        return g_steal_pointer(&valid);
+    const gchar *end = g_utf8_offset_to_pointer(valid, (glong)max_chars);
+    return g_strndup(valid, (gsize)(end - valid));
+}
+
 static void
 update_media_ui(MediaWidget *media)
 {
@@ -607,15 +621,17 @@ update_media_ui(MediaWidget *media)
                                   ? "tb-player-pause-symbolic"
                                   : "tb-player-play-symbolic";
 
-    gchar label_text[128];
+    g_autofree gchar *label_text = NULL;
     if (media->title != NULL && media->title[0] != '\0') {
         if (media->artist != NULL && media->artist[0] != '\0') {
-            snprintf(label_text, sizeof(label_text), "%.16s - %.20s", media->artist, media->title);
+            g_autofree gchar *a = utf8_truncate_chars(media->artist, 16);
+            g_autofree gchar *t = utf8_truncate_chars(media->title, 20);
+            label_text = g_strdup_printf("%s - %s", a, t);
         } else {
-            snprintf(label_text, sizeof(label_text), "%.24s", media->title);
+            label_text = utf8_truncate_chars(media->title, 24);
         }
     } else {
-        snprintf(label_text, sizeof(label_text), "No Media");
+        label_text = g_strdup("No Media");
     }
 
     gtk_image_set_from_icon_name(GTK_IMAGE(media->icon_img), icon_name);
@@ -688,8 +704,9 @@ media_stream_read_cb(pa_stream *stream, size_t nbytes G_GNUC_UNUSED, void *userd
     MediaWidget *media = userdata;
     if (!media || !stream) return;
 
-    /* Guard: If popover is hidden/unmapped, drop PCM data immediately to save CPU */
-    if (!media->popover || !gtk_widget_get_mapped(media->popover)) {
+    /* Guard: If popover is hidden/unmapped or visualizer is OFF, drop PCM immediately */
+    if (!media->popover || !gtk_widget_get_mapped(media->popover) ||
+        media->visualizer_mode == VISUALIZER_MODE_OFF) {
         pa_stream_drop(stream);
         return;
     }
@@ -729,11 +746,17 @@ media_stream_read_cb(pa_stream *stream, size_t nbytes G_GNUC_UNUSED, void *userd
     pa_stream_drop(stream);
 }
 
+static void media_create_pa_stream(MediaWidget *media, pa_context *ctx);
+
 /* Drops the capture stream before the context it belongs to is torn down. */
 static void
 media_pa_drop_cb(gpointer userdata)
 {
     MediaWidget *media = userdata;
+    if (media->stream_reconnect_id != 0) {
+        g_source_remove(media->stream_reconnect_id);
+        media->stream_reconnect_id = 0;
+    }
     if (media->pa_stream_rec) {
         pa_stream_set_read_callback(media->pa_stream_rec, NULL, NULL);
         pa_stream_set_state_callback(media->pa_stream_rec, NULL, NULL);
@@ -743,6 +766,78 @@ media_pa_drop_cb(gpointer userdata)
     }
 }
 
+static gboolean
+on_media_stream_reconnect(gpointer user_data)
+{
+    MediaWidget *media = user_data;
+    if (!media)
+        return G_SOURCE_REMOVE;
+    media->stream_reconnect_id = 0;
+    if (!media->pa_stream_rec && media->pa.ctx &&
+        pa_context_get_state(media->pa.ctx) == PA_CONTEXT_READY) {
+        media_create_pa_stream(media, media->pa.ctx);
+    }
+    return G_SOURCE_REMOVE;
+}
+
+static void
+media_stream_state_cb(pa_stream *stream, void *userdata)
+{
+    MediaWidget *media = userdata;
+    if (!media || !stream || stream != media->pa_stream_rec)
+        return;
+
+    pa_stream_state_t st = pa_stream_get_state(stream);
+    if (st == PA_STREAM_FAILED || st == PA_STREAM_TERMINATED) {
+        pa_stream_set_read_callback(stream, NULL, NULL);
+        pa_stream_set_state_callback(stream, NULL, NULL);
+        pa_stream_unref(stream);
+        media->pa_stream_rec = NULL;
+
+        if (media->pa.ctx && pa_context_get_state(media->pa.ctx) == PA_CONTEXT_READY &&
+            media->stream_reconnect_id == 0) {
+            media->stream_reconnect_id = g_timeout_add(1000, on_media_stream_reconnect, media);
+        }
+    }
+}
+
+static void
+media_create_pa_stream(MediaWidget *media, pa_context *ctx)
+{
+    if (!media || !ctx || media->pa_stream_rec)
+        return;
+
+    pa_sample_spec ss = {
+        .format = PA_SAMPLE_FLOAT32LE,
+        .rate = 44100,
+        .channels = 2
+    };
+
+    media->pa_stream_rec = pa_stream_new(ctx, "Kajo Spectrum Monitor", &ss, NULL);
+    if (!media->pa_stream_rec)
+        return;
+
+    pa_stream_set_read_callback(media->pa_stream_rec, media_stream_read_cb, media);
+    pa_stream_set_state_callback(media->pa_stream_rec, media_stream_state_cb, media);
+
+    pa_buffer_attr attr = {
+        .maxlength = (uint32_t)-1,
+        .tlength = (uint32_t)-1,
+        .prebuf = (uint32_t)-1,
+        .minreq = (uint32_t)-1,
+        .fragsize = 512 * 2 * sizeof(float)
+    };
+
+    gboolean want_active = media->popover && gtk_widget_get_mapped(media->popover) &&
+                           media->visualizer_mode != VISUALIZER_MODE_OFF;
+    pa_stream_flags_t flags = PA_STREAM_PEAK_DETECT | PA_STREAM_ADJUST_LATENCY;
+    if (!want_active)
+        flags |= PA_STREAM_START_CORKED;
+
+    /* Connect stream to default sink's monitor starting CORKED when closed/OFF (zero background CPU!) */
+    pa_stream_connect_record(media->pa_stream_rec, "@DEFAULT_MONITOR@", &attr, flags);
+}
+
 static void
 media_pa_context_state_cb(pa_context *ctx, pa_context_state_t state, gpointer userdata)
 {
@@ -750,32 +845,7 @@ media_pa_context_state_cb(pa_context *ctx, pa_context_state_t state, gpointer us
     if (!media || !ctx) return;
 
     if (state == PA_CONTEXT_READY) {
-        pa_sample_spec ss = {
-            .format = PA_SAMPLE_FLOAT32LE,
-            .rate = 44100,
-            .channels = 2
-        };
-
-        media->pa_stream_rec = pa_stream_new(ctx, "Kajo Spectrum Monitor", &ss, NULL);
-        if (media->pa_stream_rec) {
-            pa_stream_set_read_callback(media->pa_stream_rec, media_stream_read_cb, media);
-
-            pa_buffer_attr attr = {
-                .maxlength = (uint32_t)-1,
-                .tlength = (uint32_t)-1,
-                .prebuf = (uint32_t)-1,
-                .minreq = (uint32_t)-1,
-                .fragsize = 512 * 2 * sizeof(float)
-            };
-
-            gboolean popover_open = media->popover && gtk_widget_get_mapped(media->popover);
-            pa_stream_flags_t flags = PA_STREAM_PEAK_DETECT | PA_STREAM_ADJUST_LATENCY;
-            if (!popover_open)
-                flags |= PA_STREAM_START_CORKED;
-
-            /* Connect stream to default sink's monitor starting CORKED when closed (zero background CPU!) */
-            pa_stream_connect_record(media->pa_stream_rec, "@DEFAULT_MONITOR@", &attr, flags);
-        }
+        media_create_pa_stream(media, ctx);
     }
 }
 
@@ -1069,6 +1139,29 @@ shell_media_popover_class_init(ShellMediaPopoverClass *klass)
 }
 
 static void
+media_sync_visualizer_resources(MediaWidget *media)
+{
+    if (!media)
+        return;
+
+    gboolean want_active = media->popover && gtk_widget_get_mapped(media->popover) &&
+                           media->visualizer_mode != VISUALIZER_MODE_OFF;
+
+    if (media->pa_stream_rec) {
+        unref_pa_op(pa_stream_cork(media->pa_stream_rec, want_active ? 0 : 1, NULL, NULL));
+    }
+
+    if (want_active) {
+        if (media->vu_timer_id == 0) {
+            media->vu_timer_id = g_timeout_add(33, on_vu_meter_30fps_tick, media);
+        }
+    } else if (media->vu_timer_id != 0) {
+        g_source_remove(media->vu_timer_id);
+        media->vu_timer_id = 0;
+    }
+}
+
+static void
 on_visualizer_toggle_clicked(GtkButton *btn G_GNUC_UNUSED, gpointer user_data)
 {
     MediaWidget *media = user_data;
@@ -1087,6 +1180,8 @@ on_visualizer_toggle_clicked(GtkButton *btn G_GNUC_UNUSED, gpointer user_data)
         if (media->spectrum_vbox) gtk_widget_set_visible(media->spectrum_vbox, TRUE);
         if (media->vu_vbox) gtk_widget_set_visible(media->vu_vbox, FALSE);
     }
+
+    media_sync_visualizer_resources(media);
 }
 
 static void
@@ -1105,35 +1200,24 @@ on_popover_map(GtkWidget *widget G_GNUC_UNUSED, gpointer user_data)
     MediaWidget *media = user_data;
     if (!media) return;
 
-    if (media->pa_stream_rec) {
-        /* Uncork stream to resume audio monitoring when popover opens */
-        unref_pa_op(pa_stream_cork(media->pa_stream_rec, 0, NULL, NULL));
-    }
-
-    if (media->vu_timer_id == 0) {
-        /* Start 30 FPS visualizer timer ONLY when popover is open */
-        media->vu_timer_id = g_timeout_add(33, on_vu_meter_30fps_tick, media);
-    }
+    media_sync_visualizer_resources(media);
 
     /* Render popout labels & album art texture ONCE when popout opens */
     update_media_ui(media);
 }
 
 static void
-on_popover_closed(GtkPopover *popover G_GNUC_UNUSED, gpointer user_data)
+on_popover_inactive(MediaWidget *media)
 {
-    MediaWidget *media = user_data;
     if (!media) return;
 
     media->is_hovered = FALSE;
 
     if (media->pa_stream_rec) {
-        /* Cork stream to achieve 0.0% background CPU usage when popover closes */
         unref_pa_op(pa_stream_cork(media->pa_stream_rec, 1, NULL, NULL));
     }
 
     if (media->vu_timer_id != 0) {
-        /* Destroy 30 FPS visualizer timer when popover closes for ZERO GLib timer wakeups! */
         g_source_remove(media->vu_timer_id);
         media->vu_timer_id = 0;
     }
@@ -1142,6 +1226,18 @@ on_popover_closed(GtkPopover *popover G_GNUC_UNUSED, gpointer user_data)
         g_source_remove(media->ticker_timer_id);
         media->ticker_timer_id = 0;
     }
+}
+
+static void
+on_popover_unmap(GtkWidget *widget G_GNUC_UNUSED, gpointer user_data)
+{
+    on_popover_inactive(user_data);
+}
+
+static void
+on_popover_closed(GtkPopover *popover G_GNUC_UNUSED, gpointer user_data)
+{
+    on_popover_inactive(user_data);
 }
 
 static GtkWidget *
@@ -1194,6 +1290,7 @@ build_media_popover(MediaWidget *media)
     g_signal_connect(media->visualizer_toggle_btn, "clicked", G_CALLBACK(on_visualizer_toggle_clicked), media);
     g_signal_connect(popover->open_player_btn, "clicked", G_CALLBACK(on_open_player_clicked), media);
     g_signal_connect(popover, "map", G_CALLBACK(on_popover_map), media);
+    g_signal_connect(popover, "unmap", G_CALLBACK(on_popover_unmap), media);
     g_signal_connect(popover, "closed", G_CALLBACK(on_popover_closed), media);
 
     return GTK_WIDGET(popover);

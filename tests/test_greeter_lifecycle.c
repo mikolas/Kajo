@@ -268,6 +268,27 @@ test_monitor_hotplug_insert_index_zero(void)
     g_assert_nonnull(reconnected->card);
     g_assert_true(reconnected->is_primary);
 
+    /* Verify auth_in_progress sensitivity survives primary monitor hotplug rebuild
+     * and clock timer stops when zero monitors remain. */
+    greeter_schedule_clock_timer(&app);
+    g_assert_cmpuint(app.clock_timer_id, !=, 0);
+    set_greeter_auth_state(&app, TRUE, "Verifying credentials...", FALSE, FALSE);
+    g_assert_false(gtk_widget_get_sensitive(reconnected->password_entry));
+
+    g_list_store_append(store, mon1);
+    drain_main_context();
+    g_list_store_remove(store, 0); /* remove primary mon0 during active auth */
+    drain_main_context();
+    GreeterSurface *auth_promoted = greeter_find_surface_for_monitor(&app, mon1);
+    g_assert_nonnull(auth_promoted);
+    g_assert_true(auth_promoted->is_primary);
+    g_assert_false(gtk_widget_get_sensitive(auth_promoted->password_entry));
+    g_assert_false(gtk_widget_get_sensitive(auth_promoted->submit_btn));
+
+    g_list_store_remove(store, 0); /* zero monitors -> clock timer must pause */
+    drain_main_context();
+    g_assert_cmpuint(app.clock_timer_id, ==, 0);
+
     g_signal_handler_disconnect(store, handler_id);
     cleanup_test_greeter_app(&app);
 }
