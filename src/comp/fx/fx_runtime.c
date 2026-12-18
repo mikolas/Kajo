@@ -725,10 +725,10 @@ apply_output_fx_color_settings(CompFxSystem *sys, struct CompOutput *out)
         return;
     }
 
-    float sdr_white = (float)sys->cfg.sdr_white_nits;
     bool is_pq = out->hdr_active ||
                  (wo->image_description &&
                   wo->image_description->transfer_function == WLR_COLOR_TRANSFER_FUNCTION_ST2084_PQ);
+    float sdr_white = 0.0f;
     if (is_pq) {
         float edid_cll = (out->hdr_edid_max_cll > 0.0f)
                              ? out->hdr_edid_max_cll
@@ -744,7 +744,8 @@ apply_output_fx_color_settings(CompFxSystem *sys, struct CompOutput *out)
     float hdr_br = (is_pq && out->hdr_brightness > 0.0f) ? out->hdr_brightness : 1.0f;
     wlr_kfx_output_set_dither(wo, sys->cfg.dither);
     wlr_kfx_output_set_sdr_white_nits(wo, sdr_white);
-    wlr_kfx_output_set_tonemap(wo, sys->cfg.tonemap, (float)sys->cfg.tonemap_peak_nits);
+    wlr_kfx_output_set_tonemap(wo, is_pq && sys->cfg.tonemap,
+                               is_pq ? (float)sys->cfg.tonemap_peak_nits : 0.0f);
     wlr_kfx_output_set_brightness(wo, hdr_br);
 }
 

@@ -1532,6 +1532,8 @@ test_m4_output_stage_and_color_filters(void)
         .primaries         = WLR_COLOR_NAMED_PRIMARIES_BT2020,
         .transfer_function = WLR_COLOR_TRANSFER_FUNCTION_ST2084_PQ,
     };
+    out.hdr_active    = true;
+    out.hdr_peak_nits = 1000;
 
     /* 5a. Default SDR white on PQ (203 cd/m^2 -> PQ(203/10000) * 255 ~= 148) */
     cfg->fx.sdr_white_nits    = 0.0;
@@ -1627,6 +1629,7 @@ test_m4_output_stage_and_color_filters(void)
     cfg->fx.tonemap_peak_nits = 0.0;
     comp_fx_config_apply(&srv, cfg);
     comp_fx_output_prepare(&out, 8.0);
+    wlr_kfx_output_set_sdr_white_nits(wo, 1000.0f);
 
     wlr_output_state_init(&st);
     wlr_output_state_set_image_description(&st, &hdr_desc);
@@ -1651,6 +1654,7 @@ test_m4_output_stage_and_color_filters(void)
     cfg->fx.tonemap_peak_nits = 400.0;
     comp_fx_config_apply(&srv, cfg);
     comp_fx_output_prepare(&out, 9.0);
+    wlr_kfx_output_set_sdr_white_nits(wo, 1000.0f);
 
     wlr_output_state_init(&st);
     wlr_output_state_set_image_description(&st, &hdr_desc);
