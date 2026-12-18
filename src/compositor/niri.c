@@ -5,6 +5,7 @@
 #include <gio/gio.h>
 #include <gio/gunixsocketaddress.h>
 #include <json-glib/json-glib.h>
+#include <math.h>
 #include <string.h>
 
 /* Callback entry */
@@ -29,6 +30,7 @@ struct _ShellCompositor {
     GArray *keyboard_layout_callbacks;  /* CallbackEntry */
     GArray *windows_changed_callbacks;  /* CallbackEntry */
     GArray *touch_bezel_callbacks;      /* CallbackEntry */
+    GArray *connected_callbacks;        /* CallbackEntry */
 
     JsonParser *parser;
     gboolean connected;
@@ -89,6 +91,7 @@ DEFINE_EMIT_CALLBACKS(emit_workspaces_callbacks, workspaces_callbacks, Composito
 DEFINE_EMIT_CALLBACKS(emit_window_focus_callbacks, window_focus_callbacks, CompositorWindowFocusCallback)
 DEFINE_EMIT_CALLBACKS(emit_keyboard_layout_callbacks, keyboard_layout_callbacks, CompositorKeyboardLayoutCallback)
 DEFINE_EMIT_CALLBACKS(emit_windows_changed_callbacks, windows_changed_callbacks, CompositorWindowsChangedCallback)
+DEFINE_EMIT_CALLBACKS(emit_connected_callbacks, connected_callbacks, CompositorConnectedCallback)
 
 /* --- Event parsing --- */
 
@@ -432,6 +435,43 @@ handle_touch_bezel_swipe(ShellCompositor *compositor, JsonObject *obj)
 }
 
 static void
+handle_outputs_changed(ShellCompositor *compositor G_GNUC_UNUSED, JsonObject *obj)
+{
+    if (!obj || !json_object_has_member(obj, "outputs"))
+        return;
+    JsonArray *arr = json_object_get_array_member(obj, "outputs");
+    if (!arr || json_array_get_length(arr) == 0) {
+        kajo_comp_ipc_update_cached_hdr_brightness(FALSE, FALSE, 1.0);
+        return;
+    }
+
+    JsonObject *picked = NULL;
+    for (guint i = 0; i < json_array_get_length(arr); i++) {
+        JsonObject *cand = json_array_get_object_element(arr, i);
+        if (!cand)
+            continue;
+        if (!picked)
+            picked = cand;
+        if (json_object_get_boolean_member_with_default(cand, "active", FALSE)) {
+            picked = cand;
+            break;
+        }
+    }
+    if (!picked) {
+        kajo_comp_ipc_update_cached_hdr_brightness(FALSE, FALSE, 1.0);
+        return;
+    }
+
+    gboolean hdr_active = json_object_get_boolean_member_with_default(picked, "hdr_active", FALSE);
+    gdouble hdr_br = json_object_get_double_member_with_default(picked, "hdr_brightness", 1.0);
+    if (!isfinite(hdr_br) || hdr_br < 0.05)
+        hdr_br = (hdr_br > 0.0 && isfinite(hdr_br)) ? 0.05 : 1.0;
+    else if (hdr_br > 1.0)
+        hdr_br = 1.0;
+    kajo_comp_ipc_update_cached_hdr_brightness(TRUE, hdr_active, hdr_br);
+}
+
+static void
 niri_handle_event(ShellCompositor *compositor, const gchar *line)
 {
     GError *error = NULL;
@@ -493,6 +533,8 @@ niri_handle_event(ShellCompositor *compositor, const gchar *line)
         handle_keyboard_layout_switched(compositor, event_obj);
     } else if (g_strcmp0(event_name, "TouchBezelSwipe") == 0) {
         handle_touch_bezel_swipe(compositor, event_obj);
+    } else if (g_strcmp0(event_name, "OutputsChanged") == 0) {
+        handle_outputs_changed(compositor, event_obj);
     }
 
     if (members)
@@ -539,6 +581,8 @@ on_line_read(GObject *source, GAsyncResult *result, gpointer userdata)
             g_warning("niri: event stream connection closed, scheduling auto-reconnect...");
         }
         compositor->connected = FALSE;
+        if (compositor->is_kajo_comp)
+            kajo_comp_ipc_update_cached_hdr_brightness(FALSE, FALSE, 1.0);
         if (compositor->input_stream) {
             g_input_stream_close(G_INPUT_STREAM(compositor->input_stream), NULL, NULL);
             g_clear_object(&compositor->input_stream);
@@ -609,6 +653,8 @@ niri_connect(ShellCompositor *compositor)
         return;
     }
 
+    g_socket_set_timeout(socket, 2);
+
     GSocketAddress *address = g_unix_socket_address_new(socket_path);
 
     if (!g_socket_connect(socket, address, NULL, &error)) {
@@ -648,6 +694,7 @@ niri_connect(ShellCompositor *compositor)
     }
 
     g_socket_set_blocking(socket, FALSE);
+    g_socket_set_timeout(socket, 0);
     g_object_unref(socket);
 
     /* Set up async line reading */
@@ -658,6 +705,7 @@ niri_connect(ShellCompositor *compositor)
 
     /* Start reading events asynchronously */
     niri_read_line_async(compositor);
+    emit_connected_callbacks(compositor);
 }
 
 static gboolean
@@ -842,6 +890,8 @@ niri_send_ipc_request(const char *json_req)
         return NULL;
     }
 
+    g_socket_set_timeout(socket, 2);
+
     GSocketAddress *address = g_unix_socket_address_new(socket_path);
     if (!g_socket_connect(socket, address, NULL, &error)) {
         if (error) g_error_free(error);
@@ -894,12 +944,16 @@ shell_compositor_new(void)
     compositor->keyboard_layout_callbacks = g_array_new(FALSE, FALSE, sizeof(CallbackEntry));
     compositor->windows_changed_callbacks = g_array_new(FALSE, FALSE, sizeof(CallbackEntry));
     compositor->touch_bezel_callbacks = g_array_new(FALSE, FALSE, sizeof(CallbackEntry));
+    compositor->connected_callbacks = g_array_new(FALSE, FALSE, sizeof(CallbackEntry));
     compositor->parser = json_parser_new();
 
     memset(&compositor->focused_window, 0, sizeof(CompositorWindow));
     memset(&compositor->keyboard_layouts, 0, sizeof(CompositorKeyboardLayouts));
 
     niri_connect(compositor);
+    if (!compositor->connected && compositor->reconnect_timer_id == 0) {
+        compositor->reconnect_timer_id = g_timeout_add_seconds(2, on_niri_reconnect_timer, compositor);
+    }
 
     return compositor;
 }
@@ -951,6 +1005,7 @@ shell_compositor_destroy(ShellCompositor *compositor)
     g_array_free(compositor->keyboard_layout_callbacks, TRUE);
     g_array_free(compositor->windows_changed_callbacks, TRUE);
     g_array_free(compositor->touch_bezel_callbacks, TRUE);
+    g_array_free(compositor->connected_callbacks, TRUE);
 
     g_clear_object(&compositor->parser);
 
@@ -1045,6 +1100,17 @@ shell_compositor_on_touch_bezel_swipe(ShellCompositor *compositor,
     g_array_append_val(compositor->touch_bezel_callbacks, entry);
 }
 
+void
+shell_compositor_on_connected(ShellCompositor *compositor,
+                              CompositorConnectedCallback cb,
+                              gpointer userdata)
+{
+    g_return_if_fail(compositor != NULL);
+    g_return_if_fail(cb != NULL);
+    CallbackEntry entry = { .callback = (gpointer)cb, .userdata = userdata };
+    g_array_append_val(compositor->connected_callbacks, entry);
+}
+
 static void
 remove_callback_from_array(GArray *arr, gpointer userdata)
 {
@@ -1068,6 +1134,7 @@ shell_compositor_remove_callbacks(ShellCompositor *compositor, gpointer userdata
     remove_callback_from_array(compositor->keyboard_layout_callbacks, userdata);
     remove_callback_from_array(compositor->windows_changed_callbacks, userdata);
     remove_callback_from_array(compositor->touch_bezel_callbacks, userdata);
+    remove_callback_from_array(compositor->connected_callbacks, userdata);
 }
 
 void

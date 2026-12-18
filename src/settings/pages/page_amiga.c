@@ -78,6 +78,8 @@ find_profile_idx(const char *id)
 static void
 read_ui_into_cfg(SettingsPageAmiga *self, KajoAmigaCfg *out)
 {
+    out->default_exception_mask = self->saved ? self->saved->default_exception_mask : 0;
+
     g_free(out->amiberry_bin);
     out->amiberry_bin = g_strdup(gtk_editable_get_text(GTK_EDITABLE(self->entry_amiberry)));
     guint pidx = MIN(gtk_drop_down_get_selected(GTK_DROP_DOWN(self->dd_profile)), 3u);
@@ -338,7 +340,13 @@ action_save_amiga(gpointer ud)
     if (!self || self->syncing_ui) return;
     g_autoptr(KajoAmigaCfg) draft = kajo_amiga_cfg_new_default();
     read_ui_into_cfg(self, draft);
-    kajo_config_store_update_amiga(NULL, mutate_save_amiga, draft, NULL);
+    g_autoptr(GError) err = NULL;
+    if (!kajo_config_store_update_amiga(NULL, mutate_save_amiga, draft, &err)) {
+        settings_page_set_dirty(GTK_WIDGET(self), TRUE);
+        settings_page_set_live_status(GTK_WIDGET(self), "SAVE FAILED",
+                                      err ? err->message : "Failed to save amiga.toml");
+        return;
+    }
 
     g_clear_pointer(&self->saved, kajo_amiga_cfg_free);
     self->saved = kajo_amiga_cfg_copy(draft);

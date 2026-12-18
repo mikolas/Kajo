@@ -434,6 +434,15 @@ cancel_transitions_for_tree(CompFxSystem *sys, const struct wlr_scene_tree *tree
     }
 }
 
+static bool
+anchor_never_accepts_input(struct wlr_scene_buffer *buffer, double *sx, double *sy)
+{
+    (void)buffer;
+    (void)sx;
+    (void)sy;
+    return false;
+}
+
 static CompFxTransition *
 create_transition(CompFxSystem *sys,
                   struct wlr_scene_tree *parent_tree,
@@ -490,7 +499,8 @@ create_transition(CompFxSystem *sys,
         free(tr);
         return NULL;
     }
-    tr->anchor->node.data = tr;
+    tr->anchor->node.data           = tr;
+    tr->anchor->point_accepts_input = anchor_never_accepts_input;
     wlr_scene_node_set_position(&tr->anchor->node, prev_box.x, prev_box.y);
     wlr_scene_buffer_set_dest_size(tr->anchor, prev_box.width, prev_box.height);
 
@@ -500,7 +510,7 @@ create_transition(CompFxSystem *sys,
     if (src_tree) {
         tr->src_tree_destroy.notify = handle_transition_src_tree_destroy;
         wl_signal_add(&src_tree->node.events.destroy, &tr->src_tree_destroy);
-        wlr_scene_node_place_above(&tr->anchor->node, &src_tree->node);
+        wlr_scene_node_place_below(&tr->anchor->node, &src_tree->node);
         wlr_scene_node_set_enabled(&src_tree->node, false);
     } else if (place_below_node && place_below_node->parent == parent_tree) {
         /* Place close snapshot at the closing window's exact Z-order (above bg, below overlays). */

@@ -145,13 +145,27 @@ static void on_keyboard_layout_changed(ShellCompositor *compositor G_GNUC_UNUSED
 {
     KeyboardLayoutWidget *kl = userdata;
 
-    /* Check if layouts list changed (rebuild radios) */
+    /* Check if layouts list changed (compare count capped to MAX_LAYOUTS and names) */
     const CompositorKeyboardLayouts *layouts = shell_compositor_get_keyboard_layouts(kl->compositor);
     if (layouts && layouts->names) {
         gint count = 0;
-        while (layouts->names[count]) count++;
-        if (count != kl->num_radios)
+        while (layouts->names[count] && count < MAX_LAYOUTS) count++;
+        gboolean needs_rebuild = (count != kl->num_radios);
+        if (!needs_rebuild) {
+            for (gint i = 0; i < count; i++) {
+                const gchar *cur = kl->radio_buttons[i]
+                    ? gtk_check_button_get_label(GTK_CHECK_BUTTON(kl->radio_buttons[i]))
+                    : NULL;
+                if (g_strcmp0(cur, layouts->names[i]) != 0) {
+                    needs_rebuild = TRUE;
+                    break;
+                }
+            }
+        }
+        if (needs_rebuild)
             keyboard_layout_rebuild_radios(kl);
+    } else if (kl->num_radios > 0) {
+        keyboard_layout_rebuild_radios(kl);
     }
 
     keyboard_layout_update_panel(kl);

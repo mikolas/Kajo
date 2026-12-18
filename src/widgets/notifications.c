@@ -1,4 +1,5 @@
 #include "widget.h"
+#include "../common/kajo_widget_detach.h"
 #include "../notifications/daemon.h"
 #include "../compositor/compositor.h"
 #include "../shell.h"
@@ -399,11 +400,7 @@ notifications_widget_destroy(ShellWidget *widget)
         if (nw->list_vbox)
             notifications_clear_container(nw->list_vbox, nw);
         if (nw->popover)
-            g_signal_handlers_disconnect_by_data(nw->popover, nw);
-        if (nw->clear_btn)
-            g_signal_handlers_disconnect_by_data(nw->clear_btn, nw);
-        if (nw->settings_btn)
-            g_signal_handlers_disconnect_by_data(nw->settings_btn, nw);
+            kajo_widget_disconnect_tree_by_data(nw->popover, nw);
         if (nw->base.app && shell_app_get_notification_daemon(nw->base.app)) {
             shell_notification_daemon_remove_callbacks(
                 shell_app_get_notification_daemon(nw->base.app), nw);
@@ -452,6 +449,17 @@ notifications_widget_test_rebuild_cards(ShellWidget *widget)
         rebuild_notification_cards(nw);
 }
 
+static void
+notifications_widget_on_config_changed(ShellWidget *widget)
+{
+    NotificationsWidget *nw = (NotificationsWidget *)widget;
+    if (!nw)
+        return;
+    if (nw->icon_img)
+        gtk_image_set_pixel_size(GTK_IMAGE(nw->icon_img), shell_widget_get_icon_size(widget));
+    update_notification_badge(nw);
+}
+
 const ShellWidgetClass notifications_widget_class = {
     .id = "notifications",
     .name = "Notification Center",
@@ -460,4 +468,5 @@ const ShellWidgetClass notifications_widget_class = {
     .get_widget = notifications_widget_get_widget,
     .enable = notifications_widget_enable,
     .disable = notifications_widget_disable,
+    .on_config_changed = notifications_widget_on_config_changed,
 };

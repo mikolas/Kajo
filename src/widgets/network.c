@@ -265,7 +265,7 @@ refresh_network_state(NetworkWidget *net)
         fetch_primary_connection_info(net, primary_path);
         g_variant_unref(primary_var);
     } else {
-        net->is_connected = FALSE;
+        fetch_primary_connection_info(net, NULL);
     }
 
     update_network_ui(net);
@@ -502,6 +502,17 @@ build_network_popover(NetworkWidget *net)
 }
 
 static void
+on_nm_name_owner_changed(GObject *object G_GNUC_UNUSED,
+                         GParamSpec *pspec G_GNUC_UNUSED,
+                         gpointer user_data)
+{
+    NetworkWidget *net = user_data;
+    if (!net)
+        return;
+    refresh_network_state(net);
+}
+
+static void
 on_nm_proxy_ready(GObject *source G_GNUC_UNUSED, GAsyncResult *res, gpointer user_data)
 {
     g_autoptr(KajoAliveToken) tok = user_data;
@@ -519,6 +530,8 @@ on_nm_proxy_ready(GObject *source G_GNUC_UNUSED, GAsyncResult *res, gpointer use
     net->nm_proxy = g_steal_pointer(&proxy);
     g_signal_connect(net->nm_proxy, "g-properties-changed",
                      G_CALLBACK(on_nm_properties_changed), net);
+    g_signal_connect(net->nm_proxy, "notify::g-name-owner",
+                     G_CALLBACK(on_nm_name_owner_changed), net);
     refresh_network_state(net);
 }
 

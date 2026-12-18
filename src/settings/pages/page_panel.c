@@ -256,10 +256,15 @@ action_save_panel(gpointer user_data)
     if (!self)
         return;
 
-    if (kajo_config_store_update_shell(NULL, mutate_page_panel_cfg, self, NULL)) {
-        settings_send_ipc_command("reload-config");
+    g_autoptr(GError) err = NULL;
+    if (!kajo_config_store_update_shell(NULL, mutate_page_panel_cfg, self, &err)) {
+        settings_page_set_dirty(GTK_WIDGET(self), TRUE);
+        settings_page_set_live_status(GTK_WIDGET(self), "SAVE FAILED",
+                                      err ? err->message : "Failed to save shell.toml");
+        return;
     }
 
+    settings_send_ipc_command("reload-config");
     niri_reload_config();
     update_panel_badges_and_telemetry(self);
     settings_page_set_dirty(GTK_WIDGET(self), FALSE);
@@ -402,11 +407,11 @@ build_page_panel(void)
         "Exclusive layer-shell zone vs floating overlay",
         self->seg_osk_push));
 
-    GtkWidget *w_osk_h = create_scale_with_badge(180, 420, 10, 260, "%.0fpx", &self->scale_osk_height, NULL);
+    GtkWidget *w_osk_h = create_scale_with_badge(180, 400, 10, 260, "%.0fpx", &self->scale_osk_height, NULL);
     gtk_box_append(GTK_BOX(self->card_osk), create_boxed_row(
         "↕",
         "Virtual Keyboard Height",
-        "180px compact .. 420px tall layout",
+        "180px compact .. 400px tall layout",
         w_osk_h));
 
     settings_bento_add_full(GTK_WIDGET(self), self->card_osk);

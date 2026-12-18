@@ -566,6 +566,8 @@ on_reset_surfaces_btn_clicked(GtkButton *btn G_GNUC_UNUSED, gpointer user_data)
     apply_surface_preset(self, &SURFACE_PRESETS[0]);
 }
 
+static void sync_external_theme_ui(SettingsPageTheme *self);
+
 static void
 action_revert_theme(gpointer user_data)
 {
@@ -607,6 +609,7 @@ action_revert_theme(gpointer user_data)
     update_custom_swatch_css(self);
     self->syncing_ui = FALSE;
 
+    sync_external_theme_ui(self);
     update_theme_telemetry_and_dirty(self);
 }
 
@@ -654,8 +657,6 @@ mutate_save_theme(KajoThemeCfg *draft, gpointer user_data)
     draft->theme_external_qt     = s->theme_external_qt;
 }
 
-static void sync_external_theme_ui(SettingsPageTheme *self);
-
 static void
 action_save_theme(gpointer user_data)
 {
@@ -676,7 +677,13 @@ action_save_theme(gpointer user_data)
         draft.font_badge_size_px = 11;
 
     SaveThemeCtx ctx = { .src = &draft };
-    kajo_config_store_update_theme(NULL, mutate_save_theme, &ctx, NULL);
+    g_autoptr(GError) err = NULL;
+    if (!kajo_config_store_update_theme(NULL, mutate_save_theme, &ctx, &err)) {
+        settings_page_set_dirty(GTK_WIDGET(self), TRUE);
+        settings_page_set_live_status(GTK_WIDGET(self), "SAVE FAILED",
+                                      err ? err->message : "Failed to save theme.toml");
+        return;
+    }
 
     g_autoptr(KajoThemeCfgRef) saved = kajo_config_store_acquire_theme(NULL);
     shell_theme_sync_from_theme_cfg(saved ? saved : &draft);

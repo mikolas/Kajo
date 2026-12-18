@@ -303,45 +303,54 @@ load_existing_niri_config(SettingsPageNiri *self)
     }
 
     /* 4. Read kajo-comp comp.toml & rules.toml (plus conf.d/ drop-ins) */
-    kajo_config_comp_read_layout_and_layers(
-        NULL, &self->gap_px, NIRI_NS_IDS, self->ns_opacity, N_NIRI_NAMESPACES);
-    kajo_config_comp_read_effects(
-        NULL, &self->fx_cfg, NIRI_NS_IDS, self->ns_xray, N_NIRI_NAMESPACES);
+    gboolean use_kajo_comp = shell_compositor_is_kajo_comp();
+    if (use_kajo_comp) {
+        kajo_config_comp_read_layout_and_layers(
+            NULL, &self->gap_px, NIRI_NS_IDS, self->ns_opacity, N_NIRI_NAMESPACES);
+        kajo_config_comp_read_effects(
+            NULL, &self->fx_cfg, NIRI_NS_IDS, self->ns_xray, N_NIRI_NAMESPACES);
+    } else {
+        /* Preserve Niri KDL values for gap_px, ns_opacity, ns_xray, and transition shaders;
+         * only load comp.toml effects/overview defaults into fx_cfg. */
+        kajo_config_comp_read_effects(NULL, &self->fx_cfg, NULL, NULL, 0);
+    }
     self->color_filter_idx = page_niri_color_filter_index_from_id(self->fx_cfg.color_filter);
 
-    /* Apply comp.toml [effects.transitions] when present (overrides KDL fallback) */
-    for (guint i = 0; i < N_OPEN_PRESETS; i++) {
-        if (g_ascii_strcasecmp(PAGE_NIRI_OPEN_PRESETS[i].id, self->fx_cfg.open_preset) == 0) {
-            self->open_preset_idx = i;
-            break;
+    if (use_kajo_comp) {
+        /* Apply comp.toml [effects.transitions] when running kajo-comp */
+        for (guint i = 0; i < N_OPEN_PRESETS; i++) {
+            if (g_ascii_strcasecmp(PAGE_NIRI_OPEN_PRESETS[i].id, self->fx_cfg.open_preset) == 0) {
+                self->open_preset_idx = i;
+                break;
+            }
         }
-    }
-    if (self->fx_cfg.open_duration_ms >= 50 && self->fx_cfg.open_duration_ms <= 800)
-        self->open_duration_ms = self->fx_cfg.open_duration_ms;
-    for (guint i = 0; i < N_CURVES; i++) {
-        if (g_ascii_strcasecmp(PAGE_NIRI_CURVE_NAMES[i], self->fx_cfg.open_curve) == 0) {
-            self->open_curve_idx = i;
-            break;
+        if (self->fx_cfg.open_duration_ms >= 50 && self->fx_cfg.open_duration_ms <= 800)
+            self->open_duration_ms = self->fx_cfg.open_duration_ms;
+        for (guint i = 0; i < N_CURVES; i++) {
+            if (g_ascii_strcasecmp(PAGE_NIRI_CURVE_NAMES[i], self->fx_cfg.open_curve) == 0) {
+                self->open_curve_idx = i;
+                break;
+            }
         }
-    }
-    for (guint i = 0; i < N_CLOSE_PRESETS; i++) {
-        if (g_ascii_strcasecmp(PAGE_NIRI_CLOSE_PRESETS[i].id, self->fx_cfg.close_preset) == 0) {
-            self->close_preset_idx = i;
-            break;
+        for (guint i = 0; i < N_CLOSE_PRESETS; i++) {
+            if (g_ascii_strcasecmp(PAGE_NIRI_CLOSE_PRESETS[i].id, self->fx_cfg.close_preset) == 0) {
+                self->close_preset_idx = i;
+                break;
+            }
         }
-    }
-    if (self->fx_cfg.close_duration_ms >= 50 && self->fx_cfg.close_duration_ms <= 800)
-        self->close_duration_ms = self->fx_cfg.close_duration_ms;
-    for (guint i = 0; i < N_CURVES; i++) {
-        if (g_ascii_strcasecmp(PAGE_NIRI_CURVE_NAMES[i], self->fx_cfg.close_curve) == 0) {
-            self->close_curve_idx = i;
-            break;
+        if (self->fx_cfg.close_duration_ms >= 50 && self->fx_cfg.close_duration_ms <= 800)
+            self->close_duration_ms = self->fx_cfg.close_duration_ms;
+        for (guint i = 0; i < N_CURVES; i++) {
+            if (g_ascii_strcasecmp(PAGE_NIRI_CURVE_NAMES[i], self->fx_cfg.close_curve) == 0) {
+                self->close_curve_idx = i;
+                break;
+            }
         }
-    }
-    for (guint i = 0; i < N_RESIZE_PRESETS; i++) {
-        if (g_ascii_strcasecmp(PAGE_NIRI_RESIZE_PRESETS[i].id, self->fx_cfg.resize_preset) == 0) {
-            self->resize_preset_idx = i;
-            break;
+        for (guint i = 0; i < N_RESIZE_PRESETS; i++) {
+            if (g_ascii_strcasecmp(PAGE_NIRI_RESIZE_PRESETS[i].id, self->fx_cfg.resize_preset) == 0) {
+                self->resize_preset_idx = i;
+                break;
+            }
         }
     }
 
@@ -650,8 +659,17 @@ save_and_reload_niri_config(SettingsPageNiri *self)
             op_buf);
     }
 
-    g_file_set_contents(layer_path, layer_kdl->str, layer_kdl->len, NULL);
+    g_autoptr(GError) kdl_err = NULL;
+    gboolean use_kajo_comp = shell_compositor_is_kajo_comp();
+    gboolean kdl_ok = g_file_set_contents(layer_path, layer_kdl->str, layer_kdl->len, &kdl_err);
     g_string_free(layer_kdl, TRUE);
+    if (!kdl_ok && !use_kajo_comp) {
+        settings_page_set_dirty(GTK_WIDGET(self), TRUE);
+        settings_page_set_live_status(GTK_WIDGET(self), "SAVE FAILED",
+                                      kdl_err ? kdl_err->message : "Failed to save 40-layer-rules.kdl");
+        return;
+    }
+    g_clear_error(&kdl_err);
 
     /* 2. Update 30-layout-animations.kdl */
     g_autofree gchar *anim_block_str = build_animations_kdl_block(self);
@@ -692,9 +710,14 @@ save_and_reload_niri_config(SettingsPageNiri *self)
         accent_hex,
         anim_block_str);
 
-    g_file_set_contents(kajo_path, kdl_content, -1, NULL);
+    if (!g_file_set_contents(kajo_path, kdl_content, -1, &kdl_err) && !use_kajo_comp) {
+        settings_page_set_dirty(GTK_WIDGET(self), TRUE);
+        settings_page_set_live_status(GTK_WIDGET(self), "SAVE FAILED",
+                                      kdl_err ? kdl_err->message : "Failed to save 00-kajo.kdl");
+        return;
+    }
 
-    /* 4. Patch kajo-comp comp.toml ([layout], [effects], [effects.transitions]) and rules.toml */
+    /* 4. Patch kajo-comp comp.toml ([layout], [effects], [effects.transitions]) and rules.toml in one pass */
     guint op_i = self->open_preset_idx < N_OPEN_PRESETS ? self->open_preset_idx : 0;
     guint oc_i = self->open_curve_idx < N_CURVES ? self->open_curve_idx : 0;
     guint cp_i = self->close_preset_idx < N_CLOSE_PRESETS ? self->close_preset_idx : 0;
@@ -720,10 +743,15 @@ save_and_reload_niri_config(SettingsPageNiri *self)
     self->fx_cfg.overview_duration_ms      = self->overview_duration_ms;
     self->fx_cfg.overview_close_bounce_pct = self->overview_close_bounce_pct;
 
-    kajo_config_comp_save_layout_and_layers(
-        NULL, self->gap_px, NIRI_NS_IDS, self->ns_opacity, N_NIRI_NAMESPACES, NULL);
-    kajo_config_comp_save_effects(
-        NULL, &self->fx_cfg, NIRI_NS_IDS, self->ns_xray, N_NIRI_NAMESPACES, NULL);
+    g_autoptr(GError) comp_err = NULL;
+    if (!kajo_config_comp_save_all(NULL, self->gap_px, &self->fx_cfg,
+                                   NIRI_NS_IDS, self->ns_opacity, self->ns_xray,
+                                   N_NIRI_NAMESPACES, &comp_err)) {
+        settings_page_set_dirty(GTK_WIDGET(self), TRUE);
+        settings_page_set_live_status(GTK_WIDGET(self), "SAVE FAILED",
+                                      comp_err ? comp_err->message : "Failed to save compositor TOML");
+        return;
+    }
 
     shell_compositor_reload_config();
 

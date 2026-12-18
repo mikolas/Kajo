@@ -14,7 +14,7 @@ ShellScreensaver *shell_screensaver_new(ShellApp *app);
 void              shell_screensaver_destroy(ShellScreensaver *self);
 
 void              shell_screensaver_start(ShellScreensaver *self);
-void              shell_screensaver_stop(ShellScreensaver *self);
+void              shell_screensaver_stop(ShellScreensaver *self, gboolean wake_dpms);
 gboolean          shell_screensaver_is_active(ShellScreensaver *self);
 void              shell_screensaver_set_dpms_off(ShellScreensaver *self, gboolean dpms_off);
 

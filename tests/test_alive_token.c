@@ -320,29 +320,36 @@ test_weak_ref_completion_after_object_unref(void)
     g_assert_cmpint(freed_count, ==, 1);
 }
 
-/* ─── 6. shell_dbus_bluez_device_action_async accepts GCancellable ─── */
+/* ─── 6. shell_dbus_bluez_device_action_async accepts GCancellable & returns valid GTask ─── */
+
+static gboolean g_bluez_saw_valid_cancelled_result = FALSE;
 
 static void
 on_bluez_action_done(GObject *source G_GNUC_UNUSED,
-                     GAsyncResult *res G_GNUC_UNUSED,
+                     GAsyncResult *res,
                      gpointer user_data)
 {
     g_autoptr(KajoAliveToken) tok = user_data;
     g_probe.callback_ran = TRUE;
     if (kajo_alive_token_get(tok) != NULL)
         g_probe.saw_alive_owner = TRUE;
+    g_autoptr(GError) err = NULL;
+    gboolean ok = (res != NULL) ? shell_dbus_bluez_device_action_finish(res, &err) : FALSE;
+    if (!ok && g_error_matches(err, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+        g_bluez_saw_valid_cancelled_result = TRUE;
 }
 
 static void
 test_bluez_action_async_cancellable(void)
 {
     g_probe = (RaceProbe){ 0 };
+    g_bluez_saw_valid_cancelled_result = FALSE;
     int owner = 1;
     KajoAliveToken *tok = kajo_alive_token_new(&owner);
     g_autoptr(GCancellable) cancel = g_cancellable_new();
     g_cancellable_cancel(cancel);
 
-    /* Pre-cancelled cancellable must be accepted and complete immediately without blocking. */
+    /* Pre-cancelled cancellable must complete with a valid GTask returning G_IO_ERROR_CANCELLED. */
     shell_dbus_bluez_device_action_async(
         "/org/bluez/hci0/dev_00_11_22_33_44_55",
         "Connect",
@@ -350,11 +357,41 @@ test_bluez_action_async_cancellable(void)
         on_bluez_action_done,
         kajo_alive_token_ref(tok));
 
+    while (!g_probe.callback_ran)
+        g_main_context_iteration(NULL, TRUE);
+
     g_assert_true(g_probe.callback_ran);
     g_assert_true(g_probe.saw_alive_owner);
+    g_assert_true(g_bluez_saw_valid_cancelled_result);
 
     kajo_alive_token_invalidate(tok);
     kajo_alive_token_unref(tok);
+}
+
+static void
+on_nm_connect_cancelled_done(const char *error_message, gpointer user_data)
+{
+    gchar **out_err = user_data;
+    *out_err = g_strdup(error_message);
+}
+
+static void
+test_nm_connect_ap_cancellable(void)
+{
+    g_autoptr(GCancellable) cancel = g_cancellable_new();
+    g_cancellable_cancel(cancel);
+    g_autofree gchar *err_msg = NULL;
+
+    shell_dbus_nm_connect_ap_cancellable_async(
+        "/org/freedesktop/NetworkManager/AccessPoint/1",
+        "TestSSID",
+        SHELL_AP_SEC_PSK,
+        "supersecretpassword",
+        cancel,
+        on_nm_connect_cancelled_done,
+        &err_msg);
+
+    g_assert_cmpstr(err_msg, ==, "Cancelled");
 }
 
 int
@@ -372,5 +409,7 @@ main(int argc, char *argv[])
                     test_weak_ref_completion_after_object_unref);
     g_test_add_func("/common/alive-token/bluez-action-cancellable",
                     test_bluez_action_async_cancellable);
+    g_test_add_func("/common/alive-token/nm-connect-ap-cancellable",
+                    test_nm_connect_ap_cancellable);
     return g_test_run();
 }

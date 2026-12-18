@@ -340,13 +340,23 @@ settings_window_sync_active_page_chrome(SettingsApp *app_ctx)
 
     if (st->has_save_revert) {
         if (st->is_dirty) {
-            gtk_widget_add_css_class(app_ctx->footer_state_badge, "accent");
-            gtk_label_set_text(GTK_LABEL(app_ctx->footer_state_badge),
-                               app_ctx->is_narrow_mode
-                                   ? "● UNSAVED"
-                                   : "● UNSAVED CHANGES — PREVIEW ONLY");
-            gtk_label_set_text(GTK_LABEL(app_ctx->footer_status_lbl),
-                               "Click SAVE & APPLY to write ~/.config/kajo/*.toml");
+            gboolean is_err = (g_strcmp0(st->live_badge_text, "SAVE FAILED") == 0);
+            gtk_widget_add_css_class(app_ctx->footer_state_badge, is_err ? "warn" : "accent");
+            if (is_err) {
+                gtk_label_set_text(GTK_LABEL(app_ctx->footer_state_badge),
+                                   app_ctx->is_narrow_mode ? "⚠ FAILED" : "⚠ SAVE FAILED");
+                gtk_label_set_text(GTK_LABEL(app_ctx->footer_status_lbl),
+                                   st->live_status_text
+                                       ? st->live_status_text
+                                       : "Failed to save configuration");
+            } else {
+                gtk_label_set_text(GTK_LABEL(app_ctx->footer_state_badge),
+                                   app_ctx->is_narrow_mode
+                                       ? "● UNSAVED"
+                                       : "● UNSAVED CHANGES — PREVIEW ONLY");
+                gtk_label_set_text(GTK_LABEL(app_ctx->footer_status_lbl),
+                                   "Click SAVE & APPLY to write ~/.config/kajo/*.toml");
+            }
         } else {
             gtk_widget_add_css_class(app_ctx->footer_state_badge, "success");
             gtk_label_set_text(GTK_LABEL(app_ctx->footer_state_badge),
@@ -949,7 +959,7 @@ desktop_settings_window_new_with_page(GtkApplication *app, const char *initial_p
     gtk_widget_set_halign(app_ctx->hdr_title_lbl, GTK_ALIGN_START);
     gtk_widget_set_valign(app_ctx->hdr_title_lbl, GTK_ALIGN_CENTER);
 
-    app_ctx->hdr_page_badge = gtk_label_new("01 / 13 • DISPLAYS");
+    app_ctx->hdr_page_badge = gtk_label_new("01 / 14 • DISPLAYS");
     gtk_widget_add_css_class(app_ctx->hdr_page_badge, "shell-popover-badge");
     gtk_widget_add_css_class(app_ctx->hdr_page_badge, "accent");
     gtk_widget_set_valign(app_ctx->hdr_page_badge, GTK_ALIGN_CENTER);

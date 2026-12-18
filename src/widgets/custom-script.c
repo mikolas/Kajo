@@ -72,19 +72,24 @@ custom_script_widget_configure(ShellWidget *widget, const ShellWidgetConfig *wc)
         interval_changed = TRUE;
     }
 
-    if (wc->exec_cmd) {
-        exec_cmd_changed = (g_strcmp0(cs->exec_cmd, wc->exec_cmd) != 0);
-        gchar *copy = g_strdup(wc->exec_cmd);
+    const gchar *new_exec = (wc->exec_cmd && *wc->exec_cmd) ? wc->exec_cmd : NULL;
+    if (g_strcmp0(cs->exec_cmd, new_exec) != 0) {
+        exec_cmd_changed = TRUE;
+        gchar *copy = g_strdup(new_exec);
         g_free(cs->exec_cmd);
         cs->exec_cmd = copy;
     }
-    if (wc->click_left_cmd) {
-        gchar *copy = g_strdup(wc->click_left_cmd);
+
+    const gchar *new_left = (wc->click_left_cmd && *wc->click_left_cmd) ? wc->click_left_cmd : NULL;
+    if (g_strcmp0(cs->click_left_cmd, new_left) != 0) {
+        gchar *copy = g_strdup(new_left);
         g_free(cs->click_left_cmd);
         cs->click_left_cmd = copy;
     }
-    if (wc->click_right_cmd) {
-        gchar *copy = g_strdup(wc->click_right_cmd);
+
+    const gchar *new_right = (wc->click_right_cmd && *wc->click_right_cmd) ? wc->click_right_cmd : NULL;
+    if (g_strcmp0(cs->click_right_cmd, new_right) != 0) {
+        gchar *copy = g_strdup(new_right);
         g_free(cs->click_right_cmd);
         cs->click_right_cmd = copy;
     }

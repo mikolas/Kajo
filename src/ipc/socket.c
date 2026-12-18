@@ -8,6 +8,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 struct _ShellIPCSocket {
     ShellApp *app;
@@ -21,8 +23,22 @@ static gchar *
 get_ipc_socket_path(void)
 {
     const gchar *runtime_dir = g_getenv("XDG_RUNTIME_DIR");
-    if (!runtime_dir) {
-        runtime_dir = "/tmp";
+    if (!runtime_dir || !*runtime_dir) {
+        runtime_dir = g_get_user_runtime_dir();
+    }
+    if (!runtime_dir || !*runtime_dir || g_strcmp0(runtime_dir, "/tmp") == 0) {
+        return NULL;
+    }
+
+    struct stat st;
+    if (g_stat(runtime_dir, &st) != 0) {
+        if (g_mkdir_with_parents(runtime_dir, 0700) != 0 || g_stat(runtime_dir, &st) != 0)
+            return NULL;
+    }
+    if (!S_ISDIR(st.st_mode) || st.st_uid != geteuid() || (st.st_mode & 0077) != 0) {
+        g_warning("ipc: refusing insecure runtime dir '%s' (must be uid %u, mode 0700)",
+                  runtime_dir, (unsigned)geteuid());
+        return NULL;
     }
     return g_build_filename(runtime_dir, "kajo.sock", NULL);
 }
@@ -31,7 +47,9 @@ static gboolean
 toggle_launcher_idle_cb(gpointer user_data)
 {
     ShellApp *app = user_data;
-    if (app && app->launcher) {
+    if (!app || !shell_app_is_session_active(app))
+        return G_SOURCE_REMOVE;
+    if (app->launcher) {
         shell_launcher_surface_toggle(app->launcher);
     }
     return G_SOURCE_REMOVE;
@@ -41,7 +59,9 @@ static gboolean
 show_launcher_idle_cb(gpointer user_data)
 {
     ShellApp *app = user_data;
-    if (app && app->launcher) {
+    if (!app || !shell_app_is_session_active(app))
+        return G_SOURCE_REMOVE;
+    if (app->launcher) {
         shell_launcher_surface_show(app->launcher);
     }
     return G_SOURCE_REMOVE;
@@ -337,6 +357,11 @@ shell_ipc_socket_new(ShellApp *app)
     ipc->pending_sources = g_array_new(FALSE, FALSE, sizeof(guint));
     ipc->active_clients = g_ptr_array_new();
 
+    if (!ipc->socket_path) {
+        g_warning("ipc: unable to determine secure runtime directory for kajo.sock");
+        return ipc;
+    }
+
     /* Unlink old socket file if left over */
     g_unlink(ipc->socket_path);
 
@@ -344,7 +369,14 @@ shell_ipc_socket_new(ShellApp *app)
     GSocketAddress *address = g_unix_socket_address_new(ipc->socket_path);
     ipc->service = g_socket_service_new();
 
-    if (g_socket_listener_add_address(G_SOCKET_LISTENER(ipc->service), address, G_SOCKET_TYPE_STREAM, G_SOCKET_PROTOCOL_DEFAULT, NULL, NULL, &error)) {
+    mode_t old_mask = umask(0077);
+    gboolean bound = g_socket_listener_add_address(
+        G_SOCKET_LISTENER(ipc->service), address,
+        G_SOCKET_TYPE_STREAM, G_SOCKET_PROTOCOL_DEFAULT, NULL, NULL, &error);
+    umask(old_mask);
+
+    if (bound) {
+        (void)g_chmod(ipc->socket_path, 0600);
         g_signal_connect(ipc->service, "incoming", G_CALLBACK(on_incoming_connection), ipc);
         g_socket_service_start(ipc->service);
     } else {

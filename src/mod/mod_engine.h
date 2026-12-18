@@ -143,14 +143,17 @@ typedef struct {
     void     (*poll_telemetry)(KajoModEngine *eng, KajoModTelemetry *out_tel);
 } KajoModEngineVTable;
 
+struct _KajoModArchiveCacheEntry;
+
 struct _KajoModEngine {
-    const KajoModEngineVTable *vt;
-    gpointer                   priv;
-    KajoModMetadata            meta;
-    KajoModDspConfig           dsp;
-    double                     pos_sec;
-    gchar                     *archive_nfo_name;
-    gchar                     *archive_nfo_text;
+    const KajoModEngineVTable        *vt;
+    gpointer                          priv;
+    KajoModMetadata                   meta;
+    KajoModDspConfig                  dsp;
+    double                            pos_sec;
+    gchar                            *archive_nfo_name;
+    gchar                            *archive_nfo_text;
+    struct _KajoModArchiveCacheEntry *archive_pin;
 };
 
 /* Metadata helpers */
@@ -172,6 +175,7 @@ gboolean          kajo_mod_is_c64_sid_magic(const guint8 *hdr, gsize len);
 gboolean          kajo_mod_is_amiga_mod_magic(const guint8 *hdr, gsize len, const gchar *basename, guint *out_channels);
 void              kajo_mod_parse_protracker_samples(const guint8 *data, gsize len, GArray *out_samples, gchar **out_song_title);
 KajoModEngineKind kajo_mod_probe_file(const gchar *path, gchar **out_format_hint);
+KajoModEngineKind kajo_mod_probe_filename(const gchar *filename, gchar **out_format_hint);
 
 /* Engine lifecycle & dispatch */
 KajoModEngine *kajo_mod_engine_open(const gchar            *path,
@@ -180,6 +184,8 @@ KajoModEngine *kajo_mod_engine_open(const gchar            *path,
                                     const gchar            *archive_nfo_name,
                                     const gchar            *archive_nfo_text,
                                     GError                **error);
+void           kajo_mod_engine_attach_archive_pin(KajoModEngine                    *eng,
+                                                  struct _KajoModArchiveCacheEntry *entry);
 void           kajo_mod_engine_free(KajoModEngine *eng);
 int            kajo_mod_engine_render(KajoModEngine *eng, int16_t *stereo_frames, int max_frames, gboolean *out_song_ended);
 gboolean       kajo_mod_engine_seek(KajoModEngine *eng, double target_sec);
@@ -196,6 +202,9 @@ const KajoModEngineVTable *kajo_mod_backend_xmp_vtable(void);
 
 /* Direct UADE probe helper (thread-safe via dedicated probe lock) */
 gboolean kajo_mod_uade_probe_file(const gchar *path, gchar **out_ext);
+void     kajo_mod_uade_probe_shutdown(void);
+void     kajo_mod_uade_probe_set_idle_timeout_ms(guint timeout_ms);
+gboolean kajo_mod_uade_probe_is_alive(void);
 
 G_DEFINE_AUTOPTR_CLEANUP_FUNC(KajoModEngine, kajo_mod_engine_free)
 

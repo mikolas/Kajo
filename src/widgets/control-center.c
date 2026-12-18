@@ -210,6 +210,7 @@ cc_profiles_proxy_ready(GObject *source G_GNUC_UNUSED, GAsyncResult *res, gpoint
     }
     cc->profiles_proxy = g_steal_pointer(&proxy);
     g_signal_connect_swapped(cc->profiles_proxy, "g-properties-changed", G_CALLBACK(cc_update_profile_radios), cc);
+    g_signal_connect_swapped(cc->profiles_proxy, "notify::g-name-owner", G_CALLBACK(cc_update_profile_radios), cc);
     cc_update_profile_radios(cc);
 }
 
@@ -238,6 +239,17 @@ cc_update_profile_radios(ControlCenterWidget *cc)
 }
 
 static void
+on_cc_set_profile_done(GObject *source, GAsyncResult *res, gpointer user_data G_GNUC_UNUSED)
+{
+    g_autoptr(GError) err = NULL;
+    g_autoptr(GVariant) reply = g_dbus_proxy_call_finish(G_DBUS_PROXY(source), res, &err);
+    (void)reply;
+    if (err && !g_error_matches(err, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
+        g_warning("control-center: PowerProfiles.ActiveProfile set failed: %s", err->message);
+    }
+}
+
+static void
 cc_set_profile(ControlCenterWidget *cc, const gchar *profile)
 {
     if (!cc->profiles_proxy || cc->updating_profile)
@@ -247,7 +259,7 @@ cc_set_profile(ControlCenterWidget *cc, const gchar *profile)
                       "org.freedesktop.DBus.Properties.Set",
                       g_variant_new("(ssv)", POWER_PROFILES_IFACE,
                                     "ActiveProfile", g_variant_new_string(profile)),
-                      G_DBUS_CALL_FLAGS_NONE, -1, NULL, NULL, NULL);
+                      G_DBUS_CALL_FLAGS_NONE, 5000, NULL, on_cc_set_profile_done, NULL);
 }
 
 static void on_prof_saver_toggled(GtkToggleButton *btn, gpointer user_data)

@@ -310,14 +310,59 @@ pct_to_hdr_brightness(gint pct)
     return 0.05 + 0.95 * ((gdouble)(clamped - 1) / 99.0);
 }
 
+static gboolean g_hdr_probe_in_flight = FALSE;
+static gint64   g_hdr_last_probe_us   = 0;
+
+static void
+hdr_probe_thread_func(GTask        *task,
+                      gpointer      source_object G_GNUC_UNUSED,
+                      gpointer      task_data G_GNUC_UNUSED,
+                      GCancellable *cancellable G_GNUC_UNUSED)
+{
+    gboolean hdr_active = FALSE;
+    gdouble hdr_br = 1.0;
+    if (kajo_comp_ipc_get_primary_hdr_brightness(&hdr_active, &hdr_br)) {
+        kajo_comp_ipc_update_cached_hdr_brightness(TRUE, hdr_active, hdr_br);
+    }
+    g_task_return_boolean(task, TRUE);
+}
+
+static void
+on_hdr_probe_done(GObject *source G_GNUC_UNUSED, GAsyncResult *res, gpointer user_data G_GNUC_UNUSED)
+{
+    (void)g_task_propagate_boolean(G_TASK(res), NULL);
+    g_hdr_probe_in_flight = FALSE;
+}
+
+static void
+trigger_hdr_probe_async_if_needed(void)
+{
+    if (g_hdr_probe_in_flight)
+        return;
+    gint64 now = g_get_monotonic_time();
+    if (g_hdr_last_probe_us != 0 && (now - g_hdr_last_probe_us) < 2000000)
+        return;
+
+    g_hdr_last_probe_us = now;
+    g_hdr_probe_in_flight = TRUE;
+    GTask *task = g_task_new(NULL, NULL, on_hdr_probe_done, NULL);
+    g_task_run_in_thread(task, hdr_probe_thread_func);
+    g_object_unref(task);
+}
+
 gint
 shell_hw_caps_get_display_brightness_pct(const ShellHwCaps *caps)
 {
     if (kajo_comp_ipc_available()) {
         gboolean hdr_active = FALSE;
         gdouble hdr_br = 1.0;
-        if (kajo_comp_ipc_get_primary_hdr_brightness(&hdr_active, &hdr_br) && hdr_active)
-            return hdr_brightness_to_pct(hdr_br);
+        if (kajo_comp_ipc_get_cached_hdr_brightness(&hdr_active, &hdr_br)) {
+            if (hdr_active)
+                return hdr_brightness_to_pct(hdr_br);
+        } else {
+            /* Populate cache asynchronously so 1 Hz ticks never block the main loop */
+            trigger_hdr_probe_async_if_needed();
+        }
     }
 
     if (!caps || !caps->has_display_backlight ||
@@ -332,45 +377,18 @@ shell_hw_caps_get_display_brightness_pct(const ShellHwCaps *caps)
     return (val * 100) / caps->display_max_brightness;
 }
 
-static gchar *
-get_active_login1_session_path(GDBusConnection *bus)
+static gboolean
+hw_caps_is_valid_session_path(const gchar *path)
 {
-    GError *error = NULL;
-    GVariant *res = g_dbus_connection_call_sync(
-        bus,
-        "org.freedesktop.login1",
-        "/org/freedesktop/login1/seat/seat0",
-        "org.freedesktop.DBus.Properties",
-        "Get",
-        g_variant_new("(ss)", "org.freedesktop.login1.Seat", "ActiveSession"),
-        G_VARIANT_TYPE("(v)"),
-        G_DBUS_CALL_FLAGS_NONE,
-        1000,
-        NULL,
-        &error);
-
-    if (!res) {
-        g_clear_error(&error);
-        return g_strdup("/org/freedesktop/login1/session/auto");
-    }
-
-    GVariant *v = NULL;
-    g_variant_get(res, "(v)", &v);
-    g_variant_unref(res);
-    if (!v)
-        return g_strdup("/org/freedesktop/login1/session/auto");
-
-    const gchar *session_id = NULL;
-    const gchar *session_path = NULL;
-    g_variant_get(v, "(&s&o)", &session_id, &session_path);
-    gchar *path = g_strdup(session_path);
-    g_variant_unref(v);
-
-    if (path && *path)
-        return path;
-    g_free(path);
-    return g_strdup("/org/freedesktop/login1/session/auto");
+    return path &&
+           g_str_has_prefix(path, "/org/freedesktop/login1/session/") &&
+           g_strcmp0(path, "/org/freedesktop/login1/session/auto") != 0;
 }
+
+static gboolean g_brightness_resolve_in_flight = FALSE;
+static gchar   *g_pending_brightness_device    = NULL;
+static guint32  g_pending_brightness_val       = 0;
+static gboolean g_has_pending_brightness       = FALSE;
 
 static void
 on_login1_set_brightness_done(GObject *source, GAsyncResult *res, gpointer user_data G_GNUC_UNUSED)
@@ -379,7 +397,198 @@ on_login1_set_brightness_done(GObject *source, GAsyncResult *res, gpointer user_
     g_autoptr(GVariant) reply = g_dbus_connection_call_finish(G_DBUS_CONNECTION(source), res, &err);
     (void)reply;
     if (err && !g_error_matches(err, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
-        g_debug("hw_caps: login1 SetBrightness failed: %s", err->message);
+        g_debug("hw_caps: login1 SetBrightness failed: %s (clearing cached session path)", err->message);
+        g_clear_pointer(&cached_session_path, g_free);
+    }
+}
+
+static void
+dispatch_pending_login1_brightness(void)
+{
+    if (!g_has_pending_brightness || !cached_system_bus || !g_pending_brightness_device)
+        return;
+
+    const gchar *target_path = hw_caps_is_valid_session_path(cached_session_path)
+        ? cached_session_path
+        : "/org/freedesktop/login1/session/auto";
+
+    g_autofree gchar *device_name = g_steal_pointer(&g_pending_brightness_device);
+    guint32 val = g_pending_brightness_val;
+    g_has_pending_brightness = FALSE;
+
+    g_dbus_connection_call(
+        cached_system_bus,
+        "org.freedesktop.login1",
+        target_path,
+        "org.freedesktop.login1.Session",
+        "SetBrightness",
+        g_variant_new("(ssu)", "backlight", device_name, val),
+        NULL, G_DBUS_CALL_FLAGS_NONE, 3000, NULL, on_login1_set_brightness_done, NULL);
+}
+
+static void
+on_hw_caps_session_by_pid_ready(GObject *source, GAsyncResult *res, gpointer user_data G_GNUC_UNUSED)
+{
+    g_autoptr(GError) err = NULL;
+    g_autoptr(GVariant) reply = g_dbus_connection_call_finish(G_DBUS_CONNECTION(source), res, &err);
+    g_brightness_resolve_in_flight = FALSE;
+
+    if (reply) {
+        const gchar *obj_path = NULL;
+        g_variant_get(reply, "(&o)", &obj_path);
+        if (hw_caps_is_valid_session_path(obj_path)) {
+            g_free(cached_session_path);
+            cached_session_path = g_strdup(obj_path);
+        }
+    }
+
+    dispatch_pending_login1_brightness();
+}
+
+static void
+on_hw_caps_seat_active_ready(GObject *source, GAsyncResult *res, gpointer user_data G_GNUC_UNUSED)
+{
+    g_autoptr(GError) err = NULL;
+    g_autoptr(GVariant) reply = g_dbus_connection_call_finish(G_DBUS_CONNECTION(source), res, &err);
+
+    if (reply) {
+        g_autoptr(GVariant) inner = NULL;
+        g_variant_get(reply, "(v)", &inner);
+        if (inner && g_variant_is_of_type(inner, G_VARIANT_TYPE("(so)"))) {
+            const gchar *sid = NULL;
+            const gchar *obj_path = NULL;
+            g_variant_get(inner, "(&s&o)", &sid, &obj_path);
+            if (hw_caps_is_valid_session_path(obj_path)) {
+                g_free(cached_session_path);
+                cached_session_path = g_strdup(obj_path);
+                g_brightness_resolve_in_flight = FALSE;
+                dispatch_pending_login1_brightness();
+                return;
+            }
+        }
+    }
+
+    /* Fallback to GetSessionByPID(getpid()) */
+    if (cached_system_bus) {
+        g_dbus_connection_call(
+            cached_system_bus,
+            "org.freedesktop.login1",
+            "/org/freedesktop/login1",
+            "org.freedesktop.login1.Manager",
+            "GetSessionByPID",
+            g_variant_new("(u)", (guint32)getpid()),
+            G_VARIANT_TYPE("(o)"),
+            G_DBUS_CALL_FLAGS_NONE,
+            2000,
+            NULL,
+            on_hw_caps_session_by_pid_ready,
+            NULL);
+    } else {
+        g_brightness_resolve_in_flight = FALSE;
+        g_clear_pointer(&g_pending_brightness_device, g_free);
+        g_has_pending_brightness = FALSE;
+    }
+}
+
+static void
+on_hw_caps_get_session_ready(GObject *source, GAsyncResult *res, gpointer user_data G_GNUC_UNUSED)
+{
+    g_autoptr(GError) err = NULL;
+    g_autoptr(GVariant) reply = g_dbus_connection_call_finish(G_DBUS_CONNECTION(source), res, &err);
+
+    if (reply) {
+        const gchar *obj_path = NULL;
+        g_variant_get(reply, "(&o)", &obj_path);
+        if (hw_caps_is_valid_session_path(obj_path)) {
+            g_free(cached_session_path);
+            cached_session_path = g_strdup(obj_path);
+            g_brightness_resolve_in_flight = FALSE;
+            dispatch_pending_login1_brightness();
+            return;
+        }
+    }
+
+    if (cached_system_bus) {
+        g_dbus_connection_call(
+            cached_system_bus,
+            "org.freedesktop.login1",
+            "/org/freedesktop/login1/seat/seat0",
+            "org.freedesktop.DBus.Properties",
+            "Get",
+            g_variant_new("(ss)", "org.freedesktop.login1.Seat", "ActiveSession"),
+            G_VARIANT_TYPE("(v)"),
+            G_DBUS_CALL_FLAGS_NONE,
+            2000,
+            NULL,
+            on_hw_caps_seat_active_ready,
+            NULL);
+    } else {
+        g_brightness_resolve_in_flight = FALSE;
+        g_clear_pointer(&g_pending_brightness_device, g_free);
+        g_has_pending_brightness = FALSE;
+    }
+}
+
+static void
+start_async_login1_session_resolve(void)
+{
+    if (!cached_system_bus || g_brightness_resolve_in_flight)
+        return;
+
+    g_brightness_resolve_in_flight = TRUE;
+    const gchar *xdg_sid = g_getenv("XDG_SESSION_ID");
+    if (xdg_sid && *xdg_sid) {
+        g_dbus_connection_call(
+            cached_system_bus,
+            "org.freedesktop.login1",
+            "/org/freedesktop/login1",
+            "org.freedesktop.login1.Manager",
+            "GetSession",
+            g_variant_new("(s)", xdg_sid),
+            G_VARIANT_TYPE("(o)"),
+            G_DBUS_CALL_FLAGS_NONE,
+            2000,
+            NULL,
+            on_hw_caps_get_session_ready,
+            NULL);
+    } else {
+        g_dbus_connection_call(
+            cached_system_bus,
+            "org.freedesktop.login1",
+            "/org/freedesktop/login1/seat/seat0",
+            "org.freedesktop.DBus.Properties",
+            "Get",
+            g_variant_new("(ss)", "org.freedesktop.login1.Seat", "ActiveSession"),
+            G_VARIANT_TYPE("(v)"),
+            G_DBUS_CALL_FLAGS_NONE,
+            2000,
+            NULL,
+            on_hw_caps_seat_active_ready,
+            NULL);
+    }
+}
+
+static void
+on_hw_caps_system_bus_ready(GObject *source G_GNUC_UNUSED, GAsyncResult *res, gpointer user_data G_GNUC_UNUSED)
+{
+    g_autoptr(GError) err = NULL;
+    GDBusConnection *bus = g_bus_get_finish(res, &err);
+    g_brightness_resolve_in_flight = FALSE;
+    if (!bus) {
+        g_clear_pointer(&g_pending_brightness_device, g_free);
+        g_has_pending_brightness = FALSE;
+        return;
+    }
+
+    if (!cached_system_bus)
+        cached_system_bus = bus;
+    else
+        g_object_unref(bus);
+
+    if (hw_caps_is_valid_session_path(cached_session_path)) {
+        dispatch_pending_login1_brightness();
+    } else {
+        start_async_login1_session_resolve();
     }
 }
 
@@ -389,8 +598,13 @@ shell_hw_caps_set_display_brightness_pct(const ShellHwCaps *caps, gint pct)
     gint clamped = CLAMP(pct, 1, 100);
     if (kajo_comp_ipc_available()) {
         gboolean hdr_active = FALSE;
-        if (kajo_comp_ipc_get_primary_hdr_brightness(&hdr_active, NULL) && hdr_active)
-            return kajo_comp_ipc_set_output_brightness(NULL, pct_to_hdr_brightness(clamped));
+        if (kajo_comp_ipc_get_cached_hdr_brightness(&hdr_active, NULL) && hdr_active) {
+            kajo_comp_ipc_set_output_brightness_async(NULL, pct_to_hdr_brightness(clamped));
+            return TRUE;
+        }
+        if (!kajo_comp_ipc_get_cached_hdr_brightness(NULL, NULL)) {
+            trigger_hdr_probe_async_if_needed();
+        }
     }
 
     if (!caps || !caps->has_display_backlight ||
@@ -401,28 +615,25 @@ shell_hw_caps_set_display_brightness_pct(const ShellHwCaps *caps, gint pct)
     if (val < 1)
         val = 1;
 
-    g_autofree gchar *device_name = g_path_get_basename(caps->display_backlight_dir);
+    g_free(g_pending_brightness_device);
+    g_pending_brightness_device = g_path_get_basename(caps->display_backlight_dir);
+    g_pending_brightness_val = (guint32)val;
+    g_has_pending_brightness = TRUE;
+
     if (!cached_system_bus) {
-        GError *error = NULL;
-        cached_system_bus = g_bus_get_sync(G_BUS_TYPE_SYSTEM, NULL, &error);
-        if (!cached_system_bus) {
-            g_clear_error(&error);
-            return FALSE;
+        if (!g_brightness_resolve_in_flight) {
+            g_brightness_resolve_in_flight = TRUE;
+            g_bus_get(G_BUS_TYPE_SYSTEM, NULL, on_hw_caps_system_bus_ready, NULL);
         }
+        return TRUE;
     }
 
-    if (!cached_session_path) {
-        cached_session_path = get_active_login1_session_path(cached_system_bus);
+    if (!hw_caps_is_valid_session_path(cached_session_path)) {
+        start_async_login1_session_resolve();
+        return TRUE;
     }
 
-    g_dbus_connection_call(
-        cached_system_bus,
-        "org.freedesktop.login1",
-        cached_session_path,
-        "org.freedesktop.login1.Session",
-        "SetBrightness",
-        g_variant_new("(ssu)", "backlight", device_name, (guint32)val),
-        NULL, G_DBUS_CALL_FLAGS_NONE, 3000, NULL, on_login1_set_brightness_done, NULL);
+    dispatch_pending_login1_brightness();
     return TRUE;
 }
 

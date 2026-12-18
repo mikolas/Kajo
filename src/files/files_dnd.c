@@ -89,6 +89,10 @@ files_share_filesystem(GFile *a, GFile *b)
     if (g_strcmp0(sa, sb) != 0)
         return FALSE;
 
+    /* Never perform blocking GVFS D-Bus/network queries on the GTK main thread. */
+    if (!g_file_is_native(a) || !g_file_is_native(b))
+        return FALSE;
+
     g_autoptr(GFileInfo) ia = g_file_query_info(
         a, G_FILE_ATTRIBUTE_ID_FILESYSTEM, G_FILE_QUERY_INFO_NONE, NULL, NULL);
     g_autoptr(GFileInfo) ib = g_file_query_info(
@@ -183,13 +187,86 @@ kajo_files_dnd_extract_files_from_value(const GValue *value)
     return files;
 }
 
+/* ─── Weak-Owner & Refcounted Controller Context Helpers ─── */
+
+typedef struct {
+    gboolean has_weak_owner;
+    GWeakRef owner_ref;
+    gpointer raw_user_data;
+} DndOwnerSlot;
+
+static void
+dnd_owner_slot_init(DndOwnerSlot *slot, gpointer user_data)
+{
+    if (user_data && G_IS_OBJECT(user_data)) {
+        slot->has_weak_owner = TRUE;
+        g_weak_ref_init(&slot->owner_ref, G_OBJECT(user_data));
+        slot->raw_user_data = NULL;
+    } else {
+        slot->has_weak_owner = FALSE;
+        slot->raw_user_data = user_data;
+    }
+}
+
+static void
+dnd_owner_slot_clear(DndOwnerSlot *slot)
+{
+    if (slot->has_weak_owner) {
+        g_weak_ref_clear(&slot->owner_ref);
+        slot->has_weak_owner = FALSE;
+    }
+    slot->raw_user_data = NULL;
+}
+
+static gboolean
+dnd_owner_slot_acquire(DndOwnerSlot *slot, gpointer *out_user_data, GObject **out_ref)
+{
+    *out_user_data = NULL;
+    *out_ref = NULL;
+    if (slot->has_weak_owner) {
+        GObject *obj = g_weak_ref_get(&slot->owner_ref);
+        if (!obj)
+            return FALSE;
+        *out_ref = obj;
+        *out_user_data = obj;
+        return TRUE;
+    }
+    *out_user_data = slot->raw_user_data;
+    return TRUE;
+}
+
 /* ─── GTK4 DragSource (Item Outbound Drag) ─── */
 
 typedef struct {
+    gint                    ref_count;
     KajoDndGetDragFilesFunc get_drag_cb;
     KajoDndExecuteDropFunc  drop_cb;
-    gpointer                user_data;
+    DndOwnerSlot            owner;
 } ItemDndCtx;
+
+static ItemDndCtx *
+item_dnd_ctx_ref(ItemDndCtx *ctx)
+{
+    if (ctx)
+        g_atomic_int_inc(&ctx->ref_count);
+    return ctx;
+}
+
+static void
+item_dnd_ctx_unref(ItemDndCtx *ctx)
+{
+    if (!ctx) return;
+    if (g_atomic_int_dec_and_test(&ctx->ref_count)) {
+        dnd_owner_slot_clear(&ctx->owner);
+        g_free(ctx);
+    }
+}
+
+static void
+item_dnd_ctx_closure_notify(gpointer data, GClosure *closure G_GNUC_UNUSED)
+{
+    item_dnd_ctx_unref((ItemDndCtx *)data);
+}
 
 static GdkContentProvider *
 on_item_drag_prepare(GtkDragSource *source,
@@ -198,13 +275,18 @@ on_item_drag_prepare(GtkDragSource *source,
                      gpointer       user_data)
 {
     ItemDndCtx *ctx = user_data;
+    gpointer cb_ud = NULL;
+    g_autoptr(GObject) owner_ref = NULL;
+    if (!dnd_owner_slot_acquire(&ctx->owner, &cb_ud, &owner_ref))
+        return NULL;
+
     GtkWidget *w = gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(source));
     KajoFileItem *item = w ? g_object_get_data(G_OBJECT(w), "file-item") : NULL;
     if (!item || !kajo_files_dnd_item_is_draggable(item))
         return NULL;
 
     g_autoptr(GPtrArray) files = ctx->get_drag_cb
-        ? ctx->get_drag_cb(item, ctx->user_data)
+        ? ctx->get_drag_cb(item, cb_ud)
         : NULL;
 
     if (!files || files->len == 0) {
@@ -323,6 +405,11 @@ on_item_drop_perform(GtkDropTarget *target,
     if (w)
         gtk_widget_remove_css_class(w, "files-drop-target-hover");
 
+    gpointer cb_ud = NULL;
+    g_autoptr(GObject) owner_ref = NULL;
+    if (!dnd_owner_slot_acquire(&ctx->owner, &cb_ud, &owner_ref))
+        return FALSE;
+
     g_autoptr(GFile) dest = resolve_folder_item_dest(w);
     g_autoptr(GPtrArray) files = kajo_files_dnd_extract_files_from_value(value);
     if (!dest || !files || !ctx->drop_cb)
@@ -336,7 +423,7 @@ on_item_drop_perform(GtkDropTarget *target,
     if (eff == 0)
         return FALSE;
 
-    return ctx->drop_cb(files, dest, eff, ctx->user_data);
+    return ctx->drop_cb(files, dest, eff, cb_ud);
 }
 
 void
@@ -348,32 +435,61 @@ kajo_files_dnd_attach_item_controllers(GtkWidget               *item_widget,
     g_return_if_fail(GTK_IS_WIDGET(item_widget));
 
     ItemDndCtx *ctx = g_new0(ItemDndCtx, 1);
+    ctx->ref_count = 1;
     ctx->get_drag_cb = get_drag_cb;
     ctx->drop_cb = drop_cb;
-    ctx->user_data = user_data;
-    g_object_set_data_full(G_OBJECT(item_widget), "kajo-item-dnd-ctx", ctx, g_free);
+    dnd_owner_slot_init(&ctx->owner, user_data);
 
     GtkDragSource *src = gtk_drag_source_new();
     gtk_drag_source_set_actions(src, GDK_ACTION_COPY | GDK_ACTION_MOVE);
-    g_signal_connect(src, "prepare", G_CALLBACK(on_item_drag_prepare), ctx);
-    g_signal_connect(src, "drag-begin", G_CALLBACK(on_item_drag_begin), ctx);
+    g_signal_connect_data(src, "prepare", G_CALLBACK(on_item_drag_prepare),
+                          item_dnd_ctx_ref(ctx), item_dnd_ctx_closure_notify, 0);
+    g_signal_connect(src, "drag-begin", G_CALLBACK(on_item_drag_begin), NULL);
     gtk_widget_add_controller(item_widget, GTK_EVENT_CONTROLLER(src));
 
     GtkDropTarget *dt = gtk_drop_target_new(GDK_TYPE_FILE_LIST, GDK_ACTION_COPY | GDK_ACTION_MOVE);
-    g_signal_connect(dt, "enter", G_CALLBACK(on_item_drop_enter_motion), ctx);
-    g_signal_connect(dt, "motion", G_CALLBACK(on_item_drop_enter_motion), ctx);
-    g_signal_connect(dt, "leave", G_CALLBACK(on_widget_drop_leave), ctx);
-    g_signal_connect(dt, "drop", G_CALLBACK(on_item_drop_perform), ctx);
+    g_signal_connect(dt, "enter", G_CALLBACK(on_item_drop_enter_motion), NULL);
+    g_signal_connect(dt, "motion", G_CALLBACK(on_item_drop_enter_motion), NULL);
+    g_signal_connect(dt, "leave", G_CALLBACK(on_widget_drop_leave), NULL);
+    g_signal_connect_data(dt, "drop", G_CALLBACK(on_item_drop_perform),
+                          item_dnd_ctx_ref(ctx), item_dnd_ctx_closure_notify, 0);
     gtk_widget_add_controller(item_widget, GTK_EVENT_CONTROLLER(dt));
+
+    item_dnd_ctx_unref(ctx);
 }
 
 /* ─── GTK4 DropTarget (View Canvas Inbound Drop) ─── */
 
 typedef struct {
+    gint                     ref_count;
     KajoDndGetCurrentDirFunc get_dir_cb;
     KajoDndExecuteDropFunc   drop_cb;
-    gpointer                 user_data;
+    DndOwnerSlot             owner;
 } ViewDndCtx;
+
+static ViewDndCtx *
+view_dnd_ctx_ref(ViewDndCtx *ctx)
+{
+    if (ctx)
+        g_atomic_int_inc(&ctx->ref_count);
+    return ctx;
+}
+
+static void
+view_dnd_ctx_unref(ViewDndCtx *ctx)
+{
+    if (!ctx) return;
+    if (g_atomic_int_dec_and_test(&ctx->ref_count)) {
+        dnd_owner_slot_clear(&ctx->owner);
+        g_free(ctx);
+    }
+}
+
+static void
+view_dnd_ctx_closure_notify(gpointer data, GClosure *closure G_GNUC_UNUSED)
+{
+    view_dnd_ctx_unref((ViewDndCtx *)data);
+}
 
 static GdkDragAction
 on_view_drop_enter_motion(GtkDropTarget *target,
@@ -382,7 +498,12 @@ on_view_drop_enter_motion(GtkDropTarget *target,
                           gpointer       user_data)
 {
     ViewDndCtx *ctx = user_data;
-    g_autoptr(GFile) dest = ctx->get_dir_cb ? ctx->get_dir_cb(ctx->user_data) : NULL;
+    gpointer cb_ud = NULL;
+    g_autoptr(GObject) owner_ref = NULL;
+    if (!dnd_owner_slot_acquire(&ctx->owner, &cb_ud, &owner_ref))
+        return 0;
+
+    g_autoptr(GFile) dest = ctx->get_dir_cb ? ctx->get_dir_cb(cb_ud) : NULL;
     if (!dest || !kajo_files_dnd_dest_is_writable(dest))
         return 0;
 
@@ -407,7 +528,12 @@ on_view_drop_perform(GtkDropTarget *target,
     if (w)
         gtk_widget_remove_css_class(w, "files-drop-target-hover");
 
-    g_autoptr(GFile) dest = ctx->get_dir_cb ? ctx->get_dir_cb(ctx->user_data) : NULL;
+    gpointer cb_ud = NULL;
+    g_autoptr(GObject) owner_ref = NULL;
+    if (!dnd_owner_slot_acquire(&ctx->owner, &cb_ud, &owner_ref))
+        return FALSE;
+
+    g_autoptr(GFile) dest = ctx->get_dir_cb ? ctx->get_dir_cb(cb_ud) : NULL;
     g_autoptr(GPtrArray) files = kajo_files_dnd_extract_files_from_value(value);
     if (!dest || !files || !ctx->drop_cb)
         return FALSE;
@@ -420,7 +546,7 @@ on_view_drop_perform(GtkDropTarget *target,
     if (eff == 0)
         return FALSE;
 
-    return ctx->drop_cb(files, dest, eff, ctx->user_data);
+    return ctx->drop_cb(files, dest, eff, cb_ud);
 }
 
 void
@@ -432,34 +558,56 @@ kajo_files_dnd_attach_view_drop_target(GtkWidget                *view_widget,
     g_return_if_fail(GTK_IS_WIDGET(view_widget));
 
     ViewDndCtx *ctx = g_new0(ViewDndCtx, 1);
+    ctx->ref_count = 1;
     ctx->get_dir_cb = get_dir_cb;
     ctx->drop_cb = drop_cb;
-    ctx->user_data = user_data;
-    g_object_set_data_full(G_OBJECT(view_widget), "kajo-view-dnd-ctx", ctx, g_free);
+    dnd_owner_slot_init(&ctx->owner, user_data);
 
     GtkDropTarget *dt = gtk_drop_target_new(GDK_TYPE_FILE_LIST, GDK_ACTION_COPY | GDK_ACTION_MOVE);
-    g_signal_connect(dt, "enter", G_CALLBACK(on_view_drop_enter_motion), ctx);
-    g_signal_connect(dt, "motion", G_CALLBACK(on_view_drop_enter_motion), ctx);
-    g_signal_connect(dt, "leave", G_CALLBACK(on_widget_drop_leave), ctx);
-    g_signal_connect(dt, "drop", G_CALLBACK(on_view_drop_perform), ctx);
+    g_signal_connect_data(dt, "enter", G_CALLBACK(on_view_drop_enter_motion),
+                          view_dnd_ctx_ref(ctx), view_dnd_ctx_closure_notify, 0);
+    g_signal_connect_data(dt, "motion", G_CALLBACK(on_view_drop_enter_motion),
+                          view_dnd_ctx_ref(ctx), view_dnd_ctx_closure_notify, 0);
+    g_signal_connect(dt, "leave", G_CALLBACK(on_widget_drop_leave), NULL);
+    g_signal_connect_data(dt, "drop", G_CALLBACK(on_view_drop_perform),
+                          view_dnd_ctx_ref(ctx), view_dnd_ctx_closure_notify, 0);
     gtk_widget_add_controller(view_widget, GTK_EVENT_CONTROLLER(dt));
+
+    view_dnd_ctx_unref(ctx);
 }
 
 /* ─── GTK4 DropTarget (Fixed URI Target: Breadcrumb / Sidebar Row) ─── */
 
 typedef struct {
-    char                   *dest_uri;
-    KajoDndExecuteDropFunc  drop_cb;
-    gpointer                user_data;
+    gint                   ref_count;
+    char                  *dest_uri;
+    KajoDndExecuteDropFunc drop_cb;
+    DndOwnerSlot           owner;
 } UriDndCtx;
 
-static void
-uri_dnd_ctx_free(gpointer data)
+static UriDndCtx *
+uri_dnd_ctx_ref(UriDndCtx *ctx)
 {
-    UriDndCtx *ctx = data;
+    if (ctx)
+        g_atomic_int_inc(&ctx->ref_count);
+    return ctx;
+}
+
+static void
+uri_dnd_ctx_unref(UriDndCtx *ctx)
+{
     if (!ctx) return;
-    g_free(ctx->dest_uri);
-    g_free(ctx);
+    if (g_atomic_int_dec_and_test(&ctx->ref_count)) {
+        dnd_owner_slot_clear(&ctx->owner);
+        g_free(ctx->dest_uri);
+        g_free(ctx);
+    }
+}
+
+static void
+uri_dnd_ctx_closure_notify(gpointer data, GClosure *closure G_GNUC_UNUSED)
+{
+    uri_dnd_ctx_unref((UriDndCtx *)data);
 }
 
 static GdkDragAction
@@ -469,6 +617,11 @@ on_uri_drop_enter_motion(GtkDropTarget *target,
                          gpointer       user_data)
 {
     UriDndCtx *ctx = user_data;
+    gpointer cb_ud = NULL;
+    g_autoptr(GObject) owner_ref = NULL;
+    if (!dnd_owner_slot_acquire(&ctx->owner, &cb_ud, &owner_ref))
+        return 0;
+
     g_autoptr(GFile) dest = ctx->dest_uri ? g_file_new_for_uri(ctx->dest_uri) : NULL;
     if (!dest || !kajo_files_dnd_dest_is_writable(dest))
         return 0;
@@ -494,6 +647,11 @@ on_uri_drop_perform(GtkDropTarget *target,
     if (w)
         gtk_widget_remove_css_class(w, "files-drop-target-hover");
 
+    gpointer cb_ud = NULL;
+    g_autoptr(GObject) owner_ref = NULL;
+    if (!dnd_owner_slot_acquire(&ctx->owner, &cb_ud, &owner_ref))
+        return FALSE;
+
     g_autoptr(GFile) dest = ctx->dest_uri ? g_file_new_for_uri(ctx->dest_uri) : NULL;
     g_autoptr(GPtrArray) files = kajo_files_dnd_extract_files_from_value(value);
     if (!dest || !files || !ctx->drop_cb)
@@ -507,7 +665,7 @@ on_uri_drop_perform(GtkDropTarget *target,
     if (eff == 0)
         return FALSE;
 
-    return ctx->drop_cb(files, dest, eff, ctx->user_data);
+    return ctx->drop_cb(files, dest, eff, cb_ud);
 }
 
 void
@@ -525,15 +683,20 @@ kajo_files_dnd_attach_uri_drop_target(GtkWidget              *target_widget,
         return;
 
     UriDndCtx *ctx = g_new0(UriDndCtx, 1);
+    ctx->ref_count = 1;
     ctx->dest_uri = g_strdup(dest_uri);
     ctx->drop_cb = drop_cb;
-    ctx->user_data = user_data;
-    g_object_set_data_full(G_OBJECT(target_widget), "kajo-uri-dnd-ctx", ctx, uri_dnd_ctx_free);
+    dnd_owner_slot_init(&ctx->owner, user_data);
 
     GtkDropTarget *dt = gtk_drop_target_new(GDK_TYPE_FILE_LIST, GDK_ACTION_COPY | GDK_ACTION_MOVE);
-    g_signal_connect(dt, "enter", G_CALLBACK(on_uri_drop_enter_motion), ctx);
-    g_signal_connect(dt, "motion", G_CALLBACK(on_uri_drop_enter_motion), ctx);
-    g_signal_connect(dt, "leave", G_CALLBACK(on_widget_drop_leave), ctx);
-    g_signal_connect(dt, "drop", G_CALLBACK(on_uri_drop_perform), ctx);
+    g_signal_connect_data(dt, "enter", G_CALLBACK(on_uri_drop_enter_motion),
+                          uri_dnd_ctx_ref(ctx), uri_dnd_ctx_closure_notify, 0);
+    g_signal_connect_data(dt, "motion", G_CALLBACK(on_uri_drop_enter_motion),
+                          uri_dnd_ctx_ref(ctx), uri_dnd_ctx_closure_notify, 0);
+    g_signal_connect(dt, "leave", G_CALLBACK(on_widget_drop_leave), NULL);
+    g_signal_connect_data(dt, "drop", G_CALLBACK(on_uri_drop_perform),
+                          uri_dnd_ctx_ref(ctx), uri_dnd_ctx_closure_notify, 0);
     gtk_widget_add_controller(target_widget, GTK_EVENT_CONTROLLER(dt));
+
+    uri_dnd_ctx_unref(ctx);
 }

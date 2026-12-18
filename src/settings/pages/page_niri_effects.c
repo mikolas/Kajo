@@ -371,8 +371,11 @@ page_niri_effects_collect_state(SettingsPageNiri *self)
         self->overview_stiffness = gtk_range_get_value(GTK_RANGE(self->scale_overview_stiffness));
     if (self->combo_overview_curve)
         self->overview_curve_idx = gtk_drop_down_get_selected(GTK_DROP_DOWN(self->combo_overview_curve));
-    if (self->scale_overview_duration)
+    if (self->overview_mode_idx == 2) {
+        self->overview_duration_ms = 0;
+    } else if (self->scale_overview_duration) {
         self->overview_duration_ms = (int)gtk_range_get_value(GTK_RANGE(self->scale_overview_duration));
+    }
     if (self->scale_overview_close_bounce)
         self->overview_close_bounce_pct = (int)gtk_range_get_value(GTK_RANGE(self->scale_overview_close_bounce));
 }
@@ -1070,6 +1073,8 @@ on_seg_overview_mode_changed(GtkWidget *group G_GNUC_UNUSED, guint idx, gpointer
     if (self->syncing_ui)
         return;
     self->overview_mode_idx = (idx < N_OVERVIEW_MODES) ? idx : 0;
+    if (self->overview_mode_idx == 2)
+        self->overview_duration_ms = 0;
     overview_mark_custom(self);
 }
 

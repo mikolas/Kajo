@@ -163,21 +163,35 @@ shell_dbus_bluez_get_powered_finish(GAsyncResult *res, GError **error)
 /* ─── BlueZ Device Action Async ─── */
 
 typedef struct {
+    GTask *task;
     gchar *dev_path;
     gchar *action;
-    GCancellable *cancellable;
-    GAsyncReadyCallback callback;
-    gpointer user_data;
 } BluezDeviceActionCtx;
 
 static void
 bluez_device_action_ctx_free(BluezDeviceActionCtx *ctx)
 {
     if (!ctx) return;
+    g_clear_object(&ctx->task);
     g_free(ctx->dev_path);
     g_free(ctx->action);
-    g_clear_object(&ctx->cancellable);
     g_free(ctx);
+}
+
+static void
+on_bluez_device_call_done(GObject *source, GAsyncResult *res, gpointer user_data)
+{
+    BluezDeviceActionCtx *ctx = user_data;
+    g_autoptr(GError) err = NULL;
+    g_autoptr(GVariant) reply = g_dbus_connection_call_finish(G_DBUS_CONNECTION(source), res, &err);
+    (void)reply;
+
+    if (err) {
+        g_task_return_error(ctx->task, g_steal_pointer(&err));
+    } else if (!g_task_return_error_if_cancelled(ctx->task)) {
+        g_task_return_boolean(ctx->task, TRUE);
+    }
+    bluez_device_action_ctx_free(ctx);
 }
 
 static void
@@ -187,8 +201,17 @@ on_bluez_device_adapter_prop_ready(GObject *source, GAsyncResult *res, gpointer 
     GDBusConnection *bus = G_DBUS_CONNECTION(source);
     g_autoptr(GError) err = NULL;
     g_autoptr(GVariant) reply = g_dbus_connection_call_finish(bus, res, &err);
-    g_autofree gchar *adapter_path = NULL;
+    if (err) {
+        g_task_return_error(ctx->task, g_steal_pointer(&err));
+        bluez_device_action_ctx_free(ctx);
+        return;
+    }
+    if (g_task_return_error_if_cancelled(ctx->task)) {
+        bluez_device_action_ctx_free(ctx);
+        return;
+    }
 
+    g_autofree gchar *adapter_path = NULL;
     if (reply) {
         g_autoptr(GVariant) inner = NULL;
         g_variant_get(reply, "(v)", &inner);
@@ -201,11 +224,13 @@ on_bluez_device_adapter_prop_ready(GObject *source, GAsyncResult *res, gpointer 
             bus, "org.bluez", adapter_path,
             "org.bluez.Adapter1", "RemoveDevice",
             g_variant_new("(o)", ctx->dev_path),
-            NULL, G_DBUS_CALL_FLAGS_NONE, 15000, ctx->cancellable,
-            ctx->callback, ctx->user_data);
-    } else if (ctx->callback) {
-        ctx->callback(NULL, NULL, ctx->user_data);
+            NULL, G_DBUS_CALL_FLAGS_NONE, 15000, g_task_get_cancellable(ctx->task),
+            on_bluez_device_call_done, ctx);
+        return;
     }
+
+    g_task_return_new_error(ctx->task, G_IO_ERROR, G_IO_ERROR_NOT_FOUND,
+                            "BlueZ device adapter path unavailable");
     bluez_device_action_ctx_free(ctx);
 }
 
@@ -216,12 +241,20 @@ on_bluez_device_action_bus_ready(GObject *source G_GNUC_UNUSED, GAsyncResult *re
     g_autoptr(GError) err = NULL;
     g_autoptr(GDBusConnection) bus = g_bus_get_finish(res, &err);
     if (!bus) {
-        if (ctx->callback)
-            ctx->callback(NULL, NULL, ctx->user_data);
+        if (err)
+            g_task_return_error(ctx->task, g_steal_pointer(&err));
+        else
+            g_task_return_new_error(ctx->task, G_IO_ERROR, G_IO_ERROR_FAILED,
+                                    "Failed to connect to system D-Bus");
+        bluez_device_action_ctx_free(ctx);
+        return;
+    }
+    if (g_task_return_error_if_cancelled(ctx->task)) {
         bluez_device_action_ctx_free(ctx);
         return;
     }
 
+    GCancellable *cancel = g_task_get_cancellable(ctx->task);
     if (g_strcmp0(ctx->action, "RemoveDevice") == 0) {
         const char *dev_sub = strstr(ctx->dev_path, "/dev_");
         if (dev_sub && dev_sub > ctx->dev_path) {
@@ -230,9 +263,8 @@ on_bluez_device_action_bus_ready(GObject *source G_GNUC_UNUSED, GAsyncResult *re
                 bus, "org.bluez", adapter_path,
                 "org.bluez.Adapter1", "RemoveDevice",
                 g_variant_new("(o)", ctx->dev_path),
-                NULL, G_DBUS_CALL_FLAGS_NONE, 15000, ctx->cancellable,
-                ctx->callback, ctx->user_data);
-            bluez_device_action_ctx_free(ctx);
+                NULL, G_DBUS_CALL_FLAGS_NONE, 15000, cancel,
+                on_bluez_device_call_done, ctx);
             return;
         }
 
@@ -241,16 +273,15 @@ on_bluez_device_action_bus_ready(GObject *source G_GNUC_UNUSED, GAsyncResult *re
             "org.freedesktop.DBus.Properties", "Get",
             g_variant_new("(ss)", "org.bluez.Device1", "Adapter"),
             G_VARIANT_TYPE("(v)"), G_DBUS_CALL_FLAGS_NONE, 5000,
-            ctx->cancellable, on_bluez_device_adapter_prop_ready, ctx);
+            cancel, on_bluez_device_adapter_prop_ready, ctx);
         return;
     }
 
     g_dbus_connection_call(
         bus, "org.bluez", ctx->dev_path,
         "org.bluez.Device1", ctx->action,
-        NULL, NULL, G_DBUS_CALL_FLAGS_NONE, 15000, ctx->cancellable,
-        ctx->callback, ctx->user_data);
-    bluez_device_action_ctx_free(ctx);
+        NULL, NULL, G_DBUS_CALL_FLAGS_NONE, 15000, cancel,
+        on_bluez_device_call_done, ctx);
 }
 
 void
@@ -260,19 +291,31 @@ shell_dbus_bluez_device_action_async(const char *dev_path,
                                      GAsyncReadyCallback callback,
                                      gpointer user_data)
 {
-    if (!dev_path || !action || (cancellable && g_cancellable_is_cancelled(cancellable))) {
-        if (callback) callback(NULL, NULL, user_data);
+    GTask *task = g_task_new(NULL, cancellable, callback, user_data);
+    if (!dev_path || !action) {
+        g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
+                                "Invalid BlueZ device path or action");
+        g_object_unref(task);
+        return;
+    }
+    if (g_task_return_error_if_cancelled(task)) {
+        g_object_unref(task);
         return;
     }
 
     BluezDeviceActionCtx *ctx = g_new0(BluezDeviceActionCtx, 1);
+    ctx->task = task;
     ctx->dev_path = g_strdup(dev_path);
     ctx->action = g_strdup(action);
-    ctx->cancellable = cancellable ? g_object_ref(cancellable) : NULL;
-    ctx->callback = callback;
-    ctx->user_data = user_data;
 
     g_bus_get(G_BUS_TYPE_SYSTEM, cancellable, on_bluez_device_action_bus_ready, ctx);
+}
+
+gboolean
+shell_dbus_bluez_device_action_finish(GAsyncResult *res, GError **error)
+{
+    g_return_val_if_fail(G_IS_TASK(res), FALSE);
+    return g_task_propagate_boolean(G_TASK(res), error);
 }
 
 /* ─── NetworkManager WirelessEnabled Async Helpers ─── */
@@ -589,6 +632,7 @@ nm_ap_security_from_flags(guint32 flags, guint32 wpa_flags, guint32 rsn_flags)
 
 typedef struct {
     GDBusConnection *bus;
+    GCancellable *cancellable;
     gchar *ap_path;
     gchar *ssid;
     ShellApSecurity security;
@@ -601,16 +645,24 @@ typedef struct {
 } NmConnectCtx;
 
 static void
+nm_connect_ctx_scrub_passphrase(NmConnectCtx *ctx)
+{
+    if (!ctx || !ctx->passphrase)
+        return;
+    explicit_bzero(ctx->passphrase, ctx->passphrase_len);
+    g_clear_pointer(&ctx->passphrase, g_free);
+    ctx->passphrase_len = 0;
+}
+
+static void
 nm_connect_ctx_free(NmConnectCtx *ctx)
 {
     if (!ctx) return;
     g_clear_object(&ctx->bus);
+    g_clear_object(&ctx->cancellable);
     g_free(ctx->ap_path);
     g_free(ctx->ssid);
-    if (ctx->passphrase) {
-        explicit_bzero(ctx->passphrase, ctx->passphrase_len);
-        g_free(ctx->passphrase);
-    }
+    nm_connect_ctx_scrub_passphrase(ctx);
     g_free(ctx->wifi_dev_path);
     g_free(ctx);
 }
@@ -634,12 +686,21 @@ on_nm_connect_saved_ready(GObject *source G_GNUC_UNUSED, GAsyncResult *res, gpoi
     g_autoptr(GError) err = NULL;
     g_autofree gchar *saved = nm_find_saved_connection_path_finish(res, &err);
 
+    if (g_error_matches(err, G_IO_ERROR, G_IO_ERROR_CANCELLED) ||
+        g_cancellable_is_cancelled(ctx->cancellable)) {
+        if (ctx->done)
+            ctx->done("Cancelled", ctx->user_data);
+        nm_connect_ctx_free(ctx);
+        return;
+    }
+
     if (saved) {
+        nm_connect_ctx_scrub_passphrase(ctx);
         g_dbus_connection_call(
             ctx->bus, "org.freedesktop.NetworkManager", "/org/freedesktop/NetworkManager",
             "org.freedesktop.NetworkManager", "ActivateConnection",
             g_variant_new("(ooo)", saved, ctx->wifi_dev_path, ctx->ap_path), G_VARIANT_TYPE("(o)"),
-            G_DBUS_CALL_FLAGS_NONE, 30000, NULL, on_nm_activate_done, ctx);
+            G_DBUS_CALL_FLAGS_NONE, 30000, ctx->cancellable, on_nm_activate_done, ctx);
         return;
     }
 
@@ -682,11 +743,15 @@ on_nm_connect_saved_ready(GObject *source G_GNUC_UNUSED, GAsyncResult *res, gpoi
         g_variant_builder_add(&settings, "{sa{sv}}", "802-11-wireless-security", &sec);
     }
 
+    /* Scrub plaintext passphrase from heap immediately after serializing into the D-Bus call */
+    GVariant *call_params = g_variant_new("(a{sa{sv}}oo)", &settings, ctx->wifi_dev_path, ctx->ap_path);
+    nm_connect_ctx_scrub_passphrase(ctx);
+
     g_dbus_connection_call(
         ctx->bus, "org.freedesktop.NetworkManager", "/org/freedesktop/NetworkManager",
         "org.freedesktop.NetworkManager", "AddAndActivateConnection",
-        g_variant_new("(a{sa{sv}}oo)", &settings, ctx->wifi_dev_path, ctx->ap_path), G_VARIANT_TYPE("(oo)"),
-        G_DBUS_CALL_FLAGS_NONE, 30000, NULL, on_nm_activate_done, ctx);
+        call_params, G_VARIANT_TYPE("(oo)"),
+        G_DBUS_CALL_FLAGS_NONE, 30000, ctx->cancellable, on_nm_activate_done, ctx);
 }
 
 typedef struct {
@@ -700,6 +765,13 @@ nm_connect_maybe_proceed_after_devs(NmConnectCtx *ctx)
     if (ctx->dev_pending != 0)
         return;
 
+    if (g_cancellable_is_cancelled(ctx->cancellable)) {
+        if (ctx->done)
+            ctx->done("Cancelled", ctx->user_data);
+        nm_connect_ctx_free(ctx);
+        return;
+    }
+
     if (!ctx->wifi_dev_path) {
         if (ctx->done)
             ctx->done("No Wi-Fi device available", ctx->user_data);
@@ -707,7 +779,7 @@ nm_connect_maybe_proceed_after_devs(NmConnectCtx *ctx)
         return;
     }
 
-    nm_find_saved_connection_path_async(ctx->bus, ctx->ssid, NULL,
+    nm_find_saved_connection_path_async(ctx->bus, ctx->ssid, ctx->cancellable,
                                         on_nm_connect_saved_ready, ctx);
 }
 
@@ -743,7 +815,17 @@ on_nm_connect_get_devices_ready(GObject *source, GAsyncResult *res, gpointer use
     g_autoptr(GVariant) reply = g_dbus_connection_call_finish(bus, res, &err);
     if (!reply) {
         if (ctx->done)
-            ctx->done("No Wi-Fi device available", ctx->user_data);
+            ctx->done(g_error_matches(err, G_IO_ERROR, G_IO_ERROR_CANCELLED)
+                          ? "Cancelled"
+                          : "No Wi-Fi device available",
+                      ctx->user_data);
+        nm_connect_ctx_free(ctx);
+        return;
+    }
+
+    if (g_cancellable_is_cancelled(ctx->cancellable)) {
+        if (ctx->done)
+            ctx->done("Cancelled", ctx->user_data);
         nm_connect_ctx_free(ctx);
         return;
     }
@@ -763,7 +845,7 @@ on_nm_connect_get_devices_ready(GObject *source, GAsyncResult *res, gpointer use
             bus, "org.freedesktop.NetworkManager", dev_path,
             "org.freedesktop.DBus.Properties", "Get",
             g_variant_new("(ss)", "org.freedesktop.NetworkManager.Device", "DeviceType"),
-            G_VARIANT_TYPE("(v)"), G_DBUS_CALL_FLAGS_NONE, 3000, NULL,
+            G_VARIANT_TYPE("(v)"), G_DBUS_CALL_FLAGS_NONE, 3000, ctx->cancellable,
             on_nm_connect_dev_type_ready, item);
     }
     ctx->dev_pending--;
@@ -778,7 +860,10 @@ on_nm_connect_bus_ready(GObject *source G_GNUC_UNUSED, GAsyncResult *res, gpoint
     ctx->bus = g_bus_get_finish(res, &err);
     if (!ctx->bus) {
         if (ctx->done)
-            ctx->done("No Wi-Fi device available", ctx->user_data);
+            ctx->done(g_error_matches(err, G_IO_ERROR, G_IO_ERROR_CANCELLED)
+                          ? "Cancelled"
+                          : "No Wi-Fi device available",
+                      ctx->user_data);
         nm_connect_ctx_free(ctx);
         return;
     }
@@ -786,25 +871,32 @@ on_nm_connect_bus_ready(GObject *source G_GNUC_UNUSED, GAsyncResult *res, gpoint
     g_dbus_connection_call(
         ctx->bus, "org.freedesktop.NetworkManager", "/org/freedesktop/NetworkManager",
         "org.freedesktop.NetworkManager", "GetDevices", NULL, G_VARIANT_TYPE("(ao)"),
-        G_DBUS_CALL_FLAGS_NONE, 3000, NULL,
+        G_DBUS_CALL_FLAGS_NONE, 3000, ctx->cancellable,
         on_nm_connect_get_devices_ready, ctx);
 }
 
 void
-shell_dbus_nm_connect_ap_async(const char *ap_path,
-                               const char *ssid,
-                               ShellApSecurity security,
-                               const char *passphrase,
-                               ShellNmConnectDone done,
-                               gpointer user_data)
+shell_dbus_nm_connect_ap_cancellable_async(const char *ap_path,
+                                           const char *ssid,
+                                           ShellApSecurity security,
+                                           const char *passphrase,
+                                           GCancellable *cancellable,
+                                           ShellNmConnectDone done,
+                                           gpointer user_data)
 {
     if (!ap_path || !ssid) {
         if (done)
             done("No Wi-Fi device available", user_data);
         return;
     }
+    if (cancellable && g_cancellable_is_cancelled(cancellable)) {
+        if (done)
+            done("Cancelled", user_data);
+        return;
+    }
 
     NmConnectCtx *ctx = g_new0(NmConnectCtx, 1);
+    ctx->cancellable = cancellable ? g_object_ref(cancellable) : NULL;
     ctx->ap_path = g_strdup(ap_path);
     ctx->ssid = g_strdup(ssid);
     ctx->security = security;
@@ -815,7 +907,19 @@ shell_dbus_nm_connect_ap_async(const char *ap_path,
     ctx->done = done;
     ctx->user_data = user_data;
 
-    g_bus_get(G_BUS_TYPE_SYSTEM, NULL, on_nm_connect_bus_ready, ctx);
+    g_bus_get(G_BUS_TYPE_SYSTEM, cancellable, on_nm_connect_bus_ready, ctx);
+}
+
+void
+shell_dbus_nm_connect_ap_async(const char *ap_path,
+                               const char *ssid,
+                               ShellApSecurity security,
+                               const char *passphrase,
+                               ShellNmConnectDone done,
+                               gpointer user_data)
+{
+    shell_dbus_nm_connect_ap_cancellable_async(
+        ap_path, ssid, security, passphrase, NULL, done, user_data);
 }
 
 /* ─── NetworkManager Access Point Enumeration (Pure Async) ─── */
@@ -845,8 +949,10 @@ nm_get_aps_maybe_finish(NmGetApsCtx *ctx)
         return;
     if (!ctx->completed) {
         ctx->completed = TRUE;
-        GPtrArray *result = g_steal_pointer(&ctx->aps);
-        g_task_return_pointer(ctx->task, result, (GDestroyNotify)g_ptr_array_unref);
+        if (!g_task_return_error_if_cancelled(ctx->task)) {
+            GPtrArray *result = g_steal_pointer(&ctx->aps);
+            g_task_return_pointer(ctx->task, result, (GDestroyNotify)g_ptr_array_unref);
+        }
     }
     nm_get_aps_ctx_free(ctx);
 }
@@ -917,12 +1023,12 @@ on_nm_wifi_get_aps_ready(GObject *source, GAsyncResult *res, gpointer user_data)
     g_autoptr(GError) err = NULL;
     g_autoptr(GVariant) reply = g_dbus_connection_call_finish(bus, res, &err);
 
-    if (reply) {
+    GCancellable *cancel = g_task_get_cancellable(ctx->task);
+    if (reply && !g_cancellable_is_cancelled(cancel)) {
         g_autoptr(GVariant) arr = g_variant_get_child_value(reply, 0);
         GVariantIter iter;
         g_variant_iter_init(&iter, arr);
         const gchar *ap_path = NULL;
-        GCancellable *cancel = g_task_get_cancellable(ctx->task);
 
         while (g_variant_iter_loop(&iter, "&o", &ap_path)) {
             NmApPropCtx *item = g_new0(NmApPropCtx, 1);
@@ -963,6 +1069,15 @@ on_nm_wifi_active_ap_ready(GObject *source, GAsyncResult *res, gpointer user_dat
     }
 
     GCancellable *cancel = g_task_get_cancellable(ctx->task);
+    if (g_cancellable_is_cancelled(cancel)) {
+        g_free(wctx->dev_path);
+        g_free(wctx->active_ap_path);
+        g_free(wctx);
+        ctx->pending--;
+        nm_get_aps_maybe_finish(ctx);
+        return;
+    }
+
     g_dbus_connection_call(
         bus, "org.freedesktop.NetworkManager", wctx->dev_path,
         "org.freedesktop.NetworkManager.Device.Wireless", "GetAccessPoints",
@@ -984,7 +1099,8 @@ on_nm_aps_dev_type_ready(GObject *source, GAsyncResult *res, gpointer user_data)
     g_autoptr(GError) err = NULL;
     g_autoptr(GVariant) reply = g_dbus_connection_call_finish(bus, res, &err);
 
-    if (reply) {
+    GCancellable *cancel = g_task_get_cancellable(ctx->task);
+    if (reply && !g_cancellable_is_cancelled(cancel)) {
         g_autoptr(GVariant) inner = NULL;
         g_variant_get(reply, "(v)", &inner);
         if (inner && g_variant_is_of_type(inner, G_VARIANT_TYPE_UINT32) &&
@@ -998,7 +1114,7 @@ on_nm_aps_dev_type_ready(GObject *source, GAsyncResult *res, gpointer user_data)
                 "org.freedesktop.DBus.Properties", "Get",
                 g_variant_new("(ss)", "org.freedesktop.NetworkManager.Device.Wireless", "ActiveAccessPoint"),
                 G_VARIANT_TYPE("(v)"), G_DBUS_CALL_FLAGS_NONE, 3000,
-                g_task_get_cancellable(ctx->task), on_nm_wifi_active_ap_ready, wctx);
+                cancel, on_nm_wifi_active_ap_ready, wctx);
         }
     }
 
@@ -1015,7 +1131,8 @@ on_nm_aps_get_devices_ready(GObject *source, GAsyncResult *res, gpointer user_da
     GDBusConnection *bus = G_DBUS_CONNECTION(source);
     g_autoptr(GError) err = NULL;
     g_autoptr(GVariant) reply = g_dbus_connection_call_finish(bus, res, &err);
-    if (!reply) {
+    GCancellable *cancel = g_task_get_cancellable(ctx->task);
+    if (!reply || g_cancellable_is_cancelled(cancel)) {
         ctx->pending = 0;
         nm_get_aps_maybe_finish(ctx);
         return;
@@ -1025,7 +1142,6 @@ on_nm_aps_get_devices_ready(GObject *source, GAsyncResult *res, gpointer user_da
     GVariantIter iter;
     g_variant_iter_init(&iter, arr);
     const gchar *dev_path = NULL;
-    GCancellable *cancel = g_task_get_cancellable(ctx->task);
 
     ctx->pending = 1;
     while (g_variant_iter_loop(&iter, "&o", &dev_path)) {

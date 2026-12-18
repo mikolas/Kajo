@@ -191,7 +191,7 @@ on_screensaver_key_pressed(GtkEventControllerKey *controller G_GNUC_UNUSED,
     if (g_get_monotonic_time() - self->activated_us < 250000)
         return TRUE;
 
-    shell_screensaver_stop(self);
+    shell_screensaver_stop(self, TRUE);
     return TRUE;
 }
 
@@ -206,7 +206,7 @@ on_screensaver_clicked(GtkGestureClick *gesture G_GNUC_UNUSED,
     if (!self || !self->is_active)
         return;
 
-    shell_screensaver_stop(self);
+    shell_screensaver_stop(self, TRUE);
 }
 
 static void
@@ -235,7 +235,7 @@ on_screensaver_motion(GtkEventControllerMotion *controller G_GNUC_UNUSED,
     }
 
     if (fabs(x - surf->initial_x) > 6.0 || fabs(y - surf->initial_y) > 6.0) {
-        shell_screensaver_stop(surf->owner);
+        shell_screensaver_stop(surf->owner, TRUE);
     }
 }
 
@@ -520,13 +520,14 @@ shell_screensaver_start(ShellScreensaver *self)
 }
 
 void
-shell_screensaver_stop(ShellScreensaver *self)
+shell_screensaver_stop(ShellScreensaver *self, gboolean wake_dpms)
 {
     if (!self || !self->is_active)
         return;
 
     self->is_active = FALSE;
-    self->dpms_off = FALSE;
+    if (wake_dpms)
+        self->dpms_off = FALSE;
 
     if (self->monitors) {
         g_clear_signal_handler(&self->monitors_changed_id, self->monitors);
@@ -539,10 +540,12 @@ shell_screensaver_stop(ShellScreensaver *self)
         g_ptr_array_remove_range(self->surfaces, 0, self->surfaces->len);
     }
 
-    shell_screensaver_set_dpms(TRUE);
+    if (wake_dpms)
+        shell_screensaver_set_dpms(TRUE);
 
     if (self->app) {
-        shell_app_set_dpms_off(self->app, FALSE);
+        if (wake_dpms)
+            shell_app_set_dpms_off(self->app, FALSE);
         shell_app_set_screensaver_active(self->app, FALSE);
     }
 }
@@ -560,7 +563,7 @@ shell_screensaver_destroy(ShellScreensaver *self)
         return;
 
     self->app = NULL;
-    shell_screensaver_stop(self);
+    shell_screensaver_stop(self, FALSE);
     if (self->monitors) {
         g_clear_signal_handler(&self->monitors_changed_id, self->monitors);
         g_clear_object(&self->monitors);

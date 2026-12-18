@@ -880,6 +880,10 @@ settings_page_set_dirty(GtkWidget *page_widget, gboolean dirty)
     GtkWidget *root = find_page_root(page_widget);
     SettingsPageState *st = ensure_page_state(root);
     st->is_dirty = dirty;
+    if (g_strcmp0(st->live_badge_text, "SAVE FAILED") == 0) {
+        g_clear_pointer(&st->live_badge_text, g_free);
+        g_clear_pointer(&st->live_status_text, g_free);
+    }
     sync_if_active_page(root);
 }
 

@@ -6,6 +6,7 @@
 
 #include "widget.h"
 #include "../audio/pa_conn.h"
+#include "../common/kajo_widget_detach.h"
 #include "../osd/osd.h"
 #include "../shell.h"
 
@@ -38,6 +39,7 @@ typedef struct {
     gboolean muted;
     gboolean initialized;
     guint sink_query_seq;
+    guint sink_input_query_seq;
 } VolumeWidget;
 
 typedef struct {
@@ -154,7 +156,7 @@ static void volume_sink_info_cb(pa_context *ctx G_GNUC_UNUSED, const pa_sink_inf
 
     if (!vol->initialized) {
         vol->initialized = TRUE;
-    } else if (changed && vol->base.app) {
+    } else if (changed && vol->base.app && shell_app_is_session_active(vol->base.app)) {
         ShellOSD *osd = shell_app_get_osd(vol->base.app);
         if (osd) {
             shell_osd_show_volume(osd, vol->volume_percent, vol->muted);
@@ -367,13 +369,60 @@ static void volume_app_scale_changed(GtkRange *range, gpointer userdata)
     unref_pa_op(pa_context_set_sink_input_volume(vol->pa.ctx, idx, &cv, NULL, NULL));
 }
 
+static GtkWidget *
+volume_find_app_row(VolumeWidget *vol, guint32 idx)
+{
+    if (!vol || !vol->apps_box)
+        return NULL;
+    for (GtkWidget *child = gtk_widget_get_first_child(vol->apps_box);
+         child != NULL;
+         child = gtk_widget_get_next_sibling(child)) {
+        if (GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(child), "sink-input-index")) == idx)
+            return child;
+    }
+    return NULL;
+}
+
 static void volume_sink_input_list_cb(pa_context *ctx G_GNUC_UNUSED,
                                       const pa_sink_input_info *info,
                                       int eol, void *userdata)
 {
-    VolumeWidget *vol = userdata;
+    SinkQueryTag *tag = userdata;
+    if (!tag || !tag->vol)
+        return;
 
-    if (eol > 0 || !info)
+    VolumeWidget *vol = tag->vol;
+    if (tag->query_seq != vol->sink_input_query_seq) {
+        if (eol != 0) {
+            if (vol->pending_tags)
+                g_ptr_array_remove_fast(vol->pending_tags, tag);
+            else
+                g_free(tag);
+        }
+        return;
+    }
+
+    if (eol != 0) {
+        if (eol > 0 && vol->apps_box) {
+            GtkWidget *child = gtk_widget_get_first_child(vol->apps_box);
+            while (child != NULL) {
+                GtkWidget *next = gtk_widget_get_next_sibling(child);
+                guint seen = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(child), "seen-seq"));
+                if (seen != tag->query_seq) {
+                    kajo_widget_disconnect_tree_by_data(child, vol);
+                    gtk_box_remove(GTK_BOX(vol->apps_box), child);
+                }
+                child = next;
+            }
+        }
+        if (vol->pending_tags)
+            g_ptr_array_remove_fast(vol->pending_tags, tag);
+        else
+            g_free(tag);
+        return;
+    }
+
+    if (!info || !vol->apps_box)
         return;
 
     /* Get application name */
@@ -385,7 +434,28 @@ static void volume_sink_input_list_cb(pa_context *ctx G_GNUC_UNUSED,
     gchar app_title[128];
     snprintf(app_title, sizeof(app_title), "%s (%u%%)", app_name, percent);
 
-    GtkWidget *row = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
+    GtkWidget *row = volume_find_app_row(vol, info->index);
+    if (row) {
+        g_object_set_data(G_OBJECT(row), "seen-seq", GUINT_TO_POINTER(tag->query_seq));
+        GtkWidget *name_label = g_object_get_data(G_OBJECT(row), "row-label");
+        GtkWidget *scale = g_object_get_data(G_OBJECT(row), "row-scale");
+        if (name_label && GTK_IS_LABEL(name_label))
+            gtk_label_set_text(GTK_LABEL(name_label), app_title);
+        if (scale && GTK_IS_RANGE(scale)) {
+            g_object_set_data(G_OBJECT(scale), "channels",
+                              GUINT_TO_POINTER((guint32)info->volume.channels));
+            if ((gtk_widget_get_state_flags(scale) & GTK_STATE_FLAG_ACTIVE) == 0) {
+                g_signal_handlers_block_by_func(scale,
+                                                (gpointer)G_CALLBACK(volume_app_scale_changed), vol);
+                gtk_range_set_value(GTK_RANGE(scale), (double)percent);
+                g_signal_handlers_unblock_by_func(scale,
+                                                  (gpointer)G_CALLBACK(volume_app_scale_changed), vol);
+            }
+        }
+        return;
+    }
+
+    row = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
     GtkWidget *name_label = gtk_label_new(app_title);
     gtk_label_set_xalign(GTK_LABEL(name_label), 0.0f);
     gtk_box_append(GTK_BOX(row), name_label);
@@ -394,6 +464,11 @@ static void volume_sink_input_list_cb(pa_context *ctx G_GNUC_UNUSED,
     gtk_scale_set_draw_value(GTK_SCALE(scale), TRUE);
     gtk_widget_set_hexpand(scale, TRUE);
     gtk_range_set_value(GTK_RANGE(scale), (double)percent);
+
+    g_object_set_data(G_OBJECT(row), "sink-input-index", GUINT_TO_POINTER(info->index));
+    g_object_set_data(G_OBJECT(row), "row-label", name_label);
+    g_object_set_data(G_OBJECT(row), "row-scale", scale);
+    g_object_set_data(G_OBJECT(row), "seen-seq", GUINT_TO_POINTER(tag->query_seq));
 
     g_object_set_data(G_OBJECT(scale), "sink-input-index",
                       GUINT_TO_POINTER(info->index));
@@ -413,9 +488,24 @@ static void volume_query_sink_inputs(VolumeWidget *vol)
         pa_context_get_state(vol->pa.ctx) != PA_CONTEXT_READY)
         return;
 
-    volume_clear_container(vol->apps_box, vol);
-    unref_pa_op(pa_context_get_sink_input_info_list(vol->pa.ctx,
-                                                    volume_sink_input_list_cb, vol));
+    vol->sink_input_query_seq++;
+
+    SinkQueryTag *tag = g_new0(SinkQueryTag, 1);
+    tag->vol = vol;
+    tag->query_seq = vol->sink_input_query_seq;
+    if (vol->pending_tags)
+        g_ptr_array_add(vol->pending_tags, tag);
+
+    pa_operation *op = pa_context_get_sink_input_info_list(vol->pa.ctx,
+                                                           volume_sink_input_list_cb, tag);
+    if (!op) {
+        if (vol->pending_tags)
+            g_ptr_array_remove_fast(vol->pending_tags, tag);
+        else
+            g_free(tag);
+    } else {
+        pa_operation_unref(op);
+    }
 }
 
 /* ─── Input (source/microphone) ─── */
@@ -490,6 +580,10 @@ static void volume_pa_drop_cb(gpointer userdata)
 {
     VolumeWidget *vol = userdata;
     vol->initialized = FALSE;
+    vol->sink_query_seq++;
+    vol->sink_input_query_seq++;
+    if (vol->pending_tags)
+        g_ptr_array_set_size(vol->pending_tags, 0);
 }
 
 static void volume_context_state_cb(pa_context *ctx, pa_context_state_t state, gpointer userdata)
@@ -498,6 +592,8 @@ static void volume_context_state_cb(pa_context *ctx, pa_context_state_t state, g
 
     switch (state) {
     case PA_CONTEXT_READY:
+        if (vol->pending_tags)
+            g_ptr_array_set_size(vol->pending_tags, 0);
         pa_context_set_subscribe_callback(ctx, volume_subscription_cb, vol);
         unref_pa_op(pa_context_subscribe(ctx,
             PA_SUBSCRIPTION_MASK_SINK |
@@ -747,6 +843,7 @@ static void volume_destroy(ShellWidget *widget)
     VolumeWidget *vol = (VolumeWidget *)widget;
 
     vol->sink_query_seq++;
+    vol->sink_input_query_seq++;
 
     if (vol->scroll_ctrl) {
         g_signal_handlers_disconnect_by_data(vol->scroll_ctrl, vol);
@@ -754,16 +851,10 @@ static void volume_destroy(ShellWidget *widget)
             gtk_widget_remove_controller(vol->button, vol->scroll_ctrl);
         vol->scroll_ctrl = NULL;
     }
+    if (vol->button)
+        kajo_widget_disconnect_tree_by_data(vol->button, vol);
     if (vol->popover)
-        g_signal_handlers_disconnect_by_data(vol->popover, vol);
-    if (vol->master_scale)
-        g_signal_handlers_disconnect_by_data(vol->master_scale, vol);
-    if (vol->device_dropdown)
-        g_signal_handlers_disconnect_by_data(vol->device_dropdown, vol);
-    if (vol->mute_button)
-        g_signal_handlers_disconnect_by_data(vol->mute_button, vol);
-    if (vol->settings_btn)
-        g_signal_handlers_disconnect_by_data(vol->settings_btn, vol);
+        kajo_widget_disconnect_tree_by_data(vol->popover, vol);
     if (vol->apps_box)
         volume_clear_container(vol->apps_box, vol);
 

@@ -32,6 +32,7 @@
 #include <wlr/types/wlr_scene.h>
 #include <wlr/types/wlr_seat.h>
 #include <wlr/types/wlr_session_lock_v1.h>
+#include <wlr/types/wlr_switch.h>
 #include <wlr/types/wlr_tablet_v2.h>
 #include <wlr/types/wlr_touch.h>
 #include <wlr/types/wlr_virtual_keyboard_v1.h>
@@ -55,6 +56,11 @@ typedef struct {
     CompServer              *server;
     struct wlr_input_device *dev;
 } CompInputDev;
+
+typedef struct {
+    CompServer              *server;
+    struct wlr_switch       *wlr_switch;
+} CompSwitch;
 
 static double
 now_monotonic_sec(void)
@@ -83,6 +89,17 @@ keyboard_disarm_repeat(CompKeyboard *k)
     k->repeat_bind = NULL;
     if (k->repeat_timer)
         wl_event_source_timer_update(k->repeat_timer, 0);
+}
+
+void
+comp_input_disarm_all_repeats(CompServer *s)
+{
+    if (!s)
+        return;
+    CompKeyboard *k;
+    wl_list_for_each(k, &s->keyboards, link) {
+        keyboard_disarm_repeat(k);
+    }
 }
 
 static int
@@ -454,6 +471,8 @@ comp_input_apply_config(CompServer *s)
     CompKeyboard *k;
     wl_list_for_each(k, &s->keyboards, link) {
         keyboard_disarm_repeat(k);
+        if (k->is_virtual)
+            continue;
         configure_keyboard(s, k->wlr_keyboard, false);
     }
     struct wlr_keyboard *primary = find_primary_keyboard(s);
@@ -674,6 +693,53 @@ comp_input_update_capabilities(CompServer *s)
 }
 
 static void
+switch_handle_toggle(void *owner, void *data)
+{
+    CompSwitch *sw = owner;
+    CompServer *s = sw->server;
+    const struct wlr_switch_toggle_event *ev = data;
+    if (!s || !ev)
+        return;
+    if (ev->switch_type == WLR_SWITCH_TYPE_LID) {
+        bool closed = (ev->switch_state == WLR_SWITCH_STATE_ON);
+        s->lid_closed = closed;
+        if (!closed) {
+            comp_lock_idle_notify_activity(s);
+            comp_output_apply_config(s);
+            comp_server_schedule_frames(s);
+        } else if (!s->opts.greeter_mode) {
+            comp_output_apply_config(s);
+            comp_server_schedule_frames(s);
+        }
+    }
+}
+
+static void
+switch_handle_destroy(void *owner, void *data)
+{
+    CompSwitch *sw = owner;
+    (void)data;
+    talloc_free(sw);
+}
+
+static void
+register_switch_dev(CompServer *s, struct wlr_input_device *dev)
+{
+    struct wlr_switch *ws = wlr_switch_from_input_device(dev);
+    if (!ws)
+        return;
+    CompSwitch *sw = talloc_zero(s, CompSwitch);
+    COMP_WARN_RETURN_VOID(sw != NULL);
+    talloc_set_name_const(sw, "CompSwitch");
+    sw->server     = s;
+    sw->wlr_switch = ws;
+    if (!comp_listen(sw, &ws->events.toggle, switch_handle_toggle) ||
+        !comp_listen(sw, &dev->events.destroy, switch_handle_destroy)) {
+        talloc_free(sw);
+    }
+}
+
+static void
 handle_new_input(void *owner, void *data)
 {
     CompServer *s = owner;
@@ -692,6 +758,8 @@ handle_new_input(void *owner, void *data)
             wlr_tablet_pad_create(s->tablet_mgr, s->seat, dev);
         break;
     case WLR_INPUT_DEVICE_SWITCH:
+        register_switch_dev(s, dev);
+        break;
     default:
         break;
     }
@@ -799,7 +867,34 @@ cursor_motion_absolute(void *owner, void *data)
     CompServer *s = owner;
     struct wlr_pointer_motion_absolute_event *ev = data;
     comp_lock_idle_notify_activity(s);
-    wlr_cursor_warp_absolute(s->cursor, &ev->pointer->base, ev->x, ev->y);
+    if (s->active_constraint &&
+        s->active_constraint->type == WLR_POINTER_CONSTRAINT_V1_LOCKED) {
+        return;
+    }
+    if (s->active_constraint &&
+        s->active_constraint->type == WLR_POINTER_CONSTRAINT_V1_CONFINED &&
+        s->active_constraint->surface) {
+        double lx = 0.0, ly = 0.0;
+        wlr_cursor_absolute_to_layout_coords(s->cursor, &ev->pointer->base, ev->x, ev->y, &lx, &ly);
+        int slx = 0, sly = 0;
+        if (comp_server_surface_scene_coords(s, s->active_constraint->surface, &slx, &sly)) {
+            double sx1 = s->cursor->x - (double)slx;
+            double sy1 = s->cursor->y - (double)sly;
+            double sx2 = lx - (double)slx;
+            double sy2 = ly - (double)sly;
+            double cx = sx2, cy = sy2;
+            if (wlr_region_confine(&s->active_constraint->region, sx1, sy1, sx2, sy2, &cx, &cy)) {
+                lx = (double)slx + cx;
+                ly = (double)sly + cy;
+            } else {
+                lx = s->cursor->x;
+                ly = s->cursor->y;
+            }
+        }
+        wlr_cursor_warp_closest(s->cursor, &ev->pointer->base, lx, ly);
+    } else {
+        wlr_cursor_warp_absolute(s->cursor, &ev->pointer->base, ev->x, ev->y);
+    }
     if (comp_screenshot_is_active(s)) {
         comp_screenshot_handle_motion(s, s->cursor->x, s->cursor->y);
         return;
@@ -852,7 +947,8 @@ cursor_button(void *owner, void *data)
             comp_switcher_handle_click(s, s->cursor->x, s->cursor->y);
         return;
     }
-    if (ev->state == WL_POINTER_BUTTON_STATE_RELEASED && s->grab_win != 0) {
+    if (ev->state == WL_POINTER_BUTTON_STATE_RELEASED && s->grab_win != 0 &&
+        (!s->grab_from_mod || ev->button == s->grab_button)) {
         bool was_mod = s->grab_from_mod;
         comp_window_end_grab(s);
         if (was_mod)
@@ -893,6 +989,8 @@ cursor_axis(void *owner, void *data)
     CompServer *s = owner;
     struct wlr_pointer_axis_event *ev = data;
     comp_lock_idle_notify_activity(s);
+    if (comp_screenshot_is_active(s) || comp_switcher_is_active(s))
+        return;
     if (comp_overview_is_active(s)) {
         if (ev->orientation == WL_POINTER_AXIS_VERTICAL_SCROLL)
             comp_overview_handle_axis(s, ev->delta);
@@ -961,6 +1059,16 @@ cancel_all_client_touches(CompServer *s)
     }
 }
 
+void
+comp_input_cancel_all_touches(CompServer *s)
+{
+    if (!s)
+        return;
+    cancel_all_client_touches(s);
+    s->overlay_touch_active = false;
+    comp_touch_tracker_cancel(&s->touch_tracker);
+}
+
 static void
 dispatch_touch_event(CompServer *s, CompTouchGestureEvent ev)
 {
@@ -1009,6 +1117,14 @@ touch_drag_motion(CompServer *s, uint32_t time_msec)
     comp_drag_motion(s, dx, dy, time_msec);
 }
 
+static bool
+any_modal_overlay_active(const CompServer *s)
+{
+    return comp_screenshot_is_active(s) ||
+           comp_overview_is_active(s) ||
+           comp_switcher_is_active(s);
+}
+
 static void
 cursor_touch_down(void *owner, void *data)
 {
@@ -1019,6 +1135,25 @@ cursor_touch_down(void *owner, void *data)
     s->touch_tracker.transform = primary_comp_transform(s);
     comp_touch_tracker_down(&s->touch_tracker, ev->touch_id, ev->x, ev->y);
     int fingers = comp_touch_tracker_active_count(&s->touch_tracker);
+
+    if (any_modal_overlay_active(s)) {
+        cancel_all_client_touches(s);
+        if (fingers == 1) {
+            double lx = 0.0, ly = 0.0;
+            wlr_cursor_absolute_to_layout_coords(s->cursor, &ev->touch->base, ev->x, ev->y, &lx, &ly);
+            wlr_cursor_warp_closest(s->cursor, NULL, lx, ly);
+            s->overlay_touch_active = true;
+            s->overlay_touch_id     = ev->touch_id;
+            if (comp_screenshot_is_active(s))
+                comp_screenshot_handle_button(s, BTN_LEFT, true, lx, ly);
+            else if (comp_overview_is_active(s))
+                comp_overview_handle_button(s, BTN_LEFT, true, lx, ly);
+            else if (comp_switcher_is_active(s))
+                comp_switcher_handle_click(s, lx, ly);
+        }
+        return;
+    }
+
     if (fingers >= 3) {
         bool enabled = !s->config || s->config->touch_enabled;
         cancel_all_client_touches(s);
@@ -1057,6 +1192,16 @@ cursor_touch_up(void *owner, void *data)
     struct wlr_touch_up_event *ev = data;
     comp_lock_idle_notify_activity(s);
     comp_touch_tracker_up(&s->touch_tracker, ev->touch_id);
+    if (s->overlay_touch_active && ev->touch_id == s->overlay_touch_id) {
+        s->overlay_touch_active = false;
+        if (comp_screenshot_is_active(s))
+            comp_screenshot_handle_button(s, BTN_LEFT, false, s->cursor->x, s->cursor->y);
+        else if (comp_overview_is_active(s))
+            comp_overview_handle_button(s, BTN_LEFT, false, s->cursor->x, s->cursor->y);
+        return;
+    }
+    if (any_modal_overlay_active(s))
+        return;
     /* GS3: lifting the first finger releases the drag */
     if (comp_drag_is_active(s, COMP_DRAG_SOURCE_TOUCH) &&
         comp_touch_tracker_active_count(&s->touch_tracker) < 3)
@@ -1074,6 +1219,19 @@ cursor_touch_motion(void *owner, void *data)
     bool enabled = !s->config || s->config->touch_enabled;
     s->touch_tracker.transform = primary_comp_transform(s);
     CompTouchGestureEvent gev = comp_touch_tracker_motion(&s->touch_tracker, ev->touch_id, ev->x, ev->y);
+    if (any_modal_overlay_active(s) || s->overlay_touch_active) {
+        cancel_all_client_touches(s);
+        if (s->overlay_touch_active && ev->touch_id == s->overlay_touch_id) {
+            double lx = 0.0, ly = 0.0;
+            wlr_cursor_absolute_to_layout_coords(s->cursor, &ev->touch->base, ev->x, ev->y, &lx, &ly);
+            wlr_cursor_warp_closest(s->cursor, NULL, lx, ly);
+            if (comp_screenshot_is_active(s))
+                comp_screenshot_handle_motion(s, lx, ly);
+            else if (comp_overview_is_active(s))
+                comp_overview_handle_motion(s, lx, ly);
+        }
+        return;
+    }
     if (comp_drag_is_active(s, COMP_DRAG_SOURCE_TOUCH)) {
         touch_drag_motion(s, ev->time_msec);
         return;
@@ -1107,6 +1265,7 @@ cursor_touch_cancel(void *owner, void *data)
 {
     CompServer *s = owner;
     struct wlr_touch_cancel_event *ev = data;
+    s->overlay_touch_active = false;
     if (comp_drag_is_active(s, COMP_DRAG_SOURCE_TOUCH))
         comp_drag_end(s, ev->time_msec, true);           /* GS4 */
     comp_touch_tracker_cancel(&s->touch_tracker);
