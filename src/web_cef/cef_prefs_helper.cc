@@ -154,6 +154,7 @@ std::string PermissionStore::MakeKey(const std::string& origin, const std::strin
 
 bool PermissionStore::Load(const std::string& filepath) {
   entries_.clear();
+  ++version_;
   if (filepath.empty() || !g_file_test(filepath.c_str(), G_FILE_TEST_EXISTS)) return false;
   g_autofree gchar* data = nullptr;
   gsize len = 0;
@@ -211,10 +212,15 @@ int PermissionStore::Lookup(const std::string& origin, const std::string& perm_k
 
 void PermissionStore::Set(const std::string& origin, const std::string& perm_key, bool allow) {
   entries_[MakeKey(origin, perm_key)] = allow;
+  ++version_;
 }
 
 bool PermissionStore::Remove(const std::string& origin, const std::string& perm_key) {
-  return entries_.erase(MakeKey(origin, perm_key)) > 0;
+  if (entries_.erase(MakeKey(origin, perm_key)) > 0) {
+    ++version_;
+    return true;
+  }
+  return false;
 }
 
 std::vector<PermissionStore::Entry> PermissionStore::ListEntries() const {
@@ -233,7 +239,10 @@ std::vector<PermissionStore::Entry> PermissionStore::ListEntries() const {
 }
 
 void PermissionStore::Clear() {
-  entries_.clear();
+  if (!entries_.empty()) {
+    entries_.clear();
+    ++version_;
+  }
 }
 
 std::string FormatPermissionLabel(uint32_t media_perms, uint32_t perm_types) {

@@ -3,6 +3,8 @@
 #include "web_cef/cef_prefs_helper.h"
 #include "web_cef/cef_site_util.h"
 
+#include <algorithm>
+#include <cctype>
 #include <cstdio>
 #include <sstream>
 
@@ -99,7 +101,18 @@ bool ChromeStateStore::RenderKajoPage(const std::string& url,
                                       std::string* out_body,
                                       std::string* out_mime) const {
   const auto sp = SnapshotPtr();
-  const ChromeStateSnapshot& s = *sp;
+  static const ChromeStateSnapshot kEmpty;
+  static const std::vector<ChromeBookmarkView> kEmptyBookmarks;
+  static const std::vector<ChromeHistoryView> kEmptyHistory;
+  static const std::vector<ChromeDownloadView> kEmptyDownloads;
+  static const std::vector<ChromeSavedPermissionView> kEmptySavedPerms;
+  static const std::vector<ChromeWebAppView> kEmptyWebApps;
+  const ChromeStateSnapshot& s = sp ? *sp : kEmpty;
+  const auto& bookmarks = s.bookmarks ? *s.bookmarks : kEmptyBookmarks;
+  const auto& recent_history = s.recent_history ? *s.recent_history : kEmptyHistory;
+  const auto& downloads = s.downloads ? *s.downloads : kEmptyDownloads;
+  const auto& saved_permissions = s.saved_permissions ? *s.saved_permissions : kEmptySavedPerms;
+  const auto& webapps = s.webapps ? *s.webapps : kEmptyWebApps;
   std::string page, query;
   ExtractPathAndQuery(url, &page, &query);
   if (page.empty()) page = "newtab";
@@ -115,12 +128,12 @@ bool ChromeStateStore::RenderKajoPage(const std::string& url,
       << "<div class='grid' style='margin-bottom:18px;'>"
       << "<div class='card'><div class='k'>" << s.total_blocked << "</div><div class='lbl'>TRACKERS BLOCKED</div></div>"
       << "<div class='card'><div class='k'>" << s.adblock_rules << "</div><div class='lbl'>ACTIVE FILTER RULES</div></div>"
-      << "<div class='card'><div class='k'>" << s.bookmarks.size() << "</div><div class='lbl'>BOOKMARKS</div></div>"
+      << "<div class='card'><div class='k'>" << bookmarks.size() << "</div><div class='lbl'>BOOKMARKS</div></div>"
       << "<div class='card'><div class='k'>" << (s.hw_accel_enabled ? "VA-API" : "CPU") << "</div><div class='lbl'>VIDEO ENGINE</div></div>"
       << "</div><h2>PINNED BOOKMARKS</h2><div class='grid'>";
-    size_t count = std::min<size_t>(s.bookmarks.size(), 8);
+    size_t count = std::min<size_t>(bookmarks.size(), 8);
     for (size_t i = 0; i < count; ++i) {
-      const auto& bm = s.bookmarks[i];
+      const auto& bm = bookmarks[i];
       b << "<a class='card' href='" << HtmlEscape(SanitizeSafeHref(bm.url)) << "'><div>"
         << HtmlEscape(bm.title.empty() ? bm.url : bm.title)
         << "</div><div class='lbl'>" << HtmlEscape(bm.url) << "</div></a>";
@@ -129,9 +142,9 @@ bool ChromeStateStore::RenderKajoPage(const std::string& url,
       b << "<div class='card'><div class='lbl'>No bookmarks yet — press Ctrl+D or ☆ to save a page</div></div>";
     }
     b << "</div><h2>RECENT VISITS</h2><table><tr><th>Title</th><th>URL</th><th>Visits</th></tr>";
-    size_t hcnt = std::min<size_t>(s.recent_history.size(), 8);
+    size_t hcnt = std::min<size_t>(recent_history.size(), 8);
     for (size_t i = 0; i < hcnt; ++i) {
-      const auto& he = s.recent_history[i];
+      const auto& he = recent_history[i];
       b << "<tr><td><a style='color:#fff;text-decoration:none;' href='" << HtmlEscape(SanitizeSafeHref(he.url)) << "'>"
         << HtmlEscape(he.title.empty() ? he.url : he.title) << "</a></td><td style='color:var(--dim);'>"
         << HtmlEscape(he.url) << "</td><td>" << he.visit_count << "</td></tr>";
@@ -143,9 +156,9 @@ bool ChromeStateStore::RenderKajoPage(const std::string& url,
 
   if (page == "bookmarks") {
     std::ostringstream b;
-    b << "<h1>BOOKMARKS (" << s.bookmarks.size() << ")</h1>"
+    b << "<h1>BOOKMARKS (" << bookmarks.size() << ")</h1>"
       << "<table><tr><th>Title</th><th>Folder</th><th>URL</th><th>Actions</th></tr>";
-    for (const auto& bm : s.bookmarks) {
+    for (const auto& bm : bookmarks) {
       b << "<tr><td><a style='color:#fff;' href='" << HtmlEscape(SanitizeSafeHref(bm.url)) << "'>"
         << HtmlEscape(bm.title) << "</a></td><td>" << HtmlEscape(bm.folder) << "</td><td style='color:var(--dim);'>"
         << HtmlEscape(bm.url) << "</td><td><a class='btn bad' href='kajo://bookmarks?action=delete&uuid="
@@ -157,7 +170,7 @@ bool ChromeStateStore::RenderKajoPage(const std::string& url,
   }
 
   if (page == "history") {
-    const auto& list = s.history_search_query.empty() ? s.recent_history : s.history_query_results;
+    const auto& list = s.history_search_query.empty() ? recent_history : s.history_query_results;
     std::ostringstream b;
     b << "<h1>HISTORY</h1>"
       << "<div style='display:flex;gap:8px;margin-bottom:14px;'>"
@@ -227,14 +240,14 @@ bool ChromeStateStore::RenderKajoPage(const std::string& url,
       return hl.find(nl) != std::string::npos;
     };
     size_t active_cnt = 0, done_cnt = 0;
-    for (const auto& d : s.downloads) {
+    for (const auto& d : downloads) {
       if (d.in_progress) ++active_cnt;
       else if (d.complete) ++done_cnt;
     }
     std::ostringstream b;
     b << "<h1>DOWNLOADS</h1>"
       << "<div class='grid' style='margin-bottom:14px;'>"
-      << "<div class='card'><div id='dlStatTotal' class='k'>" << s.downloads.size() << "</div><div class='lbl'>TOTAL ITEMS</div></div>"
+      << "<div class='card'><div id='dlStatTotal' class='k'>" << downloads.size() << "</div><div class='lbl'>TOTAL ITEMS</div></div>"
       << "<div class='card'><div id='dlStatActive' class='k'>" << active_cnt << "</div><div class='lbl'>ACTIVE TRANSFERS</div></div>"
       << "<div class='card'><div id='dlStatDone' class='k'>" << done_cnt << "</div><div class='lbl'>COMPLETED</div></div>"
       << "<div class='card'><div class='k' style='font-size:var(--fs-head);word-break:break-all;'>"
@@ -255,7 +268,7 @@ bool ChromeStateStore::RenderKajoPage(const std::string& url,
       << "<table style='border:none;'><thead><tr><th>File</th><th>Progress</th><th>Size / Speed</th><th>Actions</th></tr></thead>"
       << "<tbody id='dlBody'>";
     size_t shown = 0;
-    for (const auto& d : s.downloads) {
+    for (const auto& d : downloads) {
       if (s.downloads_filter == "active" && !d.in_progress) continue;
       if (s.downloads_filter == "completed" && !d.complete) continue;
       if (!s.downloads_search_query.empty() &&
@@ -346,21 +359,21 @@ bool ChromeStateStore::RenderKajoPage(const std::string& url,
 
   if (page == "permissions") {
     std::ostringstream b;
-    b << "<h1>SITE PERMISSIONS (" << s.saved_permissions.size() << ")</h1>"
+    b << "<h1>SITE PERMISSIONS (" << saved_permissions.size() << ")</h1>"
       << "<div style='margin-bottom:14px;display:flex;gap:8px;align-items:center;'>"
       << "<a class='btn bad' href='kajo://permissions?action=clear_all'>CLEAR ALL PERMISSIONS</a>"
       << "<span style='color:var(--dim);font-size:var(--fs-sub);'>Stored in current profile permissions.json (private sessions never persist)</span>"
       << "</div>"
       << "<table><tr><th>Origin</th><th>Capability</th><th>Decision</th><th>Action</th></tr>";
-    for (const auto& sp : s.saved_permissions) {
-      b << "<tr><td style='color:#fff;'>" << HtmlEscape(sp.origin) << "</td>"
-        << "<td>" << HtmlEscape(sp.label) << "</td>"
-        << "<td style='color:" << (sp.allow ? "var(--ok)" : "var(--err)") << ";font-weight:700;'>"
-        << (sp.allow ? "ALLOW" : "DENY") << "</td>"
+    for (const auto& sp_item : saved_permissions) {
+      b << "<tr><td style='color:#fff;'>" << HtmlEscape(sp_item.origin) << "</td>"
+        << "<td>" << HtmlEscape(sp_item.label) << "</td>"
+        << "<td style='color:" << (sp_item.allow ? "var(--ok)" : "var(--err)") << ";font-weight:700;'>"
+        << (sp_item.allow ? "ALLOW" : "DENY") << "</td>"
         << "<td><a class='btn bad' href='kajo://permissions?action=revoke&origin="
-        << UrlEncodeQuery(sp.origin) << "&key=" << UrlEncodeQuery(sp.perm_key) << "'>REVOKE</a></td></tr>";
+        << UrlEncodeQuery(sp_item.origin) << "&key=" << UrlEncodeQuery(sp_item.perm_key) << "'>REVOKE</a></td></tr>";
     }
-    if (s.saved_permissions.empty()) {
+    if (saved_permissions.empty()) {
       b << "<tr><td colspan='4' style='color:var(--dim);padding:16px;'>No saved site permission grants or denials</td></tr>";
     }
     b << "</table>";
@@ -370,7 +383,7 @@ bool ChromeStateStore::RenderKajoPage(const std::string& url,
 
   if (page == "apps") {
     std::ostringstream b;
-    b << "<h1>INSTALLED WEB APPS (" << s.webapps.size() << ")</h1>"
+    b << "<h1>INSTALLED WEB APPS (" << webapps.size() << ")</h1>"
       << "<p style='color:var(--dim);font-size:var(--fs-sub);margin:0 0 14px 0;'>"
       << "Web Apps share this profile's cookies, login sessions, adblock &amp; permissions while running in dedicated chromeless Wayland windows and registering into ~/.local/share/applications/."
       << "</p>"
@@ -381,7 +394,7 @@ bool ChromeStateStore::RenderKajoPage(const std::string& url,
       << "<input type='text' name='theme_color' placeholder='#0078d4' value='#0078d4' style='width:96px;'>"
       << "<button class='btn pri' type='submit'>⊞ INSTALL WEB APP</button></form>"
       << "<table><tr><th>App</th><th>Start URL &amp; Scope</th><th>Accent</th><th>Desktop ID</th><th>Actions</th></tr>";
-    for (const auto& wa : s.webapps) {
+    for (const auto& wa : webapps) {
       b << "<tr>"
         << "<td style='color:#fff;font-weight:700;'>" << HtmlEscape(wa.name) << "</td>"
         << "<td style='word-break:break-all;'><div><a href='" << HtmlEscape(wa.start_url)
@@ -399,7 +412,7 @@ bool ChromeStateStore::RenderKajoPage(const std::string& url,
         << "<a class='btn bad' href='kajo://apps?action=uninstall&id="
         << UrlEncodeQuery(wa.id) << "'>✕ UNINSTALL</a></td></tr>";
     }
-    if (s.webapps.empty()) {
+    if (webapps.empty()) {
       b << "<tr><td colspan='5' style='color:var(--dim);padding:16px;'>"
         << "No Web Apps installed in this profile yet. Click ⊞ in the address bar on any site or use the form above."
         << "</td></tr>";

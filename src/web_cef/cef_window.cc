@@ -153,6 +153,8 @@ void KajoBrowserWindow::InitBackend() {
         downloads_.push_back(std::move(dv));
       }
       g_ptr_array_unref(saved_dls);
+      TrimRetainedDownloads(&downloads_);
+      InvalidateDownloadsSnapshot();
     }
   }
   RefreshStorageCache();
@@ -206,25 +208,34 @@ void KajoBrowserWindow::OnConfigStoreChanged() {
 }
 
 void KajoBrowserWindow::RefreshStorageCache() {
-  cached_bookmarks_.clear();
-  cached_recent_history_.clear();
-  if (!storage_) return;
-  if (GPtrArray* bms = web_storage_list_bookmarks(storage_, FALSE)) {
-    for (guint i = 0; i < bms->len; ++i) {
-      const auto* b = static_cast<const KajoWebBookmark*>(g_ptr_array_index(bms, i));
-      cached_bookmarks_.push_back({b->uuid ? b->uuid : "", b->title ? b->title : "",
-                                   b->uri ? b->uri : "", b->folder ? b->folder : ""});
+  std::vector<ChromeBookmarkView> bookmarks;
+  std::vector<ChromeHistoryView> recent_history;
+  if (storage_) {
+    if (GPtrArray* bms = web_storage_list_bookmarks(storage_, FALSE)) {
+      bookmarks.reserve(bms->len);
+      for (guint i = 0; i < bms->len; ++i) {
+        const auto* b = static_cast<const KajoWebBookmark*>(g_ptr_array_index(bms, i));
+        bookmarks.push_back({b->uuid ? b->uuid : "", b->title ? b->title : "",
+                             b->uri ? b->uri : "", b->folder ? b->folder : ""});
+      }
+      g_ptr_array_unref(bms);
     }
-    g_ptr_array_unref(bms);
-  }
-  if (GPtrArray* hist = web_storage_search_history(storage_, "", 25)) {
-    for (guint i = 0; i < hist->len; ++i) {
-      const auto* h = static_cast<const KajoWebHistoryEntry*>(g_ptr_array_index(hist, i));
-      cached_recent_history_.push_back({h->title ? h->title : "", h->uri ? h->uri : "",
-                                        h->visit_count, h->last_visit_ms});
+    if (GPtrArray* hist = web_storage_search_history(storage_, "", 25)) {
+      recent_history.reserve(hist->len);
+      for (guint i = 0; i < hist->len; ++i) {
+        const auto* h = static_cast<const KajoWebHistoryEntry*>(g_ptr_array_index(hist, i));
+        recent_history.push_back({h->title ? h->title : "", h->uri ? h->uri : "",
+                                  h->visit_count, h->last_visit_ms});
+      }
+      g_ptr_array_unref(hist);
     }
-    g_ptr_array_unref(hist);
   }
+  BookmarkCacheIndex idx = BuildBookmarkCacheIndex(std::move(bookmarks));
+  cached_bookmarks_ = std::move(idx.bookmarks);
+  cached_bookmark_folders_ = std::move(idx.folders);
+  cached_bookmark_uris_ = std::move(idx.uri_to_index);
+  cached_recent_history_ =
+      std::make_shared<const std::vector<ChromeHistoryView>>(std::move(recent_history));
 }
 
 CefBrowserSettings KajoBrowserWindow::MakeContentBrowserSettings() const {

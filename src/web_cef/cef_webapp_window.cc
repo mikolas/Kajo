@@ -731,12 +731,13 @@ void KajoWebAppWindow::PushInfobarState() {
     snap.active_unresponsive.title = !current_title_.empty() ? current_title_ : app_.name;
     snap.active_unresponsive.url = app_.start_url;
   }
+  std::shared_ptr<const ChromeStateSnapshot> published = std::move(sp);
   if (infobar_store_) {
-    infobar_store_->Update(std::move(sp));
+    infobar_store_->Update(published);
   }
   if (infobar_browser_ && infobar_browser_->GetMainFrame() && infobar_store_) {
     const std::string js = "window.__kajoApply && window.__kajoApply(" +
-                           infobar_store_->SnapshotJson(ChromeJsonScope::INFOBAR) + ");";
+                           SerializeSnapshotJson(*published, ChromeJsonScope::INFOBAR) + ");";
     infobar_browser_->GetMainFrame()->ExecuteJavaScript(js, "kajo-chrome://ui/", 0);
   }
 }

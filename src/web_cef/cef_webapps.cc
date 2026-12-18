@@ -462,6 +462,7 @@ std::string BuildFallbackMonogramSvg(const std::string& name, const std::string&
 bool WebAppStore::Load(const std::string& json_path) {
   std::lock_guard<std::mutex> lock(mu_);
   apps_.clear();
+  ++version_;
   if (json_path.empty() || !g_file_test(json_path.c_str(), G_FILE_TEST_EXISTS)) return false;
 
   g_autofree gchar* contents = nullptr;
@@ -585,10 +586,12 @@ void WebAppStore::Upsert(WebAppEntry entry) {
   for (auto& existing : apps_) {
     if (existing.id == entry.id) {
       existing = std::move(entry);
+      ++version_;
       return;
     }
   }
   apps_.push_back(std::move(entry));
+  ++version_;
 }
 
 bool WebAppStore::Remove(const std::string& id) {
@@ -597,6 +600,7 @@ bool WebAppStore::Remove(const std::string& id) {
   for (auto it = apps_.begin(); it != apps_.end(); ++it) {
     if (it->id == safe || it->id == id) {
       apps_.erase(it);
+      ++version_;
       return true;
     }
   }
@@ -609,6 +613,7 @@ bool WebAppStore::TouchLaunched(const std::string& id) {
   for (auto& e : apps_) {
     if (e.id == safe || e.id == id) {
       e.last_launched_epoch = static_cast<int64_t>(std::time(nullptr));
+      ++version_;
       return true;
     }
   }
@@ -665,6 +670,11 @@ std::string WebAppStore::MakeUniqueId(const std::string& preferred) const {
 size_t WebAppStore::Size() const {
   std::lock_guard<std::mutex> lock(mu_);
   return apps_.size();
+}
+
+uint64_t WebAppStore::Version() const {
+  std::lock_guard<std::mutex> lock(mu_);
+  return version_;
 }
 
 bool InstallWebAppDesktopFilesWithDirs(const WebAppEntry& app,
