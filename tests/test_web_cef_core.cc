@@ -498,6 +498,19 @@ static void test_media_dl_helpers_and_ffmpeg(void) {
   g_assert_true(yt_fmts[1].audio_only);
 
   /* Live MediaLoopbackProxy HTTP roundtrip (403 bad token + Range forward + .m3u8 rewrite) */
+  struct ScopedTestResolver {
+    explicit ScopedTestResolver(MediaHostResolverFn fn) {
+      SetMediaProxyHostResolverForTesting(std::move(fn));
+    }
+    ~ScopedTestResolver() { SetMediaProxyHostResolverForTesting(nullptr); }
+  };
+  ScopedTestResolver synthetic_public_dns([](const std::string& host) -> std::vector<std::string> {
+    if (host == "cdn.example" || host == "entry.example" ||
+        host == "edge.example" || host == "edge2.example" || host == "other.cdn") {
+      return {"93.184.216.34"};
+    }
+    return {};
+  });
   {
     std::string last_req_url;
     std::string last_range;
@@ -1835,6 +1848,257 @@ static void test_chrome_state_snapshot_json_budget_fixture(void) {
                  static_cast<long long>(elapsed_us));
 }
 
+static void test_media_proxy_ssrf_protection(void) {
+  struct ScopedTestResolver {
+    explicit ScopedTestResolver(MediaHostResolverFn fn) {
+      SetMediaProxyHostResolverForTesting(std::move(fn));
+    }
+    ~ScopedTestResolver() { SetMediaProxyHostResolverForTesting(nullptr); }
+  };
+
+  /* 1. Origin normalization and syntactic validation */
+  g_assert_true(ExtractHttpOrigin("https://CDN.Example/v/master.m3u8") == "https://cdn.example:443");
+  g_assert_true(ExtractHttpOrigin("http://127.0.0.1:8080/live/a.m3u8") == "http://127.0.0.1:8080");
+  g_assert_true(ExtractHttpOrigin("http://[::1]:9000/a.m3u8") == "http://[::1]:9000");
+  g_assert_true(ExtractHttpOrigin("http://user:pass@93.184.216.34/a.ts").empty());
+  g_assert_true(ExtractHttpOrigin("http://@93.184.216.34/a.ts").empty());
+  g_assert_true(ExtractHttpOrigin("file:///etc/passwd").empty());
+  g_assert_true(ExtractHttpOrigin("ftp://93.184.216.34/a.ts").empty());
+
+  /* 2. Literal IP, localhost, userinfo, and scheme checks */
+  g_assert_true(IsAllowedMediaProxyTargetUrl("https://93.184.216.34/seg.ts", "", true));
+  g_assert_false(IsAllowedMediaProxyTargetUrl("http://127.0.0.1:8080/internal-admin-key", "", true));
+  g_assert_false(IsAllowedMediaProxyTargetUrl("http://127.1/internal", "", true));
+  g_assert_false(IsAllowedMediaProxyTargetUrl("http://2130706433/internal", "", true));
+  g_assert_false(IsAllowedMediaProxyTargetUrl("http://0x7f000001/internal", "", true));
+  g_assert_false(IsAllowedMediaProxyTargetUrl("http://[::1]:8080/internal", "", true));
+  g_assert_false(IsAllowedMediaProxyTargetUrl("http://[::ffff:127.0.0.1]/internal", "", true));
+  g_assert_false(IsAllowedMediaProxyTargetUrl("http://[::ffff:169.254.169.254]/meta", "", true));
+  g_assert_false(IsAllowedMediaProxyTargetUrl("http://localhost:8080/internal", "", true));
+  g_assert_false(IsAllowedMediaProxyTargetUrl("http://LOCALHOST./internal", "", true));
+  g_assert_false(IsAllowedMediaProxyTargetUrl("http://api.localhost/internal", "", true));
+  g_assert_false(IsAllowedMediaProxyTargetUrl("http://169.254.169.254/latest/meta-data/iam/", "", true));
+  g_assert_false(IsAllowedMediaProxyTargetUrl("http://10.0.0.1/secret", "", true));
+  g_assert_false(IsAllowedMediaProxyTargetUrl("http://172.16.0.1/secret", "", true));
+  g_assert_false(IsAllowedMediaProxyTargetUrl("http://192.168.1.1/secret", "", true));
+  g_assert_false(IsAllowedMediaProxyTargetUrl("http://0.0.0.0/secret", "", true));
+  g_assert_false(IsAllowedMediaProxyTargetUrl("http://[::]/secret", "", true));
+  g_assert_false(IsAllowedMediaProxyTargetUrl("http://[fe80::1]/secret", "", true));
+  g_assert_false(IsAllowedMediaProxyTargetUrl("http://[fc00::1]/secret", "", true));
+  g_assert_false(IsAllowedMediaProxyTargetUrl("http://user:pass@93.184.216.34/seg.ts", "", true));
+  g_assert_false(IsAllowedMediaProxyTargetUrl("file:///etc/passwd", "", true));
+
+  /* Real getaddrinfo fail-closed check on an unresolvable .invalid host */
+  SetMediaProxyHostResolverForTesting(nullptr);
+  g_assert_false(IsAllowedMediaProxyTargetUrl("https://nonexistent.kajo.invalid/seg.ts", "", true));
+
+  /* 3. Manifest rewriters drop/strip non-public URIs */
+  const std::string hls_evil =
+      "#EXTM3U\n"
+      "#EXT-X-KEY:METHOD=AES-128,URI=\"http://127.0.0.1:8080/internal-admin-key\"\n"
+      "http://169.254.169.254/latest/meta-data/iam/\n"
+      "http://[::1]:8080/seg.ts\n"
+      "http://localhost/seg.ts\n"
+      "http://10.0.0.1/seg.ts\n"
+      "https://cdn.example/good.ts\n";
+  const std::string hls_clean = RewriteHlsManifestForProxy(
+      hls_evil, "https://cdn.example/v/master.m3u8", "http://127.0.0.1:9999/tok/fetch?u=");
+  g_assert_true(hls_clean.find("127.0.0.1:8080") == std::string::npos);
+  g_assert_true(hls_clean.find("127.0.0.1%3A8080") == std::string::npos);
+  g_assert_true(hls_clean.find("169.254.169.254") == std::string::npos);
+  g_assert_true(hls_clean.find("::1") == std::string::npos);
+  g_assert_true(hls_clean.find("localhost") == std::string::npos);
+  g_assert_true(hls_clean.find("10.0.0.1") == std::string::npos);
+  g_assert_true(hls_clean.find("http://127.0.0.1:9999/tok/fetch?u=https%3A%2F%2Fcdn.example%2Fgood.ts") != std::string::npos);
+
+  const std::string dash_evil =
+      "<MPD><BaseURL>http://127.0.0.1:9000/internal/</BaseURL>"
+      "<Period><AdaptationSet><Representation id=\"1\"/></AdaptationSet></Period></MPD>";
+  const std::string dash_clean = RewriteDashManifestForProxy(
+      dash_evil, "https://cdn.example/dash/live.mpd",
+      "http://127.0.0.1:9999/tok/rel/", "http://127.0.0.1:9999/tok/fetch?u=");
+  g_assert_true(dash_clean.find("127.0.0.1:9000") == std::string::npos);
+  g_assert_true(dash_clean.find(Base64UrlEncode("http://127.0.0.1:9000/internal/")) == std::string::npos);
+  g_assert_true(dash_clean.find(Base64UrlEncode("https://cdn.example/dash/")) != std::string::npos);
+
+  /* 4. Live MediaLoopbackProxy SSRF & DNS rebinding checks */
+  ScopedTestResolver dns([](const std::string& host) -> std::vector<std::string> {
+    if (host == "cdn.example") return {"93.184.216.34"};
+    if (host == "rebind.example") return {"127.0.0.1"};
+    if (host == "mixed.example") return {"93.184.216.34", "10.0.0.5"};
+    return {};
+  });
+
+  auto http_get = [](uint16_t port, const std::string& path) -> std::string {
+    g_autoptr(GSocketClient) client = g_socket_client_new();
+    g_socket_client_set_enable_proxy(client, FALSE);
+    g_autoptr(GSocketConnection) conn = g_socket_client_connect_to_host(
+        client, "127.0.0.1", port, nullptr, nullptr);
+    g_assert_nonnull(conn);
+    std::string req = "GET " + path + " HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n";
+    g_output_stream_write_all(g_io_stream_get_output_stream(G_IO_STREAM(conn)),
+                              req.data(), req.size(), nullptr, nullptr, nullptr);
+    std::string resp;
+    char buf[4096];
+    for (;;) {
+      gssize n = g_input_stream_read(g_io_stream_get_input_stream(G_IO_STREAM(conn)),
+                                     buf, sizeof(buf), nullptr, nullptr);
+      if (n <= 0) break;
+      resp.append(buf, static_cast<size_t>(n));
+    }
+    return resp;
+  };
+
+  {
+    std::mutex mu;
+    std::vector<std::string> fetched_urls;
+    MediaLoopbackProxy proxy(
+        [&](const std::string& url,
+            const std::string&,
+            const std::map<std::string, std::string>&,
+            const std::atomic<bool>*,
+            std::function<void(int, const std::map<std::string, std::string>&)> on_headers,
+            std::function<bool(const char*, size_t)> on_chunk,
+            std::function<void(bool, const std::string&)> on_done) {
+          {
+            std::lock_guard<std::mutex> lock(mu);
+            fetched_urls.push_back(url);
+          }
+          if (url == "https://cdn.example/evil.m3u8") {
+            on_headers(200, {{"Content-Type", "application/vnd.apple.mpegurl"}});
+            on_chunk(hls_evil.data(), hls_evil.size());
+            on_done(true, "");
+          } else if (url == "https://cdn.example/evil.mpd") {
+            on_headers(200, {{"Content-Type", "application/dash+xml"}});
+            on_chunk(dash_evil.data(), dash_evil.size());
+            on_done(true, "");
+          } else if (url == "https://cdn.example/bad-final-url") {
+            on_headers(200, {{"Content-Type", "application/vnd.apple.mpegurl"},
+                             {"X-Kajo-Final-Url", "http://127.0.0.1:8080/secret.m3u8"}});
+            const std::string body = "#EXTM3U\nsecret.ts\n";
+            on_chunk(body.data(), body.size());
+            on_done(true, "");
+          } else if (url == "https://cdn.example/bad-redir") {
+            on_headers(302, {{"Location", "http://169.254.169.254/latest/meta-data/"}});
+            on_done(true, "");
+          } else {
+            on_headers(200, {{"Content-Type", "video/mp2t"}});
+            on_chunk("OK", 2);
+            on_done(true, "");
+          }
+        },
+        "https://cdn.example/evil.m3u8");
+    g_assert_true(proxy.Start());
+
+    /* Manifests are sanitized before returning */
+    const std::string m3u8_resp = http_get(
+        proxy.port(), "/" + proxy.token() + "/fetch?u=https%3A%2F%2Fcdn.example%2Fevil.m3u8");
+    g_assert_true(m3u8_resp.find("200 OK") != std::string::npos);
+    g_assert_true(m3u8_resp.find("127.0.0.1:8080") == std::string::npos);
+    g_assert_true(m3u8_resp.find("169.254.169.254") == std::string::npos);
+
+    const std::string mpd_resp = http_get(
+        proxy.port(), "/" + proxy.token() + "/fetch?u=https%3A%2F%2Fcdn.example%2Fevil.mpd");
+    g_assert_true(mpd_resp.find("200 OK") != std::string::npos);
+    g_assert_true(mpd_resp.find("127.0.0.1:9000") == std::string::npos);
+
+    /* Direct proxy requests to loopback/private/link-local/rebind/DNS-fail return 403 */
+    const std::vector<std::string> blocked_targets = {
+        "http://127.0.0.1:8080/internal-admin-key",
+        "http://[::1]:8080/internal-key",
+        "http://localhost:8080/internal-key",
+        "http://sub.localhost/internal",
+        "http://169.254.169.254/latest/meta-data/iam/",
+        "http://10.0.0.1/secret.ts",
+        "http://172.16.0.1/secret.ts",
+        "http://192.168.1.1/secret.ts",
+        "http://[::ffff:127.0.0.1]/secret",
+        "http://user:pass@93.184.216.34/secret.ts",
+        "https://rebind.example/secret",
+        "https://mixed.example/secret",
+        "https://nxdomain.example/secret",
+        "file:///etc/passwd",
+    };
+    for (const auto& target : blocked_targets) {
+      g_autofree gchar* esc = g_uri_escape_string(target.c_str(), nullptr, FALSE);
+      const std::string r = http_get(
+          proxy.port(), "/" + proxy.token() + "/fetch?u=" + std::string(esc));
+      g_assert_true(r.find("403 Forbidden") != std::string::npos);
+    }
+
+    /* DASH /rel/ with internal BaseURL also returns 403 */
+    const std::string rel_blocked = http_get(
+        proxy.port(),
+        "/" + proxy.token() + "/rel/" + Base64UrlEncode("http://127.0.0.1:9000/internal/") + "/seg1.m4s");
+    g_assert_true(rel_blocked.find("403 Forbidden") != std::string::npos);
+
+    /* Unsafe X-Kajo-Final-Url and 302 Location return 403 */
+    const std::string bad_final = http_get(
+        proxy.port(), "/" + proxy.token() + "/fetch?u=https%3A%2F%2Fcdn.example%2Fbad-final-url");
+    g_assert_true(bad_final.find("403 Forbidden") != std::string::npos);
+
+    const std::string bad_redir = http_get(
+        proxy.port(), "/" + proxy.token() + "/fetch?u=https%3A%2F%2Fcdn.example%2Fbad-redir");
+    g_assert_true(bad_redir.find("403 Forbidden") != std::string::npos);
+
+    /* Verify fetch_fn_ never received any blocked URL */
+    {
+      std::lock_guard<std::mutex> lock(mu);
+      for (const auto& u : fetched_urls) {
+        g_assert_true(u.find("cdn.example") != std::string::npos);
+      }
+    }
+    proxy.Stop();
+  }
+
+  /* 5. Same-origin local initial URL allows exact same origin only */
+  {
+    std::vector<std::string> fetched_urls;
+    MediaLoopbackProxy local_proxy(
+        [&](const std::string& url,
+            const std::string&,
+            const std::map<std::string, std::string>&,
+            const std::atomic<bool>*,
+            std::function<void(int, const std::map<std::string, std::string>&)> on_headers,
+            std::function<bool(const char*, size_t)> on_chunk,
+            std::function<void(bool, const std::string&)> on_done) {
+          fetched_urls.push_back(url);
+          on_headers(200, {{"Content-Type", "video/mp2t"}});
+          on_chunk("LOCAL_SEG", 9);
+          on_done(true, "");
+        },
+        "http://127.0.0.1:8080/live/master.m3u8");
+    g_assert_true(local_proxy.Start());
+
+    /* Same origin allowed */
+    const std::string ok_local = http_get(
+        local_proxy.port(),
+        "/" + local_proxy.token() + "/fetch?u=http%3A%2F%2F127.0.0.1%3A8080%2Flive%2Fseg0.ts");
+    g_assert_true(ok_local.find("200 OK") != std::string::npos);
+    g_assert_true(ok_local.find("LOCAL_SEG") != std::string::npos);
+
+    /* Different local port, metadata IP, and private LAN IP are still blocked */
+    const std::string other_port = http_get(
+        local_proxy.port(),
+        "/" + local_proxy.token() + "/fetch?u=http%3A%2F%2F127.0.0.1%3A9000%2Fadmin");
+    g_assert_true(other_port.find("403 Forbidden") != std::string::npos);
+
+    const std::string meta_ip = http_get(
+        local_proxy.port(),
+        "/" + local_proxy.token() + "/fetch?u=http%3A%2F%2F169.254.169.254%2Flatest%2Fmeta-data%2F");
+    g_assert_true(meta_ip.find("403 Forbidden") != std::string::npos);
+
+    const std::string lan_ip = http_get(
+        local_proxy.port(),
+        "/" + local_proxy.token() + "/fetch?u=http%3A%2F%2F10.0.0.1%2Fsecret");
+    g_assert_true(lan_ip.find("403 Forbidden") != std::string::npos);
+
+    g_assert_cmpuint(fetched_urls.size(), ==, 1);
+    g_assert_cmpstr(fetched_urls[0].c_str(), ==, "http://127.0.0.1:8080/live/seg0.ts");
+    local_proxy.Stop();
+  }
+}
+
 int main(int argc, char** argv) {
   /* Never contact the user's live desktop notification daemon during unit tests. */
   g_setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent-kajo-test-dbus", TRUE);
@@ -1852,6 +2116,7 @@ int main(int argc, char** argv) {
   g_test_add_func("/web_cef/core/shortcut_dispatch_phase", test_shortcut_dispatch_phase_parity);
   g_test_add_func("/web_cef/core/compat_helpers", test_compat_helpers_protocols_certs_pdf_and_perms);
   g_test_add_func("/web_cef/core/media_dl", test_media_dl_helpers_and_ffmpeg);
+  g_test_add_func("/web_cef/core/media_proxy_ssrf", test_media_proxy_ssrf_protection);
   g_test_add_func("/web_cef/core/context_menu_helpers", test_context_menu_helpers);
   g_test_add_func("/web_cef/core/color_scheme_and_canvas", test_color_scheme_and_canvas_defaults);
   g_test_add_func("/web_cef/core/mem_budget_and_demand_timer", test_mem_budget_and_demand_timer);

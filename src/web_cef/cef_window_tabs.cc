@@ -185,7 +185,7 @@ void KajoBrowserWindow::StartDownloadForMediaView(const ChromeMediaView& mv,
   }
 
   MediaFetchStreamFn fetcher = CreateCefMediaFetcher(
-      request_context_, std::move(headers), referer, effective_ua);
+      request_context_, std::move(headers), referer, effective_ua, mv.uri);
 
   const bool is_stream = (mv.kind == "HLS" || mv.kind == "DASH" ||
                           mv.uri.find(".m3u8") != std::string::npos ||
