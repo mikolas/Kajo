@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <limits>
@@ -22,6 +23,9 @@ namespace {
 constexpr size_t kMaxGlobalCosmeticStored = 400;
 constexpr size_t kMaxGlobalCosmeticInjected = 250;
 constexpr size_t kMaxDomainCosmeticInjected = 128;
+constexpr size_t kGram4BitsetWords = 256; // 256 * 8 = 2048 bytes (2 KiB, 16384 bits)
+constexpr size_t kUrlStackBufSize = 1024;
+constexpr size_t kHostStackBufSize = 256;
 
 const char *kBuiltinBaselineRules = R"ABP(
 ! Kajo Web baseline ad & telemetry filters (active before external lists sync)
@@ -63,9 +67,15 @@ std::string ToLowerAscii(std::string_view sv) {
   std::string out;
   out.reserve(sv.size());
   for (unsigned char c : sv) {
-    out.push_back(static_cast<char>(std::tolower(c)));
+    out.push_back(ToLowerAsciiChar(c));
   }
   return out;
+}
+
+void CopyLowerAscii(std::string_view src, char *dst) {
+  for (size_t i = 0; i < src.size(); ++i) {
+    dst[i] = ToLowerAsciiChar(static_cast<unsigned char>(src[i]));
+  }
 }
 
 std::string_view TrimAsciiView(std::string_view sv) {
@@ -78,14 +88,18 @@ std::string_view TrimAsciiView(std::string_view sv) {
   return sv.substr(a, b - a);
 }
 
-bool SplitHostAndRest(std::string_view url, std::string &out_host,
-                      std::string &out_rest) {
+bool SplitHostAndRestViews(std::string_view url, std::string_view &out_host,
+                           std::string_view &out_rest) {
   auto pos = url.find("://");
   if (pos == std::string_view::npos)
     return false;
-  auto scheme = ToLowerAscii(url.substr(0, pos));
-  if (scheme != "http" && scheme != "https" && scheme != "ws" && scheme != "wss")
+  std::string_view scheme = url.substr(0, pos);
+  if (!EqualsIgnoreCaseAscii(scheme, "http") &&
+      !EqualsIgnoreCaseAscii(scheme, "https") &&
+      !EqualsIgnoreCaseAscii(scheme, "ws") &&
+      !EqualsIgnoreCaseAscii(scheme, "wss")) {
     return false;
+  }
   std::string_view after = url.substr(pos + 3);
   auto slash = after.find('/');
   auto q = after.find('?');
@@ -105,8 +119,8 @@ bool SplitHostAndRest(std::string_view url, std::string &out_host,
     auth.remove_suffix(1);
   if (auth.empty())
     return false;
-  out_host = ToLowerAscii(auth);
-  out_rest = end_auth < after.size() ? ToLowerAscii(after.substr(end_auth)) : "/";
+  out_host = auth;
+  out_rest = end_auth < after.size() ? after.substr(end_auth) : std::string_view("/");
   return true;
 }
 
@@ -119,16 +133,24 @@ bool HostMatchesOrSubdomain(std::string_view host, std::string_view target) {
   return host[off - 1] == '.' && host.compare(off, target.size(), target) == 0;
 }
 
-bool HasDomainInSet(const std::string &host,
-                    const std::unordered_set<std::string> &set) {
-  if (host.empty() || set.empty())
+bool HasDomainInSortedStrings(std::string_view host,
+                              const std::vector<std::string> &sorted_hosts) {
+  if (host.empty() || sorted_hosts.empty())
     return false;
-  if (set.find(host) != set.end())
+  auto contains = [&](std::string_view key) -> bool {
+    auto it = std::lower_bound(
+        sorted_hosts.begin(), sorted_hosts.end(), key,
+        [](const std::string &s, std::string_view k) {
+          return std::string_view(s) < k;
+        });
+    return it != sorted_hosts.end() && std::string_view(*it) == key;
+  };
+  if (contains(host))
     return true;
   size_t pos = 0;
-  while ((pos = host.find('.', pos)) != std::string::npos) {
+  while ((pos = host.find('.', pos)) != std::string_view::npos) {
     ++pos;
-    if (pos < host.size() && set.find(host.substr(pos)) != set.end())
+    if (pos < host.size() && contains(host.substr(pos)))
       return true;
   }
   return false;
@@ -150,8 +172,10 @@ bool HasDomainInSortedSpans(std::string_view host,
   size_t pos = 0;
   while ((pos = host.find('.', pos)) != std::string_view::npos) {
     ++pos;
-    if (pos < host.size() && contains(host.substr(pos)))
+    if (pos < host.size() && host.find('.', pos) != std::string_view::npos &&
+        contains(host.substr(pos))) {
       return true;
+    }
   }
   return false;
 }
@@ -175,8 +199,81 @@ bool ForEachIndexedMatch(const FilterSnapshot &snap,
   return false;
 }
 
-bool IsSameSite(const std::string &a, const std::string &b) {
+bool IsSameSite(std::string_view a, std::string_view b) {
   return IsSameSiteHost(a, b);
+}
+
+inline uint32_t PackGram4(const char *p) {
+  uint32_t v;
+  std::memcpy(&v, p, 4);
+  return v;
+}
+
+inline uint32_t Gram4BitIndex1(uint32_t gram) {
+  return (gram * 2654435761u) >> 18;
+}
+
+inline uint32_t Gram4BitIndex2(uint32_t gram) {
+  return ((gram ^ (gram >> 16)) * 2246822519u) >> 18;
+}
+
+inline uint32_t HashToken32(std::string_view sv) {
+  uint32_t h = 2166136261u;
+  for (unsigned char c : sv) {
+    h ^= c;
+    h *= 16777619u;
+  }
+  return h;
+}
+
+bool IsCommonGram4(std::string_view g) {
+  static constexpr std::string_view kCommon4[] = {
+      "http", "ttps", "ttp:", "tp:/", "p://", "://w", "www.", ".com",
+      ".net", ".org", ".php", ".htm", "html", "cdn.", "img.", "api.",
+      "app.", "web.", ".js?", "/js/", ".gif", ".png", ".jpg", ".css",
+  };
+  for (std::string_view c : kCommon4) {
+    if (g == c)
+      return true;
+  }
+  return false;
+}
+
+bool ExtractBestGram4(std::string_view pat, uint32_t &out_gram) {
+  bool found = false;
+  int best_score = std::numeric_limits<int>::min();
+  size_t i = 0;
+  while (i < pat.size()) {
+    while (i < pat.size() && (pat[i] == '*' || pat[i] == '^'))
+      ++i;
+    const size_t seg_start = i;
+    while (i < pat.size() && pat[i] != '*' && pat[i] != '^')
+      ++i;
+    if (i - seg_start < 4)
+      continue;
+    for (size_t j = seg_start; j + 4 <= i; ++j) {
+      std::string_view g = pat.substr(j, 4);
+      int score = 0;
+      for (unsigned char c : g) {
+        if (c >= '0' && c <= '9')
+          score += 4;
+        else if (c >= 'a' && c <= 'z')
+          score += 3;
+        else if (c == '_' || c == '-' || c == '=' || c == '?' || c == '&')
+          score += 2;
+        else
+          score += 1;
+      }
+      if (IsCommonGram4(g))
+        score -= 20;
+      if (!found || score > best_score) {
+        best_score = score;
+        out_gram = PackGram4(g.data());
+        found = true;
+      }
+    }
+  }
+  return found;
 }
 
 bool IsPlainDomainString(std::string_view sv) {
@@ -189,8 +286,8 @@ bool IsPlainDomainString(std::string_view sv) {
   return sv.find('.') != std::string_view::npos;
 }
 
-bool IsAlnumLowerChar(unsigned char c) {
-  return std::isalnum(c) != 0;
+inline bool IsAlnumLowerChar(unsigned char c) {
+  return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9');
 }
 
 bool IsCommonUrlToken(std::string_view tok) {
@@ -598,15 +695,54 @@ void FilterSnapshot::Finalize() {
                          return is_bad_rule(generic_rules[k.idx]);
                        }),
         generic_token_index.end());
+    generic_gram4_index.erase(
+        std::remove_if(generic_gram4_index.begin(), generic_gram4_index.end(),
+                       [&](const KeyedGram4Idx &k) {
+                         return is_bad_rule(generic_rules[k.idx]);
+                       }),
+        generic_gram4_index.end());
     generic_fallback.erase(
         std::remove_if(generic_fallback.begin(), generic_fallback.end(),
                        [&](uint32_t idx) { return is_bad_rule(generic_rules[idx]); }),
         generic_fallback.end());
-    exc_rules.erase(
-        std::remove_if(exc_rules.begin(), exc_rules.end(), is_bad_rule),
-        exc_rules.end());
+    exc_token_index.erase(
+        std::remove_if(exc_token_index.begin(), exc_token_index.end(),
+                       [&](const KeyedIdx &k) {
+                         return is_bad_rule(exc_rules[k.idx]);
+                       }),
+        exc_token_index.end());
+    exc_gram4_index.erase(
+        std::remove_if(exc_gram4_index.begin(), exc_gram4_index.end(),
+                       [&](const KeyedGram4Idx &k) {
+                         return is_bad_rule(exc_rules[k.idx]);
+                       }),
+        exc_gram4_index.end());
+    exc_fallback.erase(
+        std::remove_if(exc_fallback.begin(), exc_fallback.end(),
+                       [&](uint32_t idx) { return is_bad_rule(exc_rules[idx]); }),
+        exc_fallback.end());
     badfilter_keys.clear();
   }
+
+  auto gram4_less = [](const KeyedGram4Idx &a, const KeyedGram4Idx &b) {
+    if (a.gram != b.gram)
+      return a.gram < b.gram;
+    return a.idx < b.idx;
+  };
+  auto build_gram4_bits = [](const std::vector<KeyedGram4Idx> &index,
+                             std::vector<uint64_t> &bits) {
+    if (index.empty()) {
+      bits.clear();
+      return;
+    }
+    bits.assign(kGram4BitsetWords, 0);
+    for (const auto &entry : index) {
+      const uint32_t b1 = Gram4BitIndex1(entry.gram);
+      const uint32_t b2 = Gram4BitIndex2(entry.gram);
+      bits[b1 >> 6] |= (uint64_t{1} << (b1 & 63));
+      bits[b2 >> 6] |= (uint64_t{1} << (b2 & 63));
+    }
+  };
 
   std::sort(block_domains.begin(), block_domains.end(), span_less);
   block_domains.erase(std::unique(block_domains.begin(), block_domains.end(), span_eq),
@@ -633,6 +769,23 @@ void FilterSnapshot::Finalize() {
   std::sort(domain_rule_index.begin(), domain_rule_index.end(), keyed_less);
   std::sort(exc_domain_rule_index.begin(), exc_domain_rule_index.end(), keyed_less);
   std::sort(generic_token_index.begin(), generic_token_index.end(), keyed_less);
+  if (generic_token_index.empty()) {
+    generic_token_bits.clear();
+  } else {
+    generic_token_bits.assign(kGram4BitsetWords, 0);
+    for (const auto &entry : generic_token_index) {
+      const uint32_t h = HashToken32(View(entry.key));
+      const uint32_t b1 = Gram4BitIndex1(h);
+      const uint32_t b2 = Gram4BitIndex2(h);
+      generic_token_bits[b1 >> 6] |= (uint64_t{1} << (b1 & 63));
+      generic_token_bits[b2 >> 6] |= (uint64_t{1} << (b2 & 63));
+    }
+  }
+  std::sort(generic_gram4_index.begin(), generic_gram4_index.end(), gram4_less);
+  build_gram4_bits(generic_gram4_index, generic_gram4_bits);
+  std::sort(exc_token_index.begin(), exc_token_index.end(), keyed_less);
+  std::sort(exc_gram4_index.begin(), exc_gram4_index.end(), gram4_less);
+  build_gram4_bits(exc_gram4_index, exc_gram4_bits);
   std::sort(domain_cosmetic_index.begin(), domain_cosmetic_index.end(), keyed_less);
   std::sort(domain_cosmetic_exc_index.begin(), domain_cosmetic_exc_index.end(), keyed_less);
 
@@ -649,8 +802,15 @@ void FilterSnapshot::Finalize() {
   exc_domain_rule_index.shrink_to_fit();
   generic_rules.shrink_to_fit();
   generic_token_index.shrink_to_fit();
+  generic_token_bits.shrink_to_fit();
+  generic_gram4_index.shrink_to_fit();
+  generic_gram4_bits.shrink_to_fit();
   generic_fallback.shrink_to_fit();
   exc_rules.shrink_to_fit();
+  exc_token_index.shrink_to_fit();
+  exc_gram4_index.shrink_to_fit();
+  exc_gram4_bits.shrink_to_fit();
+  exc_fallback.shrink_to_fit();
   global_cosmetic.shrink_to_fit();
   domain_cosmetic_storage.shrink_to_fit();
   domain_cosmetic_index.shrink_to_fit();
@@ -673,8 +833,15 @@ size_t FilterSnapshot::MemoryFootprintBytes() const {
          exc_domain_rule_index.capacity() * sizeof(KeyedIdx) +
          generic_rules.capacity() * sizeof(CompactNetRule) +
          generic_token_index.capacity() * sizeof(KeyedIdx) +
+         generic_token_bits.capacity() * sizeof(uint64_t) +
+         generic_gram4_index.capacity() * sizeof(KeyedGram4Idx) +
+         generic_gram4_bits.capacity() * sizeof(uint64_t) +
          generic_fallback.capacity() * sizeof(uint32_t) +
          exc_rules.capacity() * sizeof(CompactNetRule) +
+         exc_token_index.capacity() * sizeof(KeyedIdx) +
+         exc_gram4_index.capacity() * sizeof(KeyedGram4Idx) +
+         exc_gram4_bits.capacity() * sizeof(uint64_t) +
+         exc_fallback.capacity() * sizeof(uint32_t) +
          global_cosmetic.capacity() * sizeof(CompactCosmeticRule) +
          domain_cosmetic_storage.capacity() * sizeof(CompactCosmeticRule) +
          domain_cosmetic_index.capacity() * sizeof(KeyedIdx) +
@@ -702,9 +869,9 @@ const std::vector<FilterListSpec> &GetDefaultFilterListSpecs() {
 }
 
 std::string CefAdblockEngine::ExtractHost(const std::string &url) {
-  std::string h, rest;
-  if (SplitHostAndRest(url, h, rest))
-    return h;
+  std::string_view host, rest;
+  if (SplitHostAndRestViews(url, host, rest))
+    return ToLowerAscii(host);
   return "";
 }
 
@@ -1003,22 +1170,51 @@ size_t CefAdblockEngine::ParseFilterStreamInto(std::istream &in,
     AppendDomainSlice(snap, opts.include_domains, &rule.inc_off, &rule.inc_len);
     AppendDomainSlice(snap, opts.exclude_domains, &rule.exc_off, &rule.exc_len);
 
-    if (is_exc) {
+    if (rule.inc_len > 0) {
+      if (is_exc) {
+        const uint32_t idx = static_cast<uint32_t>(snap.exc_domain_rule_storage.size());
+        snap.exc_domain_rule_storage.push_back(rule);
+        for (uint16_t i = 0; i < rule.inc_len; ++i) {
+          snap.exc_domain_rule_index.push_back({snap.domain_pool[rule.inc_off + i], idx});
+        }
+      } else {
+        const uint32_t idx = static_cast<uint32_t>(snap.domain_rule_storage.size());
+        snap.domain_rule_storage.push_back(rule);
+        for (uint16_t i = 0; i < rule.inc_len; ++i) {
+          snap.domain_rule_index.push_back({snap.domain_pool[rule.inc_off + i], idx});
+        }
+      }
+    } else if (is_exc) {
+      const uint32_t idx = static_cast<uint32_t>(snap.exc_rules.size());
+      const std::string_view pat_view = snap.View(rule.pattern);
+      const std::string_view tok = ExtractBestInteriorToken(pat_view);
       snap.exc_rules.push_back(rule);
-    } else if (rule.inc_len == 1) {
-      const StrSpan inc_dom = snap.domain_pool[rule.inc_off];
-      const uint32_t idx = static_cast<uint32_t>(snap.domain_rule_storage.size());
-      snap.domain_rule_storage.push_back(rule);
-      snap.domain_rule_index.push_back({inc_dom, idx});
+      if (!tok.empty()) {
+        const uint32_t tok_off = static_cast<uint32_t>(tok.data() - snap.arena.data());
+        snap.exc_token_index.push_back({{tok_off, static_cast<uint32_t>(tok.size())}, idx});
+      } else {
+        uint32_t gram = 0;
+        if (ExtractBestGram4(pat_view, gram)) {
+          snap.exc_gram4_index.push_back({gram, idx});
+        } else {
+          snap.exc_fallback.push_back(idx);
+        }
+      }
     } else {
       const uint32_t idx = static_cast<uint32_t>(snap.generic_rules.size());
-      const std::string_view tok = ExtractBestInteriorToken(snap.View(rule.pattern));
+      const std::string_view pat_view = snap.View(rule.pattern);
+      const std::string_view tok = ExtractBestInteriorToken(pat_view);
       snap.generic_rules.push_back(rule);
       if (!tok.empty()) {
         const uint32_t tok_off = static_cast<uint32_t>(tok.data() - snap.arena.data());
         snap.generic_token_index.push_back({{tok_off, static_cast<uint32_t>(tok.size())}, idx});
       } else {
-        snap.generic_fallback.push_back(idx);
+        uint32_t gram = 0;
+        if (ExtractBestGram4(pat_view, gram)) {
+          snap.generic_gram4_index.push_back({gram, idx});
+        } else {
+          snap.generic_fallback.push_back(idx);
+        }
       }
     }
     ++added;
@@ -1043,13 +1239,11 @@ CefAdblockEngine::CefAdblockEngine() {
 }
 
 void CefAdblockEngine::SetEnabled(bool enabled) {
-  std::lock_guard<std::mutex> lk(cfg_mu_);
-  enabled_ = enabled;
+  enabled_.store(enabled, std::memory_order_release);
 }
 
 bool CefAdblockEngine::IsEnabled() const {
-  std::lock_guard<std::mutex> lk(cfg_mu_);
-  return enabled_;
+  return enabled_.load(std::memory_order_acquire);
 }
 
 void CefAdblockEngine::SetDirectories(const std::string &cache_dir,
@@ -1068,6 +1262,7 @@ void CefAdblockEngine::LoadAllowlist() {
     std::lock_guard<std::mutex> lk(cfg_mu_);
     dir = data_dir_;
     paused_hosts_.clear();
+    has_paused_hosts_.store(false, std::memory_order_release);
   }
   if (dir.empty())
     return;
@@ -1075,15 +1270,18 @@ void CefAdblockEngine::LoadAllowlist() {
   std::ifstream in(p);
   if (!in.is_open())
     return;
-  std::unordered_set<std::string> hosts;
+  std::vector<std::string> hosts;
   std::string line;
   while (std::getline(in, line)) {
     std::string h = ToLowerAscii(TrimAsciiView(line));
     if (!h.empty())
-      hosts.insert(std::move(h));
+      hosts.push_back(std::move(h));
   }
+  std::sort(hosts.begin(), hosts.end());
+  hosts.erase(std::unique(hosts.begin(), hosts.end()), hosts.end());
   std::lock_guard<std::mutex> lk(cfg_mu_);
   paused_hosts_ = std::move(hosts);
+  has_paused_hosts_.store(!paused_hosts_.empty(), std::memory_order_release);
 }
 
 void CefAdblockEngine::SaveAllowlistLocked() const {
@@ -1231,20 +1429,45 @@ bool CefAdblockEngine::ShouldBlock(const std::string &url,
                                    uint32_t resource_type_mask) const {
   if (resource_type_mask & RT_MAIN_FRAME)
     return false;
-
-  std::string host, rest;
-  if (!SplitHostAndRest(url, host, rest))
+  if (!enabled_.load(std::memory_order_acquire))
     return false;
 
-  std::string fp_host = ExtractHost(first_party_url);
-  if (fp_host.empty())
-    fp_host = host;
+  std::string_view raw_host, raw_rest;
+  if (!SplitHostAndRestViews(url, raw_host, raw_rest))
+    return false;
 
-  {
+  char url_stack[kUrlStackBufSize];
+  std::string url_heap;
+  const size_t host_len = raw_host.size();
+  const size_t total_len = host_len + raw_rest.size();
+  char *url_dst = url_stack;
+  if (total_len > sizeof(url_stack)) {
+    url_heap.resize(total_len);
+    url_dst = url_heap.data();
+  }
+  CopyLowerAscii(raw_host, url_dst);
+  CopyLowerAscii(raw_rest, url_dst + host_len);
+  const std::string_view host(url_dst, host_len);
+  const std::string_view host_and_rest(url_dst, total_len);
+
+  char fp_stack[kHostStackBufSize];
+  std::string fp_heap;
+  std::string_view fp_host = host;
+  std::string_view raw_fp_host, raw_fp_rest;
+  if (SplitHostAndRestViews(first_party_url, raw_fp_host, raw_fp_rest) &&
+      !raw_fp_host.empty()) {
+    char *fp_dst = fp_stack;
+    if (raw_fp_host.size() > sizeof(fp_stack)) {
+      fp_heap.resize(raw_fp_host.size());
+      fp_dst = fp_heap.data();
+    }
+    CopyLowerAscii(raw_fp_host, fp_dst);
+    fp_host = std::string_view(fp_dst, raw_fp_host.size());
+  }
+
+  if (has_paused_hosts_.load(std::memory_order_acquire)) {
     std::lock_guard<std::mutex> lk(cfg_mu_);
-    if (!enabled_)
-      return false;
-    if (HasDomainInSet(fp_host, paused_hosts_))
+    if (HasDomainInSortedStrings(fp_host, paused_hosts_))
       return false;
   }
 
@@ -1256,7 +1479,6 @@ bool CefAdblockEngine::ShouldBlock(const std::string &url,
     return false;
 
   const bool is_3p = !IsSameSite(host, fp_host);
-  const std::string host_and_rest = host + rest;
 
   auto check_domain_idx = [&](const std::vector<KeyedIdx> &index,
                               const std::vector<CompactNetRule> &storage,
@@ -1269,24 +1491,91 @@ bool CefAdblockEngine::ShouldBlock(const std::string &url,
 
   auto check_host_chain = [&](const std::vector<KeyedIdx> &index,
                               const std::vector<CompactNetRule> &storage) -> bool {
-    std::string_view hv(host);
-    if (check_domain_idx(index, storage, hv))
+    if (index.empty())
+      return false;
+    if (check_domain_idx(index, storage, host))
       return true;
     size_t pos = 0;
-    while ((pos = hv.find('.', pos)) != std::string_view::npos) {
+    while ((pos = host.find('.', pos)) != std::string_view::npos) {
       ++pos;
-      if (pos < hv.size() && check_domain_idx(index, storage, hv.substr(pos)))
+      if (pos < host.size() && check_domain_idx(index, storage, host.substr(pos)))
         return true;
     }
     if (!fp_host.empty() && fp_host != host) {
-      std::string_view fpv(fp_host);
-      if (check_domain_idx(index, storage, fpv))
+      if (check_domain_idx(index, storage, fp_host))
         return true;
       pos = 0;
-      while ((pos = fpv.find('.', pos)) != std::string_view::npos) {
+      while ((pos = fp_host.find('.', pos)) != std::string_view::npos) {
         ++pos;
-        if (pos < fpv.size() && check_domain_idx(index, storage, fpv.substr(pos)))
+        if (pos < fp_host.size() && check_domain_idx(index, storage, fp_host.substr(pos)))
           return true;
+      }
+    }
+    return false;
+  };
+
+  auto check_token_index = [&](const std::vector<KeyedIdx> &index,
+                               const std::vector<uint64_t> *bits,
+                               const std::vector<CompactNetRule> &storage) -> bool {
+    if (index.empty())
+      return false;
+    const bool use_bits = bits && bits->size() == kGram4BitsetWords;
+    size_t i = 0;
+    while (i < host_and_rest.size()) {
+      while (i < host_and_rest.size() &&
+             !IsAlnumLowerChar(static_cast<unsigned char>(host_and_rest[i]))) {
+        ++i;
+      }
+      size_t start = i;
+      while (i < host_and_rest.size() &&
+             IsAlnumLowerChar(static_cast<unsigned char>(host_and_rest[i]))) {
+        ++i;
+      }
+      if (i - start < 3)
+        continue;
+      std::string_view tok = host_and_rest.substr(start, i - start);
+      if (use_bits) {
+        const uint32_t h = HashToken32(tok);
+        const uint32_t b1 = Gram4BitIndex1(h);
+        if (((*bits)[b1 >> 6] & (uint64_t{1} << (b1 & 63))) == 0)
+          continue;
+        const uint32_t b2 = Gram4BitIndex2(h);
+        if (((*bits)[b2 >> 6] & (uint64_t{1} << (b2 & 63))) == 0)
+          continue;
+      }
+      if (ForEachIndexedMatch(*snap, index, tok, [&](uint32_t idx) {
+            return MatchRule(*snap, storage[idx], host, host_and_rest, fp_host,
+                             is_3p, resource_type_mask);
+          })) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  auto check_gram4_index = [&](const std::vector<KeyedGram4Idx> &index,
+                               const std::vector<uint64_t> &bits,
+                               const std::vector<CompactNetRule> &storage) -> bool {
+    if (index.empty() || bits.size() != kGram4BitsetWords || host_and_rest.size() < 4)
+      return false;
+    const char *p = host_and_rest.data();
+    const size_t limit = host_and_rest.size() - 3;
+    for (size_t i = 0; i < limit; ++i) {
+      const uint32_t g = PackGram4(p + i);
+      const uint32_t b1 = Gram4BitIndex1(g);
+      if ((bits[b1 >> 6] & (uint64_t{1} << (b1 & 63))) == 0)
+        continue;
+      const uint32_t b2 = Gram4BitIndex2(g);
+      if ((bits[b2 >> 6] & (uint64_t{1} << (b2 & 63))) == 0)
+        continue;
+      auto it = std::lower_bound(
+          index.begin(), index.end(), g,
+          [](const KeyedGram4Idx &entry, uint32_t key) { return entry.gram < key; });
+      for (; it != index.end() && it->gram == g; ++it) {
+        if (MatchRule(*snap, storage[it->idx], host, host_and_rest, fp_host,
+                      is_3p, resource_type_mask)) {
+          return true;
+        }
       }
     }
     return false;
@@ -1297,29 +1586,13 @@ bool CefAdblockEngine::ShouldBlock(const std::string &url,
   if (!blocked) {
     blocked = check_host_chain(snap->domain_rule_index, snap->domain_rule_storage);
   }
-  if (!blocked && !snap->generic_token_index.empty()) {
-    std::string_view har(host_and_rest);
-    size_t i = 0;
-    while (i < har.size() && !blocked) {
-      while (i < har.size() &&
-             !IsAlnumLowerChar(static_cast<unsigned char>(har[i]))) {
-        ++i;
-      }
-      size_t start = i;
-      while (i < har.size() &&
-             IsAlnumLowerChar(static_cast<unsigned char>(har[i]))) {
-        ++i;
-      }
-      if (i - start < 3)
-        continue;
-      std::string_view tok = har.substr(start, i - start);
-      blocked = ForEachIndexedMatch(*snap, snap->generic_token_index, tok,
-                                    [&](uint32_t idx) {
-                                      return MatchRule(*snap, snap->generic_rules[idx],
-                                                       host, host_and_rest, fp_host,
-                                                       is_3p, resource_type_mask);
-                                    });
-    }
+  if (!blocked) {
+    blocked = check_token_index(snap->generic_token_index, &snap->generic_token_bits,
+                                snap->generic_rules);
+  }
+  if (!blocked) {
+    blocked = check_gram4_index(snap->generic_gram4_index, snap->generic_gram4_bits,
+                                snap->generic_rules);
   }
   if (!blocked) {
     for (uint32_t idx : snap->generic_fallback) {
@@ -1338,20 +1611,28 @@ bool CefAdblockEngine::ShouldBlock(const std::string &url,
     return false;
   if (check_host_chain(snap->exc_domain_rule_index, snap->exc_domain_rule_storage))
     return false;
-  for (const auto &er : snap->exc_rules) {
-    if (MatchRule(*snap, er, host, host_and_rest, fp_host, is_3p, resource_type_mask))
+  if (check_token_index(snap->exc_token_index, nullptr, snap->exc_rules))
+    return false;
+  if (check_gram4_index(snap->exc_gram4_index, snap->exc_gram4_bits, snap->exc_rules))
+    return false;
+  for (uint32_t idx : snap->exc_fallback) {
+    if (MatchRule(*snap, snap->exc_rules[idx], host, host_and_rest, fp_host,
+                  is_3p, resource_type_mask)) {
       return false;
+    }
   }
   return true;
 }
 
 std::string CefAdblockEngine::GetCosmeticCssForHost(const std::string &host) const {
+  if (!enabled_.load(std::memory_order_acquire))
+    return "";
   std::string lh = NormalizeHostArg(host);
   if (lh.empty())
     return "";
-  {
+  if (has_paused_hosts_.load(std::memory_order_acquire)) {
     std::lock_guard<std::mutex> lk(cfg_mu_);
-    if (!enabled_ || HasDomainInSet(lh, paused_hosts_))
+    if (HasDomainInSortedStrings(lh, paused_hosts_))
       return "";
   }
   auto snap = GetSnapshot();
@@ -1453,11 +1734,13 @@ std::string CefAdblockEngine::GetCosmeticCssForHost(const std::string &host) con
 }
 
 bool CefAdblockEngine::IsHostPaused(const std::string &host) const {
+  if (!has_paused_hosts_.load(std::memory_order_acquire))
+    return false;
   std::string lh = NormalizeHostArg(host);
   if (lh.empty())
     return false;
   std::lock_guard<std::mutex> lk(cfg_mu_);
-  return HasDomainInSet(lh, paused_hosts_);
+  return HasDomainInSortedStrings(lh, paused_hosts_);
 }
 
 bool CefAdblockEngine::ToggleHostPaused(const std::string &host) {
@@ -1466,13 +1749,15 @@ bool CefAdblockEngine::ToggleHostPaused(const std::string &host) {
     return false;
   std::lock_guard<std::mutex> lk(cfg_mu_);
   bool now_paused = false;
-  if (paused_hosts_.find(lh) != paused_hosts_.end()) {
-    paused_hosts_.erase(lh);
+  auto it = std::lower_bound(paused_hosts_.begin(), paused_hosts_.end(), lh);
+  if (it != paused_hosts_.end() && *it == lh) {
+    paused_hosts_.erase(it);
     now_paused = false;
   } else {
-    paused_hosts_.insert(std::move(lh));
+    paused_hosts_.insert(it, std::move(lh));
     now_paused = true;
   }
+  has_paused_hosts_.store(!paused_hosts_.empty(), std::memory_order_release);
   SaveAllowlistLocked();
   return now_paused;
 }
@@ -1484,9 +1769,7 @@ size_t CefAdblockEngine::GetPausedHostCount() const {
 
 std::vector<std::string> CefAdblockEngine::GetPausedHosts() const {
   std::lock_guard<std::mutex> lk(cfg_mu_);
-  std::vector<std::string> out(paused_hosts_.begin(), paused_hosts_.end());
-  std::sort(out.begin(), out.end());
-  return out;
+  return paused_hosts_;
 }
 
 size_t CefAdblockEngine::GetRuleCount() const {

@@ -11,17 +11,32 @@
 
 namespace kajo_web {
 
+inline char ToLowerAsciiChar(unsigned char c) {
+  return (c >= 'A' && c <= 'Z') ? static_cast<char>(c + ('a' - 'A')) : static_cast<char>(c);
+}
+
+inline bool EqualsIgnoreCaseAscii(std::string_view a, std::string_view b) {
+  if (a.size() != b.size()) return false;
+  for (size_t i = 0; i < a.size(); ++i) {
+    if (ToLowerAsciiChar(static_cast<unsigned char>(a[i])) !=
+        ToLowerAsciiChar(static_cast<unsigned char>(b[i]))) {
+      return false;
+    }
+  }
+  return true;
+}
+
 inline std::string ToLowerAsciiCopy(std::string_view sv) {
   std::string out;
   out.reserve(sv.size());
   for (unsigned char c : sv) {
-    out.push_back(static_cast<char>(std::tolower(c)));
+    out.push_back(ToLowerAsciiChar(c));
   }
   return out;
 }
 
-inline bool IsIpLiteralHost(const std::string& host) {
-  if (host.find(':') != std::string::npos) return true;
+inline bool IsIpLiteralHost(std::string_view host) {
+  if (host.find(':') != std::string_view::npos) return true;
   bool all_digits_or_dots = !host.empty();
   for (unsigned char c : host) {
     if (!std::isdigit(c) && c != '.') {
@@ -32,25 +47,29 @@ inline bool IsIpLiteralHost(const std::string& host) {
   return all_digits_or_dots;
 }
 
-inline std::string RegistrableSiteHost(const std::string& raw_host) {
-  std::string host = ToLowerAsciiCopy(raw_host);
-  while (!host.empty() && host.back() == '.') host.pop_back();
+inline std::string_view RegistrableSiteHostView(std::string_view host) {
+  while (!host.empty() && host.back() == '.') host.remove_suffix(1);
   if (host.empty() || IsIpLiteralHost(host)) return host;
 
-  std::vector<std::string> labels;
-  size_t pos = 0;
-  while (pos < host.size()) {
-    size_t dot = host.find('.', pos);
-    if (dot == std::string::npos) {
-      labels.push_back(host.substr(pos));
-      break;
-    }
-    if (dot > pos) labels.push_back(host.substr(pos, dot - pos));
-    pos = dot + 1;
-  }
-  if (labels.size() <= 2) return host;
+  auto prev_label = [&](size_t& cur_end, size_t& out_start, size_t& out_len) -> bool {
+    while (cur_end > 0 && host[cur_end - 1] == '.') --cur_end;
+    if (cur_end == 0) return false;
+    size_t dot = host.rfind('.', cur_end - 1);
+    out_start = (dot == std::string_view::npos) ? 0 : dot + 1;
+    out_len = cur_end - out_start;
+    cur_end = (dot == std::string_view::npos) ? 0 : dot;
+    return true;
+  };
 
-  static const char* kMultiTlds[] = {
+  size_t end = host.size();
+  size_t l1_start = 0, l1_len = 0;
+  size_t l2_start = 0, l2_len = 0;
+  size_t l3_start = 0, l3_len = 0;
+  if (!prev_label(end, l1_start, l1_len)) return host;
+  if (!prev_label(end, l2_start, l2_len)) return host;
+  if (!prev_label(end, l3_start, l3_len)) return host;
+
+  static constexpr std::string_view kMultiTlds[] = {
       "co.uk", "org.uk", "ac.uk", "gov.uk",
       "com.au", "net.au", "org.au",
       "co.jp", "ne.jp", "or.jp",
@@ -58,21 +77,24 @@ inline std::string RegistrableSiteHost(const std::string& raw_host) {
       "com.cn", "com.tw", "com.hk",
       "co.in", "com.mx", "com.tr", "com.sg",
   };
-  const std::string last2 = labels[labels.size() - 2] + "." + labels[labels.size() - 1];
-  for (const char* tld : kMultiTlds) {
-    if (last2 == tld && labels.size() >= 3) {
-      return labels[labels.size() - 3] + "." + last2;
+  const std::string_view last2 = host.substr(l2_start);
+  for (std::string_view tld : kMultiTlds) {
+    if (EqualsIgnoreCaseAscii(last2, tld)) {
+      return host.substr(l3_start);
     }
   }
   return last2;
 }
 
-inline bool IsSameSiteHost(const std::string& a, const std::string& b) {
+inline std::string RegistrableSiteHost(const std::string& raw_host) {
+  return ToLowerAsciiCopy(RegistrableSiteHostView(raw_host));
+}
+
+inline bool IsSameSiteHost(std::string_view a, std::string_view b) {
   if (a.empty() || b.empty()) return true;
-  const std::string la = ToLowerAsciiCopy(a);
-  const std::string lb = ToLowerAsciiCopy(b);
-  if (la == lb) return true;
-  return RegistrableSiteHost(la) == RegistrableSiteHost(lb);
+  if (EqualsIgnoreCaseAscii(a, b)) return true;
+  return EqualsIgnoreCaseAscii(RegistrableSiteHostView(a),
+                               RegistrableSiteHostView(b));
 }
 
 inline bool IsLocalOrPrivateHost(const std::string& raw_host) {
