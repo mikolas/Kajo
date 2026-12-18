@@ -135,6 +135,13 @@ struct _KajoPlayerWindow {
     guint last_tracks_hash;
     guint last_chapters_count;
     int last_chapter_idx;
+    gint64 last_elapsed_sec;
+
+    gboolean controls_ui_initialized;
+    int last_sub_delay_ms;
+    int last_sub_scale_pct;
+    int last_audio_delay_ms;
+    double last_speed;
 
     char *toast_message;
     guint toast_timer_id;

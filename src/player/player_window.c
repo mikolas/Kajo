@@ -3,6 +3,7 @@
 G_DEFINE_FINAL_TYPE(KajoPlayerWindow, kajo_player_window, GTK_TYPE_APPLICATION_WINDOW)
 
 static void update_stream_badge(KajoPlayerWindow *self);
+static void update_transport_position_ui(KajoPlayerWindow *self);
 static void update_transport_ui(KajoPlayerWindow *self);
 static void sync_mpris_state(KajoPlayerWindow *self);
 static void sync_header_title(KajoPlayerWindow *self);
@@ -75,13 +76,25 @@ update_windowed_margins(KajoPlayerWindow *self)
 }
 
 static void
+set_transport_deck_visible(KajoPlayerWindow *self, gboolean visible)
+{
+    gboolean was_visible = gtk_widget_get_visible(self->transport_deck);
+    if (was_visible == visible)
+        return;
+
+    gtk_widget_set_visible(self->transport_deck, visible);
+    if (visible)
+        update_transport_ui(self);
+}
+
+static void
 hide_fullscreen_chrome(KajoPlayerWindow *self)
 {
     if (!self->is_fullscreen || player_popovers_any_open(self))
         return;
 
     gtk_widget_set_visible(self->header_handle, FALSE);
-    gtk_widget_set_visible(self->transport_deck, FALSE);
+    set_transport_deck_visible(self, FALSE);
     gtk_widget_set_cursor_from_name(GTK_WIDGET(self->video_overlay), "none");
 }
 
@@ -128,7 +141,7 @@ on_pointer_motion(GtkEventControllerMotion *ctrl G_GNUC_UNUSED,
     gtk_widget_set_cursor(GTK_WIDGET(self->video_overlay), NULL);
 
     if (player_popovers_any_open(self)) {
-        gtk_widget_set_visible(self->transport_deck, TRUE);
+        set_transport_deck_visible(self, TRUE);
         return;
     }
 
@@ -137,16 +150,16 @@ on_pointer_motion(GtkEventControllerMotion *ctrl G_GNUC_UNUSED,
     gboolean in_top_zone = (y <= 52.0);
 
     if (in_bottom_zone) {
-        gtk_widget_set_visible(self->transport_deck, TRUE);
+        set_transport_deck_visible(self, TRUE);
         gtk_widget_set_visible(self->header_handle, FALSE);
         schedule_hud_hide(self, 2500);
     } else if (in_top_zone) {
         gtk_widget_set_visible(self->header_handle, TRUE);
-        gtk_widget_set_visible(self->transport_deck, FALSE);
+        set_transport_deck_visible(self, FALSE);
         schedule_hud_hide(self, 2500);
     } else {
         gtk_widget_set_visible(self->header_handle, FALSE);
-        gtk_widget_set_visible(self->transport_deck, FALSE);
+        set_transport_deck_visible(self, FALSE);
         schedule_hud_hide(self, 1800);
     }
 }
@@ -189,7 +202,7 @@ set_fullscreen_mode(KajoPlayerWindow *self, gboolean fullscreen)
 
         gtk_widget_set_cursor(GTK_WIDGET(self->video_overlay), NULL);
         gtk_widget_set_visible(self->header_handle, TRUE);
-        gtk_widget_set_visible(self->transport_deck, TRUE);
+        set_transport_deck_visible(self, TRUE);
         sync_queue_drawer_mode(self);
         update_windowed_margins(self);
     }
@@ -256,10 +269,40 @@ update_stream_badge(KajoPlayerWindow *self)
 }
 
 static void
+update_transport_position_ui(KajoPlayerWindow *self)
+{
+    if (!gtk_widget_get_visible(self->transport_deck))
+        return;
+
+    const KajoMpvState *st = kajo_player_mpv_get_state(self->mpv);
+    if (!st || !st->has_media)
+        return;
+
+    gint64 pos_sec_i = MAX(0, st->position_usec) / G_USEC_PER_SEC;
+    if (pos_sec_i != self->last_elapsed_sec) {
+        self->last_elapsed_sec = pos_sec_i;
+        g_autofree char *pos_str = kajo_player_format_time(st->position_usec);
+        gtk_label_set_text(GTK_LABEL(self->time_elapsed_lbl), pos_str);
+    }
+
+    if (st->duration_usec > 0) {
+        double dur_sec = (double)st->duration_usec / 1000000.0;
+        double pos_sec = (double)st->position_usec / 1000000.0;
+        self->suppress_seek_signal = TRUE;
+        gtk_range_set_value(GTK_RANGE(self->seek_scale), CLAMP(pos_sec, 0.0, dur_sec));
+        self->suppress_seek_signal = FALSE;
+    }
+}
+
+static void
 update_transport_ui(KajoPlayerWindow *self)
 {
+    if (!gtk_widget_get_visible(self->transport_deck))
+        return;
+
     const KajoMpvState *st = kajo_player_mpv_get_state(self->mpv);
     if (!st || !st->has_media) {
+        self->last_elapsed_sec = -1;
         sync_play_pause_label(self, FALSE);
         gtk_label_set_text(GTK_LABEL(self->time_elapsed_lbl), "00:00");
         gtk_label_set_text(GTK_LABEL(self->time_total_lbl), "00:00");
@@ -275,6 +318,7 @@ update_transport_ui(KajoPlayerWindow *self)
 
     sync_play_pause_label(self, st->playing);
 
+    self->last_elapsed_sec = MAX(0, st->position_usec) / G_USEC_PER_SEC;
     g_autofree char *pos_str = kajo_player_format_time(st->position_usec);
     g_autofree char *dur_str = kajo_player_format_time(st->duration_usec);
 
@@ -342,28 +386,43 @@ sync_mpris_state(KajoPlayerWindow *self)
 }
 
 static void
-on_mpv_state_changed(const KajoMpvState *state, gpointer user_data)
+on_mpv_state_changed(const KajoMpvState *state, KajoMpvDirtyFlags dirty, gpointer user_data)
 {
     KajoPlayerWindow *self = user_data;
 
-    if (state && state->eof_reached && !self->last_eof_reached && !self->loop_enabled) {
-        self->last_eof_reached = TRUE;
-        guint total = kajo_player_queue_get_length(self->queue);
-        int idx = kajo_player_queue_get_current_index(self->queue);
-        if (total > 1 && idx + 1 < (int)total) {
-            kajo_player_queue_next(self->queue);
-            return;
+    if (dirty & KAJO_MPV_DIRTY_PLAYBACK) {
+        if (state && state->eof_reached && !self->last_eof_reached && !self->loop_enabled) {
+            self->last_eof_reached = TRUE;
+            guint total = kajo_player_queue_get_length(self->queue);
+            int idx = kajo_player_queue_get_current_index(self->queue);
+            if (total > 1 && idx + 1 < (int)total) {
+                kajo_player_queue_next(self->queue);
+                return;
+            }
+        } else if (state && !state->eof_reached) {
+            self->last_eof_reached = FALSE;
         }
-    } else if (state && !state->eof_reached) {
-        self->last_eof_reached = FALSE;
     }
 
-    update_stream_badge(self);
-    update_transport_ui(self);
-    player_popovers_update_stats_osd(self);
-    player_popovers_rebuild_tracks_ui(self);
-    player_popovers_rebuild_chapters_ui(self);
-    sync_mpris_state(self);
+    if (dirty & KAJO_MPV_DIRTY_STREAM_META)
+        update_stream_badge(self);
+
+    if (dirty & (KAJO_MPV_DIRTY_PLAYBACK | KAJO_MPV_DIRTY_CHAPTERS))
+        update_transport_ui(self);
+    else if (dirty & KAJO_MPV_DIRTY_POSITION)
+        update_transport_position_ui(self);
+
+    if (dirty & KAJO_MPV_DIRTY_TELEMETRY)
+        player_popovers_update_stats_osd(self);
+
+    if (dirty & (KAJO_MPV_DIRTY_TRACKS | KAJO_MPV_DIRTY_CONTROLS))
+        player_popovers_rebuild_tracks_ui(self);
+
+    if (dirty & KAJO_MPV_DIRTY_CHAPTERS)
+        player_popovers_rebuild_chapters_ui(self);
+
+    if (dirty & (KAJO_MPV_DIRTY_PLAYBACK | KAJO_MPV_DIRTY_POSITION))
+        sync_mpris_state(self);
 }
 
 /* --- Track Selection Callback from KajoPlayerQueue --- */
@@ -381,6 +440,7 @@ on_queue_track_selected(const KajoMediaTrack *track,
     self->last_tracks_hash = 0;
     self->last_chapters_count = 0;
     self->last_chapter_idx = -1;
+    self->last_elapsed_sec = -1;
 
     if (!track || !track->file) {
         kajo_player_mpv_stop(self->mpv);
@@ -443,7 +503,7 @@ seek_relative_seconds(KajoPlayerWindow *self, double delta_sec)
     kajo_player_mpv_seek_relative_sec(self->mpv, delta_sec);
 
     if (self->is_fullscreen) {
-        gtk_widget_set_visible(self->transport_deck, TRUE);
+        set_transport_deck_visible(self, TRUE);
         schedule_hud_hide(self, 1500);
     }
 }
@@ -656,6 +716,7 @@ on_seek_scale_value_changed(GtkRange *range, gpointer user_data)
     gint64 target_us = (gint64)(sec * 1000000.0);
     kajo_player_mpv_seek_absolute_usec(self->mpv, target_us);
 
+    self->last_elapsed_sec = MAX(0, target_us) / G_USEC_PER_SEC;
     g_autofree char *pos_str = kajo_player_format_time(target_us);
     gtk_label_set_text(GTK_LABEL(self->time_elapsed_lbl), pos_str);
 
@@ -1285,6 +1346,7 @@ kajo_player_window_init(KajoPlayerWindow *self)
     self->stats_visible = FALSE;
     self->last_mpris_duration_usec = -1;
     self->last_chapter_idx = -1;
+    self->last_elapsed_sec = -1;
 
     self->mpv = kajo_player_mpv_new(self->video_gl_area, on_mpv_state_changed, self);
 

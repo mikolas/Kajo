@@ -2,7 +2,7 @@
 #include <glib/gstdio.h>
 #include <gio/gio.h>
 #include "../src/player/player_queue.h"
-#include "../src/player/player_mpv.h"
+#include "../src/player/player_mpv_private.h"
 
 static void
 test_format_time(void)
@@ -160,6 +160,173 @@ test_queue_detach_clears_callback(void)
     g_rmdir(tmp_dir);
 }
 
+typedef struct {
+    int calls;
+    KajoMpvDirtyFlags last_dirty;
+    KajoMpvDirtyFlags seen_dirty;
+    gint64 last_position_usec;
+} MpvSpy;
+
+static void
+on_mpv_spy_state_changed(const KajoMpvState *state,
+                         KajoMpvDirtyFlags dirty,
+                         gpointer user_data)
+{
+    MpvSpy *spy = user_data;
+    spy->calls++;
+    spy->last_dirty = dirty;
+    spy->seen_dirty |= dirty;
+    spy->last_position_usec = state ? state->position_usec : -1;
+}
+
+static gboolean
+quit_main_loop_cb(gpointer user_data)
+{
+    g_main_loop_quit(user_data);
+    return G_SOURCE_REMOVE;
+}
+
+static void
+test_mpv_dirty_classification(void)
+{
+    g_assert_cmpuint(kajo_player_mpv_classify_property("time-pos"), ==, KAJO_MPV_DIRTY_POSITION);
+    g_assert_cmpuint(kajo_player_mpv_classify_property("duration"), ==, KAJO_MPV_DIRTY_PLAYBACK);
+    g_assert_cmpuint(kajo_player_mpv_classify_property("pause"), ==, KAJO_MPV_DIRTY_PLAYBACK);
+    g_assert_cmpuint(kajo_player_mpv_classify_property("eof-reached"), ==, KAJO_MPV_DIRTY_PLAYBACK);
+
+    g_assert_cmpuint(kajo_player_mpv_classify_property("video-params/w"),
+                     ==, (KAJO_MPV_DIRTY_STREAM_META | KAJO_MPV_DIRTY_TELEMETRY));
+    g_assert_cmpuint(kajo_player_mpv_classify_property("video-params/h"),
+                     ==, (KAJO_MPV_DIRTY_STREAM_META | KAJO_MPV_DIRTY_TELEMETRY));
+    g_assert_cmpuint(kajo_player_mpv_classify_property("video-format"),
+                     ==, (KAJO_MPV_DIRTY_STREAM_META | KAJO_MPV_DIRTY_TELEMETRY));
+    g_assert_cmpuint(kajo_player_mpv_classify_property("hwdec-current"),
+                     ==, (KAJO_MPV_DIRTY_STREAM_META | KAJO_MPV_DIRTY_TELEMETRY));
+    g_assert_cmpuint(kajo_player_mpv_classify_property("audio-codec-name"),
+                     ==, (KAJO_MPV_DIRTY_STREAM_META | KAJO_MPV_DIRTY_TELEMETRY));
+
+    g_assert_cmpuint(kajo_player_mpv_classify_property("container-fps"), ==, KAJO_MPV_DIRTY_TELEMETRY);
+    g_assert_cmpuint(kajo_player_mpv_classify_property("frame-drop-count"), ==, KAJO_MPV_DIRTY_TELEMETRY);
+    g_assert_cmpuint(kajo_player_mpv_classify_property("video-params/pixelformat"), ==, KAJO_MPV_DIRTY_TELEMETRY);
+    g_assert_cmpuint(kajo_player_mpv_classify_property("video-params/colormatrix"), ==, KAJO_MPV_DIRTY_TELEMETRY);
+    g_assert_cmpuint(kajo_player_mpv_classify_property("audio-params/channel-count"), ==, KAJO_MPV_DIRTY_TELEMETRY);
+    g_assert_cmpuint(kajo_player_mpv_classify_property("audio-params/samplerate"), ==, KAJO_MPV_DIRTY_TELEMETRY);
+
+    g_assert_cmpuint(kajo_player_mpv_classify_property("speed"),
+                     ==, (KAJO_MPV_DIRTY_CONTROLS | KAJO_MPV_DIRTY_TELEMETRY));
+    g_assert_cmpuint(kajo_player_mpv_classify_property("sub-delay"),
+                     ==, (KAJO_MPV_DIRTY_CONTROLS | KAJO_MPV_DIRTY_TELEMETRY));
+    g_assert_cmpuint(kajo_player_mpv_classify_property("sub-scale"),
+                     ==, (KAJO_MPV_DIRTY_CONTROLS | KAJO_MPV_DIRTY_TELEMETRY));
+    g_assert_cmpuint(kajo_player_mpv_classify_property("audio-delay"),
+                     ==, (KAJO_MPV_DIRTY_CONTROLS | KAJO_MPV_DIRTY_TELEMETRY));
+
+    g_assert_cmpuint(kajo_player_mpv_classify_property("sub-visibility"),
+                     ==, (KAJO_MPV_DIRTY_TRACKS | KAJO_MPV_DIRTY_TELEMETRY));
+    g_assert_cmpuint(kajo_player_mpv_classify_property("track-list"), ==, KAJO_MPV_DIRTY_TRACKS);
+    g_assert_cmpuint(kajo_player_mpv_classify_property("chapter"), ==, KAJO_MPV_DIRTY_CHAPTERS);
+    g_assert_cmpuint(kajo_player_mpv_classify_property("chapter-list"), ==, KAJO_MPV_DIRTY_CHAPTERS);
+
+    g_assert_cmpuint(kajo_player_mpv_classify_property("unknown-prop"), ==, KAJO_MPV_DIRTY_NONE);
+    g_assert_cmpuint(kajo_player_mpv_classify_property(NULL), ==, KAJO_MPV_DIRTY_NONE);
+}
+
+static void
+test_mpv_position_throttling(void)
+{
+    MpvSpy spy = {0};
+    KajoPlayerMpv *mpv = kajo_player_mpv_new_for_test(on_mpv_spy_state_changed, &spy);
+    g_assert_nonnull(mpv);
+
+    /* Simulate 60 fps playback over 2 seconds (120 ticks at ~16.67 ms steps). */
+    gint64 t0 = 1000000;
+    for (int frame = 0; frame < 120; frame++) {
+        gint64 pos_usec = (gint64)frame * 16667;
+        gint64 now_usec = t0 + pos_usec;
+        kajo_player_mpv_test_commit_dirty(mpv, KAJO_MPV_DIRTY_POSITION, pos_usec, now_usec);
+        /* Getter must always return the exact latest position immediately. */
+        g_assert_cmpint(kajo_player_mpv_get_position_usec(mpv), ==, pos_usec);
+    }
+
+    /* Position-only callbacks must stay at <= 4 Hz (at most 9 over 2s including t=0). */
+    g_assert_cmpint(spy.calls, >=, 2);
+    g_assert_cmpint(spy.calls, <=, 9);
+    g_assert_cmpuint(spy.seen_dirty, ==, KAJO_MPV_DIRTY_POSITION);
+
+    /* A pending throttled position update must flush via the one-shot timer. */
+    g_assert_true(kajo_player_mpv_test_has_throttle_timer(mpv));
+    int calls_before_timer = spy.calls;
+    GMainLoop *loop = g_main_loop_new(NULL, FALSE);
+    g_timeout_add(300, quit_main_loop_cb, loop);
+    g_main_loop_run(loop);
+    g_main_loop_unref(loop);
+
+    g_assert_cmpint(spy.calls, ==, calls_before_timer + 1);
+    g_assert_cmpint(spy.last_position_usec, ==, 119 * 16667);
+    g_assert_false(kajo_player_mpv_test_has_throttle_timer(mpv));
+
+    kajo_player_mpv_free(mpv);
+}
+
+static void
+test_mpv_immediate_flush_on_state_transition(void)
+{
+    MpvSpy spy = {0};
+    KajoPlayerMpv *mpv = kajo_player_mpv_new_for_test(on_mpv_spy_state_changed, &spy);
+    g_assert_nonnull(mpv);
+
+    /* First position tick emits immediately. */
+    kajo_player_mpv_test_commit_dirty(mpv, KAJO_MPV_DIRTY_POSITION, 100000, 1000000);
+    g_assert_cmpint(spy.calls, ==, 1);
+    g_assert_cmpuint(spy.last_dirty, ==, KAJO_MPV_DIRTY_POSITION);
+    g_assert_false(kajo_player_mpv_test_has_throttle_timer(mpv));
+
+    /* Second tick 20 ms later in the same second is throttled and arms the timer. */
+    kajo_player_mpv_test_commit_dirty(mpv, KAJO_MPV_DIRTY_POSITION, 120000, 1020000);
+    g_assert_cmpint(spy.calls, ==, 1);
+    g_assert_cmpint(kajo_player_mpv_get_position_usec(mpv), ==, 120000);
+    g_assert_true(kajo_player_mpv_test_has_throttle_timer(mpv));
+
+    /* Non-position transition (e.g. pause / EOF / seek) flushes immediately
+     * with both pending POSITION and PLAYBACK bits and cancels the timer. */
+    kajo_player_mpv_test_commit_dirty(mpv, KAJO_MPV_DIRTY_PLAYBACK, 120000, 1030000);
+    g_assert_cmpint(spy.calls, ==, 2);
+    g_assert_cmpuint(spy.last_dirty, ==, (KAJO_MPV_DIRTY_POSITION | KAJO_MPV_DIRTY_PLAYBACK));
+    g_assert_cmpint(spy.last_position_usec, ==, 120000);
+    g_assert_false(kajo_player_mpv_test_has_throttle_timer(mpv));
+
+    kajo_player_mpv_free(mpv);
+}
+
+static void
+test_mpv_detach_cancels_throttle_timer(void)
+{
+    MpvSpy spy = {0};
+    KajoPlayerMpv *mpv = kajo_player_mpv_new_for_test(on_mpv_spy_state_changed, &spy);
+    g_assert_nonnull(mpv);
+
+    /* First tick flushes; second tick arms the 250 ms throttle timer. */
+    kajo_player_mpv_test_commit_dirty(mpv, KAJO_MPV_DIRTY_POSITION, 50000, 2000000);
+    kajo_player_mpv_test_commit_dirty(mpv, KAJO_MPV_DIRTY_POSITION, 70000, 2020000);
+    g_assert_cmpint(spy.calls, ==, 1);
+    g_assert_true(kajo_player_mpv_test_has_throttle_timer(mpv));
+
+    /* Detach twice (idempotency) must cancel the timer and suppress callbacks. */
+    kajo_player_mpv_detach(mpv);
+    kajo_player_mpv_detach(mpv);
+    g_assert_false(kajo_player_mpv_test_has_throttle_timer(mpv));
+
+    spy.calls = 0;
+    GMainLoop *loop = g_main_loop_new(NULL, FALSE);
+    g_timeout_add(300, quit_main_loop_cb, loop);
+    g_main_loop_run(loop);
+    g_main_loop_unref(loop);
+
+    g_assert_cmpint(spy.calls, ==, 0);
+
+    kajo_player_mpv_free(mpv);
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -171,6 +338,10 @@ main(int argc, char *argv[])
     g_test_add_func("/player/track_lifecycle", test_media_track_lifecycle);
     g_test_add_func("/player/mpv_track_label", test_mpv_track_format_label);
     g_test_add_func("/player/queue_detach", test_queue_detach_clears_callback);
+    g_test_add_func("/player/mpv_dirty_classification", test_mpv_dirty_classification);
+    g_test_add_func("/player/mpv_position_throttling", test_mpv_position_throttling);
+    g_test_add_func("/player/mpv_immediate_flush_on_state_transition", test_mpv_immediate_flush_on_state_transition);
+    g_test_add_func("/player/mpv_detach_cancels_throttle_timer", test_mpv_detach_cancels_throttle_timer);
 
     return g_test_run();
 }

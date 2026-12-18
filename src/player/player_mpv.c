@@ -1,4 +1,4 @@
-#include "player_mpv.h"
+#include "player_mpv_private.h"
 #include <locale.h>
 #include <math.h>
 #include <string.h>
@@ -59,6 +59,11 @@ struct _KajoPlayerMpv {
     gint wakeup_scheduled;
     gint render_scheduled;
     gboolean destroyed;
+
+    KajoMpvDirtyFlags pending_dirty;
+    guint pos_throttle_timer_id;
+    gint64 last_pos_notify_mono_usec;
+    gint64 last_notified_pos_sec;
 };
 
 static void
@@ -129,9 +134,18 @@ get_proc_address_mpv(void *ctx G_GNUC_UNUSED, const char *name)
 }
 
 static void
-notify_state(KajoPlayerMpv *self)
+cancel_pos_throttle_timer(KajoPlayerMpv *self)
 {
-    if (self->destroyed || !self->state_cb)
+    if (self->pos_throttle_timer_id > 0) {
+        g_source_remove(self->pos_throttle_timer_id);
+        self->pos_throttle_timer_id = 0;
+    }
+}
+
+static void
+notify_state(KajoPlayerMpv *self, KajoMpvDirtyFlags dirty)
+{
+    if (self->destroyed || !self->state_cb || dirty == KAJO_MPV_DIRTY_NONE)
         return;
 
     self->state.video_codec = self->video_codec_buf;
@@ -144,7 +158,117 @@ notify_state(KajoPlayerMpv *self)
     self->state.chapters = self->chapters;
     self->state.playing = self->state.has_media && !self->paused && !self->state.eof_reached;
 
-    self->state_cb(&self->state, self->user_data);
+    self->state_cb(&self->state, dirty, self->user_data);
+}
+
+static void
+flush_pending_dirty(KajoPlayerMpv *self, gint64 now_mono_usec)
+{
+    cancel_pos_throttle_timer(self);
+
+    KajoMpvDirtyFlags dirty = self->pending_dirty;
+    self->pending_dirty = KAJO_MPV_DIRTY_NONE;
+    if (dirty == KAJO_MPV_DIRTY_NONE)
+        return;
+
+    if (dirty & (KAJO_MPV_DIRTY_POSITION | KAJO_MPV_DIRTY_PLAYBACK)) {
+        self->last_pos_notify_mono_usec = now_mono_usec;
+        self->last_notified_pos_sec = MAX(0, self->state.position_usec) / G_USEC_PER_SEC;
+    }
+
+    notify_state(self, dirty);
+}
+
+static gboolean
+on_pos_throttle_timeout(gpointer user_data)
+{
+    KajoPlayerMpv *self = user_data;
+    self->pos_throttle_timer_id = 0;
+
+    if (self->destroyed) {
+        self->pending_dirty = KAJO_MPV_DIRTY_NONE;
+        return G_SOURCE_REMOVE;
+    }
+
+    flush_pending_dirty(self, g_get_monotonic_time());
+    return G_SOURCE_REMOVE;
+}
+
+static void
+commit_dirty_batch(KajoPlayerMpv *self, KajoMpvDirtyFlags batch_dirty, gint64 now_mono_usec)
+{
+    if (self->destroyed || batch_dirty == KAJO_MPV_DIRTY_NONE)
+        return;
+
+    self->pending_dirty |= batch_dirty;
+
+    /* Any non-position change flushes immediately without throttling. */
+    if ((self->pending_dirty & ~KAJO_MPV_DIRTY_POSITION) != KAJO_MPV_DIRTY_NONE) {
+        flush_pending_dirty(self, now_mono_usec);
+        return;
+    }
+
+    /* Position-only update: allow immediate emit on whole-second boundary or
+     * once the 250 ms throttle window has elapsed; otherwise coalesce behind
+     * a single one-shot timer for the remainder of the window. */
+    gint64 cur_sec = MAX(0, self->state.position_usec) / G_USEC_PER_SEC;
+    gint64 elapsed_usec = (self->last_pos_notify_mono_usec > 0)
+        ? (now_mono_usec - self->last_pos_notify_mono_usec)
+        : KAJO_MPV_POS_THROTTLE_USEC;
+
+    if (elapsed_usec >= KAJO_MPV_POS_THROTTLE_USEC || cur_sec != self->last_notified_pos_sec) {
+        flush_pending_dirty(self, now_mono_usec);
+        return;
+    }
+
+    if (self->pos_throttle_timer_id == 0) {
+        gint64 remain_usec = KAJO_MPV_POS_THROTTLE_USEC - elapsed_usec;
+        guint delay_ms = (guint)((remain_usec + 999) / 1000);
+        if (delay_ms < 1)
+            delay_ms = 1;
+        self->pos_throttle_timer_id = g_timeout_add(delay_ms, on_pos_throttle_timeout, self);
+    }
+}
+
+KajoMpvDirtyFlags
+kajo_player_mpv_classify_property(const char *prop_name)
+{
+    if (!prop_name)
+        return KAJO_MPV_DIRTY_NONE;
+
+    if (g_strcmp0(prop_name, "time-pos") == 0)
+        return KAJO_MPV_DIRTY_POSITION;
+    if (g_strcmp0(prop_name, "duration") == 0 ||
+        g_strcmp0(prop_name, "pause") == 0 ||
+        g_strcmp0(prop_name, "eof-reached") == 0)
+        return KAJO_MPV_DIRTY_PLAYBACK;
+    if (g_strcmp0(prop_name, "video-params/w") == 0 ||
+        g_strcmp0(prop_name, "video-params/h") == 0 ||
+        g_strcmp0(prop_name, "video-format") == 0 ||
+        g_strcmp0(prop_name, "hwdec-current") == 0 ||
+        g_strcmp0(prop_name, "audio-codec-name") == 0)
+        return KAJO_MPV_DIRTY_STREAM_META | KAJO_MPV_DIRTY_TELEMETRY;
+    if (g_strcmp0(prop_name, "container-fps") == 0 ||
+        g_strcmp0(prop_name, "frame-drop-count") == 0 ||
+        g_strcmp0(prop_name, "video-params/pixelformat") == 0 ||
+        g_strcmp0(prop_name, "video-params/colormatrix") == 0 ||
+        g_strcmp0(prop_name, "audio-params/channel-count") == 0 ||
+        g_strcmp0(prop_name, "audio-params/samplerate") == 0)
+        return KAJO_MPV_DIRTY_TELEMETRY;
+    if (g_strcmp0(prop_name, "speed") == 0 ||
+        g_strcmp0(prop_name, "sub-delay") == 0 ||
+        g_strcmp0(prop_name, "sub-scale") == 0 ||
+        g_strcmp0(prop_name, "audio-delay") == 0)
+        return KAJO_MPV_DIRTY_CONTROLS | KAJO_MPV_DIRTY_TELEMETRY;
+    if (g_strcmp0(prop_name, "sub-visibility") == 0)
+        return KAJO_MPV_DIRTY_TRACKS | KAJO_MPV_DIRTY_TELEMETRY;
+    if (g_strcmp0(prop_name, "track-list") == 0)
+        return KAJO_MPV_DIRTY_TRACKS;
+    if (g_strcmp0(prop_name, "chapter") == 0 ||
+        g_strcmp0(prop_name, "chapter-list") == 0)
+        return KAJO_MPV_DIRTY_CHAPTERS;
+
+    return KAJO_MPV_DIRTY_NONE;
 }
 
 /* --- Render Thread -> GTK Main Thread Bridge --- */
@@ -391,153 +515,274 @@ parse_chapter_list_node(KajoPlayerMpv *self, const mpv_node *node)
 
 /* --- MPV Event Loop -> GTK Main Thread Bridge --- */
 
-static void
+static KajoMpvDirtyFlags
 handle_property_change(KajoPlayerMpv *self, mpv_event_property *prop, uint64_t reply_userdata)
 {
     switch (reply_userdata) {
     case PROP_TIME_POS:
         if (prop->format == MPV_FORMAT_DOUBLE && prop->data) {
             double sec = *(double *)prop->data;
-            self->state.position_usec = (gint64)(MAX(0.0, sec) * 1000000.0);
+            gint64 pos_usec = (gint64)(MAX(0.0, sec) * 1000000.0);
+            if (pos_usec != self->state.position_usec) {
+                self->state.position_usec = pos_usec;
+                return KAJO_MPV_DIRTY_POSITION;
+            }
         }
-        break;
+        return KAJO_MPV_DIRTY_NONE;
 
     case PROP_DURATION:
         if (prop->format == MPV_FORMAT_DOUBLE && prop->data) {
             double sec = *(double *)prop->data;
-            self->state.duration_usec = (gint64)(MAX(0.0, sec) * 1000000.0);
+            gint64 dur_usec = (gint64)(MAX(0.0, sec) * 1000000.0);
+            if (dur_usec != self->state.duration_usec) {
+                self->state.duration_usec = dur_usec;
+                return KAJO_MPV_DIRTY_PLAYBACK;
+            }
         }
-        break;
+        return KAJO_MPV_DIRTY_NONE;
 
     case PROP_PAUSE:
         if (prop->format == MPV_FORMAT_FLAG && prop->data) {
-            self->paused = (*(int *)prop->data) != 0;
+            gboolean paused = (*(int *)prop->data) != 0;
+            if (paused != self->paused) {
+                self->paused = paused;
+                return KAJO_MPV_DIRTY_PLAYBACK;
+            }
         }
-        break;
+        return KAJO_MPV_DIRTY_NONE;
 
     case PROP_EOF_REACHED:
         if (prop->format == MPV_FORMAT_FLAG && prop->data) {
-            self->state.eof_reached = (*(int *)prop->data) != 0;
+            gboolean eof = (*(int *)prop->data) != 0;
+            if (eof != self->state.eof_reached) {
+                self->state.eof_reached = eof;
+                return KAJO_MPV_DIRTY_PLAYBACK;
+            }
         }
-        break;
+        return KAJO_MPV_DIRTY_NONE;
 
-    case PROP_VIDEO_W:
+    case PROP_VIDEO_W: {
+        int val = self->state.video_width;
         if (prop->format == MPV_FORMAT_INT64 && prop->data)
-            self->state.video_width = (int)(*(int64_t *)prop->data);
+            val = (int)(*(int64_t *)prop->data);
         else if (prop->format == MPV_FORMAT_NONE)
-            self->state.video_width = 0;
-        break;
+            val = 0;
+        if (val != self->state.video_width) {
+            self->state.video_width = val;
+            return KAJO_MPV_DIRTY_STREAM_META | KAJO_MPV_DIRTY_TELEMETRY;
+        }
+        return KAJO_MPV_DIRTY_NONE;
+    }
 
-    case PROP_VIDEO_H:
+    case PROP_VIDEO_H: {
+        int val = self->state.video_height;
         if (prop->format == MPV_FORMAT_INT64 && prop->data)
-            self->state.video_height = (int)(*(int64_t *)prop->data);
+            val = (int)(*(int64_t *)prop->data);
         else if (prop->format == MPV_FORMAT_NONE)
-            self->state.video_height = 0;
-        break;
+            val = 0;
+        if (val != self->state.video_height) {
+            self->state.video_height = val;
+            return KAJO_MPV_DIRTY_STREAM_META | KAJO_MPV_DIRTY_TELEMETRY;
+        }
+        return KAJO_MPV_DIRTY_NONE;
+    }
 
-    case PROP_FPS:
+    case PROP_FPS: {
+        double val = self->state.fps;
         if (prop->format == MPV_FORMAT_DOUBLE && prop->data)
-            self->state.fps = *(double *)prop->data;
+            val = *(double *)prop->data;
         else if (prop->format == MPV_FORMAT_NONE)
-            self->state.fps = 0.0;
-        break;
+            val = 0.0;
+        if (val != self->state.fps) {
+            self->state.fps = val;
+            return KAJO_MPV_DIRTY_TELEMETRY;
+        }
+        return KAJO_MPV_DIRTY_NONE;
+    }
 
     case PROP_DROPPED_FRAMES:
-        if (prop->format == MPV_FORMAT_INT64 && prop->data)
-            self->state.dropped_frames = *(int64_t *)prop->data;
-        break;
-
-    case PROP_VIDEO_CODEC:
-        g_clear_pointer(&self->video_codec_buf, g_free);
-        if (prop->format == MPV_FORMAT_STRING && prop->data && *(char **)prop->data)
-            self->video_codec_buf = g_strdup(*(char **)prop->data);
-        break;
-
-    case PROP_PIXFMT:
-        g_clear_pointer(&self->pixfmt_buf, g_free);
-        if (prop->format == MPV_FORMAT_STRING && prop->data && *(char **)prop->data)
-            self->pixfmt_buf = g_strdup(*(char **)prop->data);
-        break;
-
-    case PROP_COLORMATRIX:
-        g_clear_pointer(&self->colormatrix_buf, g_free);
-        if (prop->format == MPV_FORMAT_STRING && prop->data && *(char **)prop->data)
-            self->colormatrix_buf = g_strdup(*(char **)prop->data);
-        break;
-
-    case PROP_HWDEC_CURRENT:
-        g_clear_pointer(&self->hwdec_buf, g_free);
-        if (prop->format == MPV_FORMAT_STRING && prop->data && *(char **)prop->data) {
-            const char *val = *(char **)prop->data;
-            if (val[0] != '\0' && g_strcmp0(val, "no") != 0)
-                self->hwdec_buf = g_strdup(val);
+        if (prop->format == MPV_FORMAT_INT64 && prop->data) {
+            int64_t val = *(int64_t *)prop->data;
+            if (val != self->state.dropped_frames) {
+                self->state.dropped_frames = val;
+                return KAJO_MPV_DIRTY_TELEMETRY;
+            }
         }
-        break;
+        return KAJO_MPV_DIRTY_NONE;
 
-    case PROP_AUDIO_CODEC:
-        g_clear_pointer(&self->audio_codec_buf, g_free);
-        if (prop->format == MPV_FORMAT_STRING && prop->data && *(char **)prop->data)
-            self->audio_codec_buf = g_strdup(*(char **)prop->data);
-        break;
+    case PROP_VIDEO_CODEC: {
+        const char *val = (prop->format == MPV_FORMAT_STRING && prop->data && *(char **)prop->data)
+            ? *(char **)prop->data
+            : NULL;
+        if (g_strcmp0(self->video_codec_buf, val) != 0) {
+            char *copy = g_strdup(val);
+            g_free(self->video_codec_buf);
+            self->video_codec_buf = copy;
+            return KAJO_MPV_DIRTY_STREAM_META | KAJO_MPV_DIRTY_TELEMETRY;
+        }
+        return KAJO_MPV_DIRTY_NONE;
+    }
 
-    case PROP_AUDIO_CHANNELS:
+    case PROP_PIXFMT: {
+        const char *val = (prop->format == MPV_FORMAT_STRING && prop->data && *(char **)prop->data)
+            ? *(char **)prop->data
+            : NULL;
+        if (g_strcmp0(self->pixfmt_buf, val) != 0) {
+            char *copy = g_strdup(val);
+            g_free(self->pixfmt_buf);
+            self->pixfmt_buf = copy;
+            return KAJO_MPV_DIRTY_TELEMETRY;
+        }
+        return KAJO_MPV_DIRTY_NONE;
+    }
+
+    case PROP_COLORMATRIX: {
+        const char *val = (prop->format == MPV_FORMAT_STRING && prop->data && *(char **)prop->data)
+            ? *(char **)prop->data
+            : NULL;
+        if (g_strcmp0(self->colormatrix_buf, val) != 0) {
+            char *copy = g_strdup(val);
+            g_free(self->colormatrix_buf);
+            self->colormatrix_buf = copy;
+            return KAJO_MPV_DIRTY_TELEMETRY;
+        }
+        return KAJO_MPV_DIRTY_NONE;
+    }
+
+    case PROP_HWDEC_CURRENT: {
+        const char *val = NULL;
+        if (prop->format == MPV_FORMAT_STRING && prop->data && *(char **)prop->data) {
+            const char *raw = *(char **)prop->data;
+            if (raw[0] != '\0' && g_strcmp0(raw, "no") != 0)
+                val = raw;
+        }
+        if (g_strcmp0(self->hwdec_buf, val) != 0) {
+            char *copy = g_strdup(val);
+            g_free(self->hwdec_buf);
+            self->hwdec_buf = copy;
+            return KAJO_MPV_DIRTY_STREAM_META | KAJO_MPV_DIRTY_TELEMETRY;
+        }
+        return KAJO_MPV_DIRTY_NONE;
+    }
+
+    case PROP_AUDIO_CODEC: {
+        const char *val = (prop->format == MPV_FORMAT_STRING && prop->data && *(char **)prop->data)
+            ? *(char **)prop->data
+            : NULL;
+        if (g_strcmp0(self->audio_codec_buf, val) != 0) {
+            char *copy = g_strdup(val);
+            g_free(self->audio_codec_buf);
+            self->audio_codec_buf = copy;
+            return KAJO_MPV_DIRTY_STREAM_META | KAJO_MPV_DIRTY_TELEMETRY;
+        }
+        return KAJO_MPV_DIRTY_NONE;
+    }
+
+    case PROP_AUDIO_CHANNELS: {
+        int val = self->state.audio_channels;
         if (prop->format == MPV_FORMAT_INT64 && prop->data)
-            self->state.audio_channels = (int)(*(int64_t *)prop->data);
+            val = (int)(*(int64_t *)prop->data);
         else if (prop->format == MPV_FORMAT_NONE)
-            self->state.audio_channels = 0;
-        break;
+            val = 0;
+        if (val != self->state.audio_channels) {
+            self->state.audio_channels = val;
+            return KAJO_MPV_DIRTY_TELEMETRY;
+        }
+        return KAJO_MPV_DIRTY_NONE;
+    }
 
-    case PROP_AUDIO_SAMPLERATE:
+    case PROP_AUDIO_SAMPLERATE: {
+        int val = self->state.audio_samplerate;
         if (prop->format == MPV_FORMAT_INT64 && prop->data)
-            self->state.audio_samplerate = (int)(*(int64_t *)prop->data);
+            val = (int)(*(int64_t *)prop->data);
         else if (prop->format == MPV_FORMAT_NONE)
-            self->state.audio_samplerate = 0;
-        break;
+            val = 0;
+        if (val != self->state.audio_samplerate) {
+            self->state.audio_samplerate = val;
+            return KAJO_MPV_DIRTY_TELEMETRY;
+        }
+        return KAJO_MPV_DIRTY_NONE;
+    }
 
     case PROP_SPEED:
-        if (prop->format == MPV_FORMAT_DOUBLE && prop->data)
-            self->state.speed = *(double *)prop->data;
-        break;
+        if (prop->format == MPV_FORMAT_DOUBLE && prop->data) {
+            double val = *(double *)prop->data;
+            if (val != self->state.speed) {
+                self->state.speed = val;
+                return KAJO_MPV_DIRTY_CONTROLS | KAJO_MPV_DIRTY_TELEMETRY;
+            }
+        }
+        return KAJO_MPV_DIRTY_NONE;
 
     case PROP_SUB_DELAY:
-        if (prop->format == MPV_FORMAT_DOUBLE && prop->data)
-            self->state.sub_delay_sec = *(double *)prop->data;
-        break;
+        if (prop->format == MPV_FORMAT_DOUBLE && prop->data) {
+            double val = *(double *)prop->data;
+            if (val != self->state.sub_delay_sec) {
+                self->state.sub_delay_sec = val;
+                return KAJO_MPV_DIRTY_CONTROLS | KAJO_MPV_DIRTY_TELEMETRY;
+            }
+        }
+        return KAJO_MPV_DIRTY_NONE;
 
     case PROP_SUB_SCALE:
-        if (prop->format == MPV_FORMAT_DOUBLE && prop->data)
-            self->state.sub_scale = *(double *)prop->data;
-        break;
+        if (prop->format == MPV_FORMAT_DOUBLE && prop->data) {
+            double val = *(double *)prop->data;
+            if (val != self->state.sub_scale) {
+                self->state.sub_scale = val;
+                return KAJO_MPV_DIRTY_CONTROLS | KAJO_MPV_DIRTY_TELEMETRY;
+            }
+        }
+        return KAJO_MPV_DIRTY_NONE;
 
     case PROP_SUB_VISIBILITY:
-        if (prop->format == MPV_FORMAT_FLAG && prop->data)
-            self->state.sub_visible = (*(int *)prop->data) != 0;
-        break;
+        if (prop->format == MPV_FORMAT_FLAG && prop->data) {
+            gboolean vis = (*(int *)prop->data) != 0;
+            if (vis != self->state.sub_visible) {
+                self->state.sub_visible = vis;
+                return KAJO_MPV_DIRTY_TRACKS | KAJO_MPV_DIRTY_TELEMETRY;
+            }
+        }
+        return KAJO_MPV_DIRTY_NONE;
 
     case PROP_AUDIO_DELAY:
-        if (prop->format == MPV_FORMAT_DOUBLE && prop->data)
-            self->state.audio_delay_sec = *(double *)prop->data;
-        break;
+        if (prop->format == MPV_FORMAT_DOUBLE && prop->data) {
+            double val = *(double *)prop->data;
+            if (val != self->state.audio_delay_sec) {
+                self->state.audio_delay_sec = val;
+                return KAJO_MPV_DIRTY_CONTROLS | KAJO_MPV_DIRTY_TELEMETRY;
+            }
+        }
+        return KAJO_MPV_DIRTY_NONE;
 
-    case PROP_CHAPTER:
+    case PROP_CHAPTER: {
+        int val = self->state.current_chapter;
         if (prop->format == MPV_FORMAT_INT64 && prop->data)
-            self->state.current_chapter = (int)(*(int64_t *)prop->data);
+            val = (int)(*(int64_t *)prop->data);
         else if (prop->format == MPV_FORMAT_NONE)
-            self->state.current_chapter = -1;
-        break;
+            val = -1;
+        if (val != self->state.current_chapter) {
+            self->state.current_chapter = val;
+            return KAJO_MPV_DIRTY_CHAPTERS;
+        }
+        return KAJO_MPV_DIRTY_NONE;
+    }
 
     case PROP_TRACK_LIST:
-        if (prop->format == MPV_FORMAT_NODE && prop->data)
+        if (prop->format == MPV_FORMAT_NODE && prop->data) {
             parse_track_list_node(self, prop->data);
-        break;
+            return KAJO_MPV_DIRTY_TRACKS;
+        }
+        return KAJO_MPV_DIRTY_NONE;
 
     case PROP_CHAPTER_LIST:
-        if (prop->format == MPV_FORMAT_NODE && prop->data)
+        if (prop->format == MPV_FORMAT_NODE && prop->data) {
             parse_chapter_list_node(self, prop->data);
-        break;
+            return KAJO_MPV_DIRTY_CHAPTERS;
+        }
+        return KAJO_MPV_DIRTY_NONE;
 
     default:
-        break;
+        return KAJO_MPV_DIRTY_NONE;
     }
 }
 
@@ -550,7 +795,7 @@ on_main_thread_mpv_events(gpointer user_data)
     if (self->destroyed || !self->mpv)
         return G_SOURCE_REMOVE;
 
-    gboolean changed = FALSE;
+    KajoMpvDirtyFlags batch_dirty = KAJO_MPV_DIRTY_NONE;
 
     while (!self->destroyed && self->mpv) {
         mpv_event *event = mpv_wait_event(self->mpv, 0);
@@ -563,13 +808,13 @@ on_main_thread_mpv_events(gpointer user_data)
             self->state.has_media = TRUE;
             self->state.eof_reached = FALSE;
             self->state.position_usec = 0;
-            changed = TRUE;
+            batch_dirty |= KAJO_MPV_DIRTY_ALL;
             break;
 
         case MPV_EVENT_FILE_LOADED:
             self->state.has_media = TRUE;
             self->state.eof_reached = FALSE;
-            changed = TRUE;
+            batch_dirty |= KAJO_MPV_DIRTY_ALL;
             break;
 
         case MPV_EVENT_END_FILE: {
@@ -580,14 +825,18 @@ on_main_thread_mpv_events(gpointer user_data)
             } else if (ef && ef->reason == MPV_END_FILE_REASON_EOF) {
                 self->state.eof_reached = TRUE;
             }
-            changed = TRUE;
+            batch_dirty |= KAJO_MPV_DIRTY_PLAYBACK;
             break;
         }
 
+        case MPV_EVENT_SEEK:
+        case MPV_EVENT_PLAYBACK_RESTART:
+            batch_dirty |= KAJO_MPV_DIRTY_PLAYBACK | KAJO_MPV_DIRTY_POSITION;
+            break;
+
         case MPV_EVENT_PROPERTY_CHANGE:
             if (event->data) {
-                handle_property_change(self, event->data, event->reply_userdata);
-                changed = TRUE;
+                batch_dirty |= handle_property_change(self, event->data, event->reply_userdata);
             }
             break;
 
@@ -596,8 +845,8 @@ on_main_thread_mpv_events(gpointer user_data)
         }
     }
 
-    if (changed) {
-        notify_state(self);
+    if (batch_dirty != KAJO_MPV_DIRTY_NONE) {
+        commit_dirty_batch(self, batch_dirty, g_get_monotonic_time());
     }
 
     return G_SOURCE_REMOVE;
@@ -642,6 +891,7 @@ kajo_player_mpv_new(GtkGLArea *gl_area,
     self->state.current_chapter = -1;
     self->state.tracks = self->tracks;
     self->state.chapters = self->chapters;
+    self->last_notified_pos_sec = -1;
 
     gtk_gl_area_set_auto_render(gl_area, FALSE);
 
@@ -705,6 +955,8 @@ kajo_player_mpv_detach(KajoPlayerMpv *self)
         return;
 
     self->destroyed = TRUE;
+    cancel_pos_throttle_timer(self);
+    self->pending_dirty = KAJO_MPV_DIRTY_NONE;
 
     if (self->gl_area) {
         g_signal_handlers_disconnect_by_data(self->gl_area, self);
@@ -779,6 +1031,11 @@ kajo_player_mpv_load_file(KajoPlayerMpv *self, GFile *file)
     g_ptr_array_set_size(self->tracks, 0);
     g_ptr_array_set_size(self->chapters, 0);
 
+    cancel_pos_throttle_timer(self);
+    self->pending_dirty = KAJO_MPV_DIRTY_NONE;
+    self->last_pos_notify_mono_usec = 0;
+    self->last_notified_pos_sec = -1;
+
     self->state.has_media = TRUE;
     self->state.eof_reached = FALSE;
     self->state.position_usec = 0;
@@ -807,6 +1064,11 @@ kajo_player_mpv_stop(KajoPlayerMpv *self)
 
     g_ptr_array_set_size(self->tracks, 0);
     g_ptr_array_set_size(self->chapters, 0);
+
+    cancel_pos_throttle_timer(self);
+    self->pending_dirty = KAJO_MPV_DIRTY_NONE;
+    self->last_pos_notify_mono_usec = 0;
+    self->last_notified_pos_sec = -1;
 
     self->state.has_media = FALSE;
     self->state.playing = FALSE;
@@ -1117,4 +1379,42 @@ const KajoMpvState *
 kajo_player_mpv_get_state(const KajoPlayerMpv *self)
 {
     return self ? &self->state : NULL;
+}
+
+KajoPlayerMpv *
+kajo_player_mpv_new_for_test(KajoMpvStateChangedFunc state_cb, gpointer user_data)
+{
+    KajoPlayerMpv *self = g_new0(KajoPlayerMpv, 1);
+    self->state_cb = state_cb;
+    self->user_data = user_data;
+    self->tracks = g_ptr_array_new_with_free_func(kajo_mpv_track_free);
+    self->chapters = g_ptr_array_new_with_free_func(kajo_mpv_chapter_free);
+    self->state.has_media = TRUE;
+    self->state.speed = 1.0;
+    self->state.sub_scale = 1.0;
+    self->state.sub_visible = TRUE;
+    self->state.current_chapter = -1;
+    self->state.tracks = self->tracks;
+    self->state.chapters = self->chapters;
+    self->last_notified_pos_sec = -1;
+    return self;
+}
+
+void
+kajo_player_mpv_test_commit_dirty(KajoPlayerMpv *self,
+                                  KajoMpvDirtyFlags dirty,
+                                  gint64 position_usec,
+                                  gint64 now_mono_usec)
+{
+    if (!self)
+        return;
+    if (dirty & KAJO_MPV_DIRTY_POSITION)
+        self->state.position_usec = MAX(0, position_usec);
+    commit_dirty_batch(self, dirty, now_mono_usec);
+}
+
+gboolean
+kajo_player_mpv_test_has_throttle_timer(const KajoPlayerMpv *self)
+{
+    return self && self->pos_throttle_timer_id > 0;
 }
