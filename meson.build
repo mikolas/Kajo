@@ -968,6 +968,14 @@ test_screensaver_lifecycle_exe = executable(
 )
 test('screensaver-lifecycle', test_screensaver_lifecycle_exe)
 
+test_notification_daemon_exe = executable(
+  'test-notification-daemon',
+  files('tests/test_notification_daemon.c'),
+  dependencies: [gtk4_dep, layer_shell_dep, gio_dep, m_dep],
+  build_by_default: false,
+)
+test('notification-daemon', test_notification_daemon_exe)
+
 test_ipc_exe = executable(
   'test-ipc',
   files('tests/test_ipc.c', 'src/ipc/socket.c', 'src/ipc/ipc_client.c'),
