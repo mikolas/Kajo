@@ -108,8 +108,12 @@ pam_conversation_cb(int                        num_msg,
 static int
 try_pam_service(const char *service_name,
                 const char *username,
-                const char *password)
+                const char *password,
+                gboolean   *acct_denied)
 {
+    if (acct_denied)
+        *acct_denied = FALSE;
+
     struct pam_conv conv = {
         .conv = pam_conversation_cb,
         .appdata_ptr = (void *)password,
@@ -126,14 +130,18 @@ try_pam_service(const char *service_name,
     ret = pam_authenticate(pamh, PAM_SILENT | PAM_DISALLOW_NULL_AUTHTOK);
     if (ret == PAM_SUCCESS) {
         int acct_ret = pam_acct_mgmt(pamh, PAM_SILENT);
-        /* Allow unlock even if password expiration warning is flagged so user is not locked out */
+        /*
+         * Fail closed on account-management denials. Only PAM_SUCCESS,
+         * PAM_IGNORE, and PAM_NEW_AUTHTOK_REQD (password-change warning so an
+         * already-logged-in user is not trapped on the lock screen) allow
+         * unlock.
+         */
         if (acct_ret != PAM_SUCCESS &&
-            acct_ret != PAM_NEW_AUTHTOK_REQD &&
-            acct_ret != PAM_ACCT_EXPIRED &&
-            acct_ret != PAM_IGNORE) {
-            /* Some PAM services require root for pam_acct_mgmt; ignore PAM_SYSTEM_ERR/PAM_PERM_DENIED post-auth */
-            if (acct_ret == PAM_USER_UNKNOWN)
-                ret = acct_ret;
+            acct_ret != PAM_IGNORE &&
+            acct_ret != PAM_NEW_AUTHTOK_REQD) {
+            ret = acct_ret;
+            if (acct_denied)
+                *acct_denied = TRUE;
         }
     }
 
@@ -196,6 +204,7 @@ pam_auth_thread_func(GTask        *task,
     };
 
     int last_ret = PAM_AUTH_ERR;
+    gboolean last_acct_denied = FALSE;
     for (int i = 0; services[i] != NULL; i++) {
         if (g_cancellable_is_cancelled(cancellable)) {
             g_task_return_error_if_cancelled(task);
@@ -205,15 +214,22 @@ pam_auth_thread_func(GTask        *task,
         if (!pam_service_exists(services[i]))
             continue;
 
-        int ret = try_pam_service(services[i], username, auth->password);
+        gboolean acct_denied = FALSE;
+        int ret = try_pam_service(services[i], username, auth->password, &acct_denied);
         if (ret == PAM_SUCCESS) {
             g_task_return_boolean(task, TRUE);
             return;
         }
 
         last_ret = ret;
-        /* Only fall back to other PAM service names if the PAM service/module could not be loaded */
-        if (ret != PAM_SERVICE_ERR && ret != PAM_OPEN_ERR && ret != PAM_SYMBOL_ERR)
+        last_acct_denied = acct_denied;
+        /*
+         * Never fall back to other PAM services after pam_acct_mgmt rejects
+         * the account; only fall back if the PAM service/module could not be
+         * loaded during setup or authentication.
+         */
+        if (acct_denied ||
+            (ret != PAM_SERVICE_ERR && ret != PAM_OPEN_ERR && ret != PAM_SYMBOL_ERR))
             break;
     }
 
@@ -222,6 +238,11 @@ pam_auth_thread_func(GTask        *task,
                                 G_IO_ERROR,
                                 G_IO_ERROR_PERMISSION_DENIED,
                                 "Too many failed attempts — wait before retrying");
+    } else if (last_acct_denied) {
+        g_task_return_new_error(task,
+                                G_IO_ERROR,
+                                G_IO_ERROR_PERMISSION_DENIED,
+                                "Account access denied");
     } else {
         g_task_return_new_error(task,
                                 G_IO_ERROR,

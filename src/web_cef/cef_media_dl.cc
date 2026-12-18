@@ -5,6 +5,7 @@
 #include <glib.h>
 #include <glib/gstdio.h>
 #include <json-glib/json-glib.h>
+#include <sys/stat.h>
 
 #include <algorithm>
 #include <atomic>
@@ -19,11 +20,24 @@
 namespace kajo_web {
 
 using detail::ExtractUrlExtension;
+using detail::IsHttpOrHttpsUrl;
 using detail::StripCrLf;
 using detail::ToLowerAscii;
 using detail::TrimAscii;
 
 namespace {
+
+constexpr const char* kHlsAllowedExtensions =
+    "m3u8,m3u,ts,m2ts,mts,m4s,m4v,m4a,mp4,fmp4,cmfv,cmfa,cmft,"
+    "aac,mp3,ac3,eac3,ec3,flac,ogg,oga,ogv,opus,webm,mkv,mov,mpeg,mpegts,mpg,3gp,wav,"
+    "vtt,webvtt,ttml,srt,key,bin,jpg,jpeg,png,webp";
+constexpr const char* kHlsAllowedSegmentExtensions =
+    "ts,m2ts,mts,m4s,m4v,m4a,mp4,fmp4,cmfv,cmfa,cmft,"
+    "aac,mp3,ac3,eac3,ec3,flac,ogg,oga,ogv,opus,webm,mkv,mov,mpeg,mpegts,mpg,3gp,wav,"
+    "vtt,webvtt,ttml,srt,jpg,jpeg,png,webp";
+constexpr const char* kDashAllowedExtensions =
+    "mpd,xml,m4s,m4v,m4a,mp4,fmp4,cmfv,cmfa,cmft,aac,mp3,ac3,eac3,ec3,"
+    "webm,mkv,mov,ts,ogg,opus,vtt,webvtt,ttml";
 
 int64_t ParseUnitBytes(double val, const std::string& unit) {
   if (val <= 0.0) return 0;
@@ -90,6 +104,57 @@ std::string LastNonEmptyLine(const std::string& text) {
     if (!t.empty()) last = t;
   }
   return last;
+}
+
+bool RealpathString(const std::string& path, std::string* out) {
+  if (path.empty() || !out || path.find('\0') != std::string::npos) return false;
+  char* resolved = ::realpath(path.c_str(), nullptr);
+  if (!resolved) return false;
+  out->assign(resolved);
+  std::free(resolved);
+  return true;
+}
+
+bool IsPathStrictlyInsideDir(const std::string& canonical_path,
+                             const std::string& canonical_dir) {
+  if (canonical_path.empty() || canonical_dir.empty()) return false;
+  std::string prefix = canonical_dir;
+  if (prefix.back() != '/') prefix.push_back('/');
+  return canonical_path.size() > prefix.size() &&
+         canonical_path.compare(0, prefix.size(), prefix) == 0;
+}
+
+bool ResolveConfinedRegularFile(const std::string& dir,
+                                const std::string& candidate_path,
+                                std::string* out_canonical_path) {
+  if (dir.empty() || candidate_path.empty() || !out_canonical_path) return false;
+  if (candidate_path.find('\0') != std::string::npos) return false;
+
+  std::string canonical_dir;
+  if (!RealpathString(dir, &canonical_dir)) return false;
+
+  struct stat lst{};
+  if (::lstat(candidate_path.c_str(), &lst) != 0) {
+    /* If the target does not exist yet, validate parent containment but do not
+     * treat a nonexistent path as a valid regular file. */
+    if (errno == ENOENT) {
+      g_autofree gchar* parent = g_path_get_dirname(candidate_path.c_str());
+      std::string canonical_parent;
+      if (parent && RealpathString(parent, &canonical_parent)) {
+        (void)(canonical_parent == canonical_dir ||
+               IsPathStrictlyInsideDir(canonical_parent, canonical_dir));
+      }
+    }
+    return false;
+  }
+  if (!S_ISREG(lst.st_mode)) return false;
+
+  std::string canonical_candidate;
+  if (!RealpathString(candidate_path, &canonical_candidate)) return false;
+  if (!IsPathStrictlyInsideDir(canonical_candidate, canonical_dir)) return false;
+
+  *out_canonical_path = std::move(canonical_candidate);
+  return true;
 }
 
 }  // namespace
@@ -197,6 +262,7 @@ std::vector<std::string> BuildFfmpegRemuxArgs(const std::string& ffmpeg_bin,
                                               const std::string& headers_arg,
                                               const std::string& user_agent,
                                               bool mkv_fallback) {
+  const bool is_http = IsHttpOrHttpsUrl(uri);
   std::vector<std::string> args = {
       ffmpeg_bin.empty() ? "ffmpeg" : ffmpeg_bin,
       "-y",
@@ -207,19 +273,19 @@ std::vector<std::string> BuildFfmpegRemuxArgs(const std::string& ffmpeg_bin,
       "-progress",
       "pipe:1",
       "-protocol_whitelist",
-      "file,http,https,tcp,tls,crypto,data",
+      is_http ? "http,https,tcp,tls,crypto" : "file,crypto",
   };
   if (ToLowerAscii(uri).find(".m3u8") != std::string::npos) {
     args.emplace_back("-allowed_extensions");
-    args.emplace_back("ALL");
+    args.emplace_back(kHlsAllowedExtensions);
     args.emplace_back("-allowed_segment_extensions");
-    args.emplace_back("ALL");
+    args.emplace_back(kHlsAllowedSegmentExtensions);
     args.emplace_back("-extension_picky");
     args.emplace_back("0");
     args.emplace_back("-seg_max_retry");
     args.emplace_back("3");
   }
-  if (uri.rfind("http://", 0) == 0 || uri.rfind("https://", 0) == 0) {
+  if (is_http) {
     if (!user_agent.empty()) {
       args.emplace_back("-user_agent");
       args.push_back(StripCrLf(user_agent));
@@ -256,26 +322,33 @@ std::vector<std::string> BuildFfmpegJobArgs(const FfmpegJobSpec& spec) {
   };
 
   auto append_input_opts = [&](const std::string& url, const std::string& fmt_override) {
+    const bool is_http = IsHttpOrHttpsUrl(url);
     args.emplace_back("-protocol_whitelist");
-    args.emplace_back("file,http,https,tcp,tls,crypto,data");
+    if (spec.proxied) {
+      args.emplace_back("http,tcp,crypto");
+    } else if (is_http) {
+      args.emplace_back("http,https,tcp,tls,crypto");
+    } else {
+      args.emplace_back("file,crypto");
+    }
     if (!fmt_override.empty()) {
       args.emplace_back("-f");
       args.push_back(fmt_override);
       if (fmt_override == "hls") {
         args.emplace_back("-allowed_extensions");
-        args.emplace_back("ALL");
+        args.emplace_back(kHlsAllowedExtensions);
         args.emplace_back("-allowed_segment_extensions");
-        args.emplace_back("ALL");
+        args.emplace_back(kHlsAllowedSegmentExtensions);
         args.emplace_back("-extension_picky");
         args.emplace_back("0");
         args.emplace_back("-seg_max_retry");
         args.emplace_back("3");
       } else if (fmt_override == "dash") {
         args.emplace_back("-allowed_extensions");
-        args.emplace_back("ALL");
+        args.emplace_back(kDashAllowedExtensions);
       }
     }
-    if (url.rfind("http://", 0) == 0 || url.rfind("https://", 0) == 0) {
+    if (is_http) {
       if (spec.proxied) {
         args.emplace_back("-http_persistent");
         args.emplace_back("0");
@@ -1050,7 +1123,7 @@ uint32_t MediaDownloadManager::StartYtDlp(const std::string& page_url,
                                           const std::string& format_id,
                                           bool audio_only) {
   g_autofree gchar* ytdlp_path = g_find_program_in_path("yt-dlp");
-  if (!ytdlp_path || page_url.empty()) {
+  if (!ytdlp_path || !IsHttpOrHttpsUrl(page_url)) {
     RemoveTempFileSecurely(cookies_file);
     return 0;
   }
@@ -1127,6 +1200,7 @@ void MediaDownloadManager::RunYtDlpWorker(const std::shared_ptr<Job>& job,
     args.emplace_back("--cookies");
     args.push_back(cookies_file);
   }
+  args.emplace_back("--");
   args.push_back(page_url);
 
   std::vector<const gchar*> argv;
@@ -1136,7 +1210,7 @@ void MediaDownloadManager::RunYtDlpWorker(const std::shared_ptr<Job>& job,
 
   g_autoptr(GSubprocessLauncher) launcher = g_subprocess_launcher_new(
       static_cast<GSubprocessFlags>(G_SUBPROCESS_FLAGS_STDOUT_PIPE |
-                                    G_SUBPROCESS_FLAGS_STDERR_MERGE));
+                                    G_SUBPROCESS_FLAGS_STDERR_PIPE));
   g_autoptr(GError) err = nullptr;
   GSubprocess* proc = nullptr;
   if (!job->canceled.load(std::memory_order_acquire)) {
@@ -1159,6 +1233,41 @@ void MediaDownloadManager::RunYtDlpWorker(const std::shared_ptr<Job>& job,
       }
     }
     if (!spawned_canceled && proc) {
+      std::string stderr_last_err;
+      std::thread stderr_thread;
+      if (GInputStream* err_pipe = g_subprocess_get_stderr_pipe(proc)) {
+        g_object_ref(err_pipe);
+        GCancellable* cancel = job->cancellable;
+        if (cancel) g_object_ref(cancel);
+        stderr_thread = std::thread([err_pipe, cancel, &stderr_last_err]() {
+          char buf[1024];
+          std::string cur_line;
+          auto flush_line = [&]() {
+            while (!cur_line.empty() && (cur_line.back() == '\r' || cur_line.back() == '\n')) {
+              cur_line.pop_back();
+            }
+            if (cur_line.rfind("ERROR:", 0) == 0) {
+              stderr_last_err = cur_line;
+            }
+            cur_line.clear();
+          };
+          for (;;) {
+            gssize r = g_input_stream_read(err_pipe, buf, sizeof(buf), cancel, nullptr);
+            if (r <= 0) break;
+            for (gssize i = 0; i < r; ++i) {
+              if (buf[i] == '\n') {
+                flush_line();
+              } else if (cur_line.size() < 4096) {
+                cur_line.push_back(buf[i]);
+              }
+            }
+          }
+          if (!cur_line.empty()) flush_line();
+          if (cancel) g_object_unref(cancel);
+          g_object_unref(err_pipe);
+        });
+      }
+
       if (GInputStream* pipe = g_subprocess_get_stdout_pipe(proc)) {
         g_autoptr(GDataInputStream) dis = g_data_input_stream_new(pipe);
         gint64 last_emit_us = 0;
@@ -1174,7 +1283,6 @@ void MediaDownloadManager::RunYtDlpWorker(const std::shared_ptr<Job>& job,
             final_path = line.substr(sizeof(kFinalPrefix) - 1);
             continue;
           }
-          if (line.rfind("ERROR:", 0) == 0) last_err = line;
           int pct = dl.percent;
           int64_t spd = dl.current_speed;
           int64_t tot = dl.total_bytes;
@@ -1193,6 +1301,8 @@ void MediaDownloadManager::RunYtDlpWorker(const std::shared_ptr<Job>& job,
         }
       }
       ok = g_subprocess_wait_check(proc, job->cancellable, nullptr) != FALSE;
+      if (stderr_thread.joinable()) stderr_thread.join();
+      if (!stderr_last_err.empty()) last_err = std::move(stderr_last_err);
       {
         std::lock_guard<std::mutex> plock(job->proc_mu);
         g_clear_object(&job->proc);
@@ -1204,11 +1314,15 @@ void MediaDownloadManager::RunYtDlpWorker(const std::shared_ptr<Job>& job,
 
   RemoveTempFileSecurely(cookies_file);
 
-  if (ok && !job->canceled.load(std::memory_order_acquire) &&
-      !final_path.empty() && g_file_test(final_path.c_str(), G_FILE_TEST_EXISTS)) {
-    g_autofree gchar* bname = g_path_get_basename(final_path.c_str());
-    const int64_t fbytes = FileSizeBytes(final_path);
-    dl.full_path = final_path;
+  std::string validated_final_path;
+  const bool has_valid_final =
+      !final_path.empty() &&
+      ResolveConfinedRegularFile(dir, final_path, &validated_final_path);
+
+  if (ok && !job->canceled.load(std::memory_order_acquire) && has_valid_final) {
+    g_autofree gchar* bname = g_path_get_basename(validated_final_path.c_str());
+    const int64_t fbytes = FileSizeBytes(validated_final_path);
+    dl.full_path = validated_final_path;
     if (bname) dl.filename = bname;
     dl.in_progress = false;
     dl.complete = true;
@@ -1219,15 +1333,20 @@ void MediaDownloadManager::RunYtDlpWorker(const std::shared_ptr<Job>& job,
     dl.current_speed = 0;
     dl.error_message.clear();
   } else {
-    if (!final_path.empty()) g_unlink(final_path.c_str());
+    if (has_valid_final) g_unlink(validated_final_path.c_str());
     dl.in_progress = false;
     dl.complete = false;
     dl.canceled = true;
     dl.current_speed = 0;
-    dl.error_message = !last_err.empty() ? last_err
-                                         : (job->canceled.load(std::memory_order_acquire)
-                                                ? "Canceled by user"
-                                                : "yt-dlp failed");
+    if (!last_err.empty()) {
+      dl.error_message = last_err;
+    } else if (job->canceled.load(std::memory_order_acquire)) {
+      dl.error_message = "Canceled by user";
+    } else if (ok && !final_path.empty() && !has_valid_final) {
+      dl.error_message = "yt-dlp output path rejected";
+    } else {
+      dl.error_message = "yt-dlp failed";
+    }
   }
   dl.updated_at_ms = g_get_real_time() / 1000;
   EmitUpdate(dl);
@@ -1240,9 +1359,14 @@ void MediaDownloadManager::ProbeYtDlpAsync(const std::string& page_url,
                                            const std::string& cookies_file,
                                            YtDlpProbeCb cb) {
   g_autofree gchar* ytdlp_path = g_find_program_in_path("yt-dlp");
-  if (!ytdlp_path || page_url.empty()) {
+  if (!ytdlp_path) {
     RemoveTempFileSecurely(cookies_file);
     if (cb) cb(false, "", {}, "yt-dlp not found in PATH");
+    return;
+  }
+  if (!IsHttpOrHttpsUrl(page_url)) {
+    RemoveTempFileSecurely(cookies_file);
+    if (cb) cb(false, "", {}, "Unsupported URL scheme for yt-dlp");
     return;
   }
 
@@ -1274,6 +1398,7 @@ void MediaDownloadManager::ProbeYtDlpAsync(const std::string& page_url,
       args.emplace_back("--cookies");
       args.push_back(cookies_file);
     }
+    args.emplace_back("--");
     args.push_back(page_url);
 
     std::vector<const gchar*> argv;
@@ -1331,8 +1456,9 @@ void MediaDownloadManager::ProbeYtDlpAsync(const std::string& page_url,
       } else {
         std::string title;
         auto formats = ParseYtDlpInfoJson(stdout_s, &title);
-        if (cb) cb(!formats.empty(), std::move(title), std::move(formats),
-                   formats.empty() ? "No downloadable formats reported by yt-dlp" : "");
+        const bool has_formats = !formats.empty();
+        if (cb) cb(has_formats, std::move(title), std::move(formats),
+                   has_formats ? "" : "No downloadable formats reported by yt-dlp");
       }
     }
     job->finished.store(true, std::memory_order_release);

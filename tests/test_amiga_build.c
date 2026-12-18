@@ -404,6 +404,145 @@ test_manifest_mtime_invalidates_objects_and_adds_shared_sources(void)
   rm_rf(tmp);
 }
 
+static char *
+run_planned_shell_step(AmigaBuildStep *step)
+{
+  g_assert_nonnull(step);
+  g_assert_cmpint(step->kind, ==, AMIGA_STEP_SHELL_CMD);
+  g_assert_cmpuint(step->argv->len, >=, 3);
+
+  g_ptr_array_add(step->argv, NULL);
+  g_autoptr(GError) err = NULL;
+  g_autoptr(GSubprocessLauncher) launcher =
+      g_subprocess_launcher_new(G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_PIPE);
+  if (step->cwd) {
+    g_subprocess_launcher_set_cwd(launcher, step->cwd);
+  }
+  g_autoptr(GSubprocess) proc =
+      g_subprocess_launcher_spawnv(launcher, (const char *const *)step->argv->pdata, &err);
+  g_ptr_array_remove_index(step->argv, step->argv->len - 1);
+  g_assert_no_error(err);
+  g_assert_nonnull(proc);
+
+  char *out_buf = NULL;
+  g_autofree char *err_buf = NULL;
+  g_assert_true(g_subprocess_communicate_utf8(proc, NULL, NULL, &out_buf, &err_buf, &err));
+  g_assert_no_error(err);
+  g_assert_true(g_subprocess_get_successful(proc));
+  return out_buf;
+}
+
+static void
+test_hook_token_shell_quoting(void)
+{
+  g_autoptr(GError) err = NULL;
+  g_autofree char *tmp = g_dir_make_tmp("kajo-amiga-quote-XXXXXX", &err);
+  g_assert_no_error(err);
+
+  g_autofree char *canary_target = g_build_filename(tmp, "canary_target", NULL);
+  g_autofree char *canary_exe = g_build_filename(tmp, "canary_exe", NULL);
+  g_autofree char *canary_bin = g_build_filename(tmp, "canary_bin", NULL);
+  g_autofree char *canary_cmdsub = g_build_filename(tmp, "canary_cmdsub", NULL);
+  g_autofree char *canary_bt = g_build_filename(tmp, "canary_bt", NULL);
+
+  /* 1. Unquoted tokens with ;, $(...), backticks, spaces, and single quotes in name & exe_path */
+  AmigaProject *proj = amiga_project_new();
+  proj->root_dir = g_strdup(tmp);
+  proj->build_mode = AMIGA_BUILD_EXTERNAL;
+  proj->pre_build_cmd = g_strdup("printf '%s' pre:{target}:{file_stem}:{in}");
+  proj->build_cmd = g_strdup("printf '%s' build:{out}");
+  proj->post_build_cmd = g_strdup("printf '%s' post:{in}:{out}");
+
+  g_autofree char *evil_name = g_strdup_printf(
+      "demo's $(touch %s) `touch %s`; touch %s",
+      canary_cmdsub, canary_bt, canary_target);
+  g_autofree char *evil_exe = g_strdup_printf(
+      "out/my demo's.exe; touch %s", canary_exe);
+
+  AmigaTarget *t = amiga_target_new(evil_name);
+  t->kind = AMIGA_TARGET_EXE_DH0;
+  t->exe_path = g_strdup(evil_exe);
+  g_ptr_array_add(proj->targets, t);
+
+  g_autoptr(GPtrArray) steps = NULL;
+  g_assert_true(amiga_build_plan_steps(proj, t, NULL, NULL, &steps, &err));
+  g_assert_no_error(err);
+  g_assert_cmpuint(steps->len, ==, 3);
+
+  g_autofree char *pre_out = run_planned_shell_step(g_ptr_array_index(steps, 0));
+  g_autofree char *bld_out = run_planned_shell_step(g_ptr_array_index(steps, 1));
+  g_autofree char *post_out = run_planned_shell_step(g_ptr_array_index(steps, 2));
+
+  g_autofree char *exp_pre = g_strdup_printf("pre:%s:%s:", evil_name, evil_name);
+  g_autofree char *exp_bld = g_strdup_printf("build:%s", evil_exe);
+  g_autofree char *exp_post = g_strdup_printf("post:%s:", evil_exe);
+  g_assert_cmpstr(pre_out, ==, exp_pre);
+  g_assert_cmpstr(bld_out, ==, exp_bld);
+  g_assert_cmpstr(post_out, ==, exp_post);
+
+  g_assert_false(g_file_test(canary_target, G_FILE_TEST_EXISTS));
+  g_assert_false(g_file_test(canary_exe, G_FILE_TEST_EXISTS));
+  g_assert_false(g_file_test(canary_cmdsub, G_FILE_TEST_EXISTS));
+  g_assert_false(g_file_test(canary_bt, G_FILE_TEST_EXISTS));
+  g_clear_pointer(&steps, g_ptr_array_unref);
+
+  /* 2. Already single-quoted and double-quoted templates + flat_bin bin_path */
+  t->kind = AMIGA_TARGET_FLAT_BIN;
+  g_autofree char *evil_bin = g_strdup_printf(
+      "out/bin \"$(touch %s)\" 'x'; touch %s", canary_cmdsub, canary_bin);
+  t->bin_path = g_strdup(evil_bin);
+
+  g_free(proj->pre_build_cmd);
+  proj->pre_build_cmd = g_strdup("printf '%s' '{target}'");
+  g_free(proj->build_cmd);
+  proj->build_cmd = g_strdup("printf '%s' \"{out}\"");
+  g_free(proj->post_build_cmd);
+  proj->post_build_cmd = g_strdup("printf '%s|%s' 'in:{in}' \"out:{out}\"");
+
+  g_assert_true(amiga_build_plan_steps(proj, t, NULL, NULL, &steps, &err));
+  g_assert_no_error(err);
+  g_assert_cmpuint(steps->len, ==, 3);
+
+  g_autofree char *sq_out = run_planned_shell_step(g_ptr_array_index(steps, 0));
+  g_autofree char *dq_out = run_planned_shell_step(g_ptr_array_index(steps, 1));
+  g_autofree char *mix_out = run_planned_shell_step(g_ptr_array_index(steps, 2));
+
+  g_assert_cmpstr(sq_out, ==, evil_name);
+  g_assert_cmpstr(dq_out, ==, evil_bin);
+  g_autofree char *exp_mix = g_strdup_printf("in:%s|out:", evil_bin);
+  g_assert_cmpstr(mix_out, ==, exp_mix);
+
+  g_assert_false(g_file_test(canary_target, G_FILE_TEST_EXISTS));
+  g_assert_false(g_file_test(canary_bin, G_FILE_TEST_EXISTS));
+  g_assert_false(g_file_test(canary_cmdsub, G_FILE_TEST_EXISTS));
+  g_assert_false(g_file_test(canary_bt, G_FILE_TEST_EXISTS));
+  g_clear_pointer(&steps, g_ptr_array_unref);
+
+  /* 3. Empty and NULL token values expand cleanly without crashing */
+  g_free(t->name);
+  t->name = g_strdup("");
+  g_free(proj->pre_build_cmd);
+  proj->pre_build_cmd = g_strdup("printf '[%s][%s]' {target} {in}");
+  g_free(proj->build_cmd);
+  proj->build_cmd = g_strdup("printf '[%s]' '{target}'");
+  g_free(proj->post_build_cmd);
+  proj->post_build_cmd = g_strdup("printf '[%s]' \"{out}\"");
+
+  g_assert_true(amiga_build_plan_steps(proj, t, NULL, NULL, &steps, &err));
+  g_assert_no_error(err);
+  g_assert_cmpuint(steps->len, ==, 3);
+
+  g_autofree char *empty_unq = run_planned_shell_step(g_ptr_array_index(steps, 0));
+  g_autofree char *empty_sq = run_planned_shell_step(g_ptr_array_index(steps, 1));
+  g_autofree char *empty_dq = run_planned_shell_step(g_ptr_array_index(steps, 2));
+  g_assert_cmpstr(empty_unq, ==, "[][]");
+  g_assert_cmpstr(empty_sq, ==, "[]");
+  g_assert_cmpstr(empty_dq, ==, "[]");
+
+  amiga_project_free(proj);
+  rm_rf(tmp);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -413,5 +552,6 @@ main(int argc, char **argv)
   g_test_add_func("/amiga/build/async-external-build", test_async_external_build_success_fail_and_cancel);
   g_test_add_func("/amiga/build/manifest-mtime-invalidates-objects",
                   test_manifest_mtime_invalidates_objects_and_adds_shared_sources);
+  g_test_add_func("/amiga/build/hook-token-shell-quoting", test_hook_token_shell_quoting);
   return g_test_run();
 }

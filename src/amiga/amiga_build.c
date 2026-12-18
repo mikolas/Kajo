@@ -137,6 +137,31 @@ object_stem_for_source(const char *src)
   return g_strdup(base);
 }
 
+static void
+append_shell_quoted_token(GString *res, const char *value, char quote_ctx)
+{
+  g_autofree char *quoted = g_shell_quote(value ? value : "");
+  if (quote_ctx == '\'') {
+    /* Already inside '...': strip g_shell_quote's outer single quotes so we
+     * emit only the single-quote-escaped payload (with ' escaped as '\''). */
+    size_t len = strlen(quoted);
+    if (len >= 2 && quoted[0] == '\'' && quoted[len - 1] == '\'') {
+      g_string_append_len(res, quoted + 1, (gssize)(len - 2));
+    } else {
+      g_string_append(res, quoted);
+    }
+  } else if (quote_ctx == '"') {
+    /* Already inside "...": temporarily close the double quote, emit the
+     * single-quoted argument, and reopen the double quote so $, `, \, and "
+     * in value cannot expand or break out. */
+    g_string_append_c(res, '"');
+    g_string_append(res, quoted);
+    g_string_append_c(res, '"');
+  } else {
+    g_string_append(res, quoted);
+  }
+}
+
 static char *
 expand_cmd_tokens(const char *tmpl,
                   const char *target_name,
@@ -146,21 +171,34 @@ expand_cmd_tokens(const char *tmpl,
   if (!tmpl) return NULL;
   GString *res = g_string_new("");
   const char *p = tmpl;
+  char quote_ctx = 0;
   while (*p) {
-    if (g_str_has_prefix(p, "{target}")) {
-      g_string_append(res, target_name ? target_name : "");
+    if (quote_ctx == 0 && *p == '\\' && (p[1] == '\'' || p[1] == '"' || p[1] == '\\')) {
+      g_string_append_len(res, p, 2);
+      p += 2;
+    } else if (quote_ctx == '"' && *p == '\\' && (p[1] == '"' || p[1] == '\\')) {
+      g_string_append_len(res, p, 2);
+      p += 2;
+    } else if (g_str_has_prefix(p, "{target}")) {
+      append_shell_quoted_token(res, target_name, quote_ctx);
       p += 8;
     } else if (g_str_has_prefix(p, "{file_stem}")) {
-      g_string_append(res, target_name ? target_name : "");
+      append_shell_quoted_token(res, target_name, quote_ctx);
       p += 11;
     } else if (g_str_has_prefix(p, "{in}")) {
-      g_string_append(res, in_path ? in_path : "");
+      append_shell_quoted_token(res, in_path, quote_ctx);
       p += 4;
     } else if (g_str_has_prefix(p, "{out}")) {
-      g_string_append(res, out_path ? out_path : "");
+      append_shell_quoted_token(res, out_path, quote_ctx);
       p += 5;
     } else {
-      g_string_append_c(res, *p++);
+      char c = *p++;
+      if (quote_ctx == 0) {
+        if (c == '\'' || c == '"') quote_ctx = c;
+      } else if (c == quote_ctx) {
+        quote_ctx = 0;
+      }
+      g_string_append_c(res, c);
     }
   }
   return g_string_free(res, FALSE);
