@@ -10,6 +10,7 @@
 #include "files_dnd.h"
 #include "files_sidebar.h"
 #include "files_quicklook.h"
+#include "files_thumb_cache.h"
 #include "../compositor/compositor.h"
 #include <gio/gdesktopappinfo.h>
 #include <math.h>
@@ -146,8 +147,9 @@ struct _KajoFilesWindow {
     guint breadcrumb_scroll_idle_id;
 
     /* Subsystems */
-    KajoFilesSidebar *sidebar;
-    KajoQuickLook *quicklook;
+    KajoFilesSidebar    *sidebar;
+    KajoQuickLook       *quicklook;
+    KajoFilesThumbCache *thumb_cache;
 
     /* State */
     GFile *current_dir;
