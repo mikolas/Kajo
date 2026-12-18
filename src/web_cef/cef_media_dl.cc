@@ -106,17 +106,6 @@ std::string LastNonEmptyLine(const std::string& text) {
   return last;
 }
 
-bool IsHttpOrHttpsUrl(const std::string& url) {
-  const std::string lower = ToLowerAscii(url);
-  if (lower.rfind("http://", 0) == 0) {
-    return url.size() > 7;
-  }
-  if (lower.rfind("https://", 0) == 0) {
-    return url.size() > 8;
-  }
-  return false;
-}
-
 bool RealpathString(const std::string& path, std::string* out) {
   if (path.empty() || !out || path.find('\0') != std::string::npos) return false;
   char* resolved = ::realpath(path.c_str(), nullptr);
