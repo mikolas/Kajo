@@ -1,6 +1,13 @@
 #include "ide_window_private.h"
 #include "ide_editor_ops.h"
 
+enum {
+  PROP_0,
+  PROP_WORKSPACE_DIR,
+  PROP_RESTORE_SESSION,
+  N_PROPS
+};
+
 G_DEFINE_TYPE(KajoIdeWindow, kajo_ide_window, GTK_TYPE_WINDOW)
 
 static void jump_entry_free(gpointer data) {
@@ -160,6 +167,11 @@ void ide_window_apply_config(KajoIdeWindow *self) {
 
   self->active_font_size_px = CLAMP(cfg->font_size_px, 9, 28);
   self->config_minimap_enabled = cfg->show_minimap;
+  self->config_hot_exit = cfg->hot_exit;
+  self->config_draft_autosave_ms = CLAMP(cfg->draft_autosave_ms, 0, 300000);
+  if (!self->config_hot_exit || self->config_draft_autosave_ms <= 0) {
+    g_clear_handle_id(&self->draft_autosave_timer_id, g_source_remove);
+  }
 
   apply_ide_editor_font_css(self);
 
@@ -420,6 +432,23 @@ static void on_buffer_mark_set(GtkTextBuffer     *tbuf,
   }
 }
 
+static void on_buffer_text_changed_for_autosave(GtkTextBuffer *tbuf G_GNUC_UNUSED,
+                                                gpointer       user_data) {
+  KajoIdeWindow *self = KAJO_IDE_WINDOW(user_data);
+  if (!self) return;
+  if (self->config_hot_exit && self->config_draft_autosave_ms > 0) {
+    ide_window_schedule_draft_autosave(self);
+  }
+}
+
+static void on_buffer_modified_changed(GtkTextBuffer *tbuf G_GNUC_UNUSED,
+                                       gpointer       user_data) {
+  KajoIdeWindow *self = KAJO_IDE_WINDOW(user_data);
+  if (!self) return;
+  ide_window_rebuild_tab_ribbon(self);
+  ide_window_update_status_bar_and_hud(self);
+}
+
 static void on_buffer_diffs_updated(IdeBuffer *buf, gpointer user_data) {
   KajoIdeWindow *self = KAJO_IDE_WINDOW(user_data);
   if (!self || buf != ide_window_get_active_buffer(self)) return;
@@ -441,8 +470,16 @@ void ide_window_bind_active_buffer_to_view(KajoIdeWindow *self) {
   GtkSourceBuffer *sbuf = ide_buffer_get_source_buffer(buf);
   g_signal_handlers_disconnect_by_func(
       sbuf, G_CALLBACK(on_buffer_mark_set), self);
+  g_signal_handlers_disconnect_by_func(
+      sbuf, G_CALLBACK(on_buffer_text_changed_for_autosave), self);
+  g_signal_handlers_disconnect_by_func(
+      sbuf, G_CALLBACK(on_buffer_modified_changed), self);
   g_signal_connect(
       sbuf, "mark-set", G_CALLBACK(on_buffer_mark_set), self);
+  g_signal_connect(
+      sbuf, "changed", G_CALLBACK(on_buffer_text_changed_for_autosave), self);
+  g_signal_connect(
+      sbuf, "modified-changed", G_CALLBACK(on_buffer_modified_changed), self);
 
   gtk_text_view_set_buffer(GTK_TEXT_VIEW(self->source_view),
                            GTK_TEXT_BUFFER(sbuf));
@@ -465,7 +502,120 @@ void ide_window_bind_active_buffer_to_view(KajoIdeWindow *self) {
   }
 }
 
-void ide_window_close_buffer_at(KajoIdeWindow *self, guint idx) {
+static gboolean ide_window_has_any_modified_buffer(KajoIdeWindow *self) {
+  if (!self || !self->buffers) return FALSE;
+  for (guint i = 0; i < self->buffers->len; i++) {
+    IdeBuffer *b = g_ptr_array_index(self->buffers, i);
+    if (b && ide_buffer_get_modified(b)) return TRUE;
+  }
+  return FALSE;
+}
+
+static gboolean ide_window_has_persistable_session(KajoIdeWindow *self) {
+  if (!self || !self->buffers) return FALSE;
+  for (guint i = 0; i < self->buffers->len; i++) {
+    IdeBuffer *b = g_ptr_array_index(self->buffers, i);
+    if (!b) continue;
+    if (ide_buffer_get_file_path(b) != NULL || ide_buffer_get_modified(b))
+      return TRUE;
+  }
+  return FALSE;
+}
+
+static void get_buffer_cursor_line_col(IdeBuffer *buf, guint *out_line, guint *out_col) {
+  if (out_line) *out_line = 1;
+  if (out_col) *out_col = 1;
+  if (!buf) return;
+  GtkTextBuffer *tbuf = GTK_TEXT_BUFFER(ide_buffer_get_source_buffer(buf));
+  if (!tbuf) return;
+  GtkTextIter iter;
+  gtk_text_buffer_get_iter_at_mark(tbuf, &iter, gtk_text_buffer_get_insert(tbuf));
+  if (out_line) *out_line = (guint)gtk_text_iter_get_line(&iter) + 1;
+  if (out_col) *out_col = (guint)gtk_text_iter_get_line_offset(&iter) + 1;
+}
+
+static void set_buffer_cursor_line_col(IdeBuffer *buf, guint line_1based, guint col_1based) {
+  if (!buf) return;
+  GtkTextBuffer *tbuf = GTK_TEXT_BUFFER(ide_buffer_get_source_buffer(buf));
+  if (!tbuf) return;
+  GtkTextIter iter;
+  int max_line = MAX(0, gtk_text_buffer_get_line_count(tbuf) - 1);
+  int line0 = line_1based > 0 ? CLAMP((int)line_1based - 1, 0, max_line) : 0;
+  int col0 = col_1based > 0 ? (int)col_1based - 1 : 0;
+  gtk_text_buffer_get_iter_at_line_offset(tbuf, &iter, line0, 0);
+  if (col0 > 0) {
+    GtkTextIter line_end = iter;
+    if (!gtk_text_iter_ends_line(&line_end))
+      gtk_text_iter_forward_to_line_end(&line_end);
+    int max_col = gtk_text_iter_get_line_offset(&line_end);
+    gtk_text_iter_set_line_offset(&iter, MIN(col0, max_col));
+  }
+  gtk_text_buffer_place_cursor(tbuf, &iter);
+}
+
+void ide_window_checkpoint_session_now(KajoIdeWindow *self) {
+  if (!self || !self->workspace_root || !self->buffers) return;
+  if (!ide_window_has_persistable_session(self)) {
+    ide_session_clear(self->workspace_root);
+    return;
+  }
+
+  g_autoptr(GPtrArray) tabs = g_ptr_array_new_with_free_func(ide_session_tab_free);
+  for (guint i = 0; i < self->buffers->len; i++) {
+    IdeBuffer *b = g_ptr_array_index(self->buffers, i);
+    if (!b) continue;
+    IdeSessionTab *t = ide_session_tab_new();
+    t->id = g_strdup_printf("tab-%u", i);
+    const char *fp = ide_buffer_get_file_path(b);
+    t->file_path = fp ? g_strdup(fp) : NULL;
+    t->title = g_strdup(ide_buffer_get_title(b));
+    get_buffer_cursor_line_col(b, &t->line_1based, &t->col_1based);
+    t->modified = ide_buffer_get_modified(b);
+    if (t->modified) {
+      t->draft_text = ide_buffer_get_text(b);
+      if (fp) {
+        const char *base = ide_buffer_get_disk_baseline(b);
+        if (base) t->baseline_sha256 = ide_session_compute_sha256(base);
+      }
+    }
+    g_ptr_array_add(tabs, t);
+  }
+
+  ide_session_save(self->workspace_root, tabs, self->active_buf_idx, NULL);
+}
+
+static gboolean on_draft_autosave_timer(gpointer user_data) {
+  KajoIdeWindow *self = KAJO_IDE_WINDOW(user_data);
+  self->draft_autosave_timer_id = 0;
+  if (self->config_hot_exit) {
+    ide_window_checkpoint_session_now(self);
+  }
+  return G_SOURCE_REMOVE;
+}
+
+void ide_window_schedule_draft_autosave(KajoIdeWindow *self) {
+  if (!self || !self->config_hot_exit || self->config_draft_autosave_ms <= 0)
+    return;
+  g_clear_handle_id(&self->draft_autosave_timer_id, g_source_remove);
+  self->draft_autosave_timer_id = g_timeout_add(
+      (guint)self->config_draft_autosave_ms, on_draft_autosave_timer, self);
+}
+
+void ide_window_on_buffers_saved_or_cleaned(KajoIdeWindow *self) {
+  if (!self) return;
+  if (!ide_window_has_any_modified_buffer(self)) {
+    ide_window_hide_recovery_bar(self);
+    if (self->config_hot_exit && ide_window_has_persistable_session(self)) {
+      ide_window_checkpoint_session_now(self);
+    } else {
+      ide_session_clear(self->workspace_root);
+    }
+  } else if (self->config_hot_exit) {
+    ide_window_checkpoint_session_now(self);
+  }
+}
+
+void ide_window_force_close_buffer_at(KajoIdeWindow *self, guint idx) {
   if (!self || !self->buffers) return;
   if (self->buffers->len <= 1) {
     IdeBuffer *only = g_ptr_array_index(self->buffers, 0);
@@ -473,7 +623,7 @@ void ide_window_close_buffer_at(KajoIdeWindow *self, guint idx) {
         ide_buffer_get_modified(only)) {
       GtkSourceBuffer *old_sb = ide_buffer_get_source_buffer(only);
       if (old_sb)
-        g_signal_handlers_disconnect_by_func(old_sb, G_CALLBACK(on_buffer_mark_set), self);
+        g_signal_handlers_disconnect_by_data(old_sb, self);
       IdeBuffer *fresh = ide_buffer_new(NULL);
       if (self->active_scheme_id)
         ide_buffer_set_style_scheme(fresh, self->active_scheme_id);
@@ -482,6 +632,7 @@ void ide_window_close_buffer_at(KajoIdeWindow *self, guint idx) {
       g_ptr_array_add(self->buffers, fresh);
       self->active_buf_idx = 0;
       ide_window_bind_active_buffer_to_view(self);
+      ide_window_on_buffers_saved_or_cleaned(self);
     }
     return;
   }
@@ -489,7 +640,7 @@ void ide_window_close_buffer_at(KajoIdeWindow *self, guint idx) {
     IdeBuffer *closing = g_ptr_array_index(self->buffers, idx);
     GtkSourceBuffer *old_sb = closing ? ide_buffer_get_source_buffer(closing) : NULL;
     if (old_sb)
-      g_signal_handlers_disconnect_by_func(old_sb, G_CALLBACK(on_buffer_mark_set), self);
+      g_signal_handlers_disconnect_by_data(old_sb, self);
     if (self->strip_view) ide_strip_view_notify_buffer_closed(self->strip_view, closing);
     g_ptr_array_remove_index(self->buffers, idx);
     if (self->active_buf_idx >= self->buffers->len)
@@ -497,7 +648,306 @@ void ide_window_close_buffer_at(KajoIdeWindow *self, guint idx) {
     else if (idx < self->active_buf_idx && self->active_buf_idx > 0)
       self->active_buf_idx--;
     ide_window_bind_active_buffer_to_view(self);
+    ide_window_on_buffers_saved_or_cleaned(self);
   }
+}
+
+void ide_window_close_buffer_at(KajoIdeWindow *self, guint idx) {
+  if (!self || !self->buffers || idx >= self->buffers->len) return;
+  IdeBuffer *target = g_ptr_array_index(self->buffers, idx);
+  if (target && ide_buffer_get_modified(target)) {
+    ide_window_show_confirm_single(self, idx);
+    return;
+  }
+  ide_window_force_close_buffer_at(self, idx);
+}
+
+typedef struct {
+  GWeakRef              win_ref;
+  IdeBuffer            *buf;
+  IdeSaveAsContinuation cont;
+  guint                 target_idx;
+} SaveAsAsyncCtx;
+
+static void save_as_async_ctx_free(SaveAsAsyncCtx *ctx) {
+  if (!ctx) return;
+  g_weak_ref_clear(&ctx->win_ref);
+  g_free(ctx);
+}
+
+static gboolean find_buffer_index(KajoIdeWindow *self, IdeBuffer *buf, guint *out_idx) {
+  if (!self || !self->buffers || !buf) return FALSE;
+  for (guint i = 0; i < self->buffers->len; i++) {
+    if (g_ptr_array_index(self->buffers, i) == buf) {
+      if (out_idx) *out_idx = i;
+      return TRUE;
+    }
+  }
+  return FALSE;
+}
+
+static void continue_save_all_unnamed_or_finish(KajoIdeWindow        *self,
+                                                IdeSaveAsContinuation cont) {
+  if (!self || !self->buffers) return;
+  for (guint i = 0; i < self->buffers->len; i++) {
+    IdeBuffer *b = g_ptr_array_index(self->buffers, i);
+    if (b && ide_buffer_get_modified(b) && ide_buffer_get_file_path(b) == NULL) {
+      self->active_buf_idx = i;
+      ide_window_bind_active_buffer_to_view(self);
+      ide_window_save_buffer_as_async(self, b, cont, i);
+      return;
+    }
+  }
+
+  /* All dirty buffers have now been saved cleanly. */
+  ide_tree_refresh(self->tree);
+  ide_window_sync_conflict_bar(self);
+  ide_window_rebuild_tab_ribbon(self);
+  ide_window_on_buffers_saved_or_cleaned(self);
+
+  if (cont == IDE_SAVE_AS_CONT_SAVE_ALL_AND_CLOSE_WINDOW) {
+    ide_session_clear(self->workspace_root);
+    self->allow_close_now = TRUE;
+    gtk_window_close(GTK_WINDOW(self));
+  } else if (cont == IDE_SAVE_AS_CONT_SAVE_ALL_AND_CLEAR_RECOVERY) {
+    ide_window_hide_recovery_bar(self);
+    ide_window_show_toast(self, "✓ Saved all recovered drafts");
+  } else {
+    ide_window_show_toast(self, "✓ Saved all open buffers");
+  }
+}
+
+static void on_file_dialog_save_done(GObject      *source,
+                                     GAsyncResult *res,
+                                     gpointer      user_data) {
+  SaveAsAsyncCtx *ctx = user_data;
+  g_autoptr(KajoIdeWindow) self = g_weak_ref_get(&ctx->win_ref);
+  g_autoptr(GError) err = NULL;
+  g_autoptr(GFile) file =
+      gtk_file_dialog_save_finish(GTK_FILE_DIALOG(source), res, &err);
+
+  if (!self) {
+    save_as_async_ctx_free(ctx);
+    return;
+  }
+
+  if (!file) {
+    if (err && !g_error_matches(err, GTK_DIALOG_ERROR, GTK_DIALOG_ERROR_DISMISSED) &&
+        !g_error_matches(err, GTK_DIALOG_ERROR, GTK_DIALOG_ERROR_CANCELLED)) {
+      g_autofree char *msg = g_strdup_printf("✖ Save failed: %s", err->message);
+      ide_window_show_toast(self, msg);
+    } else {
+      ide_window_show_toast(self, "Save cancelled");
+    }
+    save_as_async_ctx_free(ctx);
+    return;
+  }
+
+  guint cur_idx = 0;
+  if (!find_buffer_index(self, ctx->buf, &cur_idx)) {
+    save_as_async_ctx_free(ctx);
+    return;
+  }
+
+  g_autofree char *path = g_file_get_path(file);
+  if (!path || !*path) {
+    ide_window_show_toast(self, "✖ Save As requires a local file path");
+    save_as_async_ctx_free(ctx);
+    return;
+  }
+
+  g_autoptr(GError) save_err = NULL;
+  if (!ide_buffer_save_as(ctx->buf, path, &save_err)) {
+    g_autofree char *msg = g_strdup_printf(
+        "✖ Failed to save: %s", save_err ? save_err->message : "unknown error");
+    ide_window_show_toast(self, msg);
+    save_as_async_ctx_free(ctx);
+    return;
+  }
+
+  ide_lsp_manager_notify_open(self->lsp, ctx->buf);
+  ide_lsp_manager_notify_save(self->lsp, ctx->buf);
+  if (self->strip_view) ide_strip_view_notify_buffer_saved(self->strip_view, ctx->buf);
+  ide_tree_refresh(self->tree);
+  ide_window_sync_conflict_bar(self);
+  ide_window_rebuild_tab_ribbon(self);
+  ide_window_update_status_bar_and_hud(self);
+
+  IdeSaveAsContinuation cont = ctx->cont;
+  save_as_async_ctx_free(ctx);
+
+  if (cont == IDE_SAVE_AS_CONT_CLOSE_BUFFER) {
+    ide_window_force_close_buffer_at(self, cur_idx);
+    ide_window_show_toast(self, "✓ Saved and closed buffer");
+  } else if (cont == IDE_SAVE_AS_CONT_SAVE_ALL_AND_CLOSE_WINDOW ||
+             cont == IDE_SAVE_AS_CONT_SAVE_ALL_AND_CLEAR_RECOVERY) {
+    continue_save_all_unnamed_or_finish(self, cont);
+  } else {
+    ide_window_on_buffers_saved_or_cleaned(self);
+    ide_window_show_toast(self, "✓ Saved file atomically");
+  }
+}
+
+void ide_window_save_buffer_as_async(KajoIdeWindow        *self,
+                                     IdeBuffer            *buf,
+                                     IdeSaveAsContinuation cont,
+                                     guint                 target_idx) {
+  if (!self || !buf) return;
+  g_autoptr(GtkFileDialog) dlg = gtk_file_dialog_new();
+  gtk_file_dialog_set_title(dlg, "Save Buffer As");
+  gtk_file_dialog_set_initial_name(dlg, "untitled.txt");
+  if (self->workspace_root && g_file_test(self->workspace_root, G_FILE_TEST_IS_DIR)) {
+    g_autoptr(GFile) init_dir = g_file_new_for_path(self->workspace_root);
+    gtk_file_dialog_set_initial_folder(dlg, init_dir);
+  }
+
+  SaveAsAsyncCtx *ctx = g_new0(SaveAsAsyncCtx, 1);
+  g_weak_ref_init(&ctx->win_ref, self);
+  ctx->buf = buf;
+  ctx->cont = cont;
+  ctx->target_idx = target_idx;
+
+  gtk_file_dialog_save(dlg, GTK_WINDOW(self), NULL, on_file_dialog_save_done, ctx);
+}
+
+void ide_window_save_all_buffers(KajoIdeWindow *self, gboolean close_after) {
+  if (!self || !self->buffers) return;
+  for (guint i = 0; i < self->buffers->len; i++) {
+    IdeBuffer *b = g_ptr_array_index(self->buffers, i);
+    if (!b || !ide_buffer_get_modified(b)) continue;
+    if (ide_buffer_get_file_path(b) != NULL) {
+      g_autoptr(GError) err = NULL;
+      if (ide_buffer_save(b, &err)) {
+        ide_lsp_manager_notify_save(self->lsp, b);
+        if (self->strip_view) ide_strip_view_notify_buffer_saved(self->strip_view, b);
+      } else {
+        g_autofree char *msg = g_strdup_printf(
+            "✖ Failed to save %s: %s",
+            ide_buffer_get_title(b),
+            err ? err->message : "unknown error");
+        ide_window_show_toast(self, msg);
+        return;
+      }
+    }
+  }
+
+  IdeSaveAsContinuation cont = close_after
+      ? IDE_SAVE_AS_CONT_SAVE_ALL_AND_CLOSE_WINDOW
+      : IDE_SAVE_AS_CONT_NONE;
+  continue_save_all_unnamed_or_finish(self, cont);
+}
+
+void ide_window_recovery_save_all(KajoIdeWindow *self) {
+  if (!self || !self->buffers) return;
+  for (guint i = 0; i < self->buffers->len; i++) {
+    IdeBuffer *b = g_ptr_array_index(self->buffers, i);
+    if (!b || !ide_buffer_get_modified(b)) continue;
+    if (ide_buffer_get_file_path(b) != NULL) {
+      g_autoptr(GError) err = NULL;
+      if (ide_buffer_save(b, &err)) {
+        ide_lsp_manager_notify_save(self->lsp, b);
+        if (self->strip_view) ide_strip_view_notify_buffer_saved(self->strip_view, b);
+      } else {
+        g_autofree char *msg = g_strdup_printf(
+            "✖ Failed to save %s: %s",
+            ide_buffer_get_title(b),
+            err ? err->message : "unknown error");
+        ide_window_show_toast(self, msg);
+        return;
+      }
+    }
+  }
+  continue_save_all_unnamed_or_finish(self, IDE_SAVE_AS_CONT_SAVE_ALL_AND_CLEAR_RECOVERY);
+}
+
+void ide_window_recovery_review_next(KajoIdeWindow *self) {
+  if (!self || !self->buffers || self->buffers->len == 0) return;
+  guint len = self->buffers->len;
+  for (guint offset = 1; offset <= len; offset++) {
+    guint idx = (self->active_buf_idx + offset) % len;
+    IdeBuffer *b = g_ptr_array_index(self->buffers, idx);
+    if (b && ide_buffer_get_modified(b)) {
+      self->active_buf_idx = idx;
+      ide_window_bind_active_buffer_to_view(self);
+      g_autofree char *msg = g_strdup_printf("Reviewing draft: %s", ide_buffer_get_title(b));
+      ide_window_show_toast(self, msg);
+      return;
+    }
+  }
+  ide_window_hide_recovery_bar(self);
+}
+
+void ide_window_recovery_discard_drafts(KajoIdeWindow *self) {
+  if (!self || !self->buffers) return;
+  for (int i = (int)self->buffers->len - 1; i >= 0; i--) {
+    IdeBuffer *b = g_ptr_array_index(self->buffers, (guint)i);
+    if (!b || !ide_buffer_get_modified(b)) continue;
+    if (ide_buffer_get_file_path(b) != NULL) {
+      ide_buffer_load_from_disk(b, NULL);
+      ide_buffer_set_modified(b, FALSE);
+    } else {
+      ide_window_force_close_buffer_at(self, (guint)i);
+    }
+  }
+  ide_session_clear(self->workspace_root);
+  ide_window_hide_recovery_bar(self);
+  ide_window_sync_conflict_bar(self);
+  ide_window_rebuild_tab_ribbon(self);
+  ide_window_update_status_bar_and_hud(self);
+  ide_window_show_toast(self, "✕ Discarded recovered drafts");
+}
+
+void ide_window_confirm_action_save(KajoIdeWindow *self) {
+  if (!self) return;
+  gboolean is_win = self->confirm_is_window_close;
+  guint idx = self->confirm_target_buf_idx;
+  ide_window_hide_confirm_overlay(self);
+
+  if (is_win) {
+    ide_window_save_all_buffers(self, TRUE);
+    return;
+  }
+
+  if (!self->buffers || idx >= self->buffers->len) return;
+  IdeBuffer *buf = g_ptr_array_index(self->buffers, idx);
+  if (!buf) return;
+
+  if (ide_buffer_get_file_path(buf) == NULL) {
+    ide_window_save_buffer_as_async(self, buf, IDE_SAVE_AS_CONT_CLOSE_BUFFER, idx);
+    return;
+  }
+
+  g_autoptr(GError) err = NULL;
+  if (ide_buffer_save(buf, &err)) {
+    ide_lsp_manager_notify_save(self->lsp, buf);
+    if (self->strip_view) ide_strip_view_notify_buffer_saved(self->strip_view, buf);
+    ide_tree_refresh(self->tree);
+    ide_window_force_close_buffer_at(self, idx);
+    ide_window_show_toast(self, "✓ Saved and closed buffer");
+  } else {
+    g_autofree char *msg = g_strdup_printf(
+        "✖ Failed to save: %s", err ? err->message : "unknown error");
+    ide_window_show_toast(self, msg);
+  }
+}
+
+void ide_window_confirm_action_discard(KajoIdeWindow *self) {
+  if (!self) return;
+  gboolean is_win = self->confirm_is_window_close;
+  guint idx = self->confirm_target_buf_idx;
+  ide_window_hide_confirm_overlay(self);
+
+  if (is_win) {
+    ide_session_clear(self->workspace_root);
+    self->allow_close_now = TRUE;
+    gtk_window_close(GTK_WINDOW(self));
+  } else {
+    ide_window_force_close_buffer_at(self, idx);
+  }
+}
+
+void ide_window_confirm_action_cancel(KajoIdeWindow *self) {
+  ide_window_hide_confirm_overlay(self);
 }
 
 void ide_window_move_cursor_to_line_col(KajoIdeWindow *self,
@@ -613,10 +1063,99 @@ static void ide_window_set_workspace_root(KajoIdeWindow *self,
   ide_window_update_status_bar_and_hud(self);
 }
 
+static void apply_restored_draft_to_buffer(IdeBuffer           *buf,
+                                           const IdeSessionTab *draft,
+                                           gboolean             disk_loaded) {
+  if (!buf || !draft || !draft->modified || draft->draft_text == NULL) return;
+  if (draft->file_path != NULL) {
+    if (!disk_loaded) {
+      ide_buffer_set_collision(buf, TRUE);
+    } else if (draft->baseline_sha256 && *draft->baseline_sha256) {
+      const char *cur_base = ide_buffer_get_disk_baseline(buf);
+      g_autofree char *cur_sha = ide_session_compute_sha256(cur_base);
+      if (g_strcmp0(cur_sha, draft->baseline_sha256) != 0) {
+        ide_buffer_set_collision(buf, TRUE);
+      }
+    }
+  }
+  ide_buffer_set_text(buf, draft->draft_text);
+  ide_buffer_set_modified(buf, TRUE);
+  set_buffer_cursor_line_col(buf, draft->line_1based, draft->col_1based);
+}
+
+static void ide_window_restore_session(KajoIdeWindow *self) {
+  if (!self || !self->config_hot_exit || !self->workspace_root) return;
+  IdeSessionState *state = ide_session_load(self->workspace_root, NULL);
+  if (!state || !state->tabs || state->tabs->len == 0) {
+    ide_session_state_free(state);
+    return;
+  }
+
+  g_ptr_array_set_size(self->buffers, 0);
+  guint restored_drafts = 0;
+  g_autoptr(GString) draft_names = g_string_new("");
+
+  for (guint i = 0; i < state->tabs->len; i++) {
+    IdeSessionTab *t = g_ptr_array_index(state->tabs, i);
+    if (!t) continue;
+    /* Skip non-existent clean files that have no draft */
+    if (t->file_path && !t->modified && !g_file_test(t->file_path, G_FILE_TEST_IS_REGULAR)) {
+      continue;
+    }
+
+    IdeBuffer *nbuf = ide_buffer_new(t->file_path);
+    gboolean loaded = FALSE;
+    if (t->file_path) {
+      loaded = ide_buffer_load_from_disk(nbuf, NULL);
+    }
+    if (self->active_scheme_id)
+      ide_buffer_set_style_scheme(nbuf, self->active_scheme_id);
+    ide_buffer_set_external_change_callback(nbuf, on_external_buffer_change, self);
+
+    if (t->modified && t->draft_text != NULL) {
+      apply_restored_draft_to_buffer(nbuf, t, loaded);
+      if (draft_names->len > 0) g_string_append(draft_names, ", ");
+      g_string_append(draft_names, ide_buffer_get_title(nbuf));
+      restored_drafts++;
+    } else {
+      set_buffer_cursor_line_col(nbuf, t->line_1based, t->col_1based);
+    }
+
+    g_ptr_array_add(self->buffers, nbuf);
+  }
+
+  if (self->buffers->len == 0) {
+    IdeBuffer *init_buf = ide_buffer_new(NULL);
+    if (self->active_scheme_id)
+      ide_buffer_set_style_scheme(init_buf, self->active_scheme_id);
+    g_ptr_array_add(self->buffers, init_buf);
+    self->active_buf_idx = 0;
+  } else {
+    self->active_buf_idx = MIN(state->active_index, self->buffers->len - 1);
+  }
+
+  ide_window_bind_active_buffer_to_view(self);
+  IdeBuffer *active = ide_window_get_active_buffer(self);
+  if (active) {
+    guint ln = 1, col = 1;
+    get_buffer_cursor_line_col(active, &ln, &col);
+    ide_window_move_cursor_to_line_col(self, ln, col);
+  }
+
+  if (restored_drafts > 0) {
+    ide_window_show_recovery_bar(self, restored_drafts, draft_names->str);
+  }
+
+  ide_session_state_free(state);
+}
+
 void kajo_ide_window_open_files(KajoIdeWindow *self,
                                 GFile        **files,
                                 int            n_files) {
   if (!self || !files || n_files <= 0) return;
+  guint matched_drafts = 0;
+  g_autoptr(GString) draft_names = g_string_new("");
+
   for (int i = 0; i < n_files; i++) {
     g_autofree char *path = g_file_get_path(files[i]);
     if (!path) continue;
@@ -624,7 +1163,30 @@ void kajo_ide_window_open_files(KajoIdeWindow *self,
       ide_window_set_workspace_root(self, path);
     } else {
       kajo_ide_window_open_path(self, path, 1, 1);
+      if (self->config_hot_exit) {
+        IdeSessionTab *draft =
+            ide_session_find_draft_for_file(self->workspace_root, path);
+        if (draft) {
+          IdeBuffer *abuf = ide_window_get_active_buffer(self);
+          if (abuf && g_strcmp0(ide_buffer_get_file_path(abuf), path) == 0) {
+            gboolean exists = g_file_test(path, G_FILE_TEST_IS_REGULAR);
+            apply_restored_draft_to_buffer(abuf, draft, exists);
+            ide_window_move_cursor_to_line_col(self, draft->line_1based, draft->col_1based);
+            ide_window_sync_conflict_bar(self);
+            ide_window_rebuild_tab_ribbon(self);
+            ide_window_update_status_bar_and_hud(self);
+            if (draft_names->len > 0) g_string_append(draft_names, ", ");
+            g_string_append(draft_names, ide_buffer_get_title(abuf));
+            matched_drafts++;
+          }
+          ide_session_tab_free(draft);
+        }
+      }
     }
+  }
+
+  if (matched_drafts > 0) {
+    ide_window_show_recovery_bar(self, matched_drafts, draft_names->str);
   }
 }
 
@@ -642,6 +1204,24 @@ static gboolean on_window_key_pressed(GtkEventControllerKey *controller,
   (void)controller;
   (void)keycode;
   KajoIdeWindow *self = user_data;
+
+  /* Keyboard-first handling when the close-guard confirmation overlay is open */
+  if (self->confirm_overlay && gtk_widget_get_visible(self->confirm_overlay)) {
+    if (keyval == GDK_KEY_Return || keyval == GDK_KEY_KP_Enter ||
+        keyval == GDK_KEY_s || keyval == GDK_KEY_S) {
+      ide_window_confirm_action_save(self);
+      return TRUE;
+    }
+    if (keyval == GDK_KEY_d || keyval == GDK_KEY_D) {
+      ide_window_confirm_action_discard(self);
+      return TRUE;
+    }
+    if (keyval == GDK_KEY_Escape || keyval == GDK_KEY_c || keyval == GDK_KEY_C) {
+      ide_window_confirm_action_cancel(self);
+      return TRUE;
+    }
+    return TRUE;
+  }
 
   /* Live Editor Font Zoom (Ctrl++ / Ctrl+=, Ctrl+-, Ctrl+0) */
   if ((state & GDK_CONTROL_MASK) != 0) {
@@ -1019,6 +1599,7 @@ static void kajo_ide_window_dispose(GObject *object) {
   g_clear_handle_id(&self->leader_timer_id, g_source_remove);
   g_clear_handle_id(&self->toast_timer_id, g_source_remove);
   g_clear_handle_id(&self->md_sync_timer_id, g_source_remove);
+  g_clear_handle_id(&self->draft_autosave_timer_id, g_source_remove);
   if (self->config_sub_id != 0) {
     kajo_config_store_unsubscribe(NULL, self->config_sub_id);
     self->config_sub_id = 0;
@@ -1088,14 +1669,90 @@ static void kajo_ide_window_finalize(GObject *object) {
   }
   g_clear_pointer(&self->yank_register, g_free);
   g_clear_pointer(&self->workspace_root, g_free);
+  g_clear_pointer(&self->init_workspace_dir, g_free);
 
   G_OBJECT_CLASS(kajo_ide_window_parent_class)->finalize(object);
 }
 
+static gboolean on_window_close_request(GtkWindow *win G_GNUC_UNUSED,
+                                        gpointer   user_data) {
+  KajoIdeWindow *self = KAJO_IDE_WINDOW(user_data);
+  if (!self || self->allow_close_now) {
+    return FALSE;
+  }
+
+  g_clear_handle_id(&self->draft_autosave_timer_id, g_source_remove);
+
+  if (self->config_hot_exit) {
+    ide_window_checkpoint_session_now(self);
+    return FALSE;
+  }
+
+  if (ide_window_has_any_modified_buffer(self)) {
+    ide_window_show_confirm_window_close(self);
+    return TRUE;
+  }
+
+  ide_session_clear(self->workspace_root);
+  return FALSE;
+}
+
+static void kajo_ide_window_set_property(GObject      *object,
+                                         guint         prop_id,
+                                         const GValue *value,
+                                         GParamSpec   *pspec) {
+  KajoIdeWindow *self = KAJO_IDE_WINDOW(object);
+  switch (prop_id) {
+    case PROP_WORKSPACE_DIR:
+      g_free(self->init_workspace_dir);
+      self->init_workspace_dir = g_value_dup_string(value);
+      break;
+    case PROP_RESTORE_SESSION:
+      self->restore_session_on_init = g_value_get_boolean(value);
+      break;
+    default:
+      G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
+      break;
+  }
+}
+
+static void kajo_ide_window_constructed(GObject *object) {
+  G_OBJECT_CLASS(kajo_ide_window_parent_class)->constructed(object);
+  KajoIdeWindow *self = KAJO_IDE_WINDOW(object);
+
+  if (self->init_workspace_dir && *self->init_workspace_dir &&
+      g_file_test(self->init_workspace_dir, G_FILE_TEST_IS_DIR)) {
+    ide_window_set_workspace_root(self, self->init_workspace_dir);
+  }
+  if (self->restore_session_on_init && self->config_hot_exit) {
+    ide_window_restore_session(self);
+  }
+}
+
 static void kajo_ide_window_class_init(KajoIdeWindowClass *klass) {
   GObjectClass *object_class = G_OBJECT_CLASS(klass);
+  object_class->set_property = kajo_ide_window_set_property;
+  object_class->constructed = kajo_ide_window_constructed;
   object_class->dispose = kajo_ide_window_dispose;
   object_class->finalize = kajo_ide_window_finalize;
+
+  g_object_class_install_property(
+      object_class,
+      PROP_WORKSPACE_DIR,
+      g_param_spec_string("workspace-dir",
+                          "Workspace Directory",
+                          "Initial workspace directory",
+                          NULL,
+                          G_PARAM_WRITABLE | G_PARAM_CONSTRUCT_ONLY));
+
+  g_object_class_install_property(
+      object_class,
+      PROP_RESTORE_SESSION,
+      g_param_spec_boolean("restore-session",
+                           "Restore Session",
+                           "Whether to restore Hot Exit session on startup",
+                           TRUE,
+                           G_PARAM_WRITABLE | G_PARAM_CONSTRUCT_ONLY));
 }
 
 static void init_subsystems(KajoIdeWindow *self) {
@@ -1151,6 +1808,9 @@ static void kajo_ide_window_init(KajoIdeWindow *self) {
   self->jumplist_idx = -1;
   self->search_query = g_string_new("");
   self->config_minimap_enabled = TRUE;
+  self->config_hot_exit = TRUE;
+  self->config_draft_autosave_ms = 5000;
+  self->restore_session_on_init = TRUE;
 
   init_subsystems(self);
   ide_window_build_ui(self);
@@ -1168,6 +1828,10 @@ static void kajo_ide_window_init(KajoIdeWindow *self) {
 
   ide_window_bind_active_buffer_to_view(self);
 
+  /* Intercept both header close button and compositor close requests */
+  g_signal_connect(
+      self, "close-request", G_CALLBACK(on_window_close_request), self);
+
   /* Capture-phase Modal FSM Key Controller */
   GtkEventController *key_ctrl = gtk_event_controller_key_new();
   gtk_event_controller_set_propagation_phase(key_ctrl, GTK_PHASE_CAPTURE);
@@ -1176,13 +1840,17 @@ static void kajo_ide_window_init(KajoIdeWindow *self) {
   gtk_widget_add_controller(GTK_WIDGET(self), key_ctrl);
 }
 
+KajoIdeWindow *kajo_ide_window_new_with_options(GtkApplication *app,
+                                                const char     *workspace_dir,
+                                                gboolean        restore_session) {
+  return g_object_new(KAJO_TYPE_IDE_WINDOW,
+                      "application", app,
+                      "workspace-dir", workspace_dir,
+                      "restore-session", restore_session,
+                      NULL);
+}
+
 KajoIdeWindow *kajo_ide_window_new(GtkApplication *app,
                                    const char     *workspace_dir) {
-  KajoIdeWindow *win =
-      g_object_new(KAJO_TYPE_IDE_WINDOW, "application", app, NULL);
-  if (workspace_dir && *workspace_dir &&
-      g_file_test(workspace_dir, G_FILE_TEST_IS_DIR)) {
-    ide_window_set_workspace_root(win, workspace_dir);
-  }
-  return win;
+  return kajo_ide_window_new_with_options(app, workspace_dir, TRUE);
 }

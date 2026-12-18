@@ -68,6 +68,150 @@ static void on_conflict_keep_clicked(GtkButton *btn, gpointer user_data) {
   gtk_widget_grab_focus(self->source_view);
 }
 
+static void on_recovery_save_all_clicked(GtkButton *btn G_GNUC_UNUSED, gpointer user_data) {
+  ide_window_recovery_save_all(KAJO_IDE_WINDOW(user_data));
+}
+
+static void on_recovery_review_clicked(GtkButton *btn G_GNUC_UNUSED, gpointer user_data) {
+  ide_window_recovery_review_next(KAJO_IDE_WINDOW(user_data));
+}
+
+static void on_recovery_discard_clicked(GtkButton *btn G_GNUC_UNUSED, gpointer user_data) {
+  ide_window_recovery_discard_drafts(KAJO_IDE_WINDOW(user_data));
+}
+
+static void on_recovery_dismiss_clicked(GtkButton *btn G_GNUC_UNUSED, gpointer user_data) {
+  ide_window_hide_recovery_bar(KAJO_IDE_WINDOW(user_data));
+}
+
+void ide_window_show_recovery_bar(KajoIdeWindow *self,
+                                  guint          draft_count,
+                                  const char    *names_summary) {
+  if (!self || !self->recovery_bar || !self->recovery_label) return;
+  self->restored_draft_count = draft_count;
+  g_autofree char *msg = NULL;
+  if (names_summary && *names_summary) {
+    msg = g_strdup_printf("HOT EXIT RESTORED %u UNSAVED %s (%s)",
+                          draft_count,
+                          draft_count == 1 ? "DRAFT" : "DRAFTS",
+                          names_summary);
+  } else {
+    msg = g_strdup_printf("HOT EXIT RESTORED %u UNSAVED %s",
+                          draft_count,
+                          draft_count == 1 ? "DRAFT" : "DRAFTS");
+  }
+  gtk_label_set_text(GTK_LABEL(self->recovery_label), msg);
+  gtk_widget_set_visible(self->recovery_bar, TRUE);
+}
+
+void ide_window_hide_recovery_bar(KajoIdeWindow *self) {
+  if (!self || !self->recovery_bar) return;
+  gtk_widget_set_visible(self->recovery_bar, FALSE);
+  self->restored_draft_count = 0;
+}
+
+static void on_confirm_save_clicked(GtkButton *btn G_GNUC_UNUSED, gpointer user_data) {
+  ide_window_confirm_action_save(KAJO_IDE_WINDOW(user_data));
+}
+
+static void on_confirm_discard_clicked(GtkButton *btn G_GNUC_UNUSED, gpointer user_data) {
+  ide_window_confirm_action_discard(KAJO_IDE_WINDOW(user_data));
+}
+
+static void on_confirm_cancel_clicked(GtkButton *btn G_GNUC_UNUSED, gpointer user_data) {
+  ide_window_confirm_action_cancel(KAJO_IDE_WINDOW(user_data));
+}
+
+static void confirm_clear_file_list(KajoIdeWindow *self) {
+  if (!self || !self->confirm_list_box) return;
+  GtkWidget *child;
+  while ((child = gtk_widget_get_first_child(self->confirm_list_box)) != NULL) {
+    gtk_box_remove(GTK_BOX(self->confirm_list_box), child);
+  }
+}
+
+void ide_window_show_confirm_single(KajoIdeWindow *self, guint buf_idx) {
+  if (!self || !self->confirm_overlay || !self->buffers || buf_idx >= self->buffers->len)
+    return;
+  IdeBuffer *buf = g_ptr_array_index(self->buffers, buf_idx);
+  if (!buf) return;
+
+  self->confirm_is_window_close = FALSE;
+  self->confirm_target_buf_idx = buf_idx;
+
+  const char *title = ide_buffer_get_title(buf);
+  const char *fpath = ide_buffer_get_file_path(buf);
+
+  g_autofree char *hdr = g_strdup_printf("UNSAVED CHANGES — %s", title);
+  gtk_label_set_text(GTK_LABEL(self->confirm_title), hdr);
+  gtk_label_set_text(GTK_LABEL(self->confirm_body),
+                     fpath ? "Save your edits to disk before closing this buffer?"
+                           : "This unnamed buffer has unsaved edits. Save As before closing?");
+
+  confirm_clear_file_list(self);
+  g_autofree char *row_txt = g_strdup_printf("  [+] %s", fpath ? fpath : title);
+  GtkWidget *row = gtk_label_new(row_txt);
+  gtk_widget_add_css_class(row, "ide-confirm-file-row");
+  gtk_label_set_xalign(GTK_LABEL(row), 0.0f);
+  gtk_label_set_ellipsize(GTK_LABEL(row), PANGO_ELLIPSIZE_MIDDLE);
+  gtk_box_append(GTK_BOX(self->confirm_list_box), row);
+
+  gtk_button_set_label(GTK_BUTTON(self->confirm_btn_save), fpath ? "SAVE" : "SAVE AS…");
+  gtk_button_set_label(GTK_BUTTON(self->confirm_btn_discard), "DISCARD");
+  gtk_button_set_label(GTK_BUTTON(self->confirm_btn_cancel), "CANCEL");
+  gtk_label_set_text(GTK_LABEL(self->confirm_hint_label),
+                     "Enter / S: Save   •   D: Discard   •   Esc / C: Cancel");
+
+  gtk_widget_set_visible(self->confirm_overlay, TRUE);
+  gtk_widget_grab_focus(self->confirm_btn_save);
+}
+
+void ide_window_show_confirm_window_close(KajoIdeWindow *self) {
+  if (!self || !self->confirm_overlay || !self->buffers) return;
+
+  self->confirm_is_window_close = TRUE;
+  self->confirm_target_buf_idx = 0;
+
+  confirm_clear_file_list(self);
+  guint dirty_count = 0;
+  for (guint i = 0; i < self->buffers->len; i++) {
+    IdeBuffer *b = g_ptr_array_index(self->buffers, i);
+    if (!b || !ide_buffer_get_modified(b)) continue;
+    dirty_count++;
+    const char *fpath = ide_buffer_get_file_path(b);
+    const char *title = ide_buffer_get_title(b);
+    g_autofree char *row_txt = g_strdup_printf("  [+] %s", fpath ? fpath : title);
+    GtkWidget *row = gtk_label_new(row_txt);
+    gtk_widget_add_css_class(row, "ide-confirm-file-row");
+    gtk_label_set_xalign(GTK_LABEL(row), 0.0f);
+    gtk_label_set_ellipsize(GTK_LABEL(row), PANGO_ELLIPSIZE_MIDDLE);
+    gtk_box_append(GTK_BOX(self->confirm_list_box), row);
+  }
+
+  g_autofree char *hdr = g_strdup_printf("UNSAVED CHANGES IN %u %s",
+                                         dirty_count,
+                                         dirty_count == 1 ? "BUFFER" : "BUFFERS");
+  gtk_label_set_text(GTK_LABEL(self->confirm_title), hdr);
+  gtk_label_set_text(GTK_LABEL(self->confirm_body),
+                     "Hot Exit is disabled. Save all modified buffers before closing Kajo IDE?");
+
+  gtk_button_set_label(GTK_BUTTON(self->confirm_btn_save), "SAVE ALL");
+  gtk_button_set_label(GTK_BUTTON(self->confirm_btn_discard), "DISCARD ALL");
+  gtk_button_set_label(GTK_BUTTON(self->confirm_btn_cancel), "CANCEL");
+  gtk_label_set_text(GTK_LABEL(self->confirm_hint_label),
+                     "Enter / S: Save All   •   D: Discard All   •   Esc / C: Cancel");
+
+  gtk_widget_set_visible(self->confirm_overlay, TRUE);
+  gtk_widget_grab_focus(self->confirm_btn_save);
+}
+
+void ide_window_hide_confirm_overlay(KajoIdeWindow *self) {
+  if (!self || !self->confirm_overlay) return;
+  gtk_widget_set_visible(self->confirm_overlay, FALSE);
+  GtkWidget *av = ide_window_get_active_source_view(self);
+  if (av) gtk_widget_grab_focus(av);
+}
+
 void ide_window_close_cond_bp_bar(KajoIdeWindow *self) {
   if (!self || !self->cond_bp_bar) return;
   gtk_widget_set_visible(self->cond_bp_bar, FALSE);
@@ -860,6 +1004,55 @@ static void build_conflict_and_cond_bp_bars(KajoIdeWindow *self, GtkWidget *edit
   gtk_box_append(GTK_BOX(self->conflict_bar), btn_conflict_keep);
   gtk_box_append(GTK_BOX(editor_col), self->conflict_bar);
 
+  /* Inline Hot Exit Session Recovery Banner (shown when dirty drafts restored) */
+  self->recovery_bar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+  gtk_widget_add_css_class(self->recovery_bar, "ide-recovery-bar");
+  gtk_widget_set_valign(self->recovery_bar, GTK_ALIGN_CENTER);
+  gtk_widget_set_visible(self->recovery_bar, FALSE);
+
+  GtkWidget *rec_icon = gtk_label_new("⚠");
+  gtk_widget_add_css_class(rec_icon, "ide-recovery-icon");
+  gtk_widget_set_valign(rec_icon, GTK_ALIGN_CENTER);
+
+  self->recovery_label = gtk_label_new("");
+  gtk_widget_add_css_class(self->recovery_label, "ide-recovery-label");
+  gtk_widget_set_hexpand(self->recovery_label, TRUE);
+  gtk_widget_set_valign(self->recovery_label, GTK_ALIGN_CENTER);
+  gtk_label_set_xalign(GTK_LABEL(self->recovery_label), 0.0f);
+  gtk_label_set_ellipsize(GTK_LABEL(self->recovery_label), PANGO_ELLIPSIZE_END);
+
+  GtkWidget *btn_rec_save = gtk_button_new_with_label("SAVE ALL");
+  gtk_widget_set_focusable(btn_rec_save, FALSE);
+  gtk_widget_add_css_class(btn_rec_save, "ide-recovery-btn-primary");
+  gtk_widget_set_valign(btn_rec_save, GTK_ALIGN_CENTER);
+  g_signal_connect(btn_rec_save, "clicked", G_CALLBACK(on_recovery_save_all_clicked), self);
+
+  GtkWidget *btn_rec_review = gtk_button_new_with_label("REVIEW");
+  gtk_widget_set_focusable(btn_rec_review, FALSE);
+  gtk_widget_add_css_class(btn_rec_review, "ide-toolbar-btn");
+  gtk_widget_set_valign(btn_rec_review, GTK_ALIGN_CENTER);
+  g_signal_connect(btn_rec_review, "clicked", G_CALLBACK(on_recovery_review_clicked), self);
+
+  GtkWidget *btn_rec_discard = gtk_button_new_with_label("DISCARD DRAFTS");
+  gtk_widget_set_focusable(btn_rec_discard, FALSE);
+  gtk_widget_add_css_class(btn_rec_discard, "ide-recovery-btn-danger");
+  gtk_widget_set_valign(btn_rec_discard, GTK_ALIGN_CENTER);
+  g_signal_connect(btn_rec_discard, "clicked", G_CALLBACK(on_recovery_discard_clicked), self);
+
+  GtkWidget *btn_rec_close = gtk_button_new_with_label("×");
+  gtk_widget_set_focusable(btn_rec_close, FALSE);
+  gtk_widget_add_css_class(btn_rec_close, "ide-tab-close");
+  gtk_widget_set_valign(btn_rec_close, GTK_ALIGN_CENTER);
+  g_signal_connect(btn_rec_close, "clicked", G_CALLBACK(on_recovery_dismiss_clicked), self);
+
+  gtk_box_append(GTK_BOX(self->recovery_bar), rec_icon);
+  gtk_box_append(GTK_BOX(self->recovery_bar), self->recovery_label);
+  gtk_box_append(GTK_BOX(self->recovery_bar), btn_rec_save);
+  gtk_box_append(GTK_BOX(self->recovery_bar), btn_rec_review);
+  gtk_box_append(GTK_BOX(self->recovery_bar), btn_rec_discard);
+  gtk_box_append(GTK_BOX(self->recovery_bar), btn_rec_close);
+  gtk_box_append(GTK_BOX(editor_col), self->recovery_bar);
+
   /* Inline Conditional Breakpoint Prompt Bar (Shift+F9 / Space d B / Shift+Click gutter) */
   self->cond_bp_bar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
   gtk_widget_add_css_class(self->cond_bp_bar, "ide-cond-bp-bar");
@@ -1086,6 +1279,78 @@ static GtkWidget *build_workspace_overlay(KajoIdeWindow *self) {
   gtk_box_append(GTK_BOX(self->toast_banner), self->toast_label);
   gtk_box_append(GTK_BOX(self->toast_banner), toast_close);
   gtk_overlay_add_overlay(GTK_OVERLAY(stage_overlay), self->toast_banner);
+
+  /* Aero+Metro Close-Guard Confirmation Modal Overlay */
+  self->confirm_overlay = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+  gtk_widget_add_css_class(self->confirm_overlay, "ide-confirm-scrim");
+  gtk_widget_set_hexpand(self->confirm_overlay, TRUE);
+  gtk_widget_set_vexpand(self->confirm_overlay, TRUE);
+  gtk_widget_set_halign(self->confirm_overlay, GTK_ALIGN_FILL);
+  gtk_widget_set_valign(self->confirm_overlay, GTK_ALIGN_FILL);
+  gtk_widget_set_visible(self->confirm_overlay, FALSE);
+
+  GtkWidget *confirm_card = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
+  gtk_widget_add_css_class(confirm_card, "ide-confirm-card");
+  gtk_widget_set_halign(confirm_card, GTK_ALIGN_CENTER);
+  gtk_widget_set_valign(confirm_card, GTK_ALIGN_CENTER);
+  gtk_widget_set_hexpand(confirm_card, TRUE);
+  gtk_widget_set_vexpand(confirm_card, TRUE);
+
+  self->confirm_title = gtk_label_new("UNSAVED CHANGES");
+  gtk_widget_add_css_class(self->confirm_title, "ide-confirm-title");
+  gtk_label_set_xalign(GTK_LABEL(self->confirm_title), 0.0f);
+
+  self->confirm_body = gtk_label_new("");
+  gtk_widget_add_css_class(self->confirm_body, "ide-confirm-body");
+  gtk_label_set_xalign(GTK_LABEL(self->confirm_body), 0.0f);
+  gtk_label_set_wrap(GTK_LABEL(self->confirm_body), TRUE);
+  gtk_label_set_max_width_chars(GTK_LABEL(self->confirm_body), 58);
+
+  GtkWidget *list_scroll = gtk_scrolled_window_new();
+  gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(list_scroll),
+                                 GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+  gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(list_scroll), TRUE);
+  gtk_scrolled_window_set_max_content_height(GTK_SCROLLED_WINDOW(list_scroll), 160);
+
+  self->confirm_list_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
+  gtk_widget_add_css_class(self->confirm_list_box, "ide-confirm-file-list");
+  gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(list_scroll), self->confirm_list_box);
+
+  self->confirm_hint_label = gtk_label_new("");
+  gtk_widget_add_css_class(self->confirm_hint_label, "ide-confirm-hint");
+  gtk_label_set_xalign(GTK_LABEL(self->confirm_hint_label), 0.0f);
+
+  GtkWidget *btn_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+  gtk_widget_set_halign(btn_row, GTK_ALIGN_END);
+  gtk_widget_set_valign(btn_row, GTK_ALIGN_CENTER);
+  gtk_widget_set_margin_top(btn_row, 4);
+
+  self->confirm_btn_cancel = gtk_button_new_with_label("CANCEL");
+  gtk_widget_add_css_class(self->confirm_btn_cancel, "ide-toolbar-btn");
+  gtk_widget_set_valign(self->confirm_btn_cancel, GTK_ALIGN_CENTER);
+  g_signal_connect(self->confirm_btn_cancel, "clicked", G_CALLBACK(on_confirm_cancel_clicked), self);
+
+  self->confirm_btn_discard = gtk_button_new_with_label("DISCARD");
+  gtk_widget_add_css_class(self->confirm_btn_discard, "ide-recovery-btn-danger");
+  gtk_widget_set_valign(self->confirm_btn_discard, GTK_ALIGN_CENTER);
+  g_signal_connect(self->confirm_btn_discard, "clicked", G_CALLBACK(on_confirm_discard_clicked), self);
+
+  self->confirm_btn_save = gtk_button_new_with_label("SAVE");
+  gtk_widget_add_css_class(self->confirm_btn_save, "ide-recovery-btn-primary");
+  gtk_widget_set_valign(self->confirm_btn_save, GTK_ALIGN_CENTER);
+  g_signal_connect(self->confirm_btn_save, "clicked", G_CALLBACK(on_confirm_save_clicked), self);
+
+  gtk_box_append(GTK_BOX(btn_row), self->confirm_btn_cancel);
+  gtk_box_append(GTK_BOX(btn_row), self->confirm_btn_discard);
+  gtk_box_append(GTK_BOX(btn_row), self->confirm_btn_save);
+
+  gtk_box_append(GTK_BOX(confirm_card), self->confirm_title);
+  gtk_box_append(GTK_BOX(confirm_card), self->confirm_body);
+  gtk_box_append(GTK_BOX(confirm_card), list_scroll);
+  gtk_box_append(GTK_BOX(confirm_card), self->confirm_hint_label);
+  gtk_box_append(GTK_BOX(confirm_card), btn_row);
+  gtk_box_append(GTK_BOX(self->confirm_overlay), confirm_card);
+  gtk_overlay_add_overlay(GTK_OVERLAY(stage_overlay), self->confirm_overlay);
 
   return stage_overlay;
 }

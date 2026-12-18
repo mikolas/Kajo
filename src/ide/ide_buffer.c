@@ -1379,10 +1379,77 @@ ide_buffer_save(IdeBuffer *buf, GError **error)
 }
 
 gboolean
+ide_buffer_save_as(IdeBuffer *buf, const char *new_path, GError **error)
+{
+  g_return_val_if_fail(buf != NULL, FALSE);
+  if (new_path == NULL || new_path[0] == '\0') {
+    g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_FILENAME, "Target file path is empty");
+    return FALSE;
+  }
+
+  /* Copy before mutating buf->file_path in case new_path aliases it. */
+  g_autofree char *target_copy = g_strdup(new_path);
+  g_autofree char *text = ide_buffer_get_text(buf);
+
+  buf->saving_internally = TRUE;
+  gboolean ok = ide_save_file_atomic(target_copy, text, -1, error);
+  buf->saving_internally = FALSE;
+  if (!ok) {
+    return FALSE;
+  }
+
+  /* Detach any previous file monitor before rebinding to the new path. */
+  g_clear_handle_id(&buf->monitor_debounce_id, g_source_remove);
+  if (buf->monitor != NULL) {
+    if (buf->monitor_handler_id != 0) {
+      g_signal_handler_disconnect(buf->monitor, buf->monitor_handler_id);
+      buf->monitor_handler_id = 0;
+    }
+    g_file_monitor_cancel(buf->monitor);
+    g_clear_object(&buf->monitor);
+  }
+  g_clear_object(&buf->file);
+
+  buf->file = g_file_new_for_path(target_copy);
+  g_free(buf->file_path);
+  buf->file_path = g_file_get_path(buf->file);
+  if (buf->file_path == NULL) {
+    buf->file_path = g_strdup(target_copy);
+  }
+  g_free(buf->title);
+  buf->title = g_path_get_basename(buf->file_path);
+
+  buf->monitor = g_file_monitor_file(buf->file, G_FILE_MONITOR_NONE, NULL, NULL);
+  if (buf->monitor != NULL) {
+    buf->monitor_handler_id = g_signal_connect(buf->monitor,
+                                               "changed",
+                                               G_CALLBACK(on_file_monitor_changed),
+                                               buf);
+  }
+
+  gtk_text_buffer_set_modified(GTK_TEXT_BUFFER(buf->source_buf), FALSE);
+  g_free(buf->disk_baseline);
+  buf->disk_baseline = g_strdup(text);
+  buf->collision = FALSE;
+
+  ide_buffer_apply_style_and_language(buf);
+  ide_buffer_flush_highlight(buf);
+  ide_buffer_recompute_diffs(buf);
+  return TRUE;
+}
+
+gboolean
 ide_buffer_get_modified(const IdeBuffer *buf)
 {
   g_return_val_if_fail(buf != NULL && buf->source_buf != NULL, FALSE);
   return gtk_text_buffer_get_modified(GTK_TEXT_BUFFER(buf->source_buf));
+}
+
+void
+ide_buffer_set_modified(IdeBuffer *buf, gboolean modified)
+{
+  g_return_if_fail(buf != NULL && buf->source_buf != NULL);
+  gtk_text_buffer_set_modified(GTK_TEXT_BUFFER(buf->source_buf), modified);
 }
 
 gboolean
@@ -1404,6 +1471,20 @@ ide_buffer_get_collision(const IdeBuffer *buf)
 {
   g_return_val_if_fail(buf != NULL, FALSE);
   return buf->collision;
+}
+
+void
+ide_buffer_set_collision(IdeBuffer *buf, gboolean collision)
+{
+  g_return_if_fail(buf != NULL);
+  buf->collision = collision;
+}
+
+const char *
+ide_buffer_get_disk_baseline(const IdeBuffer *buf)
+{
+  g_return_val_if_fail(buf != NULL, NULL);
+  return buf->disk_baseline;
 }
 
 void

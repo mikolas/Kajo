@@ -134,6 +134,8 @@
 #define KAJO_CFG_KEY_IDE_CUR_LINE         "highlight_current_line"
 #define KAJO_CFG_KEY_IDE_START_IN_STRIP   "start_in_strip_mode"
 #define KAJO_CFG_KEY_IDE_STRIP_MAGNETIC   "strip_magnetic_follow"
+#define KAJO_CFG_KEY_IDE_HOT_EXIT         "hot_exit"
+#define KAJO_CFG_KEY_IDE_DRAFT_AUTOSAVE   "draft_autosave_ms"
 
 /* files.toml */
 #define KAJO_CFG_KEY_FILES_VIEW_MODE      "view_mode"

@@ -394,43 +394,28 @@ static gboolean dispatch_file_buffer_action(KajoIdeWindow   *self,
       }
       return TRUE;
     case IDE_ACTION_SAVE:
-      if (buf && ide_buffer_save(buf, NULL)) {
-        ide_lsp_manager_notify_save(self->lsp, buf);
-        if (self->strip_view) ide_strip_view_notify_buffer_saved(self->strip_view, buf);
-        ide_tree_refresh(self->tree);
-        ide_window_sync_conflict_bar(self);
-        ide_window_rebuild_tab_ribbon(self);
-        ide_window_show_toast(self, "✓ Saved file atomically");
+      if (buf) {
+        if (ide_buffer_get_file_path(buf) == NULL) {
+          ide_window_save_buffer_as_async(self, buf, IDE_SAVE_AS_CONT_NONE, 0);
+        } else if (ide_buffer_save(buf, NULL)) {
+          ide_lsp_manager_notify_save(self->lsp, buf);
+          if (self->strip_view) ide_strip_view_notify_buffer_saved(self->strip_view, buf);
+          ide_tree_refresh(self->tree);
+          ide_window_sync_conflict_bar(self);
+          ide_window_rebuild_tab_ribbon(self);
+          ide_window_on_buffers_saved_or_cleaned(self);
+          ide_window_show_toast(self, "✓ Saved file atomically");
+        }
       }
       return TRUE;
     case IDE_ACTION_SAVE_ALL:
-      for (guint i = 0; i < self->buffers->len; i++) {
-        IdeBuffer *b = g_ptr_array_index(self->buffers, i);
-        if (ide_buffer_get_file_path(b) && ide_buffer_save(b, NULL)) {
-          ide_lsp_manager_notify_save(self->lsp, b);
-          if (self->strip_view) ide_strip_view_notify_buffer_saved(self->strip_view, b);
-        }
-      }
-      ide_tree_refresh(self->tree);
-      ide_window_sync_conflict_bar(self);
-      ide_window_rebuild_tab_ribbon(self);
-      ide_window_show_toast(self, "✓ Saved all open buffers");
+      ide_window_save_all_buffers(self, FALSE);
       return TRUE;
     case IDE_ACTION_BUFFER_CLOSE:
+      ide_window_close_buffer_at(self, self->active_buf_idx);
+      return TRUE;
     case IDE_ACTION_BUFFER_FORCE_CLOSE:
-      if (self->buffers->len > 1) {
-        IdeBuffer *closing = g_ptr_array_index(self->buffers, self->active_buf_idx);
-        if (closing) {
-          GtkSourceBuffer *old_sb = ide_buffer_get_source_buffer(closing);
-          if (old_sb)
-            g_signal_handlers_disconnect_by_data(old_sb, self);
-          if (self->strip_view) ide_strip_view_notify_buffer_closed(self->strip_view, closing);
-        }
-        g_ptr_array_remove_index(self->buffers, self->active_buf_idx);
-        if (self->active_buf_idx >= self->buffers->len)
-          self->active_buf_idx = self->buffers->len - 1;
-        ide_window_bind_active_buffer_to_view(self);
-      }
+      ide_window_force_close_buffer_at(self, self->active_buf_idx);
       return TRUE;
     case IDE_ACTION_ALTERNATE_FILE:
       if (buf && ide_buffer_get_file_path(buf)) {

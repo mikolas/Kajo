@@ -103,12 +103,16 @@ void             ide_highlight_source_buffer_with_edits(GtkSourceBuffer *sbuf,
 
 gboolean      ide_buffer_load_from_disk(IdeBuffer *buf, GError **error);
 gboolean      ide_buffer_save(IdeBuffer *buf, GError **error);
+gboolean      ide_buffer_save_as(IdeBuffer *buf, const char *new_path, GError **error);
 
 gboolean      ide_buffer_get_modified(const IdeBuffer *buf);
+void          ide_buffer_set_modified(IdeBuffer *buf, gboolean modified);
 gboolean      ide_buffer_get_external_reloaded(const IdeBuffer *buf);
 void          ide_buffer_clear_external_reloaded(IdeBuffer *buf);
 gboolean      ide_buffer_get_collision(const IdeBuffer *buf);
+void          ide_buffer_set_collision(IdeBuffer *buf, gboolean collision);
 void          ide_buffer_clear_collision(IdeBuffer *buf);
+const char   *ide_buffer_get_disk_baseline(const IdeBuffer *buf);
 
 void          ide_buffer_set_external_change_callback(IdeBuffer                *buf,
                                                       IdeBufferExternalChangeCb cb,
