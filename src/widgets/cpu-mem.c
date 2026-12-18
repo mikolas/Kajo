@@ -453,7 +453,8 @@ cpu_mem_sample_cpu(const CpuMemRequest *req, CpuMemSnapshot *snap)
         ? (cur_overall.total - req->prev_overall.total) : 0;
     guint64 di = cur_overall.idle >= req->prev_overall.idle
         ? (cur_overall.idle - req->prev_overall.idle) : 0;
-    snap->overall_pct = dt > 0 ? (int)(100 * (dt - di) / dt) : 0;
+    guint64 dactive = (di <= dt) ? (dt - di) : 0;
+    snap->overall_pct = dt > 0 ? CLAMP((int)(100 * dactive / dt), 0, 100) : 0;
     snap->last_dt = dt;
 
     for (gint i = 0; i < core_idx; i++) {
@@ -461,7 +462,8 @@ cpu_mem_sample_cpu(const CpuMemRequest *req, CpuMemSnapshot *snap)
             ? (cur_cores[i].total - req->prev_cores[i].total) : 0;
         guint64 cdi = cur_cores[i].idle >= req->prev_cores[i].idle
             ? (cur_cores[i].idle - req->prev_cores[i].idle) : 0;
-        snap->core_pcts[i] = cdt > 0 ? (100.0 * (cdt - cdi) / cdt) : 0.0;
+        guint64 cactive = (cdi <= cdt) ? (cdt - cdi) : 0;
+        snap->core_pcts[i] = cdt > 0 ? CLAMP(100.0 * (double)cactive / (double)cdt, 0.0, 100.0) : 0.0;
     }
 
     return TRUE;
@@ -975,7 +977,8 @@ cpu_mem_apply_snapshot(CpuMemWidget *cm, CpuMemSnapshot *snap)
             gtk_grid_attach(GTK_GRID(cm->cores_grid), box, col, row, 1, 1);
         }
 
-        gtk_level_bar_set_value(GTK_LEVEL_BAR(cm->core_items[i].bar), snap->core_pcts[i] / 100.0);
+        gtk_level_bar_set_value(GTK_LEVEL_BAR(cm->core_items[i].bar),
+                                CLAMP(snap->core_pcts[i] / 100.0, 0.0, 1.0));
         g_autofree gchar *pct_str = g_strdup_printf("%.0f%%", snap->core_pcts[i]);
         gtk_label_set_text(GTK_LABEL(cm->core_items[i].pct_label), pct_str);
         gtk_widget_set_visible(cm->core_items[i].box, TRUE);
@@ -990,7 +993,8 @@ cpu_mem_apply_snapshot(CpuMemWidget *cm, CpuMemSnapshot *snap)
         g_autofree gchar *mem_text = g_strdup_printf(
             "Memory: %.1f / %.1f GB (%d%%)", snap->mem_used_gb, snap->mem_total_gb, snap->mem_pct);
         gtk_label_set_text(GTK_LABEL(cm->mem_label), mem_text);
-        gtk_level_bar_set_value(GTK_LEVEL_BAR(cm->mem_bar), (double)snap->mem_pct / 100.0);
+        gtk_level_bar_set_value(GTK_LEVEL_BAR(cm->mem_bar),
+                                CLAMP((double)snap->mem_pct / 100.0, 0.0, 1.0));
     }
 
     /* Storage (in-place reuse when mount set is unchanged) */

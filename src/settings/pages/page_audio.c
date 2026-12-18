@@ -695,9 +695,9 @@ audio_query_streams(SettingsPageAudio *self)
 }
 
 static void
-audio_subscription_cb(pa_context *ctx G_GNUC_UNUSED,
+audio_subscription_cb(pa_context *ctx,
                       pa_subscription_event_type_t t,
-                      uint32_t idx G_GNUC_UNUSED,
+                      uint32_t idx,
                       void *userdata)
 {
     SettingsPageAudio *self = userdata;
@@ -709,13 +709,23 @@ audio_subscription_cb(pa_context *ctx G_GNUC_UNUSED,
         audio_query_sinks(self);
         audio_query_sources(self);
     } else if (facility == PA_SUBSCRIPTION_EVENT_SINK) {
-        audio_query_server_info(self);
-        if (ev_type == PA_SUBSCRIPTION_EVENT_NEW || ev_type == PA_SUBSCRIPTION_EVENT_REMOVE)
+        if (ev_type == PA_SUBSCRIPTION_EVENT_NEW || ev_type == PA_SUBSCRIPTION_EVENT_REMOVE) {
+            audio_query_server_info(self);
             audio_query_sinks(self);
+        } else if (self->default_sink_name) {
+            unref_pa_op(pa_context_get_sink_info_by_index(ctx, idx, audio_sink_info_cb, self));
+        } else {
+            audio_query_server_info(self);
+        }
     } else if (facility == PA_SUBSCRIPTION_EVENT_SOURCE) {
-        audio_query_server_info(self);
-        if (ev_type == PA_SUBSCRIPTION_EVENT_NEW || ev_type == PA_SUBSCRIPTION_EVENT_REMOVE)
+        if (ev_type == PA_SUBSCRIPTION_EVENT_NEW || ev_type == PA_SUBSCRIPTION_EVENT_REMOVE) {
+            audio_query_server_info(self);
             audio_query_sources(self);
+        } else if (self->default_source_name) {
+            unref_pa_op(pa_context_get_source_info_by_index(ctx, idx, audio_source_info_cb, self));
+        } else {
+            audio_query_server_info(self);
+        }
     } else if (facility == PA_SUBSCRIPTION_EVENT_SINK_INPUT) {
         audio_query_streams(self);
     }
@@ -725,6 +735,13 @@ static void
 audio_context_drop_cb(gpointer userdata)
 {
     SettingsPageAudio *self = userdata;
+    self->sink_query_seq++;
+    self->source_query_seq++;
+    self->stream_query_seq++;
+    self->updating_sinks = FALSE;
+    self->updating_sources = FALSE;
+    if (self->pending_tags)
+        g_ptr_array_set_size(self->pending_tags, 0);
     audio_drop_test_stream(self);
 }
 

@@ -274,14 +274,13 @@ create_notification_toast_card(ShellNotificationDaemon *daemon, ShellNotificatio
     gtk_widget_set_halign(summary_lbl, GTK_ALIGN_START);
     gtk_label_set_wrap(GTK_LABEL(summary_lbl), TRUE);
 
-    GtkWidget *body_lbl = gtk_label_new(toast->body ? toast->body : "");
-    gtk_widget_add_css_class(body_lbl, "row-subtitle");
-    gtk_widget_set_halign(body_lbl, GTK_ALIGN_START);
-    gtk_label_set_wrap(GTK_LABEL(body_lbl), TRUE);
-
     gtk_box_append(GTK_BOX(vbox), app_lbl);
     gtk_box_append(GTK_BOX(vbox), summary_lbl);
     if (toast->body && *toast->body) {
+        GtkWidget *body_lbl = gtk_label_new(toast->body);
+        gtk_widget_add_css_class(body_lbl, "row-subtitle");
+        gtk_widget_set_halign(body_lbl, GTK_ALIGN_START);
+        gtk_label_set_wrap(GTK_LABEL(body_lbl), TRUE);
         gtk_box_append(GTK_BOX(vbox), body_lbl);
     }
 
@@ -360,7 +359,9 @@ handle_notifications_method_call(GDBusConnection *connection,
             shell_notification_daemon_remove_item(daemon, replaces_id);
         }
 
-        if (!daemon->dnd_enabled || urgency == 2) {
+        gboolean session_active = !daemon->app_ptr ||
+                                  shell_app_is_session_active((const ShellApp *)daemon->app_ptr);
+        if (session_active && (!daemon->dnd_enabled || urgency == 2)) {
             ShellNotificationToast *toast = g_new0(ShellNotificationToast, 1);
             toast->id = id;
             toast->urgency = urgency;

@@ -61,10 +61,18 @@ on_portal_startup(GtkApplication *app, gpointer user_data G_GNUC_UNUSED)
     g_files_portal = kajo_files_portal_new(on_portal_present_request, app);
 }
 
+typedef struct {
+    GtkApplication *app;
+    guint          *source_id;
+} PortalSignalCtx;
+
 static gboolean
 on_portal_signal_quit(gpointer user_data)
 {
-    g_application_quit(G_APPLICATION(user_data));
+    PortalSignalCtx *ctx = user_data;
+    if (ctx->source_id)
+        *ctx->source_id = 0;
+    g_application_quit(G_APPLICATION(ctx->app));
     return G_SOURCE_REMOVE;
 }
 
@@ -113,8 +121,12 @@ main(int argc, char *argv[])
         );
         g_signal_connect(app, "startup", G_CALLBACK(on_portal_startup), NULL);
         g_signal_connect(app, "shutdown", G_CALLBACK(on_app_shutdown), NULL);
-        guint sig_int  = g_unix_signal_add(SIGINT, on_portal_signal_quit, app);
-        guint sig_term = g_unix_signal_add(SIGTERM, on_portal_signal_quit, app);
+        guint sig_int = 0;
+        guint sig_term = 0;
+        PortalSignalCtx sig_int_ctx = { .app = app, .source_id = &sig_int };
+        PortalSignalCtx sig_term_ctx = { .app = app, .source_id = &sig_term };
+        sig_int  = g_unix_signal_add(SIGINT, on_portal_signal_quit, &sig_int_ctx);
+        sig_term = g_unix_signal_add(SIGTERM, on_portal_signal_quit, &sig_term_ctx);
         int status = g_application_run(G_APPLICATION(app), 0, NULL);
         if (sig_int > 0) g_source_remove(sig_int);
         if (sig_term > 0) g_source_remove(sig_term);

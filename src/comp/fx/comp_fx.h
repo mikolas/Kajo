@@ -101,6 +101,7 @@ bool comp_fx_transition_sync_resize(struct CompServer *server,
                                     bool done);
 void comp_fx_transition_cancel_tree(struct CompServer *server,
                                     const struct wlr_scene_tree *win_tree);
+void comp_fx_transition_cancel_all(struct CompServer *server);
 bool comp_fx_tree_is_transitioning(const struct CompServer *server,
                                    const struct wlr_scene_tree *win_tree);
 
@@ -111,6 +112,7 @@ bool  comp_fx_output_get_hdr_caps(struct wlr_output *output, CompFxOutputHdrCaps
 float comp_fx_output_get_hdr_headroom(struct wlr_output *output);
 float comp_fx_output_get_sdr_white_nits(struct wlr_output *output);
 float comp_fx_output_get_brightness(struct wlr_output *output);
+void  comp_fx_output_set_capture_blocked(struct wlr_output *output, bool blocked);
 
 /* Screenshot capture helpers (keeps wlr_kfx_* isolated inside src/comp/fx/). */
 struct wlr_render_pass *comp_fx_screenshot_begin_pass(struct CompServer *server,

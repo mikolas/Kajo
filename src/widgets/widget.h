@@ -66,6 +66,7 @@ struct _ShellWidgetClass {
     void (*enable)(ShellWidget *widget);
     void (*disable)(ShellWidget *widget);
     void (*set_active)(ShellWidget *widget, gboolean active);
+    void (*on_config_changed)(ShellWidget *widget);
 };
 
 static inline void

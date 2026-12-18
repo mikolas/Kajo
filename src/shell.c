@@ -56,6 +56,45 @@ shell_app_instantiate_widgets(ShellApp *self, GPtrArray *configs, PanelWidgetPos
 
 static void shell_app_apply_shell_config(ShellApp *self);
 
+static GHashTable *g_pending_shell_apply_ids = NULL;
+
+static void
+cancel_pending_shell_apply(ShellApp *self)
+{
+    if (!self || !g_pending_shell_apply_ids)
+        return;
+    gpointer val = NULL;
+    if (g_hash_table_steal_extended(g_pending_shell_apply_ids, self, NULL, &val)) {
+        guint id = GPOINTER_TO_UINT(val);
+        if (id > 0)
+            g_source_remove(id);
+    }
+}
+
+static gboolean
+on_shell_apply_idle(gpointer user_data)
+{
+    ShellApp *self = (ShellApp *)user_data;
+    if (g_pending_shell_apply_ids && self)
+        g_hash_table_remove(g_pending_shell_apply_ids, self);
+    if (self)
+        shell_app_apply_shell_config(self);
+    return G_SOURCE_REMOVE;
+}
+
+static void
+schedule_shell_apply_idle(ShellApp *self)
+{
+    if (!self)
+        return;
+    if (!g_pending_shell_apply_ids)
+        g_pending_shell_apply_ids = g_hash_table_new(g_direct_hash, g_direct_equal);
+    if (g_hash_table_contains(g_pending_shell_apply_ids, self))
+        return;
+    guint id = g_idle_add(on_shell_apply_idle, self);
+    g_hash_table_insert(g_pending_shell_apply_ids, self, GUINT_TO_POINTER(id));
+}
+
 static void
 on_shell_store_changed(KajoConfigStore *store G_GNUC_UNUSED,
                        KajoConfigDomain changed_domains,
@@ -73,7 +112,9 @@ on_shell_store_changed(KajoConfigStore *store G_GNUC_UNUSED,
             kajo_portal_settings_update_from_theme(self->portal_settings, tcfg);
     }
     if (changed_domains & KAJO_CONFIG_DOMAIN_SHELL) {
-        shell_app_apply_shell_config(self);
+        /* Defer panel config reconciliation to idle so widget click handlers
+         * (e.g. BacklightWidget) cannot be re-entrantly torn down on the stack. */
+        schedule_shell_apply_idle(self);
     }
 }
 
@@ -136,6 +177,7 @@ shell_app_activate(ShellApp *self)
 
     /* Create OSD and Notification Daemon */
     self->osd           = shell_osd_new();
+    shell_osd_set_app(self->osd, self);
     self->notifications = shell_notification_daemon_new();
     shell_notification_daemon_set_app(self->notifications, self);
     shell_notification_daemon_set_toast_timeout(self->notifications, self->config->toast_timeout_ms);
@@ -212,6 +254,8 @@ shell_app_destroy(ShellApp *self)
 {
     if (!self)
         return;
+
+    cancel_pending_shell_apply(self);
 
     if (self->touch_gestures) {
         shell_touch_gestures_destroy(self->touch_gestures);
@@ -494,13 +538,44 @@ shell_volume_toggle_mute(ShellApp *self)
     }
 }
 
+static gboolean
+widget_layout_section_ids_equal(GPtrArray *a, GPtrArray *b)
+{
+    guint len_a = a ? a->len : 0;
+    guint len_b = b ? b->len : 0;
+    if (len_a != len_b)
+        return FALSE;
+    for (guint i = 0; i < len_a; i++) {
+        ShellWidgetConfig *wa = g_ptr_array_index(a, i);
+        ShellWidgetConfig *wb = g_ptr_array_index(b, i);
+        if (g_strcmp0(wa ? wa->id : NULL, wb ? wb->id : NULL) != 0)
+            return FALSE;
+    }
+    return TRUE;
+}
+
+static gboolean
+shell_cfg_layouts_equal(const KajoShellCfg *a, const KajoShellCfg *b)
+{
+    if (!a || !b)
+        return FALSE;
+    return widget_layout_section_ids_equal(a->layout_left, b->layout_left) &&
+           widget_layout_section_ids_equal(a->layout_center, b->layout_center) &&
+           widget_layout_section_ids_equal(a->layout_right, b->layout_right);
+}
+
 static void
 update_reused_widget_mode_visibility(ShellWidget *w)
 {
     if (!w || !w->klass) return;
+
+    gint icon_size = shell_widget_get_icon_size(w);
+
     if (g_strcmp0(w->klass->id, "notifications") == 0 ||
         g_strcmp0(w->klass->id, "workspaces") == 0 ||
         g_strcmp0(w->klass->id, "tray") == 0) {
+        if (w->klass->on_config_changed)
+            w->klass->on_config_changed(w);
         return;
     }
 
@@ -512,13 +587,20 @@ update_reused_widget_mode_visibility(ShellWidget *w)
         content = gtk_menu_button_get_child(GTK_MENU_BUTTON(root));
     } else if (GTK_IS_BUTTON(root)) {
         content = gtk_button_get_child(GTK_BUTTON(root));
+    } else if (GTK_IS_BOX(root)) {
+        content = root;
     }
 
-    if (!content) return;
+    if (!content) {
+        if (w->klass->on_config_changed)
+            w->klass->on_config_changed(w);
+        return;
+    }
 
     if (GTK_IS_LABEL(content)) {
         shell_widget_apply_mode_visibility(w->mode, NULL, content);
     } else if (GTK_IS_IMAGE(content)) {
+        gtk_image_set_pixel_size(GTK_IMAGE(content), icon_size);
         shell_widget_apply_mode_visibility(w->mode, content, NULL);
     } else if (GTK_IS_BOX(content)) {
         GtkWidget *icon_img = NULL;
@@ -526,10 +608,49 @@ update_reused_widget_mode_visibility(ShellWidget *w)
         for (GtkWidget *child = gtk_widget_get_first_child(content);
              child != NULL;
              child = gtk_widget_get_next_sibling(child)) {
-            if (!icon_img && GTK_IS_IMAGE(child)) icon_img = child;
-            else if (!label && GTK_IS_LABEL(child)) label = child;
+            if (GTK_IS_IMAGE(child)) {
+                gtk_image_set_pixel_size(GTK_IMAGE(child), icon_size);
+                if (!icon_img) icon_img = child;
+            } else if (!label && GTK_IS_LABEL(child)) {
+                label = child;
+            }
         }
         shell_widget_apply_mode_visibility(w->mode, icon_img, label);
+    }
+
+    if (w->klass->on_config_changed)
+        w->klass->on_config_changed(w);
+}
+
+static void
+update_in_place_section_widgets(ShellApp  *self,
+                                GPtrArray *configs,
+                                guint     *cursor)
+{
+    if (!configs || !self->active_widgets)
+        return;
+
+    for (guint i = 0; i < configs->len && *cursor < self->active_widgets->len; i++) {
+        ShellWidgetConfig *wc = g_ptr_array_index(configs, i);
+        if (!wc || !wc->id)
+            continue;
+        const ShellWidgetClass *klass = shell_widget_registry_find(self->registry, wc->id);
+        if (!klass)
+            continue;
+
+        ShellWidget *w = g_ptr_array_index(self->active_widgets, *cursor);
+        (*cursor)++;
+        if (!w || !w->klass || g_strcmp0(w->klass->id, wc->id) != 0)
+            continue;
+
+        w->mode = wc->mode;
+        if (g_strcmp0(wc->id, "custom-script") == 0) {
+            custom_script_widget_configure(w, wc);
+        }
+        update_reused_widget_mode_visibility(w);
+        if (w->klass->set_active) {
+            w->klass->set_active(w, shell_app_is_panel_active(self));
+        }
     }
 }
 
@@ -611,6 +732,7 @@ shell_app_apply_shell_config(ShellApp *self)
     }
 
     const KajoShellCfg *old_config = self->config;
+    gboolean layouts_same = shell_cfg_layouts_equal(old_config, new_config);
     self->config = new_config;
     kajo_shell_cfg_unref(old_config);
 
@@ -625,6 +747,10 @@ shell_app_apply_shell_config(ShellApp *self)
         shell_notification_daemon_set_dnd(self->notifications, self->config->dnd_enabled);
     }
 
+    if (self->session_lock) {
+        shell_session_lock_reload_config(self->session_lock);
+    }
+
     if (self->idle_manager) {
         shell_idle_manager_reload_config(self->idle_manager);
     }
@@ -635,6 +761,18 @@ shell_app_apply_shell_config(ShellApp *self)
 
     if (self->osk) {
         shell_osk_apply_config(self->osk);
+    }
+
+    if (layouts_same && self->active_widgets) {
+        /* Panel widget layout order is unchanged: update modes, icon sizes, and
+         * per-widget config in place without detaching GTK subtrees or closing popovers. */
+        guint cursor = 0;
+        update_in_place_section_widgets(self, self->config->layout_left, &cursor);
+        update_in_place_section_widgets(self, self->config->layout_center, &cursor);
+        update_in_place_section_widgets(self, self->config->layout_right, &cursor);
+        g_message("Reloaded shell configuration in place (%u active panel widgets)",
+                  self->active_widgets->len);
+        return;
     }
 
     /* Hold references to all current GTK widget roots while detaching from panel boxes */
@@ -677,7 +815,9 @@ void
 shell_app_reload_config(ShellApp *self)
 {
     if (!self || !self->panel) return;
+    cancel_pending_shell_apply(self);
     kajo_config_store_reload(NULL, KAJO_CONFIG_DOMAIN_SHELL);
+    cancel_pending_shell_apply(self);
     shell_app_apply_shell_config(self);
 }
 

@@ -159,6 +159,12 @@ comp_fx_transition_cancel_tree(struct CompServer *server,
     (void)win_tree;
 }
 
+void
+comp_fx_transition_cancel_all(struct CompServer *server)
+{
+    (void)server;
+}
+
 bool
 comp_fx_tree_is_transitioning(const struct CompServer *server,
                               const struct wlr_scene_tree *win_tree)
@@ -196,6 +202,13 @@ comp_fx_output_get_sdr_white_nits(struct wlr_output *output)
 {
     (void)output;
     return 203.0f;
+}
+
+void
+comp_fx_output_set_capture_blocked(struct wlr_output *output, bool blocked)
+{
+    (void)output;
+    (void)blocked;
 }
 
 float

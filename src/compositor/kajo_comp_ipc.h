@@ -8,6 +8,7 @@
 
 #include "compositor.h"
 
+#include <gio/gio.h>
 #include <glib.h>
 
 #ifdef __cplusplus
@@ -32,11 +33,29 @@ gboolean kajo_comp_ipc_toggle_floating(void);
 gboolean kajo_comp_ipc_reload_config(void);
 gboolean kajo_comp_ipc_quit(void);
 
+/* Query compositor lock state: {"cmd":"get-lock-state"} -> {"ok":{"locked":true/false}}. */
+gboolean kajo_comp_ipc_get_lock_state(gboolean *out_locked);
+void     kajo_comp_ipc_get_lock_state_async(GCancellable        *cancellable,
+                                            GAsyncReadyCallback  callback,
+                                            gpointer             user_data);
+gboolean kajo_comp_ipc_get_lock_state_finish(GAsyncResult *res,
+                                             gboolean     *out_locked,
+                                             GError      **error);
+
 /* HDR output brightness helpers for active HDR10 panels */
 gboolean kajo_comp_ipc_get_primary_hdr_brightness(gboolean *out_hdr_active,
                                                   gdouble  *out_brightness);
 gboolean kajo_comp_ipc_set_output_brightness(const gchar *output_name,
                                              gdouble      brightness);
+
+/* Non-blocking cached/coalesced HDR brightness state fed by OutputsChanged events */
+void     kajo_comp_ipc_update_cached_hdr_brightness(gboolean valid,
+                                                    gboolean hdr_active,
+                                                    gdouble  brightness);
+gboolean kajo_comp_ipc_get_cached_hdr_brightness(gboolean *out_hdr_active,
+                                                 gdouble  *out_brightness);
+void     kajo_comp_ipc_set_output_brightness_async(const gchar *output_name,
+                                                   gdouble      brightness);
 
 #ifdef __cplusplus
 }

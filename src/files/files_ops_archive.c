@@ -94,10 +94,12 @@ scan_archive_top_level(const char *archive_path,
                        GCancellable *cancellable,
                        guint *out_n_top,
                        char **out_single_top,
+                       gboolean *out_single_is_dir,
                        GError **error)
 {
     if (out_n_top) *out_n_top = 0;
     if (out_single_top) *out_single_top = NULL;
+    if (out_single_is_dir) *out_single_is_dir = FALSE;
 
     struct archive *a = open_archive_reader(archive_path, error);
     if (!a)
@@ -105,6 +107,7 @@ scan_archive_top_level(const char *archive_path,
 
     g_autoptr(GHashTable) top_names = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
     g_autofree char *first_top = NULL;
+    gboolean first_top_is_dir = FALSE;
     struct archive_entry *entry = NULL;
 
     while (TRUE) {
@@ -134,6 +137,12 @@ scan_archive_top_level(const char *archive_path,
             } else {
                 g_free(top_seg);
             }
+            if (first_top &&
+                (slash != NULL || archive_entry_filetype(entry) == AE_IFDIR) &&
+                strncmp(norm, first_top, strlen(first_top)) == 0 &&
+                (norm[strlen(first_top)] == '\0' || norm[strlen(first_top)] == '/')) {
+                first_top_is_dir = TRUE;
+            }
         }
         archive_read_data_skip(a);
     }
@@ -146,7 +155,34 @@ scan_archive_top_level(const char *archive_path,
         *out_n_top = n_top;
     if (out_single_top && n_top == 1 && first_top)
         *out_single_top = g_steal_pointer(&first_top);
+    if (out_single_is_dir && n_top == 1)
+        *out_single_is_dir = first_top_is_dir;
     return TRUE;
+}
+
+static gboolean
+is_safe_symlink_target(const char *sym_target,
+                       const char *full_dest,
+                       const char *allowed_root)
+{
+    if (!sym_target || sym_target[0] == '\0' || !full_dest || !allowed_root)
+        return FALSE;
+    if (g_path_is_absolute(sym_target))
+        return FALSE;
+
+    g_autofree char *link_parent = g_path_get_dirname(full_dest);
+    g_autofree char *resolved = g_canonicalize_filename(sym_target, link_parent);
+    g_autofree char *root_canon = g_canonicalize_filename(allowed_root, NULL);
+    if (!resolved || !root_canon)
+        return FALSE;
+
+    gsize root_len = strlen(root_canon);
+    while (root_len > 1 && root_canon[root_len - 1] == '/')
+        root_len--;
+
+    if (strncmp(resolved, root_canon, root_len) != 0)
+        return FALSE;
+    return resolved[root_len] == '\0' || resolved[root_len] == '/';
 }
 
 /* Writes the current entry. Returns 1 = written, 0 = entry skipped (reason recorded),
@@ -157,6 +193,7 @@ write_current_archive_entry(struct archive *a,
                             struct archive_entry *entry,
                             const char *full_dest,
                             const char *full_hardlink,
+                            const char *allowed_root,
                             const KajoArchiveExtractOpts *opts,
                             ExtractStats *stats,
                             GCancellable *cancellable,
@@ -169,9 +206,16 @@ write_current_archive_entry(struct archive *a,
         return 0;
     }
 
-    g_autofree char *parent_dir = g_path_get_dirname(full_dest);
-    if (parent_dir && parent_dir[0] != '\0' && g_strcmp0(parent_dir, ".") != 0)
-        g_mkdir_with_parents(parent_dir, 0755);
+    if (ftype == AE_IFLNK) {
+        const char *sym = archive_entry_symlink_utf8(entry);
+        if (!sym || sym[0] == '\0')
+            sym = archive_entry_symlink(entry);
+        if (!is_safe_symlink_target(sym, full_dest, allowed_root)) {
+            extract_stats_skip(stats, "symlink target escapes extraction root");
+            archive_read_data_skip(a);
+            return 0;
+        }
+    }
 
     archive_entry_set_pathname(entry, full_dest);
     if (full_hardlink != NULL)
@@ -193,7 +237,7 @@ write_current_archive_entry(struct archive *a,
         return 0;
     }
 
-    if (archive_entry_size(entry) > 0 && ftype == AE_IFREG) {
+    if (ftype == AE_IFREG && (!archive_entry_size_is_set(entry) || archive_entry_size(entry) > 0)) {
         const void *buff = NULL;
         size_t size = 0;
         la_int64_t offset = 0;
@@ -230,6 +274,7 @@ static gboolean
 extract_selected_entries(const char *archive_path,
                          ArchiveMapFn map,
                          gpointer map_data,
+                         const char *allowed_root,
                          const KajoArchiveExtractOpts *opts,
                          gboolean stop_after_first_file,
                          GCancellable *cancellable,
@@ -301,7 +346,7 @@ extract_selected_entries(const char *archive_path,
 
         mode_t ftype = archive_entry_filetype(entry);
         int w = write_current_archive_entry(a, ext, entry, full_dest, full_hardlink,
-                                            opts, stats, cancellable, error);
+                                            allowed_root, opts, stats, cancellable, error);
         if (w < 0) {
             ok = FALSE;
             break;
@@ -347,9 +392,11 @@ remove_partial_tree(const char *path)
 {
     if (!path)
         return;
+    GStatBuf st;
+    if (g_lstat(path, &st) != 0)
+        return;
     g_autoptr(GFile) f = g_file_new_for_path(path);
-    if (g_file_query_exists(f, NULL))
-        files_ops_delete_file_recursive_sync(f, NULL, NULL);
+    files_ops_delete_file_recursive_sync(f, NULL, NULL);
 }
 
 static gboolean
@@ -390,7 +437,8 @@ extract_archive_sync(GFile *archive_file,
 
     guint n_top = 0;
     g_autofree char *single_top = NULL;
-    if (!scan_archive_top_level(archive_path, cancellable, &n_top, &single_top, error))
+    gboolean single_is_dir = FALSE;
+    if (!scan_archive_top_level(archive_path, cancellable, &n_top, &single_top, &single_is_dir, error))
         return FALSE;
 
     gboolean single = (n_top == 1 && single_top && single_top[0] != '\0');
@@ -405,8 +453,10 @@ extract_archive_sync(GFile *archive_file,
     }
     /* libarchive refuses to write "through" a symlinked ancestor: use the real path. */
     g_autofree char *target_root = kajo_files_resolve_real_path(target_local);
+    GStatBuf existing_st;
+    gboolean existed = (g_lstat(target_root, &existing_st) == 0);
 
-    if (!single && g_mkdir_with_parents(target_root, 0755) != 0) {
+    if ((!single || single_is_dir) && !existed && g_mkdir_with_parents(target_root, 0755) != 0) {
         g_set_error(error, G_IO_ERROR, G_IO_ERROR_FAILED,
                     "Failed to create extraction folder '%s'", target_root);
         return FALSE;
@@ -420,11 +470,12 @@ extract_archive_sync(GFile *archive_file,
     KajoArchiveExtractOpts opts = { .regular_only = FALSE, .strip_exec = FALSE };
     ExtractStats stats = { 0 };
 
-    gboolean ok = extract_selected_entries(archive_path, full_extract_map, &map, &opts, FALSE,
-                                           cancellable, &stats, error);
+    gboolean ok = extract_selected_entries(archive_path, full_extract_map, &map, target_root,
+                                           &opts, FALSE, cancellable, &stats, error);
     if (!ok || (stats.extracted == 0 && stats.skipped > 0)) {
-        /* Never leave a half-extracted folder that this call created. */
-        remove_partial_tree(target_root);
+        /* Never leave a half-extracted folder that this call created, and never delete pre-existing data. */
+        if (!existed)
+            remove_partial_tree(target_root);
         if (ok) {
             g_set_error(error, G_IO_ERROR, G_IO_ERROR_FAILED,
                         "Nothing could be extracted (%u entries skipped: %s)",
@@ -487,11 +538,15 @@ files_ops_extract_archive_subpath_sync(const char *archive_path,
     }
 
     g_autofree char *dest_path = kajo_files_resolve_real_path(dest_local);
-    gboolean existed = g_file_test(dest_path, G_FILE_TEST_EXISTS);
+    GStatBuf existing_st;
+    gboolean existed = (g_lstat(dest_path, &existing_st) == 0);
+    g_autofree char *dest_parent = g_path_get_dirname(dest_path);
+    if (dest_parent && dest_parent[0] != '\0' && g_strcmp0(dest_parent, ".") != 0)
+        g_mkdir_with_parents(dest_parent, 0755);
 
     SubpathMap map = { .inner_path = inner_path, .inner_len = strlen(inner_path), .dest_path = dest_path };
     ExtractStats stats = { 0 };
-    gboolean ok = extract_selected_entries(archive_path, subpath_map, &map, opts,
+    gboolean ok = extract_selected_entries(archive_path, subpath_map, &map, dest_path, opts,
                                            opts->regular_only, cancellable, &stats, error);
 
     if (ok && stats.extracted == 0) {
@@ -580,6 +635,8 @@ compress_add_file_recursive(struct archive *a,
                             GFile *src_file,
                             const char *rel_path,
                             const char *skip_abs_path,
+                            guint8 *io_buf,
+                            gsize io_buf_size,
                             GCancellable *cancellable,
                             guint *inout_count,
                             GError **error)
@@ -647,7 +704,8 @@ compress_add_file_recursive(struct archive *a,
             if (!child_name || child_name[0] == '\0')
                 continue;
             g_autofree char *child_rel = g_strdup_printf("%s/%s", rel_path, child_name);
-            if (!compress_add_file_recursive(a, child_file, child_rel, skip_abs_path, cancellable, inout_count, error))
+            if (!compress_add_file_recursive(a, child_file, child_rel, skip_abs_path,
+                                             io_buf, io_buf_size, cancellable, inout_count, error))
                 return FALSE;
         }
         return TRUE;
@@ -698,14 +756,13 @@ compress_add_file_recursive(struct archive *a,
     if (!in)
         return FALSE;
 
-    guint8 buf[65536];
     while (TRUE) {
-        gssize n_read = g_input_stream_read(G_INPUT_STREAM(in), buf, sizeof(buf), cancellable, error);
+        gssize n_read = g_input_stream_read(G_INPUT_STREAM(in), io_buf, io_buf_size, cancellable, error);
         if (n_read < 0)
             return FALSE;
         if (n_read == 0)
             break;
-        la_ssize_t written = archive_write_data(a, buf, (size_t)n_read);
+        la_ssize_t written = archive_write_data(a, io_buf, (size_t)n_read);
         if (written < 0 || (gssize)written != n_read) {
             g_set_error(error, G_IO_ERROR, G_IO_ERROR_FAILED,
                         "Archive data write failed: %s", archive_error_string(a));
@@ -756,13 +813,16 @@ compress_archive_sync(GPtrArray *source_files,
 
     guint written_count = 0;
     gboolean ok = TRUE;
+    const gsize io_buf_size = 65536;
+    g_autofree guint8 *io_buf = g_malloc(io_buf_size);
 
     for (guint i = 0; i < source_files->len; i++) {
         GFile *src = g_ptr_array_index(source_files, i);
         g_autofree char *base = g_file_get_basename(src);
         if (!base || base[0] == '\0')
             continue;
-        if (!compress_add_file_recursive(a, src, base, out_path, cancellable, &written_count, error)) {
+        if (!compress_add_file_recursive(a, src, base, out_path, io_buf, io_buf_size,
+                                         cancellable, &written_count, error)) {
             ok = FALSE;
             break;
         }

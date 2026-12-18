@@ -158,6 +158,8 @@ handle_text_input_enable(void *owner, void *data)
     CompTextInput *cti = owner;
     CompServer *s = cti->server;
     (void)data;
+    if (!cti->ti || !cti->ti->focused_surface)
+        return;
     if (s->active_input_method) {
         wlr_input_method_v2_send_activate(s->active_input_method);
         relay_text_input_to_im(s, cti->ti);
@@ -170,6 +172,8 @@ handle_text_input_commit(void *owner, void *data)
     CompTextInput *cti = owner;
     CompServer *s = cti->server;
     (void)data;
+    if (!cti->ti || !cti->ti->focused_surface)
+        return;
     if (cti->ti->current_enabled)
         relay_text_input_to_im(s, cti->ti);
 }
@@ -180,6 +184,8 @@ handle_text_input_disable(void *owner, void *data)
     CompTextInput *cti = owner;
     CompServer *s = cti->server;
     (void)data;
+    if (!cti->ti || !cti->ti->focused_surface)
+        return;
     if (s->active_input_method) {
         wlr_input_method_v2_send_deactivate(s->active_input_method);
         wlr_input_method_v2_send_done(s->active_input_method);
@@ -190,7 +196,13 @@ static void
 handle_text_input_destroy(void *owner, void *data)
 {
     CompTextInput *cti = owner;
+    CompServer *s = cti->server;
     (void)data;
+    if (s && s->active_input_method && cti->ti &&
+        cti->ti->focused_surface && cti->ti->current_enabled) {
+        wlr_input_method_v2_send_deactivate(s->active_input_method);
+        wlr_input_method_v2_send_done(s->active_input_method);
+    }
     talloc_free(cti);
 }
 

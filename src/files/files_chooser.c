@@ -80,6 +80,7 @@ struct _KajoFilesChooser {
 
     GFile             *current_dir;
     GCancellable      *enum_cancel;
+    guint64            enum_gen;
     GCancellable      *ops_cancel;
     char              *last_mount_attempt_uri;
     GPtrArray         *all_items;
@@ -127,6 +128,7 @@ chooser_complete(KajoFilesChooser *self, guint32 response, KajoPortalChooserResu
 
     KajoPortalActiveRequest *req = self->active_req;
     self->active_req = NULL;
+    self->spec = NULL;
     if (req) {
         kajo_portal_active_request_set_close_cb(req, NULL, NULL);
         kajo_portal_active_request_finish(req, response, result);
@@ -200,8 +202,9 @@ chooser_try_accept(KajoFilesChooser *self, gboolean confirmed_overwrite)
         g_autofree char *raw_name = g_strdup(gtk_editable_get_text(GTK_EDITABLE(self->filename_entry)));
         if (raw_name)
             g_strstrip(raw_name);
-        if (!raw_name || raw_name[0] == '\0' || strchr(raw_name, '/') != NULL) {
-            chooser_set_status(self, "Enter a valid filename without '/'", TRUE);
+        if (!raw_name || raw_name[0] == '\0' || strchr(raw_name, '/') != NULL ||
+            g_strcmp0(raw_name, ".") == 0 || g_strcmp0(raw_name, "..") == 0) {
+            chooser_set_status(self, "Enter a valid filename without '/', '.', or '..'", TRUE);
             gtk_widget_grab_focus(self->filename_entry);
             return;
         }
@@ -211,7 +214,14 @@ chooser_try_accept(KajoFilesChooser *self, gboolean confirmed_overwrite)
             return;
         }
         g_autofree char *full_path = g_build_filename(dir_path, raw_name, NULL);
-        if (!confirmed_overwrite && g_file_test(full_path, G_FILE_TEST_EXISTS)) {
+        if (g_file_test(full_path, G_FILE_TEST_IS_DIR)) {
+            chooser_set_status(self, "A folder with that name already exists; choose a filename", TRUE);
+            gtk_widget_grab_focus(self->filename_entry);
+            return;
+        }
+        if (!confirmed_overwrite &&
+            (g_file_test(full_path, G_FILE_TEST_EXISTS) ||
+             g_file_test(full_path, G_FILE_TEST_IS_SYMLINK))) {
             self->pending_overwrite_path = g_strdup(full_path);
             g_autofree char *warn = g_strdup_printf("⚠ '%s' ALREADY EXISTS — OVERWRITE?", raw_name);
             gtk_label_set_text(GTK_LABEL(self->overwrite_lbl), warn);
@@ -463,7 +473,7 @@ chooser_sort_cb(gconstpointer a, gconstpointer b)
 static void
 chooser_rebuild_filtered_view(KajoFilesChooser *self)
 {
-    if (!self) return;
+    if (!self || self->responded) return;
 
     if (!self->visible_items)
         self->visible_items = g_ptr_array_new_with_free_func(g_object_unref);
@@ -555,14 +565,20 @@ chooser_rebuild_breadcrumbs(KajoFilesChooser *self)
     }
 }
 
+typedef struct {
+    GWeakRef self_ref;
+    guint64  gen;
+} ChooserEnumCtx;
+
 static void
 on_chooser_dir_enumerated(GPtrArray *items, GError *error, gpointer user_data)
 {
-    GWeakRef *wr = user_data;
-    g_autoptr(KajoFilesChooser) self = g_weak_ref_get(wr);
-    g_weak_ref_clear(wr);
-    g_free(wr);
-    if (!self) {
+    ChooserEnumCtx *ctx = user_data;
+    g_autoptr(KajoFilesChooser) self = g_weak_ref_get(&ctx->self_ref);
+    guint64 gen = ctx->gen;
+    g_weak_ref_clear(&ctx->self_ref);
+    g_free(ctx);
+    if (!self || self->responded || gen != self->enum_gen) {
         if (items) g_ptr_array_unref(items);
         return;
     }
@@ -600,7 +616,7 @@ on_chooser_dir_enumerated(GPtrArray *items, GError *error, gpointer user_data)
 static void
 chooser_reload_dir(KajoFilesChooser *self)
 {
-    if (!self || !self->current_dir)
+    if (!self || self->responded || !self->current_dir)
         return;
 
     if (self->enum_cancel) {
@@ -608,13 +624,15 @@ chooser_reload_dir(KajoFilesChooser *self)
         g_clear_object(&self->enum_cancel);
     }
     self->enum_cancel = g_cancellable_new();
+    guint64 gen = ++self->enum_gen;
 
     if (g_file_has_uri_scheme(self->current_dir, "network"))
         chooser_set_status(self, "Scanning local network...", FALSE);
 
-    GWeakRef *wr = g_new0(GWeakRef, 1);
-    g_weak_ref_init(wr, self);
-    kajo_files_enumerate_async(self->current_dir, self->enum_cancel, on_chooser_dir_enumerated, wr);
+    ChooserEnumCtx *ctx = g_new0(ChooserEnumCtx, 1);
+    g_weak_ref_init(&ctx->self_ref, self);
+    ctx->gen = gen;
+    kajo_files_enumerate_async(self->current_dir, self->enum_cancel, on_chooser_dir_enumerated, ctx);
 }
 
 static void
@@ -665,7 +683,7 @@ on_chooser_selection_changed(GtkSelectionModel *sel,
                              gpointer           user_data)
 {
     KajoFilesChooser *self = user_data;
-    if (!self || self->suppress_selection_sync || !self->visible_items)
+    if (!self || self->responded || self->suppress_selection_sync || !self->visible_items)
         return;
 
     g_autoptr(GtkBitset) bs = gtk_selection_model_get_selection(sel);
@@ -690,7 +708,7 @@ static void
 on_chooser_item_activated(GtkWidget *view G_GNUC_UNUSED, guint pos, gpointer user_data)
 {
     KajoFilesChooser *self = user_data;
-    if (!self || !self->visible_items || pos >= self->visible_items->len)
+    if (!self || self->responded || !self->visible_items || pos >= self->visible_items->len)
         return;
 
     KajoFileItem *it = g_ptr_array_index(self->visible_items, pos);
@@ -800,6 +818,8 @@ static void on_chooser_hidden(GtkButton *b G_GNUC_UNUSED, gpointer ud)
 static void on_chooser_filter_changed(GObject *obj, GParamSpec *pspec G_GNUC_UNUSED, gpointer ud)
 {
     KajoFilesChooser *self = ud;
+    if (!self || self->responded)
+        return;
     guint sel = gtk_drop_down_get_selected(GTK_DROP_DOWN(obj));
     if (self->spec && self->spec->filters && sel < self->spec->filters->len)
         self->active_filter_idx = (gint)sel;
@@ -815,7 +835,7 @@ on_chooser_mkdir_done(gboolean ok, const char *msg, GError *err, gpointer ud)
     g_autoptr(KajoFilesChooser) self = g_weak_ref_get(wr);
     g_weak_ref_clear(wr);
     g_free(wr);
-    if (!self) return;
+    if (!self || self->responded) return;
     if (!ok)
         chooser_set_status(self, err ? err->message : "Could not create folder", TRUE);
     else if (msg)
@@ -941,11 +961,49 @@ static void on_chooser_sidebar_connect(gpointer ud)
 }
 
 static void
+chooser_step_selection(KajoFilesChooser *self, int delta)
+{
+    if (!self || self->responded || !self->visible_items ||
+        self->visible_items->len == 0 || !self->selection_model)
+        return;
+
+    int cur = -1;
+    if (self->selected_item) {
+        for (guint i = 0; i < self->visible_items->len; i++) {
+            if (g_ptr_array_index(self->visible_items, i) == self->selected_item) {
+                cur = (int)i;
+                break;
+            }
+        }
+    }
+    int next = (cur < 0)
+        ? (delta >= 0 ? 0 : (int)self->visible_items->len - 1)
+        : CLAMP(cur + delta, 0, (int)self->visible_items->len - 1);
+    if (next == cur)
+        return;
+
+    gtk_selection_model_select_item(self->selection_model, (guint)next, TRUE);
+    if (self->view_mode == KAJO_VIEW_GRID && self->grid_view) {
+        gtk_grid_view_scroll_to(GTK_GRID_VIEW(self->grid_view), (guint)next,
+                                GTK_LIST_SCROLL_NONE, NULL);
+    } else if (self->list_view) {
+        gtk_list_view_scroll_to(GTK_LIST_VIEW(self->list_view), (guint)next,
+                                GTK_LIST_SCROLL_NONE, NULL);
+    }
+}
+
+static void
 on_chooser_ql_action(KajoQuickLookAction action, KajoFileItem *item, gpointer ud)
 {
     KajoFilesChooser *self = ud;
+    if (!self || self->responded)
+        return;
     if (action == KAJO_QL_ACTION_OPEN_DEFAULT && item)
         chooser_try_accept(self, FALSE);
+    else if (action == KAJO_QL_ACTION_PREV_ITEM)
+        chooser_step_selection(self, -1);
+    else if (action == KAJO_QL_ACTION_NEXT_ITEM)
+        chooser_step_selection(self, +1);
 }
 
 static gboolean
@@ -1003,7 +1061,7 @@ static void
 on_chooser_map(GtkWidget *widget, gpointer ud G_GNUC_UNUSED)
 {
     KajoFilesChooser *self = KAJO_FILES_CHOOSER(widget);
-    if (!self->spec || !self->spec->parent_window)
+    if (self->responded || !self->spec || !self->spec->parent_window)
         return;
 
     const char *pw = self->spec->parent_window;
@@ -1022,6 +1080,7 @@ on_chooser_close_request(GtkWindow *win, gpointer ud G_GNUC_UNUSED)
         self->responded = TRUE;
         KajoPortalActiveRequest *req = self->active_req;
         self->active_req = NULL;
+        self->spec = NULL;
         if (req) {
             kajo_portal_active_request_set_close_cb(req, NULL, NULL);
             kajo_portal_active_request_finish(req, 1, NULL);
@@ -1038,6 +1097,7 @@ on_portal_request_closed(KajoPortalActiveRequest *req G_GNUC_UNUSED, gpointer us
     if (self && !self->responded) {
         self->responded = TRUE;
         self->active_req = NULL;
+        self->spec = NULL;
         gtk_window_close(GTK_WINDOW(self));
     }
 }
@@ -1506,10 +1566,16 @@ kajo_files_chooser_dispose(GObject *object)
         self->responded = TRUE;
         KajoPortalActiveRequest *req = self->active_req;
         self->active_req = NULL;
+        self->spec = NULL;
         kajo_portal_active_request_set_close_cb(req, NULL, NULL);
         kajo_portal_active_request_finish(req, 1, NULL);
+    } else {
+        self->responded = TRUE;
+        self->active_req = NULL;
+        self->spec = NULL;
     }
 
+    self->enum_gen++;
     if (self->enum_cancel) {
         g_cancellable_cancel(self->enum_cancel);
         g_clear_object(&self->enum_cancel);

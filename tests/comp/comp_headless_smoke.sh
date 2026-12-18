@@ -12,9 +12,10 @@ export WLR_BACKENDS=headless WLR_RENDERER="${WLR_RENDERER:-pixman}" WLR_LIBINPUT
 export KAJO_COMP_NO_XWAYLAND=1
 export KAJO_DEFAULTS_DIR="$(cd "$(dirname "$0")/../../data/defaults" && pwd)"
 unset WAYLAND_DISPLAY DISPLAY WAYLAND_SOCKET KAJO_COMP_SOCKET NIRI_SOCKET KAJO_CONFIG_DIR
-# Private runtime dir so the test never touches the user's live sockets
+# Private runtime/state dirs so the test never touches the user's live sockets or session logs
 RT="$(mktemp -d)"
 export XDG_RUNTIME_DIR="$RT"
+export XDG_STATE_HOME="$RT/state"
 trap 'rm -rf "$RT"' EXIT
 
 check() { # name expected actual
@@ -731,5 +732,120 @@ XDG_CONFIG_HOME="$RELOAD_HOLD_CFG" timeout 30 "$KC" -q --exit-with-command -- sh
     \"$KC\" msg get-workspaces | grep -q '\"ok\"'
 " || RELOAD_HOLD_RC=1
 check "virtual keyboard hold on reload-config bind past repeat delay (valid + broken config)" 0 $RELOAD_HOLD_RC
+
+# Regression suite (#18 P0-4/P0-5/P0-6, P1-12, P1-36, P2-4):
+# - get-lock-state / GetLockState IPC contract
+# - ext-session-lock-v1 locked emission with 0 enabled outputs (after power-off-monitors)
+# - DPMS-blanked wake on virtual keyboard activity after 250ms debounce
+# - vrr_supported field in get-outputs JSON
+# - exclusive-keyboard layer surface destroy-without-unmap restores focus
+# - IPC HANGUP read-before-close & 0600 socket permissions
+# - Shift-only switcher bind confirms on Shift release
+HARDEN_CFG="$RT/harden-cfg"
+mkdir -p "$HARDEN_CFG/kajo/web"
+cat > "$HARDEN_CFG/kajo/comp.toml" << 'EOF'
+[animations]
+enabled = false
+EOF
+cat > "$HARDEN_CFG/kajo/binds.toml" << 'EOF'
+[[bind]]
+key = "shift+tab"
+action = "next-window"
+EOF
+HARDEN_RC=0
+cat > "$RT/harden.sh" << 'EOS'
+#!/bin/sh
+set -e
+# 1. Socket permissions must be 0600 and get-outputs exposes vrr_supported
+SOCK_MODE=$(stat -c '%a' "$KAJO_COMP_SOCKET")
+[ "$SOCK_MODE" = '600' ]
+"$KC" msg get-outputs | grep -q '"vrr_supported":'
+
+# 2. Both get-lock-state and GetLockState IPC contracts report unlocked -> locked -> unlocked
+python3 - << 'PY'
+import os, socket, json
+def req(payload):
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.connect(os.environ["KAJO_COMP_SOCKET"])
+    s.sendall((json.dumps(payload) + "\n").encode())
+    data = s.recv(4096).decode().strip()
+    s.close()
+    return json.loads(data)
+assert req({"cmd": "get-lock-state"}) == {"ok": {"locked": False}}
+assert req({"Action": "GetLockState"}) == {"Ok": {"Locked": False}}
+PY
+
+"$CL" lock-hold "$RT/lock1.ready" "$RT/lock1.unlock" &
+LPID=$!
+for _ in $(seq 60); do [ -f "$RT/lock1.ready" ] && break; sleep 0.02; done
+[ -f "$RT/lock1.ready" ]
+python3 - << 'PY'
+import os, socket, json
+def req(payload):
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.connect(os.environ["KAJO_COMP_SOCKET"])
+    s.sendall((json.dumps(payload) + "\n").encode())
+    data = s.recv(4096).decode().strip()
+    s.close()
+    return json.loads(data)
+assert req({"cmd": "get-lock-state"}) == {"ok": {"locked": True}}
+assert req({"Action": "GetLockState"}) == {"Ok": {"Locked": True}}
+PY
+touch "$RT/lock1.unlock"
+wait "$LPID"
+
+# 3. Power off monitors, verify lock still emits locked with 0 enabled outputs, then wake via input after 250ms debounce
+"$KC" msg action power-off-monitors | grep -q '"ok"'
+"$KC" msg get-outputs | grep -q '"active":false'
+"$CL" lock-hold "$RT/lock2.ready" "$RT/lock2.unlock" &
+LPID2=$!
+for _ in $(seq 60); do [ -f "$RT/lock2.ready" ] && break; sleep 0.02; done
+[ -f "$RT/lock2.ready" ]
+touch "$RT/lock2.unlock"
+wait "$LPID2"
+
+sleep 0.30
+"$CL" vkbd-hold '' 30 20
+"$KC" msg get-outputs | grep -q '"active":true'
+
+# 4. Exclusive-keyboard layer surface destroyed without unmap restores keyboard focus
+"$CL" layer-excl-destroy
+
+# 5. Fire-and-forget IPC write + immediate close (READABLE|HANGUP) must still execute action
+python3 - << 'PY'
+import os, socket
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.connect(os.environ["KAJO_COMP_SOCKET"])
+s.sendall(b'{"cmd":"action","name":"set-output-brightness","brightness":0.75}\n')
+s.close()
+PY
+for _ in $(seq 40); do
+    if "$KC" msg get-outputs | grep -q '"hdr_brightness":0.750'; then break; fi
+    sleep 0.02
+done
+"$KC" msg get-outputs | grep -q '"hdr_brightness":0.750'
+"$KC" msg action set-output-brightness brightness=1.0 | grep -q '"ok"'
+
+# 6. Unrelated subdir edit under ~/.config/kajo/web/ must not disrupt compositor
+printf 'unrelated = true\n' > "$HARDEN_CFG/kajo/web/test.toml"
+sleep 0.08
+"$KC" msg get-workspaces | grep -q '"ok"'
+
+# 7. Shift-only switcher bind (shift+tab, KEY_TAB=15) confirms on Shift release
+"$CL" hold 2 "$RT/sw-shift.ready" &
+SWPID=$!
+for _ in $(seq 50); do [ -f "$RT/sw-shift.ready" ] && break; sleep 0.02; done
+[ -f "$RT/sw-shift.ready" ]
+BEFORE_WINS=$("$KC" msg get-windows)
+"$CL" vkbd-hold shift 15 40
+AFTER_WINS=$("$KC" msg get-windows)
+[ "$BEFORE_WINS" != "$AFTER_WINS" ]
+rm -f "$RT/sw-shift.ready"
+wait "$SWPID" || true
+EOS
+chmod +x "$RT/harden.sh"
+KC="$KC" CL="$CL" RT="$RT" HARDEN_CFG="$HARDEN_CFG" XDG_CONFIG_HOME="$HARDEN_CFG" \
+    timeout 30 "$KC" -q --exit-with-command -- "$RT/harden.sh" || HARDEN_RC=1
+check "hardening regressions: GetLockState, 0-output lock, DPMS wake, vrr_supported, excl-layer focus, IPC HANGUP, Shift switcher" 0 $HARDEN_RC
 
 exit $fail

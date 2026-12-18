@@ -191,7 +191,11 @@ typedef struct CompServer {
     struct wl_event_source               *signal_sources[3]; /* SIGINT, SIGTERM, SIGCHLD; removed on teardown */
     struct wl_event_source               *watchdog_timer;    /* systemd WatchdogSec heartbeat (Phase 4) */
     struct wl_event_source               *greeter_dpms_timer;/* 5-minute idle DPMS timer in --greeter-mode */
+    struct wl_event_source               *gpu_recovery_idle; /* deferred VK_ERROR_DEVICE_LOST recovery */
     bool                                  greeter_dpms_blanked;
+    bool                                  dpms_blanked;
+    double                                dpms_blanked_at_sec;
+    bool                                  lid_closed;
     void                                 *renderer_lost_ctx; /* talloc ctx for renderer->events.lost */
     uint32_t                              gpu_recovery_count;
     struct wl_list                        outputs;        /* CompOutput.link (FIFO connector order) */
@@ -204,6 +208,8 @@ typedef struct CompServer {
     struct wl_list                        xwayland_wins;  /* CompXWaylandWin.link */
     unsigned                              n_pointers;
     unsigned                              n_touch;
+    bool                                  overlay_touch_active;
+    int32_t                               overlay_touch_id;
     CompTouchTracker                      touch_tracker;
     CompTouchpadSwipe                     touchpad_swipe;
     /* 3-finger drag & flick (spec §3.15 GS1–GS6, comp_drag.c) */
@@ -274,8 +280,10 @@ typedef struct CompOutput {
     struct wlr_scene_output  *scene_output;
     CompVrrPolicy             vrr_policy;
     bool                      vrr_unsupported;
+    bool                      vrr_dirty;
     bool                      was_animating;
     bool                      pending_lock_present;
+    bool                      lock_presented;
     bool                      has_manual_mode;
     char                     *manual_mode;
     bool                      has_manual_scale;
@@ -472,9 +480,12 @@ bool comp_screenshot_handle_key(CompServer *server, uint32_t mods, uint32_t keys
 /* comp_layer.c */
 void comp_layer_init(CompServer *server);
 void comp_layer_arrange(CompServer *server);
+void comp_layer_clear_output(CompServer *server, struct wlr_output *output);
 /* comp_lock_idle.c */
 void comp_lock_idle_init(CompServer *server);
 void comp_lock_idle_notify_activity(CompServer *server);
+void comp_lock_idle_set_dpms_blanked(CompServer *server, bool blanked);
+void comp_lock_idle_on_session_active(CompServer *server, bool active);
 void comp_lock_idle_update_inhibitors(CompServer *server);
 void comp_lock_idle_reconfigure_output(CompServer *server);
 void comp_lock_idle_notify_output_presented(CompServer *server);
@@ -501,6 +512,8 @@ void   comp_input_apply_config(CompServer *server);
 void   comp_input_map_devices_to_output(CompServer *server, struct wlr_output *output);
 void   comp_input_add_keyboard_device(CompServer *server, struct wlr_input_device *dev);
 void     comp_input_update_capabilities(CompServer *server);
+void     comp_input_disarm_all_repeats(CompServer *server);
+void     comp_input_cancel_all_touches(CompServer *server);
 void     comp_input_refresh_pointer_focus(CompServer *server, uint32_t time_msec);
 uint32_t comp_input_mods_from_wlr(uint32_t wlr_mods);
 bool     comp_input_switch_keyboard_layout(CompServer *server, int idx);

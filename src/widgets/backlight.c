@@ -1,5 +1,7 @@
 #include <gtk/gtk.h>
 #include "widget.h"
+#include "../common/alive_token.h"
+#include "../common/kajo_widget_detach.h"
 #include "../config.h"
 #include "../hardware/hw_caps.h"
 #include "../hardware/kbd_backlight.h"
@@ -36,6 +38,7 @@ typedef struct {
     GtkWidget   *sw_autorotate;
     GtkWidget   *settings_btn;
 
+    KajoAliveToken *alive;
     gboolean     updating_ui;
 } BacklightWidget;
 
@@ -275,11 +278,14 @@ on_scale_display_changed(GtkRange *range, gpointer user_data)
 static void
 apply_kbd_level(BacklightWidget *bl, gint level)
 {
-    if (!bl || bl->updating_ui)
+    if (!bl || bl->updating_ui || !bl->alive)
         return;
+    g_autoptr(KajoAliveToken) tok = kajo_alive_token_ref(bl->alive);
     shell_kbd_backlight_set_level(level);
     backlight_save_config_Order(bl, level, -1, -1);
-    backlight_refresh_ui(bl);
+    bl = kajo_alive_token_get(tok);
+    if (bl)
+        backlight_refresh_ui(bl);
 }
 
 static void
@@ -312,11 +318,14 @@ on_btn_kbd_high_toggled(GtkToggleButton *btn, gpointer user_data)
 static void
 apply_kbd_timeout(BacklightWidget *bl, gint timeout_sec)
 {
-    if (!bl || bl->updating_ui)
+    if (!bl || bl->updating_ui || !bl->alive)
         return;
+    g_autoptr(KajoAliveToken) tok = kajo_alive_token_ref(bl->alive);
     shell_kbd_backlight_set_timeout_sec(timeout_sec);
     backlight_save_config_Order(bl, -1, timeout_sec, -1);
-    backlight_refresh_ui(bl);
+    bl = kajo_alive_token_get(tok);
+    if (bl)
+        backlight_refresh_ui(bl);
 }
 
 static void
@@ -351,11 +360,13 @@ static gboolean
 on_autorotate_state_set(GtkSwitch *sw G_GNUC_UNUSED, gboolean state, gpointer user_data)
 {
     BacklightWidget *bl = (BacklightWidget *)user_data;
-    if (!bl || bl->updating_ui)
+    if (!bl || bl->updating_ui || !bl->alive)
         return FALSE;
 
+    g_autoptr(KajoAliveToken) tok = kajo_alive_token_ref(bl->alive);
     backlight_save_config_Order(bl, -1, -1, state ? 1 : 0);
-    if (bl->base.app && bl->base.app->posture_manager) {
+    bl = kajo_alive_token_get(tok);
+    if (bl && bl->base.app && bl->base.app->posture_manager) {
         shell_posture_manager_reload_config(bl->base.app->posture_manager);
     }
     return FALSE;
@@ -444,6 +455,7 @@ static ShellWidget *
 backlight_create(ShellCompositor *compositor G_GNUC_UNUSED)
 {
     BacklightWidget *bl = g_new0(BacklightWidget, 1);
+    bl->alive = kajo_alive_token_new(bl);
 
     bl->panel_image = gtk_image_new_from_icon_name("tb-sun-symbolic");
     gtk_image_set_pixel_size(GTK_IMAGE(bl->panel_image), shell_widget_get_icon_size((ShellWidget *)bl));
@@ -475,28 +487,13 @@ backlight_destroy(ShellWidget *widget)
         return;
 
     bl->updating_ui = TRUE;
-    if (bl->scale_display)
-        g_signal_handlers_disconnect_by_data(bl->scale_display, bl);
-    if (bl->btn_kbd_wake)
-        g_signal_handlers_disconnect_by_data(bl->btn_kbd_wake, bl);
-    if (bl->btn_kbd_off)
-        g_signal_handlers_disconnect_by_data(bl->btn_kbd_off, bl);
-    if (bl->btn_kbd_low)
-        g_signal_handlers_disconnect_by_data(bl->btn_kbd_low, bl);
-    if (bl->btn_kbd_high)
-        g_signal_handlers_disconnect_by_data(bl->btn_kbd_high, bl);
-    if (bl->btn_timeout_always)
-        g_signal_handlers_disconnect_by_data(bl->btn_timeout_always, bl);
-    if (bl->btn_timeout_30s)
-        g_signal_handlers_disconnect_by_data(bl->btn_timeout_30s, bl);
-    if (bl->btn_timeout_3m)
-        g_signal_handlers_disconnect_by_data(bl->btn_timeout_3m, bl);
-    if (bl->sw_autorotate)
-        g_signal_handlers_disconnect_by_data(bl->sw_autorotate, bl);
-    if (bl->settings_btn)
-        g_signal_handlers_disconnect_by_data(bl->settings_btn, bl);
+    kajo_alive_token_invalidate(bl->alive);
+    g_clear_pointer(&bl->alive, kajo_alive_token_unref);
+
+    if (bl->button)
+        kajo_widget_disconnect_tree_by_data(bl->button, bl);
     if (bl->popover)
-        g_signal_handlers_disconnect_by_data(bl->popover, bl);
+        kajo_widget_disconnect_tree_by_data(bl->popover, bl);
 
     g_free(bl);
 }
@@ -519,10 +516,12 @@ backlight_enable(ShellWidget *widget)
     }
 
     const ShellHwCaps *caps = shell_hw_caps_get(FALSE);
-    gboolean supported = caps && (caps->has_display_backlight ||
-                                  caps->kbd_bl_backend != KBD_BL_NONE ||
-                                  caps->has_hinge_sensor ||
-                                  caps->has_accel_sensor);
+    gboolean has_disp = (caps && caps->has_display_backlight) ||
+                        (shell_hw_caps_get_display_brightness_pct(caps) >= 0);
+    gboolean supported = has_disp ||
+                         (caps && (caps->kbd_bl_backend != KBD_BL_NONE ||
+                                   caps->has_hinge_sensor ||
+                                   caps->has_accel_sensor));
     gtk_widget_set_visible(bl->button, supported);
     if (supported) {
         backlight_refresh_ui(bl);

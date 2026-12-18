@@ -1549,6 +1549,202 @@ test_transfer_progress_and_headless_paste(void)
     g_ptr_array_unref(del);
 }
 
+static void
+test_audit_regression_fixes(void)
+{
+    g_autofree char *tmp = g_dir_make_tmp("kajo-files-audit-XXXXXX", NULL);
+    g_assert_nonnull(tmp);
+
+    /* 1. P0-1: Archive symlink escape & g_mkdir_with_parents directory traversal */
+    g_autofree char *outside_dir = g_build_filename(tmp, "outside_target", NULL);
+    g_autofree char *ext_dest = g_build_filename(tmp, "ext_dest", NULL);
+    g_assert_cmpint(g_mkdir_with_parents(outside_dir, 0755), ==, 0);
+    g_assert_cmpint(g_mkdir_with_parents(ext_dest, 0755), ==, 0);
+
+    g_autofree char *sym_tar = g_build_filename(tmp, "symlink_escape.tar", NULL);
+    const TarSpec sym_specs[] = {
+        { "pkg/a", AE_IFLNK, NULL, 0777, outside_dir, NULL },
+        { "pkg/a/evil_abs/payload.txt", AE_IFREG, "pwn", 0644, NULL, NULL },
+        { "pkg/b", AE_IFLNK, NULL, 0777, "../../outside_target", NULL },
+        { "pkg/b/evil_rel/payload.txt", AE_IFREG, "pwn", 0644, NULL, NULL },
+        { "pkg/good.txt", AE_IFREG, "safe", 0644, NULL, NULL },
+        { "pkg/sub/safe_link", AE_IFLNK, NULL, 0777, "../good.txt", NULL },
+    };
+    write_test_tar(sym_tar, sym_specs, G_N_ELEMENTS(sym_specs));
+
+    g_autoptr(GFile) sym_arch = g_file_new_for_path(sym_tar);
+    g_autoptr(GFile) ext_dest_f = g_file_new_for_path(ext_dest);
+    MsgState st = { .loop = g_main_loop_new(NULL, FALSE) };
+    kajo_files_op_extract_archive_async(sym_arch, ext_dest_f, NULL, on_msg_done, &st);
+    g_main_loop_run(st.loop);
+    g_assert_no_error(st.err);
+    g_assert_true(st.ok);
+
+    g_autofree char *evil_abs_dir = g_build_filename(outside_dir, "evil_abs", NULL);
+    g_autofree char *evil_rel_dir = g_build_filename(outside_dir, "evil_rel", NULL);
+    g_autofree char *out_pkg = g_build_filename(ext_dest, "pkg", NULL);
+    g_autofree char *out_a = g_build_filename(out_pkg, "a", NULL);
+    g_autofree char *out_b = g_build_filename(out_pkg, "b", NULL);
+    g_autofree char *out_good = g_build_filename(out_pkg, "good.txt", NULL);
+    g_autofree char *out_safe_link = g_build_filename(out_pkg, "sub", "safe_link", NULL);
+    g_assert_false(g_file_test(evil_abs_dir, G_FILE_TEST_EXISTS));
+    g_assert_false(g_file_test(evil_rel_dir, G_FILE_TEST_EXISTS));
+    g_assert_false(g_file_test(out_a, G_FILE_TEST_IS_SYMLINK));
+    g_assert_false(g_file_test(out_b, G_FILE_TEST_IS_SYMLINK));
+    g_assert_true(g_file_test(out_good, G_FILE_TEST_IS_REGULAR));
+    g_assert_true(g_file_test(out_safe_link, G_FILE_TEST_IS_SYMLINK));
+    msg_state_clear(&st);
+
+    /* 2. P1-2: Streaming archive entry with unset size extracts full data (not 0 bytes) */
+    g_autofree char *stream_zip = g_build_filename(tmp, "streaming.zip", NULL);
+    {
+        struct archive *w = archive_write_new();
+        g_assert_cmpint(archive_write_set_format_zip(w), ==, ARCHIVE_OK);
+        g_assert_cmpint(archive_write_open_filename(w, stream_zip), ==, ARCHIVE_OK);
+        struct archive_entry *e = archive_entry_new();
+        archive_entry_set_pathname(e, "streamed.txt");
+        archive_entry_set_filetype(e, AE_IFREG);
+        archive_entry_set_perm(e, 0644);
+        archive_entry_unset_size(e);
+        g_assert_cmpint(archive_write_header(w, e), >=, ARCHIVE_WARN);
+        const char *payload = "streaming-zip-payload-12345";
+        g_assert_cmpint(archive_write_data(w, payload, strlen(payload)), ==, (la_ssize_t)strlen(payload));
+        archive_entry_free(e);
+        archive_write_close(w);
+        archive_write_free(w);
+    }
+    g_autofree char *stream_out = g_build_filename(tmp, "stream_out", NULL);
+    g_assert_cmpint(g_mkdir_with_parents(stream_out, 0755), ==, 0);
+    g_autoptr(GFile) stream_arch_f = g_file_new_for_path(stream_zip);
+    g_autoptr(GFile) stream_out_f = g_file_new_for_path(stream_out);
+    kajo_files_op_extract_archive_async(stream_arch_f, stream_out_f, NULL, on_msg_done, &st);
+    g_main_loop_run(st.loop);
+    g_assert_no_error(st.err);
+    g_assert_true(st.ok);
+    g_autofree char *streamed_file = g_build_filename(stream_out, "streamed.txt", NULL);
+    g_autofree char *streamed_data = NULL;
+    g_assert_true(g_file_get_contents(streamed_file, &streamed_data, NULL, NULL));
+    g_assert_cmpstr(streamed_data, ==, "streaming-zip-payload-12345");
+    msg_state_clear(&st);
+
+    /* 3. P0-2: Copy/move folder into self, descendant, or symlink-aliased descendant rejected */
+    g_autofree char *foo_dir = g_build_filename(tmp, "foo", NULL);
+    g_autofree char *foo_sub = g_build_filename(foo_dir, "sub", NULL);
+    g_autofree char *foo_link = g_build_filename(tmp, "foo_link", NULL);
+    g_autofree char *foo_file = g_build_filename(foo_dir, "data.txt", NULL);
+    g_assert_cmpint(g_mkdir_with_parents(foo_sub, 0755), ==, 0);
+    g_assert_true(g_file_set_contents(foo_file, "hello", -1, NULL));
+    g_assert_cmpint(symlink(foo_dir, foo_link), ==, 0);
+
+    g_autoptr(GFile) g_foo = g_file_new_for_path(foo_dir);
+    g_autoptr(GFile) g_foo_sub = g_file_new_for_path(foo_sub);
+    g_autofree char *foo_link_sub = g_build_filename(foo_link, "sub", NULL);
+    g_autoptr(GFile) g_foo_link_sub = g_file_new_for_path(foo_link_sub);
+    g_autoptr(GPtrArray) foo_arr = g_ptr_array_new_with_free_func(g_object_unref);
+    g_ptr_array_add(foo_arr, g_object_ref(g_foo));
+
+    /* Self copy */
+    kajo_files_op_transfer_async(foo_arr, g_foo, FALSE, NULL, on_msg_done, &st);
+    g_main_loop_run(st.loop);
+    g_assert_false(st.ok);
+    g_assert_true(g_error_matches(st.err, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT));
+    msg_state_clear(&st);
+
+    /* Descendant copy */
+    kajo_files_op_transfer_async(foo_arr, g_foo_sub, FALSE, NULL, on_msg_done, &st);
+    g_main_loop_run(st.loop);
+    g_assert_false(st.ok);
+    g_assert_true(g_error_matches(st.err, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT));
+    msg_state_clear(&st);
+
+    /* Symlink-aliased descendant copy */
+    kajo_files_op_transfer_async(foo_arr, g_foo_link_sub, FALSE, NULL, on_msg_done, &st);
+    g_main_loop_run(st.loop);
+    g_assert_false(st.ok);
+    g_assert_true(g_error_matches(st.err, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT));
+    msg_state_clear(&st);
+
+    /* 4. P2-6: Failed cut-paste preserves cut clipboard until a valid paste succeeds */
+    kajo_files_clipboard_set(foo_arr, TRUE);
+    g_assert_true(kajo_files_clipboard_has_files());
+    kajo_files_clipboard_paste_async(g_foo_sub, NULL, on_msg_done, &st);
+    g_main_loop_run(st.loop);
+    g_assert_false(st.ok);
+    g_assert_true(kajo_files_clipboard_has_files()); /* preserved on failure! */
+    msg_state_clear(&st);
+
+    g_autofree char *valid_dest = g_build_filename(tmp, "valid_dest", NULL);
+    g_assert_cmpint(g_mkdir_with_parents(valid_dest, 0755), ==, 0);
+    g_autoptr(GFile) g_valid_dest = g_file_new_for_path(valid_dest);
+    kajo_files_clipboard_paste_async(g_valid_dest, NULL, on_msg_done, &st);
+    g_main_loop_run(st.loop);
+    g_assert_no_error(st.err);
+    g_assert_true(st.ok);
+    g_assert_false(kajo_files_clipboard_has_files()); /* cleared only on success! */
+    msg_state_clear(&st);
+
+    /* 5. P1-3: Broken symlink at destination is not overwritten on copy */
+    g_autofree char *broken_dst = g_build_filename(tmp, "broken_dst", NULL);
+    g_assert_cmpint(g_mkdir_with_parents(broken_dst, 0755), ==, 0);
+    g_autofree char *dangling = g_build_filename(broken_dst, "note.txt", NULL);
+    g_assert_cmpint(symlink("/nonexistent/kajo-target-missing", dangling), ==, 0);
+    g_autofree char *src_note = g_build_filename(tmp, "note.txt", NULL);
+    g_assert_true(g_file_set_contents(src_note, "fresh", -1, NULL));
+
+    g_autoptr(GFile) g_src_note = g_file_new_for_path(src_note);
+    g_autoptr(GFile) g_broken_dst = g_file_new_for_path(broken_dst);
+    g_autoptr(GPtrArray) note_arr = g_ptr_array_new_with_free_func(g_object_unref);
+    g_ptr_array_add(note_arr, g_object_ref(g_src_note));
+    kajo_files_op_transfer_async(note_arr, g_broken_dst, FALSE, NULL, on_msg_done, &st);
+    g_main_loop_run(st.loop);
+    g_assert_no_error(st.err);
+    g_assert_true(st.ok);
+    g_assert_true(g_file_test(dangling, G_FILE_TEST_IS_SYMLINK)); /* intact! */
+    g_autofree char *copied_note = g_build_filename(broken_dst, "note (copy).txt", NULL);
+    g_assert_true(g_file_test(copied_note, G_FILE_TEST_IS_REGULAR));
+    msg_state_clear(&st);
+
+    /* 6. P1-1: Deeply nested directory compression (heap buffer, no 64 KiB/frame stack blowup) */
+    g_autofree char *deep_root = g_build_filename(tmp, "deep_root", NULL);
+    g_autofree char *deep_cur = g_strdup(deep_root);
+    for (int d = 0; d < 40; d++) {
+        char *next = g_strdup_printf("%s/d%d", deep_cur, d);
+        g_free(deep_cur);
+        deep_cur = next;
+    }
+    g_assert_cmpint(g_mkdir_with_parents(deep_cur, 0755), ==, 0);
+    g_autofree char *deep_leaf = g_build_filename(deep_cur, "leaf.txt", NULL);
+    g_assert_true(g_file_set_contents(deep_leaf, "deep-ok", -1, NULL));
+    g_autoptr(GFile) g_deep_root = g_file_new_for_path(deep_root);
+    g_autoptr(GFile) g_tmp_dir = g_file_new_for_path(tmp);
+    g_autoptr(GPtrArray) deep_arr = g_ptr_array_new_with_free_func(g_object_unref);
+    g_ptr_array_add(deep_arr, g_object_ref(g_deep_root));
+    kajo_files_op_compress_async(deep_arr, g_tmp_dir, "deep.tar.gz", NULL, on_msg_done, &st);
+    g_main_loop_run(st.loop);
+    g_assert_no_error(st.err);
+    g_assert_true(st.ok);
+    msg_state_clear(&st);
+
+    /* 7. P2-8: Non-UTF-8 raw POSIX filename safely sanitized before casefolding */
+    const char raw_non_utf8[] = "bad_\xFF\xFE_file.txt";
+    g_autoptr(KajoFileItem) bad_utf8_item = kajo_file_item_new_manual(
+        NULL, raw_non_utf8, raw_non_utf8, "text/plain", 10, 0, 0644, FALSE, FALSE);
+    g_assert_nonnull(bad_utf8_item);
+    g_assert_true(g_utf8_validate(kajo_file_item_get_display_name(bad_utf8_item), -1, NULL));
+    g_assert_true(kajo_file_item_matches_filter(bad_utf8_item, TRUE, "bad_"));
+
+    g_main_loop_unref(st.loop);
+
+    g_autoptr(GFile) cleanup = g_file_new_for_path(tmp);
+    GPtrArray *del = g_ptr_array_new_with_free_func(g_object_unref);
+    g_ptr_array_add(del, g_object_ref(cleanup));
+    AsyncTestState ast = { .loop = g_main_loop_new(NULL, FALSE) };
+    kajo_files_op_delete_permanent_async(del, NULL, on_test_op_done, &ast);
+    g_main_loop_run(ast.loop);
+    g_main_loop_unref(ast.loop);
+    g_ptr_array_unref(del);
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -1577,6 +1773,7 @@ main(int argc, char *argv[])
     g_test_add_func("/files/network-uri-and-shortcut-items", test_network_uri_and_shortcut_items);
     g_test_add_func("/files/dnd-validation-and-actions", test_dnd_validation_and_actions);
     g_test_add_func("/files/transfer-progress-and-paste", test_transfer_progress_and_headless_paste);
+    g_test_add_func("/files/audit-regression-fixes", test_audit_regression_fixes);
 
     return g_test_run();
 }

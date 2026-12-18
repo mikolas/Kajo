@@ -511,10 +511,10 @@ action_reset_ide_defaults(gpointer user_data)
     select_ide_scheme(self, 0, FALSE);
     gtk_drop_down_set_selected(GTK_DROP_DOWN(self->combo_font), 0);
     gtk_range_set_value(GTK_RANGE(self->scale_font_size), 13.0);
-    segmented_group_set_selected(self->seg_tab_width, 0);
+    segmented_group_set_selected(self->seg_tab_width, 1);
     gtk_switch_set_active(GTK_SWITCH(self->sw_spaces), TRUE);
     gtk_switch_set_active(GTK_SWITCH(self->sw_word_wrap), FALSE);
-    gtk_switch_set_active(GTK_SWITCH(self->sw_margin_guide), FALSE);
+    gtk_switch_set_active(GTK_SWITCH(self->sw_margin_guide), TRUE);
     gtk_switch_set_active(GTK_SWITCH(self->sw_minimap), TRUE);
     gtk_switch_set_active(GTK_SWITCH(self->sw_gutter), TRUE);
     gtk_switch_set_active(GTK_SWITCH(self->sw_rel_lines), FALSE);
@@ -544,7 +544,7 @@ on_card_reset_typo_clicked(GtkButton *btn G_GNUC_UNUSED, gpointer user_data)
     self->syncing_ui = TRUE;
     gtk_drop_down_set_selected(GTK_DROP_DOWN(self->combo_font), 0);
     gtk_range_set_value(GTK_RANGE(self->scale_font_size), 13.0);
-    segmented_group_set_selected(self->seg_tab_width, 0);
+    segmented_group_set_selected(self->seg_tab_width, 1);
     gtk_switch_set_active(GTK_SWITCH(self->sw_spaces), TRUE);
     self->syncing_ui = FALSE;
 
@@ -670,7 +670,13 @@ action_save_ide(gpointer user_data)
         strip_magnetic,
         self->draft_remaps,
     };
-    kajo_config_store_update_ide(NULL, mutate_save_ide, &ctx, NULL);
+    g_autoptr(GError) err = NULL;
+    if (!kajo_config_store_update_ide(NULL, mutate_save_ide, &ctx, &err)) {
+        settings_page_set_dirty(GTK_WIDGET(self), TRUE);
+        settings_page_set_live_status(GTK_WIDGET(self), "SAVE FAILED",
+                                      err ? err->message : "Failed to save ide.toml");
+        return;
+    }
 
     self->saved_scheme_idx     = s_idx;
     self->saved_font_idx       = f_idx;
@@ -894,17 +900,18 @@ ide_build_card_typography(SettingsPageIde *self, KajoIdeCfgRef *config,
         ? config->font_size_px
         : 13;
     GtkWidget *size_wrap = create_scale_with_badge(
-        10.0, 24.0, 1.0, (double)init_px, "%.0fPX", &self->scale_font_size, NULL);
+        9.0, 28.0, 1.0, (double)init_px, "%.0fPX", &self->scale_font_size, NULL);
     gtk_box_append(GTK_BOX(card_typo), create_boxed_row(
         "🔍",
         "Editor Font Size",
         "Live zoom also available via Ctrl++ / Ctrl+- / Ctrl+0",
         size_wrap));
 
-    guint init_tab_idx = 0;
+    guint init_tab_idx = 1;
     if (config) {
-        if (config->tab_width == 4) init_tab_idx = 1;
+        if (config->tab_width == 2) init_tab_idx = 0;
         else if (config->tab_width == 8) init_tab_idx = 2;
+        else init_tab_idx = 1;
     }
     self->seg_tab_width = create_segmented_group(IDE_TAB_LABELS, init_tab_idx);
     gtk_box_append(GTK_BOX(card_typo), create_boxed_row(
@@ -986,7 +993,7 @@ ide_build_card_chrome(SettingsPageIde *self, KajoIdeCfgRef *config)
 
     self->sw_margin_guide = gtk_switch_new();
     gtk_widget_set_valign(self->sw_margin_guide, GTK_ALIGN_CENTER);
-    gtk_switch_set_active(GTK_SWITCH(self->sw_margin_guide), config ? config->show_margin_guide : FALSE);
+    gtk_switch_set_active(GTK_SWITCH(self->sw_margin_guide), config ? config->show_margin_guide : TRUE);
     gtk_box_append(GTK_BOX(card_chrome), create_boxed_row(
         "│",
         "Margin Guide at Column 100",

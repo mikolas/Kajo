@@ -46,6 +46,27 @@ typedef struct _SettingsPageModClass {
 G_DEFINE_TYPE(SettingsPageMod, settings_page_mod, GTK_TYPE_BOX)
 G_DEFINE_AUTOPTR_CLEANUP_FUNC(SettingsPageMod, g_object_unref)
 
+static int
+mod_normalize_timeout_sec(double raw)
+{
+    int v = (int)(raw + 0.5);
+    return (v < 60) ? 0 : CLAMP(v, 60, 600);
+}
+
+static void
+sync_mod_timeout_badge(SettingsPageMod *self)
+{
+    if (!self || !self->scale_timeout || !self->lbl_timeout_badge)
+        return;
+    int timeout = mod_normalize_timeout_sec(gtk_range_get_value(GTK_RANGE(self->scale_timeout)));
+    if (timeout == 0) {
+        gtk_label_set_text(GTK_LABEL(self->lbl_timeout_badge), "INFINITE");
+    } else {
+        g_autofree gchar *txt = g_strdup_printf("%dS", timeout);
+        gtk_label_set_text(GTK_LABEL(self->lbl_timeout_badge), txt);
+    }
+}
+
 static gboolean
 mod_page_compute_dirty(SettingsPageMod *self)
 {
@@ -57,7 +78,7 @@ mod_page_compute_dirty(SettingsPageMod *self)
     int   stereo  = CLAMP((int)(gtk_range_get_value(GTK_RANGE(self->scale_stereo)) + 0.5), 0, 100);
     guint end_idx = segmented_group_get_selected(self->seg_end_action);
     guint sid_idx = segmented_group_get_selected(self->seg_sid_model);
-    int   timeout = CLAMP((int)(gtk_range_get_value(GTK_RANGE(self->scale_timeout)) + 0.5), 60, 600);
+    int   timeout = mod_normalize_timeout_sec(gtk_range_get_value(GTK_RANGE(self->scale_timeout)));
     gboolean ext  = gtk_switch_get_active(GTK_SWITCH(self->sw_auto_extract));
     const char *hvsc = gtk_editable_get_text(GTK_EDITABLE(self->entry_hvsc));
 
@@ -85,7 +106,7 @@ update_mod_telemetry_and_dirty(SettingsPageMod *self)
     guint led_idx = MIN(segmented_group_get_selected(self->seg_led), 2u);
     int   stereo  = CLAMP((int)(gtk_range_get_value(GTK_RANGE(self->scale_stereo)) + 0.5), 0, 100);
     guint sid_idx = MIN(segmented_group_get_selected(self->seg_sid_model), 2u);
-    int   timeout = CLAMP((int)(gtk_range_get_value(GTK_RANGE(self->scale_timeout)) + 0.5), 60, 600);
+    int   timeout = mod_normalize_timeout_sec(gtk_range_get_value(GTK_RANGE(self->scale_timeout)));
 
     g_autofree gchar *paula_str = g_strdup_printf("%s + LED %s",
                                                   MOD_FILTER_LABELS[flt_idx],
@@ -103,8 +124,9 @@ update_mod_telemetry_and_dirty(SettingsPageMod *self)
     else
         stereo_str = g_strdup_printf("%d%% SEP", stereo);
 
-    g_autofree gchar *timeout_str = g_strdup_printf("%dS (%02d:%02d)",
-                                                    timeout, timeout / 60, timeout % 60);
+    g_autofree gchar *timeout_str = (timeout == 0)
+        ? g_strdup("INFINITE")
+        : g_strdup_printf("%dS (%02d:%02d)", timeout, timeout / 60, timeout % 60);
 
     settings_page_set_counter(page, 0, "PAULA", paula_str, "accent");
     settings_page_set_counter(page, 1, "SID CHIP", sid_str, (sid_idx == 0) ? NULL : "warn");
@@ -126,7 +148,9 @@ on_mod_segmented_changed(GtkWidget *group G_GNUC_UNUSED,
 static void
 on_mod_scale_changed(GtkRange *range G_GNUC_UNUSED, gpointer user_data)
 {
-    update_mod_telemetry_and_dirty((SettingsPageMod *)user_data);
+    SettingsPageMod *self = (SettingsPageMod *)user_data;
+    sync_mod_timeout_badge(self);
+    update_mod_telemetry_and_dirty(self);
 }
 
 static void
@@ -221,6 +245,7 @@ action_reset_mod_defaults(gpointer user_data)
     gtk_editable_set_text(GTK_EDITABLE(self->entry_hvsc), "");
     self->syncing_ui = FALSE;
 
+    sync_mod_timeout_badge(self);
     update_mod_telemetry_and_dirty(self);
 }
 
@@ -243,6 +268,7 @@ action_revert_mod(gpointer user_data)
                           self->saved_hvsc_path ? self->saved_hvsc_path : "");
     self->syncing_ui = FALSE;
 
+    sync_mod_timeout_badge(self);
     update_mod_telemetry_and_dirty(self);
 }
 
@@ -284,7 +310,7 @@ action_save_mod(gpointer user_data)
     int   stereo  = CLAMP((int)(gtk_range_get_value(GTK_RANGE(self->scale_stereo)) + 0.5), 0, 100);
     guint end_idx = MIN(segmented_group_get_selected(self->seg_end_action), 2u);
     guint sid_idx = MIN(segmented_group_get_selected(self->seg_sid_model), 2u);
-    int   timeout = CLAMP((int)(gtk_range_get_value(GTK_RANGE(self->scale_timeout)) + 0.5), 60, 600);
+    int   timeout = mod_normalize_timeout_sec(gtk_range_get_value(GTK_RANGE(self->scale_timeout)));
     gboolean ext  = gtk_switch_get_active(GTK_SWITCH(self->sw_auto_extract));
 
     g_autofree gchar *hvsc_trimmed = g_strdup(gtk_editable_get_text(GTK_EDITABLE(self->entry_hvsc)));
@@ -301,7 +327,13 @@ action_save_mod(gpointer user_data)
         ext,
         hvsc_trimmed ? hvsc_trimmed : "",
     };
-    kajo_config_store_update_mod(NULL, mutate_save_mod, &ctx, NULL);
+    g_autoptr(GError) err = NULL;
+    if (!kajo_config_store_update_mod(NULL, mutate_save_mod, &ctx, &err)) {
+        settings_page_set_dirty(GTK_WIDGET(self), TRUE);
+        settings_page_set_live_status(GTK_WIDGET(self), "SAVE FAILED",
+                                      err ? err->message : "Failed to save mod.toml");
+        return;
+    }
 
     self->saved_filter_idx   = flt_idx;
     self->saved_led_idx      = led_idx;
@@ -399,7 +431,7 @@ build_page_mod(void)
     int   stereo  = cfg ? CLAMP(cfg->stereo_sep_pct, 0, 100) : 70;
     guint end_idx = cfg ? MIN((guint)cfg->end_action,  2u) : 0u;
     guint sid_idx = cfg ? MIN((guint)cfg->sid_model,   2u) : 0u;
-    int   timeout = cfg ? CLAMP(cfg->uade_timeout_sec, 60, 600) : 180;
+    int   timeout = cfg ? ((cfg->uade_timeout_sec == 0) ? 0 : CLAMP(cfg->uade_timeout_sec, 60, 600)) : 180;
     gboolean ext  = cfg ? cfg->auto_extract_archives : TRUE;
     gchar *hvsc   = g_strdup((cfg && cfg->hvsc_path) ? cfg->hvsc_path : "");
 
@@ -473,13 +505,14 @@ build_page_mod(void)
         self->seg_sid_model));
 
     GtkWidget *timeout_wrap = create_scale_with_badge(
-        60.0, 600.0, 15.0, (double)timeout, "%.0fS",
+        0.0, 600.0, 15.0, (double)timeout, "%.0fS",
         &self->scale_timeout, &self->lbl_timeout_badge);
-    g_signal_connect(self->scale_timeout, "value-changed", G_CALLBACK(on_mod_scale_changed), self);
+    sync_mod_timeout_badge(self);
+    g_signal_connect_after(self->scale_timeout, "value-changed", G_CALLBACK(on_mod_scale_changed), self);
     gtk_box_append(GTK_BOX(card_sid), create_boxed_row(
         "⌛",
         "Endless Chiptune & Subsong Timeout",
-        "Fallback length when HVSC Songlengths.md5 or tag is absent",
+        "0 = Infinite; 60..600s fallback when HVSC Songlengths.md5 or tag is absent",
         timeout_wrap));
 
     self->sw_auto_extract = gtk_switch_new();

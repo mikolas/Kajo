@@ -20,6 +20,7 @@ unset WAYLAND_DISPLAY DISPLAY WAYLAND_SOCKET KAJO_COMP_SOCKET NIRI_SOCKET KAJO_C
 
 RT="$(mktemp -d)"
 export XDG_RUNTIME_DIR="$RT"
+export XDG_STATE_HOME="$RT/state"
 trap 'rm -rf "$RT"' EXIT
 
 if [ -f /usr/share/vulkan/explicit_layer.d/VkLayer_khronos_validation.json ]; then

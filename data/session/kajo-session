@@ -186,7 +186,7 @@ cleanup_login_session() {
         systemctl --user start kajo-shutdown.target >/dev/null 2>&1 || true
         systemctl --user stop graphical-session.target >/dev/null 2>&1 || true
         systemctl --user unset-environment \
-            WAYLAND_DISPLAY DISPLAY XDG_CURRENT_DESKTOP \
+            WAYLAND_DISPLAY DISPLAY XDG_SESSION_ID XDG_CURRENT_DESKTOP \
             XDG_SESSION_DESKTOP KAJO_COMP_SOCKET NIRI_SOCKET SWAYSOCK >/dev/null 2>&1 || true
     fi
 }
@@ -195,7 +195,7 @@ trap cleanup_login_session EXIT
 if command -v systemctl >/dev/null 2>&1 && [ "${KAJO_COMP_NO_DBUS_ENV:-0}" != "1" ]; then
     systemctl --user reset-failed >/dev/null 2>&1 || true
     systemctl --user import-environment \
-        PATH SSH_AUTH_SOCK XDG_SESSION_TYPE XDG_CURRENT_DESKTOP \
+        PATH SSH_AUTH_SOCK XDG_SESSION_ID XDG_SESSION_TYPE XDG_CURRENT_DESKTOP \
         XDG_SESSION_DESKTOP ELECTRON_OZONE_PLATFORM_HINT QT_WAYLAND_RECONNECT \
         QT_QPA_PLATFORMTHEME >/dev/null 2>&1 || true
 fi

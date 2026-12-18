@@ -381,6 +381,8 @@ comp_switcher_step(CompServer *s, bool forward, CompSwitchScope scope,
         sw->scope     = scope;
         sw->same_app  = same_app;
         sw->hold_mods = held_mods & (COMP_MOD_ALT | COMP_MOD_SUPER | COMP_MOD_CTRL);
+        if (sw->hold_mods == 0 && (held_mods & COMP_MOD_SHIFT) != 0)
+            sw->hold_mods = COMP_MOD_SHIFT;
         sw->initial_focused_id = s->layout ? comp_layout_focused_window(s->layout) : 0;
 
         talloc_free(sw->filter_app_id);
@@ -401,7 +403,7 @@ comp_switcher_step(CompServer *s, bool forward, CompSwitchScope scope,
 
         /* If no modifier is held and switcher isn't already open, perform an
          * immediate MRU cycle (used by single-shot IPC next-window/previous-window). */
-        if (held_mods == 0) {
+        if (sw->hold_mods == 0) {
             CompWinId target = 0;
             if (sw->n_items >= 2)
                 target = sw->item_ids[forward ? 1 : (sw->n_items - 1)];

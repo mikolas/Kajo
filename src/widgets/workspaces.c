@@ -1,6 +1,7 @@
 #include <gtk/gtk.h>
 #include <string.h>
 #include "widget.h"
+#include "../common/kajo_widget_detach.h"
 #include "../compositor/compositor.h"
 #include "../icons.h"
 
@@ -410,8 +411,10 @@ workspaces_destroy(ShellWidget *widget)
 {
     WorkspacesWidget *ws = (WorkspacesWidget *)widget;
     if (ws) {
-        if (ws->box)
+        if (ws->box) {
+            kajo_widget_disconnect_tree_by_data(ws->box, ws);
             clear_box_children(ws->box);
+        }
         if (ws->compositor) {
             shell_compositor_remove_callbacks(ws->compositor, ws);
         }
@@ -453,12 +456,23 @@ workspaces_disable(ShellWidget *widget)
     }
 }
 
+static void
+workspaces_on_config_changed(ShellWidget *widget)
+{
+    WorkspacesWidget *ws = (WorkspacesWidget *)widget;
+    if (!ws)
+        return;
+    g_clear_pointer(&ws->last_fingerprint, g_free);
+    workspaces_rebuild(ws);
+}
+
 const ShellWidgetClass workspaces_widget_class = {
-    .id         = "workspaces",
-    .name       = "Workspaces",
-    .create     = workspaces_create,
-    .destroy    = workspaces_destroy,
-    .get_widget = workspaces_get_widget,
-    .enable     = workspaces_enable,
-    .disable    = workspaces_disable,
+    .id                = "workspaces",
+    .name              = "Workspaces",
+    .create            = workspaces_create,
+    .destroy           = workspaces_destroy,
+    .get_widget        = workspaces_get_widget,
+    .enable            = workspaces_enable,
+    .disable           = workspaces_disable,
+    .on_config_changed = workspaces_on_config_changed,
 };

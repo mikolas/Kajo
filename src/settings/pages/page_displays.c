@@ -77,6 +77,9 @@ typedef struct _SettingsPageDisplays {
     GtkWidget *sw_posture_disable_touch;
 
     gboolean   syncing_ui;
+    gboolean   pending_clean_on_ipc;
+    guint      refresh_gen;
+    GCancellable *ipc_cancellable;
 } SettingsPageDisplays;
 
 typedef struct _SettingsPageDisplaysClass {
@@ -215,6 +218,7 @@ mark_displays_changed(SettingsPageDisplays *self)
 {
     if (!self || self->syncing_ui)
         return;
+    self->pending_clean_on_ipc = FALSE;
     update_displays_dynamic_subtitles_and_telemetry(self);
     settings_page_set_dirty(GTK_WIDGET(self), TRUE);
 }
@@ -364,7 +368,7 @@ on_displays_preview_ss(gpointer user_data G_GNUC_UNUSED)
     settings_send_ipc_command("screensaver");
 }
 
-static void
+static gboolean
 save_outputs_toml_preserving_others(const char *out_name,
                                     const char *make_model,
                                     const char *mode_str,
@@ -372,18 +376,125 @@ save_outputs_toml_preserving_others(const char *out_name,
                                     const char *orient,
                                     const char *vrr_str,
                                     const char *hdr_str,
-                                    int         hdr_peak_nits)
+                                    int         hdr_peak_nits,
+                                    GError    **error)
 {
-    kajo_config_comp_save_output_rule(
+    return kajo_config_comp_save_output_rule(
         NULL, out_name, make_model, mode_str, scale_buf, orient, vrr_str,
-        hdr_str, hdr_peak_nits, NULL);
+        hdr_str, hdr_peak_nits, error);
+}
+
+static gchar *
+build_set_output_config_json(const char *out_name,
+                             const char *kc_mode,
+                             double      scale,
+                             const char *orient,
+                             const char *vrr_str,
+                             const char *hdr_str,
+                             int         hdr_peak)
+{
+    g_autoptr(JsonBuilder) builder = json_builder_new();
+    json_builder_begin_object(builder);
+    json_builder_set_member_name(builder, "cmd");
+    json_builder_add_string_value(builder, "action");
+    json_builder_set_member_name(builder, "name");
+    json_builder_add_string_value(builder, "set-output-config");
+    json_builder_set_member_name(builder, "output");
+    json_builder_add_string_value(builder, out_name ? out_name : "");
+    json_builder_set_member_name(builder, "mode");
+    json_builder_add_string_value(builder, kc_mode ? kc_mode : "preferred");
+    json_builder_set_member_name(builder, "scale");
+    json_builder_add_double_value(builder, scale);
+    json_builder_set_member_name(builder, "transform");
+    json_builder_add_string_value(builder, orient ? orient : "normal");
+    json_builder_set_member_name(builder, "vrr");
+    json_builder_add_string_value(builder, vrr_str ? vrr_str : "off");
+    json_builder_set_member_name(builder, "hdr");
+    json_builder_add_string_value(builder, hdr_str ? hdr_str : "off");
+    json_builder_set_member_name(builder, "hdr_peak_nits");
+    json_builder_add_int_value(builder, hdr_peak);
+    json_builder_end_object(builder);
+
+    g_autoptr(JsonNode) root = json_builder_get_root(builder);
+    g_autoptr(JsonGenerator) gen = json_generator_new();
+    json_generator_set_root(gen, root);
+    return json_generator_to_data(gen, NULL);
+}
+
+typedef struct {
+    GWeakRef  page_ref;
+    gboolean  use_kajo_comp;
+    guint     gen;
+} DisplaysRefreshReq;
+
+typedef struct {
+    gboolean  use_kajo_comp;
+    guint     gen;
+    gchar    *ipc_resp;
+    int       sdr_white_nits;
+} DisplaysRefreshResult;
+
+static void
+displays_refresh_req_free(gpointer data)
+{
+    DisplaysRefreshReq *req = data;
+    if (!req)
+        return;
+    g_weak_ref_clear(&req->page_ref);
+    g_free(req);
 }
 
 static void
-load_niri_and_config_state(SettingsPageDisplays *self)
+displays_refresh_result_free(gpointer data)
 {
-    if (!self)
+    DisplaysRefreshResult *res = data;
+    if (!res)
         return;
+    g_free(res->ipc_resp);
+    g_free(res);
+}
+
+static void
+displays_refresh_thread_func(GTask        *task,
+                             gpointer      source_object G_GNUC_UNUSED,
+                             gpointer      task_data,
+                             GCancellable *cancellable)
+{
+    DisplaysRefreshReq *req = task_data;
+    if (g_cancellable_is_cancelled(cancellable)) {
+        g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_CANCELLED, "Cancelled");
+        return;
+    }
+
+    DisplaysRefreshResult *res = g_new0(DisplaysRefreshResult, 1);
+    res->use_kajo_comp  = req->use_kajo_comp;
+    res->gen            = req->gen;
+    res->sdr_white_nits = 203;
+
+    if (req->use_kajo_comp) {
+        res->ipc_resp       = kajo_comp_ipc_send_request("{\"cmd\":\"get-outputs\"}");
+        int raw_sdr         = kajo_config_comp_read_sdr_white_nits(NULL);
+        res->sdr_white_nits = (raw_sdr <= 0) ? 203 : CLAMP(raw_sdr, 80, 500);
+    } else {
+        res->ipc_resp = niri_send_ipc_request("\"Outputs\"");
+    }
+
+    if (g_cancellable_is_cancelled(cancellable)) {
+        displays_refresh_result_free(res);
+        g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_CANCELLED, "Cancelled");
+        return;
+    }
+
+    g_task_return_pointer(task, res, displays_refresh_result_free);
+}
+
+static void
+apply_displays_ipc_response(SettingsPageDisplays        *self,
+                            const DisplaysRefreshResult *res)
+{
+    if (!self || !res)
+        return;
+
     self->syncing_ui = TRUE;
 
     g_free(self->out_name);
@@ -400,7 +511,7 @@ load_niri_and_config_state(SettingsPageDisplays *self)
     guint vrr_idx = 0;
     guint hdr_idx = 0;
     int hdr_peak_nits = 0;
-    int sdr_white_nits = 203;
+    int sdr_white_nits = res->sdr_white_nits;
     guint active_mode_idx = 0;
     double current_scale = 1.0;
     g_autofree gchar *current_transform = g_strdup("Normal");
@@ -409,133 +520,123 @@ load_niri_and_config_state(SettingsPageDisplays *self)
     g_array_set_size(self->mode_geoms, 0);
     GtkStringList *slist_res = gtk_string_list_new(NULL);
 
-    gboolean use_kajo_comp = shell_compositor_is_kajo_comp();
-    if (self->card_mon) {
-        section_card_set_badge(self->card_mon, use_kajo_comp ? "outputs.toml" : "10-outputs.kdl", "accent");
-    }
+    gboolean use_kajo_comp = res->use_kajo_comp;
 
-    if (use_kajo_comp) {
-        g_autofree gchar *kc_resp = kajo_comp_ipc_send_request("{\"cmd\":\"get-outputs\"}");
-        if (kc_resp) {
-            g_autoptr(JsonParser) parser = json_parser_new();
-            if (json_parser_load_from_data(parser, kc_resp, -1, NULL)) {
-                JsonNode *root = json_parser_get_root(parser);
-                if (root && JSON_NODE_HOLDS_OBJECT(root)) {
-                    JsonObject *root_obj = json_node_get_object(root);
-                    JsonObject *ok_obj = (json_object_has_member(root_obj, "ok") &&
-                                          !json_object_get_null_member(root_obj, "ok"))
-                                             ? json_object_get_object_member(root_obj, "ok")
+    if (use_kajo_comp && res->ipc_resp) {
+        g_autoptr(JsonParser) parser = json_parser_new();
+        if (json_parser_load_from_data(parser, res->ipc_resp, -1, NULL)) {
+            JsonNode *root = json_parser_get_root(parser);
+            if (root && JSON_NODE_HOLDS_OBJECT(root)) {
+                JsonObject *root_obj = json_node_get_object(root);
+                JsonObject *ok_obj = (json_object_has_member(root_obj, "ok") &&
+                                      !json_object_get_null_member(root_obj, "ok"))
+                                         ? json_object_get_object_member(root_obj, "ok")
+                                         : NULL;
+                JsonArray *outputs_arr = (ok_obj && json_object_has_member(ok_obj, "outputs") &&
+                                          !json_object_get_null_member(ok_obj, "outputs"))
+                                             ? json_object_get_array_member(ok_obj, "outputs")
                                              : NULL;
-                    JsonArray *outputs_arr = (ok_obj && json_object_has_member(ok_obj, "outputs"))
-                                                 ? json_object_get_array_member(ok_obj, "outputs")
-                                                 : NULL;
-                    if (outputs_arr && json_array_get_length(outputs_arr) > 0) {
-                        JsonObject *out_info = json_array_get_object_element(outputs_arr, 0);
-                        for (guint oi = 0; oi < json_array_get_length(outputs_arr); oi++) {
-                            JsonObject *cand = json_array_get_object_element(outputs_arr, oi);
-                            if (cand && json_object_get_boolean_member_with_default(cand, "active", FALSE)) {
-                                out_info = cand;
-                                break;
-                            }
+                if (outputs_arr && json_array_get_length(outputs_arr) > 0) {
+                    JsonObject *out_info = json_array_get_object_element(outputs_arr, 0);
+                    for (guint oi = 0; oi < json_array_get_length(outputs_arr); oi++) {
+                        JsonObject *cand = json_array_get_object_element(outputs_arr, oi);
+                        if (cand && json_object_get_boolean_member_with_default(cand, "active", FALSE)) {
+                            out_info = cand;
+                            break;
                         }
-                        if (out_info) {
-                            const gchar *o_name = json_object_has_member(out_info, "name")
-                                ? json_object_get_string_member(out_info, "name") : "eDP-1";
-                            g_free(self->out_name);
-                            self->out_name = g_strdup(o_name);
+                    }
+                    if (out_info) {
+                        const gchar *o_name = json_object_get_string_member_with_default(out_info, "name", "eDP-1");
+                        g_free(self->out_name);
+                        self->out_name = g_strdup((o_name && *o_name) ? o_name : "eDP-1");
 
-                            const gchar *m_make  = json_object_has_member(out_info, "make") ? json_object_get_string_member(out_info, "make") : "";
-                            const gchar *m_model = json_object_has_member(out_info, "model") ? json_object_get_string_member(out_info, "model") : "";
+                        const gchar *m_make  = json_object_get_string_member_with_default(out_info, "make", "");
+                        const gchar *m_model = json_object_get_string_member_with_default(out_info, "model", "");
+                        g_free(self->make_model);
+                        self->make_model = g_strstrip(g_strdup_printf("%s %s", m_make ? m_make : "", m_model ? m_model : ""));
+                        if (self->make_model[0] == '\0') {
                             g_free(self->make_model);
-                            self->make_model = g_strstrip(g_strdup_printf("%s %s", m_make, m_model));
-                            if (self->make_model[0] == '\0') {
-                                g_free(self->make_model);
-                                self->make_model = g_strdup("Display Output");
-                            }
+                            self->make_model = g_strdup("Display Output");
+                        }
 
-                            self->vrr_avail = TRUE;
-                            const gchar *vrr_s = json_object_has_member(out_info, "vrr")
-                                ? json_object_get_string_member(out_info, "vrr") : "off";
-                            if (g_strcmp0(vrr_s, "on") == 0) {
-                                vrr_idx = 1;
-                                vrr_active = TRUE;
-                            } else if (g_strcmp0(vrr_s, "on-demand") == 0) {
-                                vrr_idx = 2;
-                                vrr_active = TRUE;
-                            }
+                        self->vrr_avail = json_object_get_boolean_member_with_default(
+                            out_info, "vrr_supported", TRUE);
+                        const gchar *vrr_s = json_object_get_string_member_with_default(out_info, "vrr", "off");
+                        if (g_strcmp0(vrr_s, "on") == 0) {
+                            vrr_idx = 1;
+                            vrr_active = TRUE;
+                        } else if (g_strcmp0(vrr_s, "on-demand") == 0) {
+                            vrr_idx = 2;
+                            vrr_active = TRUE;
+                        }
 
-                            self->hdr_supported = json_object_get_boolean_member_with_default(
-                                out_info, "hdr_supported", FALSE);
-                            self->hdr_active = json_object_get_boolean_member_with_default(
-                                out_info, "hdr_active", FALSE);
-                            const gchar *hdr_s = json_object_has_member(out_info, "hdr_policy")
-                                ? json_object_get_string_member(out_info, "hdr_policy") : "off";
-                            if (g_strcmp0(hdr_s, "auto") == 0)
-                                hdr_idx = 1;
-                            else if (g_strcmp0(hdr_s, "on") == 0)
-                                hdr_idx = 2;
-                            if (json_object_has_member(out_info, "hdr_reason"))
-                                self->hdr_reason = g_strdup(json_object_get_string_member(out_info, "hdr_reason"));
-                            if (json_object_has_member(out_info, "hdr_max_nits"))
-                                self->hdr_max_nits = json_object_get_double_member(out_info, "hdr_max_nits");
-                            if (json_object_has_member(out_info, "hdr_headroom"))
-                                self->hdr_headroom = json_object_get_double_member(out_info, "hdr_headroom");
-                            if (json_object_has_member(out_info, "hdr_peak_nits"))
-                                hdr_peak_nits = (int)json_object_get_int_member(out_info, "hdr_peak_nits");
-                            sdr_white_nits = CLAMP(kajo_config_comp_read_sdr_white_nits(NULL), 80, 500);
+                        self->hdr_supported = json_object_get_boolean_member_with_default(
+                            out_info, "hdr_supported", FALSE);
+                        self->hdr_active = json_object_get_boolean_member_with_default(
+                            out_info, "hdr_active", FALSE);
+                        const gchar *hdr_s = json_object_get_string_member_with_default(out_info, "hdr_policy", "off");
+                        if (g_strcmp0(hdr_s, "auto") == 0)
+                            hdr_idx = 1;
+                        else if (g_strcmp0(hdr_s, "on") == 0)
+                            hdr_idx = 2;
+                        const gchar *hdr_r = json_object_get_string_member_with_default(out_info, "hdr_reason", NULL);
+                        if (hdr_r)
+                            self->hdr_reason = g_strdup(hdr_r);
+                        self->hdr_max_nits = json_object_get_double_member_with_default(out_info, "hdr_max_nits", 0.0);
+                        self->hdr_headroom = json_object_get_double_member_with_default(out_info, "hdr_headroom", 1.0);
+                        hdr_peak_nits = (int)json_object_get_int_member_with_default(out_info, "hdr_peak_nits", 0);
 
-                            if (json_object_has_member(out_info, "scale"))
-                                current_scale = json_object_get_double_member(out_info, "scale");
-                            if (json_object_has_member(out_info, "transform")) {
-                                g_free(current_transform);
-                                current_transform = g_strdup(json_object_get_string_member(out_info, "transform"));
-                            }
+                        current_scale = json_object_get_double_member_with_default(out_info, "scale", 1.0);
+                        const gchar *tr_s = json_object_get_string_member_with_default(out_info, "transform", NULL);
+                        if (tr_s && *tr_s) {
+                            g_free(current_transform);
+                            current_transform = g_strdup(tr_s);
+                        }
 
-                            gint64 cur_w = json_object_has_member(out_info, "width") ? json_object_get_int_member(out_info, "width") : 0;
-                            gint64 cur_h = json_object_has_member(out_info, "height") ? json_object_get_int_member(out_info, "height") : 0;
-                            gint64 cur_mhz = json_object_has_member(out_info, "refresh_mhz") ? json_object_get_int_member(out_info, "refresh_mhz") : 0;
+                        gint64 cur_w = json_object_get_int_member_with_default(out_info, "width", 0);
+                        gint64 cur_h = json_object_get_int_member_with_default(out_info, "height", 0);
+                        gint64 cur_mhz = json_object_get_int_member_with_default(out_info, "refresh_mhz", 0);
 
-                            if (json_object_has_member(out_info, "modes")) {
-                                JsonArray *modes_arr = json_object_get_array_member(out_info, "modes");
-                                guint n_modes = modes_arr ? json_array_get_length(modes_arr) : 0;
-                                for (guint i = 0; i < n_modes; i++) {
-                                    JsonObject *m = json_array_get_object_element(modes_arr, i);
-                                    gint64 w = json_object_has_member(m, "width") ? json_object_get_int_member(m, "width") : 0;
-                                    gint64 h = json_object_has_member(m, "height") ? json_object_get_int_member(m, "height") : 0;
-                                    gint64 mhz = json_object_has_member(m, "refresh_mhz") ? json_object_get_int_member(m, "refresh_mhz") : 60000;
-                                    double rr = (double)mhz / 1000.0;
-                                    gboolean pref = json_object_get_boolean_member_with_default(m, "preferred", FALSE);
+                        if (json_object_has_member(out_info, "modes") &&
+                            !json_object_get_null_member(out_info, "modes")) {
+                            JsonArray *modes_arr = json_object_get_array_member(out_info, "modes");
+                            guint n_modes = modes_arr ? json_array_get_length(modes_arr) : 0;
+                            for (guint i = 0; i < n_modes; i++) {
+                                JsonObject *m = json_array_get_object_element(modes_arr, i);
+                                if (!m)
+                                    continue;
+                                gint64 w = json_object_get_int_member_with_default(m, "width", 0);
+                                gint64 h = json_object_get_int_member_with_default(m, "height", 0);
+                                gint64 mhz = json_object_get_int_member_with_default(m, "refresh_mhz", 60000);
+                                double rr = (double)mhz / 1000.0;
+                                gboolean pref = json_object_get_boolean_member_with_default(m, "preferred", FALSE);
 
-                                    if (w == cur_w && h == cur_h && llabs(mhz - cur_mhz) <= 50)
-                                        active_mode_idx = i;
+                                if (w == cur_w && h == cur_h && llabs(mhz - cur_mhz) <= 50)
+                                    active_mode_idx = i;
 
-                                    gchar rr_raw_buf[32];
-                                    g_ascii_formatd(rr_raw_buf, sizeof(rr_raw_buf), "%.3f", rr);
-                                    g_ptr_array_add(self->raw_modes,
-                                                    g_strdup_printf("%" G_GINT64_FORMAT "x%" G_GINT64_FORMAT "@%s", w, h, rr_raw_buf));
+                                gchar rr_raw_buf[32];
+                                g_ascii_formatd(rr_raw_buf, sizeof(rr_raw_buf), "%.3f", rr);
+                                g_ptr_array_add(self->raw_modes,
+                                                g_strdup_printf("%" G_GINT64_FORMAT "x%" G_GINT64_FORMAT "@%s", w, h, rr_raw_buf));
 
-                                    DisplayModeGeom geom = { w, h, rr };
-                                    g_array_append_val(self->mode_geoms, geom);
+                                DisplayModeGeom geom = { w, h, rr };
+                                g_array_append_val(self->mode_geoms, geom);
 
-                                    gchar rr_disp_buf[32];
-                                    g_ascii_formatd(rr_disp_buf, sizeof(rr_disp_buf), "%.2f", rr);
-                                    g_autofree gchar *disp_mode = g_strdup_printf(
-                                        "%" G_GINT64_FORMAT "×%" G_GINT64_FORMAT " @ %sHz%s",
-                                        w, h, rr_disp_buf, pref ? " (Preferred)" : "");
-                                    gtk_string_list_append(slist_res, disp_mode);
-                                }
+                                gchar rr_disp_buf[32];
+                                g_ascii_formatd(rr_disp_buf, sizeof(rr_disp_buf), "%.2f", rr);
+                                g_autofree gchar *disp_mode = g_strdup_printf(
+                                    "%" G_GINT64_FORMAT "×%" G_GINT64_FORMAT " @ %sHz%s",
+                                    w, h, rr_disp_buf, pref ? " (Preferred)" : "");
+                                gtk_string_list_append(slist_res, disp_mode);
                             }
                         }
                     }
                 }
             }
         }
-    }
-
-    g_autofree gchar *ipc_resp = (!use_kajo_comp) ? niri_send_ipc_request("\"Outputs\"") : NULL;
-    if (ipc_resp) {
+    } else if (!use_kajo_comp && res->ipc_resp) {
         g_autoptr(JsonParser) parser = json_parser_new();
-        if (json_parser_load_from_data(parser, ipc_resp, -1, NULL)) {
+        if (json_parser_load_from_data(parser, res->ipc_resp, -1, NULL)) {
             JsonNode *root = json_parser_get_root(parser);
             if (root && JSON_NODE_HOLDS_OBJECT(root)) {
                 JsonObject *root_obj = json_node_get_object(root);
@@ -566,22 +667,20 @@ load_niri_and_config_state(SettingsPageDisplays *self)
                             g_free(self->out_name);
                             self->out_name = g_strdup(out_name);
 
-                            const gchar *m_make  = json_object_has_member(out_info, "make") ? json_object_get_string_member(out_info, "make") : "";
-                            const gchar *m_model = json_object_has_member(out_info, "model") ? json_object_get_string_member(out_info, "model") : "";
+                            const gchar *m_make  = json_object_get_string_member_with_default(out_info, "make", "");
+                            const gchar *m_model = json_object_get_string_member_with_default(out_info, "model", "");
                             g_free(self->make_model);
-                            self->make_model = g_strstrip(g_strdup_printf("%s %s", m_make, m_model));
+                            self->make_model = g_strstrip(g_strdup_printf("%s %s", m_make ? m_make : "", m_model ? m_model : ""));
                             if (self->make_model[0] == '\0') {
                                 g_free(self->make_model);
                                 self->make_model = g_strdup("Display Output");
                             }
 
-                            if (json_object_has_member(out_info, "vrr_supported"))
-                                self->vrr_avail = json_object_get_boolean_member(out_info, "vrr_supported");
-                            if (json_object_has_member(out_info, "vrr_enabled"))
-                                vrr_active = json_object_get_boolean_member(out_info, "vrr_enabled");
+                            self->vrr_avail = json_object_get_boolean_member_with_default(out_info, "vrr_supported", FALSE);
+                            vrr_active = json_object_get_boolean_member_with_default(out_info, "vrr_enabled", FALSE);
                             if (json_object_has_member(out_info, "current_mode")) {
                                 JsonNode *cm_node = json_object_get_member(out_info, "current_mode");
-                                if (cm_node && JSON_NODE_HOLDS_VALUE(cm_node))
+                                if (cm_node && JSON_NODE_HOLDS_VALUE(cm_node) && !JSON_NODE_HOLDS_NULL(cm_node))
                                     active_mode_idx = (guint)json_object_get_int_member(out_info, "current_mode");
                             }
 
@@ -589,11 +688,11 @@ load_niri_and_config_state(SettingsPageDisplays *self)
                                 JsonNode *log_node = json_object_get_member(out_info, "logical");
                                 if (log_node && JSON_NODE_HOLDS_OBJECT(log_node)) {
                                     JsonObject *log_obj = json_node_get_object(log_node);
-                                    if (json_object_has_member(log_obj, "scale"))
-                                        current_scale = json_object_get_double_member(log_obj, "scale");
-                                    if (json_object_has_member(log_obj, "transform")) {
+                                    current_scale = json_object_get_double_member_with_default(log_obj, "scale", 1.0);
+                                    const gchar *tr_s = json_object_get_string_member_with_default(log_obj, "transform", NULL);
+                                    if (tr_s && *tr_s) {
                                         g_free(current_transform);
-                                        current_transform = g_strdup(json_object_get_string_member(log_obj, "transform"));
+                                        current_transform = g_strdup(tr_s);
                                     }
                                 }
                             }
@@ -605,10 +704,12 @@ load_niri_and_config_state(SettingsPageDisplays *self)
                                     guint n_modes = json_array_get_length(modes_arr);
                                     for (guint i = 0; i < n_modes; i++) {
                                         JsonObject *m = json_array_get_object_element(modes_arr, i);
-                                        gint64 w = json_object_has_member(m, "width") ? json_object_get_int_member(m, "width") : 0;
-                                        gint64 h = json_object_has_member(m, "height") ? json_object_get_int_member(m, "height") : 0;
-                                        double rr = json_object_has_member(m, "refresh_rate") ? (json_object_get_int_member(m, "refresh_rate") / 1000.0) : 60.0;
-                                        gboolean pref = json_object_has_member(m, "is_preferred") ? json_object_get_boolean_member(m, "is_preferred") : FALSE;
+                                        if (!m)
+                                            continue;
+                                        gint64 w = json_object_get_int_member_with_default(m, "width", 0);
+                                        gint64 h = json_object_get_int_member_with_default(m, "height", 0);
+                                        double rr = (double)json_object_get_int_member_with_default(m, "refresh_rate", 60000) / 1000.0;
+                                        gboolean pref = json_object_get_boolean_member_with_default(m, "is_preferred", FALSE);
 
                                         gchar rr_raw_buf[32];
                                         g_ascii_formatd(rr_raw_buf, sizeof(rr_raw_buf), "%.3f", rr);
@@ -709,6 +810,62 @@ load_niri_and_config_state(SettingsPageDisplays *self)
     self->saved_hdr_peak_nits  = hdr_peak_nits;
     self->saved_sdr_white_nits = sdr_white_nits;
 
+    self->syncing_ui = FALSE;
+    update_displays_dynamic_subtitles_and_telemetry(self);
+    if (self->pending_clean_on_ipc) {
+        self->pending_clean_on_ipc = FALSE;
+        settings_page_set_dirty(GTK_WIDGET(self), FALSE);
+    }
+}
+
+static void
+on_displays_refresh_ready(GObject      *source G_GNUC_UNUSED,
+                          GAsyncResult *async_res,
+                          gpointer      user_data)
+{
+    DisplaysRefreshReq *req = user_data;
+    g_autoptr(GError) err = NULL;
+    DisplaysRefreshResult *res = g_task_propagate_pointer(G_TASK(async_res), &err);
+    if (g_error_matches(err, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
+        displays_refresh_result_free(res);
+        return;
+    }
+
+    SettingsPageDisplays *self = g_weak_ref_get(&req->page_ref);
+    if (self) {
+        if (res && res->gen == self->refresh_gen) {
+            apply_displays_ipc_response(self, res);
+        }
+        g_object_unref(self);
+    }
+    displays_refresh_result_free(res);
+}
+
+static void
+load_niri_and_config_state(SettingsPageDisplays *self)
+{
+    if (!self)
+        return;
+    self->syncing_ui = TRUE;
+    self->pending_clean_on_ipc = TRUE;
+
+    gboolean use_kajo_comp = shell_compositor_is_kajo_comp();
+    if (self->card_mon) {
+        section_card_set_badge(self->card_mon, use_kajo_comp ? "outputs.toml" : "10-outputs.kdl", "accent");
+    }
+
+    /* Seed fallback display model immediately so the UI stays responsive while IPC queries run */
+    if (self->raw_modes->len == 0) {
+        GtkStringList *slist_res = gtk_string_list_new(NULL);
+        gtk_string_list_append(slist_res, "Automatic / Native Preferred Mode");
+        g_ptr_array_add(self->raw_modes, g_strdup("auto"));
+        DisplayModeGeom geom = { 0, 0, 60.0 };
+        g_array_append_val(self->mode_geoms, geom);
+        gtk_drop_down_set_model(GTK_DROP_DOWN(self->combo_res), G_LIST_MODEL(slist_res));
+        g_object_unref(slist_res);
+        gtk_drop_down_set_selected(GTK_DROP_DOWN(self->combo_res), 0);
+    }
+
     /* Populate Idle / Screensaver / Backlight / Posture from KajoShellCfg */
     g_autoptr(KajoShellCfgRef) cfg = kajo_config_store_acquire_shell(NULL);
 
@@ -766,6 +923,16 @@ load_niri_and_config_state(SettingsPageDisplays *self)
     self->syncing_ui = FALSE;
     update_displays_dynamic_subtitles_and_telemetry(self);
     settings_page_set_dirty(GTK_WIDGET(self), FALSE);
+
+    /* Query compositor outputs off the GTK main loop */
+    DisplaysRefreshReq *req = g_new0(DisplaysRefreshReq, 1);
+    g_weak_ref_init(&req->page_ref, self);
+    req->use_kajo_comp = use_kajo_comp;
+    req->gen = ++self->refresh_gen;
+
+    g_autoptr(GTask) task = g_task_new(NULL, self->ipc_cancellable, on_displays_refresh_ready, req);
+    g_task_set_task_data(task, req, displays_refresh_req_free);
+    g_task_run_in_thread(task, displays_refresh_thread_func);
 }
 
 static void
@@ -819,6 +986,112 @@ mutate_displays_shell_cfg(KajoShellCfg *cfg, gpointer user_data)
     }
 }
 
+typedef struct {
+    GWeakRef  page_ref;
+    gboolean  use_kajo_comp;
+    gboolean  reload_comp_for_hdr;
+    gchar    *out_name;
+    gchar    *set_output_req;
+    guint     hdr_sel;
+} DisplaysSaveIpcReq;
+
+static void
+displays_save_ipc_req_free(gpointer data)
+{
+    DisplaysSaveIpcReq *req = data;
+    if (!req)
+        return;
+    g_weak_ref_clear(&req->page_ref);
+    g_free(req->out_name);
+    g_free(req->set_output_req);
+    g_free(req);
+}
+
+static void
+displays_save_ipc_thread_func(GTask        *task,
+                              gpointer      source_object G_GNUC_UNUSED,
+                              gpointer      task_data,
+                              GCancellable *cancellable)
+{
+    DisplaysSaveIpcReq *req = task_data;
+    if (g_cancellable_is_cancelled(cancellable)) {
+        g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_CANCELLED, "Cancelled");
+        return;
+    }
+
+    gchar *hdr_poll = NULL;
+    if (req->use_kajo_comp) {
+        if (req->reload_comp_for_hdr)
+            shell_compositor_reload_config();
+        if (req->set_output_req) {
+            g_autofree gchar *resp = kajo_comp_ipc_send_request(req->set_output_req);
+            (void)resp;
+        }
+        if (!g_cancellable_is_cancelled(cancellable))
+            hdr_poll = kajo_comp_ipc_send_request("{\"cmd\":\"get-outputs\"}");
+    } else {
+        shell_compositor_reload_config();
+    }
+
+    if (!g_cancellable_is_cancelled(cancellable))
+        settings_send_ipc_command("reload-config");
+
+    if (g_cancellable_is_cancelled(cancellable)) {
+        g_free(hdr_poll);
+        g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_CANCELLED, "Cancelled");
+        return;
+    }
+
+    g_task_return_pointer(task, hdr_poll, g_free);
+}
+
+static void
+on_displays_save_ipc_ready(GObject      *source G_GNUC_UNUSED,
+                           GAsyncResult *async_res,
+                           gpointer      user_data)
+{
+    DisplaysSaveIpcReq *req = user_data;
+    g_autoptr(GError) err = NULL;
+    g_autofree gchar *hdr_poll = g_task_propagate_pointer(G_TASK(async_res), &err);
+    if (g_error_matches(err, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+        return;
+
+    SettingsPageDisplays *self = g_weak_ref_get(&req->page_ref);
+    if (!self)
+        return;
+
+    if (req->use_kajo_comp && hdr_poll) {
+        g_autoptr(JsonParser) p = json_parser_new();
+        if (json_parser_load_from_data(p, hdr_poll, -1, NULL)) {
+            JsonNode *rt = json_parser_get_root(p);
+            JsonObject *ro = (rt && JSON_NODE_HOLDS_OBJECT(rt)) ? json_node_get_object(rt) : NULL;
+            JsonObject *ok_o = (ro && json_object_has_member(ro, "ok") && !json_object_get_null_member(ro, "ok"))
+                ? json_object_get_object_member(ro, "ok") : NULL;
+            JsonArray *arr = (ok_o && json_object_has_member(ok_o, "outputs") && !json_object_get_null_member(ok_o, "outputs"))
+                ? json_object_get_array_member(ok_o, "outputs") : NULL;
+            for (guint i = 0; arr && i < json_array_get_length(arr); i++) {
+                JsonObject *cand = json_array_get_object_element(arr, i);
+                const gchar *cn = cand ? json_object_get_string_member_with_default(cand, "name", NULL) : NULL;
+                if (g_strcmp0(cn, req->out_name) == 0) {
+                    self->hdr_supported = json_object_get_boolean_member_with_default(cand, "hdr_supported", FALSE);
+                    self->hdr_active    = json_object_get_boolean_member_with_default(cand, "hdr_active", FALSE);
+                    g_clear_pointer(&self->hdr_reason, g_free);
+                    const gchar *hdr_r = json_object_get_string_member_with_default(cand, "hdr_reason", NULL);
+                    if (hdr_r)
+                        self->hdr_reason = g_strdup(hdr_r);
+                    self->hdr_max_nits = json_object_get_double_member_with_default(cand, "hdr_max_nits", 0.0);
+                    self->hdr_headroom = json_object_get_double_member_with_default(cand, "hdr_headroom", 1.0);
+                    break;
+                }
+            }
+        }
+        sync_hdr_row_subtitle(self, self->hdr_supported ? req->hdr_sel : 0);
+        sync_hdr_peak_badge(self);
+    }
+
+    g_object_unref(self);
+}
+
 static void
 on_displays_save(gpointer user_data)
 {
@@ -826,7 +1099,7 @@ on_displays_save(gpointer user_data)
     if (!self)
         return;
 
-    /* 1. Save 10-outputs.kdl & apply via Niri IPC */
+    /* 1. Collect monitor settings and persist outputs.toml / 10-outputs.kdl */
     const gchar *out_name = (self->out_name && self->out_name[0]) ? self->out_name : "eDP-1";
     guint mode_sel = gtk_drop_down_get_selected(GTK_DROP_DOWN(self->combo_res));
     const gchar *res = (mode_sel < self->raw_modes->len)
@@ -859,9 +1132,26 @@ on_displays_save(gpointer user_data)
     gchar scale_buf[32];
     g_ascii_formatd(scale_buf, sizeof(scale_buf), "%.2f", sc);
 
+    gboolean use_kajo_comp = shell_compositor_is_kajo_comp();
+    g_autoptr(GError) err = NULL;
+
     /* Save outputs.toml preserving unattached host output entries */
-    save_outputs_toml_preserving_others(out_name, self->make_model, res, scale_buf, orient, vrr_str,
-                                        hdr_str, hdr_peak);
+    if (!save_outputs_toml_preserving_others(out_name, self->make_model, res, scale_buf, orient, vrr_str,
+                                             hdr_str, hdr_peak, &err)) {
+        settings_page_set_dirty(GTK_WIDGET(self), TRUE);
+        settings_page_set_live_status(GTK_WIDGET(self), "SAVE FAILED",
+                                      err ? err->message : "Failed to save outputs.toml");
+        return;
+    }
+
+    if (use_kajo_comp && self->hdr_supported) {
+        if (!kajo_config_comp_save_sdr_white_nits(NULL, sdr_white, &err)) {
+            settings_page_set_dirty(GTK_WIDGET(self), TRUE);
+            settings_page_set_live_status(GTK_WIDGET(self), "SAVE FAILED",
+                                          err ? err->message : "Failed to save comp.toml");
+            return;
+        }
+    }
 
     /* Save 10-outputs.kdl for Niri session compatibility */
     g_autofree gchar *niri_dir = g_build_filename(g_get_user_config_dir(), "niri", "config.d", NULL);
@@ -879,61 +1169,12 @@ on_displays_save(gpointer user_data)
         "}\n",
         out_name, res, scale_buf, orient,
         vrr ? "    variable-refresh-rate\n" : "");
-    g_file_set_contents(kdl_path, kdl_content, -1, NULL);
-
-    if (shell_compositor_is_kajo_comp()) {
-        if (self->hdr_supported) {
-            kajo_config_comp_save_sdr_white_nits(NULL, sdr_white, NULL);
-            shell_compositor_reload_config();
-        }
-        const char *kc_mode = (g_strcmp0(res, "auto") == 0) ? "preferred" : res;
-        g_autofree gchar *req = g_strdup_printf(
-            "{\"cmd\":\"action\",\"name\":\"set-output-config\",\"output\":\"%s\","
-            "\"mode\":\"%s\",\"scale\":%s,\"transform\":\"%s\",\"vrr\":\"%s\","
-            "\"hdr\":\"%s\",\"hdr_peak_nits\":%d}",
-            out_name, kc_mode, scale_buf, orient, vrr_str, hdr_str, hdr_peak);
-        g_autofree gchar *resp = kajo_comp_ipc_send_request(req);
-        (void)resp;
-        self->saved_hdr_idx        = hdr_sel;
-        self->saved_hdr_peak_nits  = hdr_peak;
-        self->saved_sdr_white_nits = sdr_white;
-        g_autofree gchar *hdr_poll = kajo_comp_ipc_send_request("{\"cmd\":\"get-outputs\"}");
-        if (hdr_poll) {
-            g_autoptr(JsonParser) p = json_parser_new();
-            if (json_parser_load_from_data(p, hdr_poll, -1, NULL)) {
-                JsonNode *rt = json_parser_get_root(p);
-                JsonObject *ro = (rt && JSON_NODE_HOLDS_OBJECT(rt)) ? json_node_get_object(rt) : NULL;
-                JsonObject *ok_o = (ro && json_object_has_member(ro, "ok") && !json_object_get_null_member(ro, "ok"))
-                    ? json_object_get_object_member(ro, "ok") : NULL;
-                JsonArray *arr = (ok_o && json_object_has_member(ok_o, "outputs"))
-                    ? json_object_get_array_member(ok_o, "outputs") : NULL;
-                for (guint i = 0; arr && i < json_array_get_length(arr); i++) {
-                    JsonObject *cand = json_array_get_object_element(arr, i);
-                    const gchar *cn = cand && json_object_has_member(cand, "name")
-                        ? json_object_get_string_member(cand, "name") : NULL;
-                    if (g_strcmp0(cn, out_name) == 0) {
-                        self->hdr_supported = json_object_get_boolean_member_with_default(cand, "hdr_supported", FALSE);
-                        self->hdr_active    = json_object_get_boolean_member_with_default(cand, "hdr_active", FALSE);
-                        g_clear_pointer(&self->hdr_reason, g_free);
-                        if (json_object_has_member(cand, "hdr_reason"))
-                            self->hdr_reason = g_strdup(json_object_get_string_member(cand, "hdr_reason"));
-                        if (json_object_has_member(cand, "hdr_max_nits"))
-                            self->hdr_max_nits = json_object_get_double_member(cand, "hdr_max_nits");
-                        if (json_object_has_member(cand, "hdr_headroom"))
-                            self->hdr_headroom = json_object_get_double_member(cand, "hdr_headroom");
-                        break;
-                    }
-                }
-            }
-        }
-        sync_hdr_row_subtitle(self, self->hdr_supported ? hdr_sel : 0);
-        sync_hdr_peak_badge(self);
-    } else {
-        run_niri_output_cmd_async(out_name, "mode", res);
-        run_niri_output_cmd_async(out_name, "scale", scale_buf);
-        run_niri_output_cmd_async(out_name, "transform", orient);
-        run_niri_output_cmd_async(out_name, "vrr", vrr ? "on" : "off");
-        shell_compositor_reload_config();
+    g_autoptr(GError) kdl_err = NULL;
+    if (!g_file_set_contents(kdl_path, kdl_content, -1, &kdl_err) && !use_kajo_comp) {
+        settings_page_set_dirty(GTK_WIDGET(self), TRUE);
+        settings_page_set_live_status(GTK_WIDGET(self), "SAVE FAILED",
+                                      kdl_err ? kdl_err->message : "Failed to save 10-outputs.kdl");
+        return;
     }
 
     /* 2. Snapshot GTK widget state, persist to ~/.config/kajo/shell.toml, then apply hardware sysfs */
@@ -989,7 +1230,12 @@ on_displays_save(gpointer user_data)
         ctx.posture_disable_touch_in_laptop = gtk_switch_get_active(GTK_SWITCH(self->sw_posture_disable_touch));
     }
 
-    kajo_config_store_update_shell(NULL, mutate_displays_shell_cfg, &ctx, NULL);
+    if (!kajo_config_store_update_shell(NULL, mutate_displays_shell_cfg, &ctx, &err)) {
+        settings_page_set_dirty(GTK_WIDGET(self), TRUE);
+        settings_page_set_live_status(GTK_WIDGET(self), "SAVE FAILED",
+                                      err ? err->message : "Failed to save shell.toml");
+        return;
+    }
 
     /* Apply hardware sysfs changes outside the config mutator */
     if (ctx.has_kbd_level && caps) {
@@ -1011,7 +1257,39 @@ on_displays_save(gpointer user_data)
         write_inhibit_paths_direct(caps->touchscreen_inhibit_paths, (!is_folded) && ctx.posture_disable_touch_in_laptop);
     }
 
-    settings_send_ipc_command("reload-config");
+    self->saved_mode_idx       = mode_sel;
+    self->saved_orient_idx     = orient_sel;
+    self->saved_scale_idx      = scale_sel;
+    self->saved_vrr_active     = self->vrr_avail && vrr;
+    self->saved_vrr_idx        = vrr_sel;
+    self->saved_hdr_idx        = hdr_sel;
+    self->saved_hdr_peak_nits  = hdr_peak;
+    self->saved_sdr_white_nits = sdr_white;
+
+    if (!use_kajo_comp) {
+        run_niri_output_cmd_async(out_name, "mode", res);
+        run_niri_output_cmd_async(out_name, "scale", scale_buf);
+        run_niri_output_cmd_async(out_name, "transform", orient);
+        run_niri_output_cmd_async(out_name, "vrr", vrr ? "on" : "off");
+    }
+
+    /* Run compositor IPC commands and shell reload off the GTK main loop */
+    DisplaysSaveIpcReq *ipc_req = g_new0(DisplaysSaveIpcReq, 1);
+    g_weak_ref_init(&ipc_req->page_ref, self);
+    ipc_req->use_kajo_comp       = use_kajo_comp;
+    ipc_req->reload_comp_for_hdr = use_kajo_comp && self->hdr_supported;
+    ipc_req->out_name            = g_strdup(out_name);
+    ipc_req->hdr_sel             = hdr_sel;
+    if (use_kajo_comp) {
+        const char *kc_mode = (g_strcmp0(res, "auto") == 0) ? "preferred" : res;
+        ipc_req->set_output_req = build_set_output_config_json(
+            out_name, kc_mode, sc, orient, vrr_str, hdr_str, hdr_peak);
+    }
+
+    g_autoptr(GTask) task = g_task_new(NULL, self->ipc_cancellable, on_displays_save_ipc_ready, ipc_req);
+    g_task_set_task_data(task, ipc_req, displays_save_ipc_req_free);
+    g_task_run_in_thread(task, displays_save_ipc_thread_func);
+
     update_displays_dynamic_subtitles_and_telemetry(self);
     settings_page_set_dirty(GTK_WIDGET(self), FALSE);
 }
@@ -1020,6 +1298,10 @@ static void
 settings_page_displays_dispose(GObject *object)
 {
     SettingsPageDisplays *self = (SettingsPageDisplays *)object;
+    if (self->ipc_cancellable) {
+        g_cancellable_cancel(self->ipc_cancellable);
+        g_clear_object(&self->ipc_cancellable);
+    }
     g_clear_pointer(&self->out_name, g_free);
     g_clear_pointer(&self->make_model, g_free);
     g_clear_pointer(&self->hdr_reason, g_free);
@@ -1043,8 +1325,9 @@ settings_page_displays_init(SettingsPageDisplays *self)
     gtk_widget_set_hexpand(GTK_WIDGET(self), TRUE);
     g_object_set_data(G_OBJECT(self), "is-bento-canvas", GINT_TO_POINTER(1));
 
-    self->raw_modes  = g_ptr_array_new_with_free_func(g_free);
-    self->mode_geoms = g_array_new(FALSE, TRUE, sizeof(DisplayModeGeom));
+    self->raw_modes       = g_ptr_array_new_with_free_func(g_free);
+    self->mode_geoms      = g_array_new(FALSE, TRUE, sizeof(DisplayModeGeom));
+    self->ipc_cancellable = g_cancellable_new();
 }
 
 static void
@@ -1182,10 +1465,12 @@ build_page_displays(void)
 
     /* ─── Card 3 (Hardware-Gated): Keyboard Backlight & Timeout ─── */
     const ShellHwCaps *caps = shell_hw_caps_get(FALSE);
-    self->card_kbd = create_section_card(
-        SETTINGS_CARD_RIGHT, "3. KEYBOARD BACKLIGHT & TIMEOUT", "SYSFS LEDS", NULL, NULL);
+    gboolean has_kbd = (caps && caps->kbd_bl_backend != KBD_BL_NONE);
+    gboolean has_posture = (caps && (caps->has_hinge_sensor || caps->has_accel_sensor));
 
-    if (caps && caps->kbd_bl_backend != KBD_BL_NONE) {
+    if (has_kbd) {
+        self->card_kbd = create_section_card(
+            SETTINGS_CARD_RIGHT, "3. KEYBOARD BACKLIGHT & TIMEOUT", "SYSFS LEDS", NULL, NULL);
         if (caps->kbd_bl_backend == KBD_BL_HP_EC) {
             self->kbd_level_ctl = gtk_switch_new();
             g_signal_connect(self->kbd_level_ctl, "notify::active", G_CALLBACK(on_any_switch_changed), self);
@@ -1212,15 +1497,12 @@ build_page_displays(void)
                                             "Turn off keylights when typing stops",
                                             self->kbd_timeout_ctl));
         }
-    } else {
-        gtk_widget_set_visible(self->card_kbd, FALSE);
     }
 
     /* ─── Card 4 (Hardware-Gated): 360° Foldable Posture & IIO Sensors ─── */
-    self->card_posture = create_section_card(
-        SETTINGS_CARD_LEFT, "4. 360° FOLDABLE POSTURE & IIO SENSORS", "IIO ACTIVE", "success", NULL);
-
-    if (caps && (caps->has_hinge_sensor || caps->has_accel_sensor)) {
+    if (has_posture) {
+        self->card_posture = create_section_card(
+            SETTINGS_CARD_LEFT, "4. 360° FOLDABLE POSTURE & IIO SENSORS", "IIO ACTIVE", "success", NULL);
         self->sw_posture_autorotate = gtk_switch_new();
         g_signal_connect(self->sw_posture_autorotate, "notify::active", G_CALLBACK(on_any_switch_changed), self);
         GtkWidget *r_rot = create_boxed_row("📐", "Auto-Rotate in Tablet / Tent Mode",
@@ -1244,12 +1526,14 @@ build_page_displays(void)
                                             self->sw_posture_disable_touch);
         gtk_widget_set_visible(r_tch, caps->has_touchscreen);
         gtk_box_append(GTK_BOX(self->card_posture), r_tch);
-    } else {
-        gtk_widget_set_visible(self->card_posture, FALSE);
     }
 
-    if (gtk_widget_get_visible(self->card_kbd) || gtk_widget_get_visible(self->card_posture))
+    if (self->card_kbd && self->card_posture)
         settings_bento_add_pair(GTK_WIDGET(self), self->card_kbd, self->card_posture);
+    else if (self->card_kbd)
+        settings_bento_add_full(GTK_WIDGET(self), self->card_kbd);
+    else if (self->card_posture)
+        settings_bento_add_full(GTK_WIDGET(self), self->card_posture);
 
     settings_page_bind_actions(
         GTK_WIDGET(self),

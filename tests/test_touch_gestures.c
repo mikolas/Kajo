@@ -13,6 +13,12 @@ shell_app_get_config(ShellApp *self G_GNUC_UNUSED)
     return NULL;
 }
 
+gboolean
+shell_app_is_session_active(const ShellApp *self G_GNUC_UNUSED)
+{
+    return TRUE;
+}
+
 void
 niri_send_action(const char *json_action G_GNUC_UNUSED)
 {

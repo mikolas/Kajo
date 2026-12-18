@@ -25,6 +25,8 @@ struct _ShellIdleManager {
     struct wl_registry              *wl_registry;
     struct wl_seat                  *wl_seat;
     struct ext_idle_notifier_v1     *idle_notifier;
+    uint32_t                         idle_notifier_name;
+    gboolean                         has_idle_notifier_name;
 
     struct ext_idle_notification_v1 *screensaver_notif;
     struct ext_idle_notification_v1 *dpms_notif;
@@ -32,7 +34,10 @@ struct _ShellIdleManager {
 
     gboolean                         is_inhibited;
     int                              logind_inhibit_fd;
+    gboolean                         inhibit_in_flight;
     GDBusConnection                 *system_bus;
+    GCancellable                    *cancellable;
+    guint                            login1_watch_id;
     GPtrArray                       *listeners;
 };
 
@@ -64,7 +69,7 @@ on_screensaver_resumed(void                            *data,
         return;
 
     if (self->app->screensaver && shell_screensaver_is_active(self->app->screensaver)) {
-        shell_screensaver_stop(self->app->screensaver);
+        shell_screensaver_stop(self->app->screensaver, TRUE);
     } else {
         shell_screensaver_set_dpms(TRUE);
         shell_app_set_dpms_off(self->app, FALSE);
@@ -157,6 +162,15 @@ clear_idle_notifications(ShellIdleManager *self)
     }
 }
 
+static uint32_t
+idle_seconds_to_ms(gint sec)
+{
+    if (sec <= 0)
+        return 0;
+    guint64 ms = (guint64)sec * 1000ULL;
+    return (ms > (guint64)UINT32_MAX) ? UINT32_MAX : (uint32_t)ms;
+}
+
 static void
 setup_idle_notifications(ShellIdleManager *self)
 {
@@ -179,7 +193,7 @@ setup_idle_notifications(ShellIdleManager *self)
 
     if (mode != SCREENSAVER_MODE_DISABLED && ss_sec > 0) {
         self->screensaver_notif = ext_idle_notifier_v1_get_idle_notification(
-            self->idle_notifier, (uint32_t)(ss_sec * 1000), self->wl_seat);
+            self->idle_notifier, idle_seconds_to_ms(ss_sec), self->wl_seat);
         if (self->screensaver_notif) {
             ext_idle_notification_v1_add_listener(
                 self->screensaver_notif, &screensaver_notif_listener, self);
@@ -188,7 +202,7 @@ setup_idle_notifications(ShellIdleManager *self)
 
     if (dpms_sec > 0) {
         self->dpms_notif = ext_idle_notifier_v1_get_idle_notification(
-            self->idle_notifier, (uint32_t)(dpms_sec * 1000), self->wl_seat);
+            self->idle_notifier, idle_seconds_to_ms(dpms_sec), self->wl_seat);
         if (self->dpms_notif) {
             ext_idle_notification_v1_add_listener(
                 self->dpms_notif, &dpms_notif_listener, self);
@@ -197,7 +211,7 @@ setup_idle_notifications(ShellIdleManager *self)
 
     if (lock_sec > 0) {
         self->lock_notif = ext_idle_notifier_v1_get_idle_notification(
-            self->idle_notifier, (uint32_t)(lock_sec * 1000), self->wl_seat);
+            self->idle_notifier, idle_seconds_to_ms(lock_sec), self->wl_seat);
         if (self->lock_notif) {
             ext_idle_notification_v1_add_listener(
                 self->lock_notif, &lock_notif_listener, self);
@@ -223,18 +237,36 @@ on_registry_global(void               *data,
         return;
 
     if (strcmp(interface, ext_idle_notifier_v1_interface.name) == 0) {
+        if (self->idle_notifier) {
+            clear_idle_notifications(self);
+            ext_idle_notifier_v1_destroy(self->idle_notifier);
+            self->idle_notifier = NULL;
+        }
         uint32_t bind_ver = version < 2 ? version : 2;
         self->idle_notifier = wl_registry_bind(
             registry, name, &ext_idle_notifier_v1_interface, bind_ver);
+        self->idle_notifier_name = name;
+        self->has_idle_notifier_name = (self->idle_notifier != NULL);
         setup_idle_notifications(self);
     }
 }
 
 static void
-on_registry_global_remove(void               *data G_GNUC_UNUSED,
+on_registry_global_remove(void               *data,
                           struct wl_registry *registry G_GNUC_UNUSED,
-                          uint32_t            name G_GNUC_UNUSED)
+                          uint32_t            name)
 {
+    ShellIdleManager *self = data;
+    if (!self || !self->has_idle_notifier_name || name != self->idle_notifier_name)
+        return;
+
+    clear_idle_notifications(self);
+    if (self->idle_notifier) {
+        ext_idle_notifier_v1_destroy(self->idle_notifier);
+        self->idle_notifier = NULL;
+    }
+    self->has_idle_notifier_name = FALSE;
+    self->idle_notifier_name = 0;
 }
 
 static const struct wl_registry_listener registry_listener = {
@@ -244,21 +276,70 @@ static const struct wl_registry_listener registry_listener = {
 
 /* --- systemd-logind Idle Inhibitor FD --- */
 
+static void acquire_logind_inhibitor(ShellIdleManager *self);
+static void release_logind_inhibitor(ShellIdleManager *self);
+
 static void
-acquire_logind_inhibitor(ShellIdleManager *self)
+on_logind_inhibit_done(GObject      *source,
+                       GAsyncResult *res,
+                       gpointer      user_data)
 {
-    if (!self || self->logind_inhibit_fd >= 0)
-        return;
+    g_autoptr(GError) error = NULL;
+    g_autoptr(GUnixFDList) fd_list = NULL;
+    g_autoptr(GVariant) reply = g_dbus_connection_call_with_unix_fd_list_finish(
+        G_DBUS_CONNECTION(source), &fd_list, res, &error);
 
-    if (!self->system_bus) {
-        self->system_bus = g_bus_get_sync(G_BUS_TYPE_SYSTEM, NULL, NULL);
+    int fd = -1;
+    if (reply && fd_list) {
+        gint32 fd_index = -1;
+        g_variant_get(reply, "(h)", &fd_index);
+        if (fd_index >= 0)
+            fd = g_unix_fd_list_get(fd_list, fd_index, NULL);
     }
-    if (!self->system_bus)
+
+    if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
+        if (fd >= 0)
+            close(fd);
+        return;
+    }
+
+    ShellIdleManager *self = user_data;
+    if (!self) {
+        if (fd >= 0)
+            close(fd);
+        return;
+    }
+
+    self->inhibit_in_flight = FALSE;
+    if (error) {
+        g_warning("idle-manager: login1.Inhibit(idle) failed: %s", error->message);
+        if (fd >= 0)
+            close(fd);
+        return;
+    }
+
+    if (fd < 0)
         return;
 
-    GError *error = NULL;
-    GUnixFDList *fd_list = NULL;
-    GVariant *res = g_dbus_connection_call_with_unix_fd_list_sync(
+    /* Close immediately if Keep Awake was turned off while the call was in flight */
+    if (!self->is_inhibited || self->logind_inhibit_fd >= 0) {
+        close(fd);
+        return;
+    }
+
+    self->logind_inhibit_fd = fd;
+}
+
+static void
+call_logind_inhibit_async(ShellIdleManager *self)
+{
+    if (!self || !self->system_bus || !self->is_inhibited ||
+        self->logind_inhibit_fd >= 0 || self->inhibit_in_flight) {
+        return;
+    }
+
+    self->inhibit_in_flight = TRUE;
+    g_dbus_connection_call_with_unix_fd_list(
         self->system_bus,
         "org.freedesktop.login1",
         "/org/freedesktop/login1",
@@ -271,25 +352,90 @@ acquire_logind_inhibitor(ShellIdleManager *self)
                       "block"),
         G_VARIANT_TYPE("(h)"),
         G_DBUS_CALL_FLAGS_NONE,
-        1000,
+        5000,
         NULL,
-        &fd_list,
-        NULL,
-        &error);
+        self->cancellable,
+        on_logind_inhibit_done,
+        self);
+}
 
-    if (res) {
-        gint32 fd_index = -1;
-        g_variant_get(res, "(h)", &fd_index);
-        if (fd_list && fd_index >= 0) {
-            self->logind_inhibit_fd = g_unix_fd_list_get(fd_list, fd_index, NULL);
-        }
-        g_variant_unref(res);
-    } else if (error) {
-        g_clear_error(&error);
+static void
+on_login1_name_appeared(GDBusConnection *connection G_GNUC_UNUSED,
+                        const gchar     *name G_GNUC_UNUSED,
+                        const gchar     *name_owner G_GNUC_UNUSED,
+                        gpointer         user_data)
+{
+    ShellIdleManager *self = user_data;
+    if (!self || !self->is_inhibited)
+        return;
+    release_logind_inhibitor(self);
+    call_logind_inhibit_async(self);
+}
+
+static void
+on_login1_name_vanished(GDBusConnection *connection G_GNUC_UNUSED,
+                        const gchar     *name G_GNUC_UNUSED,
+                        gpointer         user_data)
+{
+    ShellIdleManager *self = user_data;
+    if (!self)
+        return;
+    release_logind_inhibitor(self);
+}
+
+static void
+on_idle_system_bus_ready(GObject      *source G_GNUC_UNUSED,
+                         GAsyncResult *res,
+                         gpointer      user_data)
+{
+    g_autoptr(GError) error = NULL;
+    GDBusConnection *bus = g_bus_get_finish(res, &error);
+    if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
+        if (bus)
+            g_object_unref(bus);
+        return;
     }
 
-    if (fd_list)
-        g_object_unref(fd_list);
+    ShellIdleManager *self = user_data;
+    if (!self || !bus) {
+        if (bus)
+            g_object_unref(bus);
+        if (self)
+            self->inhibit_in_flight = FALSE;
+        return;
+    }
+
+    self->inhibit_in_flight = FALSE;
+    self->system_bus = bus;
+    if (self->login1_watch_id == 0) {
+        self->login1_watch_id = g_bus_watch_name_on_connection(
+            self->system_bus,
+            "org.freedesktop.login1",
+            G_BUS_NAME_WATCHER_FLAGS_NONE,
+            on_login1_name_appeared,
+            on_login1_name_vanished,
+            self,
+            NULL);
+    }
+
+    if (self->is_inhibited) {
+        call_logind_inhibit_async(self);
+    }
+}
+
+static void
+acquire_logind_inhibitor(ShellIdleManager *self)
+{
+    if (!self || self->logind_inhibit_fd >= 0 || self->inhibit_in_flight)
+        return;
+
+    if (!self->system_bus) {
+        self->inhibit_in_flight = TRUE;
+        g_bus_get(G_BUS_TYPE_SYSTEM, self->cancellable, on_idle_system_bus_ready, self);
+        return;
+    }
+
+    call_logind_inhibit_async(self);
 }
 
 static void
@@ -313,6 +459,7 @@ shell_idle_manager_new(ShellApp *app)
     self->app = app;
     self->is_inhibited = FALSE;
     self->logind_inhibit_fd = -1;
+    self->cancellable = g_cancellable_new();
     self->listeners = g_ptr_array_new_with_free_func(g_free);
 
     GdkDisplay *display = gdk_display_get_default();
@@ -411,6 +558,17 @@ shell_idle_manager_destroy(ShellIdleManager *self)
 {
     if (!self)
         return;
+
+    if (self->cancellable) {
+        g_cancellable_cancel(self->cancellable);
+        g_object_unref(self->cancellable);
+        self->cancellable = NULL;
+    }
+
+    if (self->login1_watch_id > 0) {
+        g_bus_unwatch_name(self->login1_watch_id);
+        self->login1_watch_id = 0;
+    }
 
     clear_idle_notifications(self);
     release_logind_inhibitor(self);

@@ -4,6 +4,7 @@
 #include "comp_server.h"
 
 #include "comp_log.h"
+#include "comp_window_private.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -445,11 +446,17 @@ handle_xsurf_focus_in(void *owner, void *data)
     CompServer *s = xw->server;
     (void)data;
     if (s->locked || s->exclusive_layer_surface || s->xwayland_shutting_down ||
+        comp_overview_is_active(s) || comp_switcher_is_active(s) ||
+        comp_screenshot_is_active(s) ||
         !xw->xsurf || !xw->xsurf->surface || !xw->xsurf->surface->mapped) {
         return;
     }
-    if (!xw->xsurf->override_redirect)
+    if (!xw->xsurf->override_redirect) {
+        CompWinId focused = s->layout ? comp_layout_focused_window(s->layout) : 0;
+        if (!xw->win || xw->win->id != focused)
+            return;
         s->active_xsurf = xw->xsurf;
+    }
     comp_server_enter_keyboard_surface(s, xw->xsurf->surface);
 }
 
