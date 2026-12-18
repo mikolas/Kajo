@@ -132,6 +132,52 @@ gboolean    ide_ts_doc_find_object(const IdeTsDoc *doc,
 /* True when the tree contains syntax errors (diagnostic for tests / UI). */
 gboolean    ide_ts_doc_has_error(const IdeTsDoc *doc);
 
+/* Shared bounded LRU cache (capacity IDE_TS_CACHE_MAX = 4) keyed by canonical
+ * path and content signature. Shared between syntax highlighting (ide_syntax.c)
+ * and Code Strip target extraction (ide_strip_graph_ts.c). Main-thread only. */
+#define IDE_TS_CACHE_MAX 4u
+
+/* Returns a cached IdeTsDoc for (file_path, lang, text, len) on hit, or parses
+ * and inserts a new entry into the shared LRU on miss. Borrowed pointer valid
+ * until the next cache mutation on the main thread. */
+const IdeTsDoc *ide_ts_cache_acquire(const char *file_path,
+                                     IdeTsLang   lang,
+                                     const char *text,
+                                     gsize       len);
+
+/* Updates or creates an owner-bound cache entry (used by ide_syntax.c for
+ * GtkSourceBuffer incremental edits). Adopts a matching unowned path-keyed
+ * entry when available to avoid duplicate full parses. */
+const IdeTsDoc *ide_ts_cache_update_owner(gpointer         owner,
+                                          const char      *file_path,
+                                          IdeTsLang        lang,
+                                          const char      *text,
+                                          gsize            len,
+                                          const IdeTsEdit *edits,
+                                          gsize            n_edits,
+                                          gsize           *dirty_start,
+                                          gsize           *dirty_end);
+
+/* Looks up a live (non-evicted) owner-bound IdeTsDoc and touches its LRU rank. */
+const IdeTsDoc *ide_ts_cache_get_owner(gpointer owner);
+
+/* Returns TRUE if `owner` has a registered cache slot whose IdeTsDoc was evicted. */
+gboolean        ide_ts_cache_owner_is_evicted(gpointer owner);
+
+/* Promotes `owner`'s live entry to MRU position without re-parsing. */
+void            ide_ts_cache_touch_owner(gpointer owner);
+
+/* Removes `owner` from the shared cache and frees its IdeTsDoc if live. */
+void            ide_ts_cache_remove_owner(gpointer owner);
+
+/* Cache occupancy, capacity, and diagnostic counters (for tests). */
+guint           ide_ts_cache_count(void);
+guint           ide_ts_cache_capacity(void);
+void            ide_ts_cache_clear(void);
+guint64         ide_ts_cache_get_parse_count(void);
+guint64         ide_ts_cache_get_hit_count(void);
+void            ide_ts_cache_reset_stats(void);
+
 G_END_DECLS
 
 #endif /* KAJO_IDE_TS_H */

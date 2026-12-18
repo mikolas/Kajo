@@ -828,6 +828,84 @@ find_enclosing_in_defs(const GPtrArray *defs, guint cursor_line,
   return TRUE;
 }
 
+static gboolean
+find_enclosing_symbol_with_doc(const char      *file_path,
+                               const char      *text,
+                               gsize            len,
+                               const LineIndex *li,
+                               guint            cursor_line_1based,
+                               const IdeTsDoc  *doc,
+                               char           **out_name,
+                               guint           *out_start_line,
+                               guint           *out_end_line,
+                               int             *out_kind)
+{
+  guint total_lines = ide_strip_graph_line_index_count(li);
+  guint clamped_line = CLAMP(cursor_line_1based == 0 ? 1 : cursor_line_1based, 1, total_lines);
+
+  /* Point cursor_byte at the first non-whitespace byte of clamped_line so
+   * tree-sitter lands directly inside declarations/statements on that line. */
+  gsize line_s = ide_strip_graph_line_index_byte_for_line(li, clamped_line);
+  gsize line_e = ide_strip_graph_line_index_end_byte_for_line(li, clamped_line);
+  gsize cursor_byte = line_s;
+  while (cursor_byte < line_e && (text[cursor_byte] == ' ' || text[cursor_byte] == '\t')) {
+    cursor_byte++;
+  }
+  if (cursor_byte >= line_e) {
+    cursor_byte = line_s;
+  }
+
+  /* 1. Tree-sitter primary path (using shared LRU cached doc) */
+  if (doc != NULL) {
+    gsize obj_s = 0, obj_e = 0;
+    int kind = IDE_STRIP_SYM_FUNC;
+    gboolean hit = ide_ts_doc_find_object(doc, cursor_byte, FALSE, 'f', &obj_s, &obj_e);
+    if (!hit) {
+      hit = ide_ts_doc_find_object(doc, cursor_byte, FALSE, 'c', &obj_s, &obj_e);
+      kind = IDE_STRIP_SYM_TYPE;
+    }
+    if (hit && obj_e > obj_s) {
+      gsize body_s = obj_e, body_e = obj_e;
+      ide_ts_doc_find_object(doc, cursor_byte, TRUE,
+                             kind == IDE_STRIP_SYM_FUNC ? 'f' : 'c',
+                             &body_s, &body_e);
+      gsize header_end = (body_s > obj_s && body_s <= obj_e) ? body_s : obj_e;
+      FirstTokenCtx fctx = {
+        text,
+        kind == IDE_STRIP_SYM_FUNC ? IDE_TS_TOKEN_FUNCTION : IDE_TS_TOKEN_TYPE,
+        NULL
+      };
+      ide_ts_doc_walk(doc, obj_s, header_end, on_first_token, &fctx);
+
+      /* Anonymous `typedef struct { ... } Alias;` fallback */
+      if (fctx.found == NULL && kind == IDE_STRIP_SYM_TYPE) {
+        fctx.found = extract_name_after_brace_typedef(text, len, obj_e);
+      }
+      if (fctx.found != NULL) {
+        if (out_name) *out_name = g_steal_pointer(&fctx.found);
+        if (out_start_line) *out_start_line = ide_strip_graph_line_index_line_for_byte(li, obj_s);
+        if (out_end_line) *out_end_line = ide_strip_graph_line_index_line_for_byte(li, obj_e > 0 ? obj_e - 1 : 0);
+        if (out_kind) *out_kind = kind;
+        return TRUE;
+      }
+    }
+  }
+
+  /* 2. Fast heuristic / indexed definitions fallback */
+  g_autofree char *rel = file_path ? g_path_get_basename(file_path) : g_strdup("<file>");
+  g_autoptr(GPtrArray) defs = ide_strip_graph_extract_file_defs(file_path, rel, text, len, li);
+  if (find_enclosing_in_defs(defs, clamped_line, out_name, out_start_line, out_end_line, out_kind)) {
+    return TRUE;
+  }
+
+  /* 3. Outside any symbol -> full-file fallback [1..line_count] */
+  if (out_name) *out_name = g_strdup(rel);
+  if (out_start_line) *out_start_line = 1;
+  if (out_end_line) *out_end_line = total_lines;
+  if (out_kind) *out_kind = IDE_STRIP_SYM_FILE;
+  return TRUE;
+}
+
 gboolean
 ide_strip_graph_find_enclosing_symbol(IdeStripGraph *g,
                                       const char    *file_path,
@@ -838,6 +916,7 @@ ide_strip_graph_find_enclosing_symbol(IdeStripGraph *g,
                                       guint         *out_end_line,
                                       int           *out_kind)
 {
+  (void)g;
   if (out_name) *out_name = NULL;
   if (out_start_line) *out_start_line = 1;
   if (out_end_line) *out_end_line = 1;
@@ -855,102 +934,41 @@ ide_strip_graph_find_enclosing_symbol(IdeStripGraph *g,
 
   LineIndex li;
   ide_strip_graph_line_index_init(&li, text, len);
-  guint total_lines = ide_strip_graph_line_index_count(&li);
-  guint clamped_line = CLAMP(cursor_line_1based == 0 ? 1 : cursor_line_1based, 1, total_lines);
 
-  /* Point cursor_byte at the first non-whitespace byte of clamped_line so
-   * tree-sitter lands directly inside declarations/statements on that line. */
-  gsize line_s = ide_strip_graph_line_index_byte_for_line(&li, clamped_line);
-  gsize line_e = ide_strip_graph_line_index_end_byte_for_line(&li, clamped_line);
-  gsize cursor_byte = line_s;
-  while (cursor_byte < line_e && (text[cursor_byte] == ' ' || text[cursor_byte] == '\t')) {
-    cursor_byte++;
-  }
-  if (cursor_byte >= line_e) {
-    cursor_byte = line_s;
-  }
-
-  /* 1. Tree-sitter primary path */
   IdeTsLang lang = ide_ts_lang_for_path(file_path);
-  if (lang != IDE_TS_LANG_NONE) {
-    IdeTsDoc *doc = ide_ts_doc_new(lang);
-    if (doc != NULL && ide_ts_doc_update(doc, text, len, NULL, NULL)) {
-      gsize obj_s = 0, obj_e = 0;
-      int kind = IDE_STRIP_SYM_FUNC;
-      gboolean hit = ide_ts_doc_find_object(doc, cursor_byte, FALSE, 'f', &obj_s, &obj_e);
-      if (!hit) {
-        hit = ide_ts_doc_find_object(doc, cursor_byte, FALSE, 'c', &obj_s, &obj_e);
-        kind = IDE_STRIP_SYM_TYPE;
-      }
-      if (hit && obj_e > obj_s) {
-        gsize body_s = obj_e, body_e = obj_e;
-        ide_ts_doc_find_object(doc, cursor_byte, TRUE,
-                               kind == IDE_STRIP_SYM_FUNC ? 'f' : 'c',
-                               &body_s, &body_e);
-        gsize header_end = (body_s > obj_s && body_s <= obj_e) ? body_s : obj_e;
-        FirstTokenCtx fctx = {
-          text,
-          kind == IDE_STRIP_SYM_FUNC ? IDE_TS_TOKEN_FUNCTION : IDE_TS_TOKEN_TYPE,
-          NULL
-        };
-        ide_ts_doc_walk(doc, obj_s, header_end, on_first_token, &fctx);
+  const IdeTsDoc *doc = (lang != IDE_TS_LANG_NONE)
+                            ? ide_ts_cache_acquire(file_path, lang, text, len)
+                            : NULL;
 
-        /* Anonymous `typedef struct { ... } Alias;` fallback */
-        if (fctx.found == NULL && kind == IDE_STRIP_SYM_TYPE) {
-          fctx.found = extract_name_after_brace_typedef(text, len, obj_e);
-        }
-        if (fctx.found != NULL) {
-          if (out_name) *out_name = g_steal_pointer(&fctx.found);
-          if (out_start_line) *out_start_line = ide_strip_graph_line_index_line_for_byte(&li, obj_s);
-          if (out_end_line) *out_end_line = ide_strip_graph_line_index_line_for_byte(&li, obj_e > 0 ? obj_e - 1 : 0);
-          if (out_kind) *out_kind = kind;
-          ide_ts_doc_free(doc);
-          ide_strip_graph_line_index_clear(&li);
-          return TRUE;
-        }
-      }
-    }
-    if (doc != NULL) {
-      ide_ts_doc_free(doc);
-    }
-  }
-
-  /* 2. Fast heuristic / indexed definitions fallback */
-  g_autofree char *rel = file_path ? g_path_get_basename(file_path) : g_strdup("<file>");
-  g_autoptr(GPtrArray) defs = ide_strip_graph_extract_file_defs(file_path, rel, text, len, &li);
-  if (find_enclosing_in_defs(defs, clamped_line, out_name, out_start_line, out_end_line, out_kind)) {
-    ide_strip_graph_line_index_clear(&li);
-    return TRUE;
-  }
-
-  /* 3. Outside any symbol -> full-file fallback [1..line_count] */
-  (void)g;
-  if (out_name) *out_name = g_strdup(rel);
-  if (out_start_line) *out_start_line = 1;
-  if (out_end_line) *out_end_line = total_lines;
-  if (out_kind) *out_kind = IDE_STRIP_SYM_FILE;
+  gboolean ok = find_enclosing_symbol_with_doc(file_path, text, len, &li,
+                                               cursor_line_1based, doc,
+                                               out_name, out_start_line, out_end_line, out_kind);
   ide_strip_graph_line_index_clear(&li);
-  return TRUE;
+  return ok;
 }
 
 /* ═══════════════════════════ Lazy Child Count & Target Extraction ═══════════════════════════ */
 
 /* Fast lexical call/type counter inside [def->start_line .. def->end_line] for lazy child_count. */
 guint
-ide_strip_graph_compute_child_count(IdeStripGraph *g, SymDef *def, GHashTable *file_cache,
-                                    const char *override_path, const char *override_text,
-                                    gsize override_len)
+ide_strip_graph_compute_child_count_snap(const StripIndexSnapshot *snap,
+                                         SymDef                   *def,
+                                         StripFileLruCache        *file_cache,
+                                         const char               *override_path,
+                                         const char               *override_text,
+                                         gsize                     override_len)
 {
   if (def == NULL) {
     return 0;
   }
-  if (def->cached_child_count >= 0) {
-    return (guint)def->cached_child_count;
+  gint cached = g_atomic_int_get(&def->cached_child_count);
+  if (cached >= 0) {
+    return (guint)cached;
   }
-  const CachedFileText *cf = ide_strip_graph_get_cached_text(file_cache, def->file_path,
-                                                             override_path, override_text, override_len);
+  const CachedFileText *cf = ide_strip_graph_file_cache_get(file_cache, def->file_path,
+                                                            override_path, override_text, override_len);
   if (cf == NULL || cf->text == NULL || cf->len == 0) {
-    def->cached_child_count = 0;
+    g_atomic_int_set(&def->cached_child_count, 0);
     return 0;
   }
   gsize s = ide_strip_graph_line_index_byte_for_line(&cf->lines, def->start_line);
@@ -990,7 +1008,7 @@ ide_strip_graph_compute_child_count(IdeStripGraph *g, SymDef *def, GHashTable *f
       if (g_hash_table_contains(seen, word)) {
         continue;
       }
-      SymDef *target = ide_strip_graph_resolve_symbol(g, word, def->file_path, want_type);
+      SymDef *target = ide_strip_graph_snapshot_resolve_symbol(snap, word, def->file_path, want_type);
       if (target != NULL && target != def) {
         g_hash_table_add(seen, g_steal_pointer(&word));
       }
@@ -999,8 +1017,24 @@ ide_strip_graph_compute_child_count(IdeStripGraph *g, SymDef *def, GHashTable *f
     }
   }
 
-  def->cached_child_count = (gint)g_hash_table_size(seen);
-  return (guint)def->cached_child_count;
+  gint count = (gint)g_hash_table_size(seen);
+  g_atomic_int_set(&def->cached_child_count, count);
+  return (guint)count;
+}
+
+guint
+ide_strip_graph_compute_child_count(IdeStripGraph     *g,
+                                    SymDef            *def,
+                                    StripFileLruCache *file_cache,
+                                    const char        *override_path,
+                                    const char        *override_text,
+                                    gsize              override_len)
+{
+  if (g == NULL) {
+    return 0;
+  }
+  return ide_strip_graph_compute_child_count_snap(g->snapshot, def, file_cache,
+                                                  override_path, override_text, override_len);
 }
 
 typedef struct {
@@ -1167,7 +1201,7 @@ collect_fallback_types(const char *t, gsize len, const LineIndex *li,
 
 static IdeStripGraphEntry *
 entry_from_sym_def(IdeStripGraph *g, SymDef *def, guint call_line, gboolean is_fallback,
-                   GHashTable *file_cache, const char *override_path,
+                   StripFileLruCache *file_cache, const char *override_path,
                    const char *override_text, gsize override_len)
 {
   IdeStripGraphEntry *e = g_new0(IdeStripGraphEntry, 1);
@@ -1181,8 +1215,8 @@ entry_from_sym_def(IdeStripGraph *g, SymDef *def, guint call_line, gboolean is_f
   e->kind = def->kind;
   e->is_fallback = is_fallback;
 
-  const CachedFileText *cf = ide_strip_graph_get_cached_text(file_cache, def->file_path,
-                                                             override_path, override_text, override_len);
+  const CachedFileText *cf = ide_strip_graph_file_cache_get(file_cache, def->file_path,
+                                                            override_path, override_text, override_len);
   if (cf != NULL) {
     e->peek_code = ide_strip_graph_slice_peek(cf->text, cf->len, &cf->lines,
                                               def->start_line, STRIP_DEFAULT_PEEK);
@@ -1224,14 +1258,18 @@ ide_strip_graph_extract_targets(IdeStripGraph *g,
     return out;
   }
 
-  g_autoptr(GHashTable) file_cache =
-      g_hash_table_new_full(g_str_hash, g_str_equal, g_free, ide_strip_graph_cached_file_text_free);
+  StripFileLruCache file_cache;
+  ide_strip_graph_file_cache_init(&file_cache, STRIP_FILE_CACHE_MAX);
 
   if (lens_mode == IDE_STRIP_GRAPH_LENS_IMPACT) {
     g_ptr_array_unref(out);
-    return ide_strip_graph_extract_impact_fallback(g, canon_file, text, len, start_line, file_cache);
+    GPtrArray *res = ide_strip_graph_extract_impact_fallback(g, canon_file, text, len,
+                                                             start_line, &file_cache);
+    ide_strip_graph_file_cache_clear(&file_cache);
+    return res;
   }
   if (lens_mode == IDE_STRIP_GRAPH_LENS_DIFF) {
+    ide_strip_graph_file_cache_clear(&file_cache);
     return out;
   }
 
@@ -1244,12 +1282,20 @@ ide_strip_graph_extract_targets(IdeStripGraph *g,
   gsize range_s = ide_strip_graph_line_index_byte_for_line(&li, s_line);
   gsize range_e = ide_strip_graph_line_index_end_byte_for_line(&li, e_line);
 
+  /* Acquire one IdeTsDoc from the shared LRU and reuse it for both
+   * enclosing-symbol lookup and token collection (eliminating duplicate parse). */
+  const char *key_path = canon_file ? canon_file : file_path;
+  IdeTsLang lang = ide_ts_lang_for_path(file_path);
+  const IdeTsDoc *doc = (lang != IDE_TS_LANG_NONE)
+                            ? ide_ts_cache_acquire(key_path, lang, text, len)
+                            : NULL;
+
   g_autofree char *enclosing_name = NULL;
   guint enc_s = 0, enc_e = 0;
   int enc_kind = IDE_STRIP_SYM_FILE;
   if (s_line > 1 || e_line < total) {
-    ide_strip_graph_find_enclosing_symbol(g, canon_file ? canon_file : file_path,
-                                          text, s_line, &enclosing_name, &enc_s, &enc_e, &enc_kind);
+    find_enclosing_symbol_with_doc(key_path, text, len, &li, s_line, doc,
+                                   &enclosing_name, &enc_s, &enc_e, &enc_kind);
     if (enc_kind == IDE_STRIP_SYM_FILE) {
       g_clear_pointer(&enclosing_name, g_free);
     }
@@ -1258,22 +1304,15 @@ ide_strip_graph_extract_targets(IdeStripGraph *g,
   gboolean want_types = (lens_mode == IDE_STRIP_GRAPH_LENS_TYPES);
   g_autoptr(GPtrArray) hits = g_ptr_array_new_with_free_func(raw_tok_hit_free);
 
-  IdeTsLang lang = ide_ts_lang_for_path(file_path);
   gboolean used_ts = FALSE;
-  if (lang != IDE_TS_LANG_NONE) {
-    IdeTsDoc *doc = ide_ts_doc_new(lang);
-    if (doc != NULL && ide_ts_doc_update(doc, text, len, NULL, NULL)) {
-      TsCollectCtx cctx = {
-        text, &li,
-        want_types ? IDE_TS_TOKEN_TYPE : IDE_TS_TOKEN_FUNCTION,
-        hits
-      };
-      ide_ts_doc_walk(doc, range_s, range_e, on_ts_collect_token, &cctx);
-      used_ts = TRUE;
-    }
-    if (doc != NULL) {
-      ide_ts_doc_free(doc);
-    }
+  if (doc != NULL) {
+    TsCollectCtx cctx = {
+      text, &li,
+      want_types ? IDE_TS_TOKEN_TYPE : IDE_TS_TOKEN_FUNCTION,
+      hits
+    };
+    ide_ts_doc_walk(doc, range_s, range_e, on_ts_collect_token, &cctx);
+    used_ts = TRUE;
   }
   if (!used_ts) {
     if (want_types) {
@@ -1321,12 +1360,13 @@ ide_strip_graph_extract_targets(IdeStripGraph *g,
     }
 
     IdeStripGraphEntry *entry = entry_from_sym_def(g, def, h->line_1based, TRUE,
-                                                   file_cache, canon_file, text, len);
+                                                   &file_cache, canon_file, text, len);
     g_ptr_array_add(out, entry);
     g_hash_table_insert(dedup, g_steal_pointer(&dkey), entry);
   }
 
   ide_strip_graph_line_index_clear(&li);
+  ide_strip_graph_file_cache_clear(&file_cache);
   if (out_ext_suppressed != NULL) {
     *out_ext_suppressed = ext_suppressed;
   }

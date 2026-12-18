@@ -232,6 +232,10 @@ ide_ts_lang_for_path(const char *path_or_id)
   return IDE_TS_LANG_NONE;
 }
 
+static guint64 g_ts_parse_count = 0;
+
+static gboolean ide_ts_doc_matches_text(const IdeTsDoc *doc, const char *text, gsize len);
+
 #ifndef HAVE_TREE_SITTER
 
 /* Tree-sitter not available at build time: inert stubs, callers use the lexer. */
@@ -251,6 +255,8 @@ gboolean ide_ts_doc_find_object(const IdeTsDoc *doc, gsize c, gboolean in, char 
 { (void)doc; (void)c; (void)in; (void)t; (void)s; (void)e; return FALSE; }
 gboolean ide_ts_query_check(IdeTsLang lang, guint32 *error_offset)
 { (void)lang; if (error_offset) *error_offset = 0; return TRUE; }
+static gboolean ide_ts_doc_matches_text(const IdeTsDoc *doc, const char *text, gsize len)
+{ (void)doc; (void)text; (void)len; return FALSE; }
 
 #else /* HAVE_TREE_SITTER */
 
@@ -315,6 +321,15 @@ ide_ts_doc_free(IdeTsDoc *doc)
   }
   g_free(doc->text);
   g_free(doc);
+}
+
+static gboolean
+ide_ts_doc_matches_text(const IdeTsDoc *doc, const char *text, gsize len)
+{
+  if (doc == NULL || doc->tree == NULL || doc->text == NULL || text == NULL) {
+    return FALSE;
+  }
+  return doc->len == len && (len == 0 || memcmp(doc->text, text, len) == 0);
 }
 
 IdeTsLang
@@ -449,6 +464,7 @@ ide_ts_doc_update_edits(IdeTsDoc        *doc,
     }
 
     TSTree *old_tree = doc->tree;
+    g_ts_parse_count++;
     TSTree *new_tree = ts_parser_parse_string(parser, old_tree, text, (uint32_t)len);
     if (new_tree == NULL) {
       return FALSE;
@@ -494,6 +510,7 @@ ide_ts_doc_update_edits(IdeTsDoc        *doc,
     ts_tree_edit(doc->tree, &edit);
 
     TSTree *old_tree = doc->tree;
+    g_ts_parse_count++;
     TSTree *new_tree = ts_parser_parse_string(parser, old_tree, text, (uint32_t)len);
     if (new_tree == NULL) {
       return FALSE;
@@ -512,6 +529,7 @@ ide_ts_doc_update_edits(IdeTsDoc        *doc,
     ts_tree_delete(old_tree);
     doc->tree = new_tree;
   } else {
+    g_ts_parse_count++;
     TSTree *tree = ts_parser_parse_string(parser, NULL, text, (uint32_t)len);
     if (tree == NULL) {
       return FALSE;
@@ -1612,3 +1630,362 @@ ide_ts_doc_walk(const IdeTsDoc *doc,
 }
 
 #endif /* HAVE_TREE_SITTER */
+
+/* ─── Shared bounded Tree-sitter LRU cache ─── */
+
+typedef struct {
+  char     *canon_path;   /* canonical path key (NULL for unnamed buffers) */
+  IdeTsLang lang;
+  gsize     content_len;
+  guint64   content_hash; /* FNV-1a 64-bit signature */
+  IdeTsDoc *doc;          /* owned; NULL when evicted (owner-bound shell) */
+  gpointer  owner;        /* optional owner tag (e.g. GtkSourceBuffer*) */
+  GList    *lru_link;     /* link in g_ts_cache_lru while doc != NULL */
+} IdeTsCacheEntry;
+
+static GQueue      g_ts_cache_lru    = G_QUEUE_INIT;
+static GHashTable *g_ts_cache_owners = NULL; /* owner -> IdeTsCacheEntry* */
+static guint64     g_ts_cache_hits   = 0;
+
+static guint64
+ts_content_signature(const char *text, gsize len)
+{
+  guint64 h = G_GUINT64_CONSTANT(14695981039346656037);
+  for (gsize i = 0; i < len; i++) {
+    h ^= (guint64)(guchar)text[i];
+    h *= G_GUINT64_CONSTANT(1099511628211);
+  }
+  return h;
+}
+
+static char *
+ts_canonical_path(const char *file_path)
+{
+  if (file_path == NULL || file_path[0] == '\0') {
+    return NULL;
+  }
+  return g_canonicalize_filename(file_path, NULL);
+}
+
+static void
+ts_cache_entry_unlink(IdeTsCacheEntry *e)
+{
+  if (e != NULL && e->lru_link != NULL) {
+    g_queue_delete_link(&g_ts_cache_lru, e->lru_link);
+    e->lru_link = NULL;
+  }
+}
+
+static void
+ts_cache_entry_free(IdeTsCacheEntry *e)
+{
+  if (e == NULL) {
+    return;
+  }
+  ts_cache_entry_unlink(e);
+  g_clear_pointer(&e->doc, ide_ts_doc_free);
+  g_free(e->canon_path);
+  g_free(e);
+}
+
+static void
+ts_cache_touch_and_evict(IdeTsCacheEntry *e)
+{
+  if (e == NULL || e->doc == NULL) {
+    return;
+  }
+  if (e->lru_link != NULL) {
+    g_queue_unlink(&g_ts_cache_lru, e->lru_link);
+    g_queue_push_head_link(&g_ts_cache_lru, e->lru_link);
+  } else {
+    g_queue_push_head(&g_ts_cache_lru, e);
+    e->lru_link = g_ts_cache_lru.head;
+  }
+
+  while (g_ts_cache_lru.length > IDE_TS_CACHE_MAX) {
+    IdeTsCacheEntry *victim = g_queue_pop_tail(&g_ts_cache_lru);
+    if (victim == NULL) {
+      break;
+    }
+    victim->lru_link = NULL;
+    g_clear_pointer(&victim->doc, ide_ts_doc_free);
+    if (victim->owner == NULL) {
+      /* Unowned path-keyed entry: release shell immediately. */
+      g_free(victim->canon_path);
+      g_free(victim);
+    }
+  }
+}
+
+static IdeTsCacheEntry *
+ts_cache_find_matching(const char *canon_path,
+                       IdeTsLang   lang,
+                       const char *text,
+                       gsize       len,
+                       guint64     sig,
+                       gboolean    unowned_only)
+{
+  for (GList *l = g_ts_cache_lru.head; l != NULL; l = l->next) {
+    IdeTsCacheEntry *e = l->data;
+    if (e == NULL || e->doc == NULL || e->lang != lang) {
+      continue;
+    }
+    if (unowned_only && e->owner != NULL) {
+      continue;
+    }
+    if (e->content_len != len || e->content_hash != sig) {
+      continue;
+    }
+    if (g_strcmp0(e->canon_path, canon_path) != 0) {
+      continue;
+    }
+    if (ide_ts_doc_matches_text(e->doc, text, len)) {
+      return e;
+    }
+  }
+  return NULL;
+}
+
+static IdeTsCacheEntry *
+ts_cache_find_unowned_by_path(const char *canon_path, IdeTsLang lang)
+{
+  if (canon_path == NULL) {
+    return NULL;
+  }
+  for (GList *l = g_ts_cache_lru.head; l != NULL; l = l->next) {
+    IdeTsCacheEntry *e = l->data;
+    if (e != NULL && e->owner == NULL && e->doc != NULL &&
+        e->lang == lang && g_strcmp0(e->canon_path, canon_path) == 0) {
+      return e;
+    }
+  }
+  return NULL;
+}
+
+const IdeTsDoc *
+ide_ts_cache_acquire(const char *file_path,
+                     IdeTsLang   lang,
+                     const char *text,
+                     gsize       len)
+{
+  if (lang == IDE_TS_LANG_NONE || text == NULL) {
+    return NULL;
+  }
+
+  g_autofree char *canon = ts_canonical_path(file_path);
+  guint64 sig = ts_content_signature(text, len);
+
+  /* 1. Exact cache hit (may be owner-bound from ide_syntax.c or unowned). */
+  IdeTsCacheEntry *hit = ts_cache_find_matching(canon, lang, text, len, sig, FALSE);
+  if (hit != NULL) {
+    g_ts_cache_hits++;
+    ts_cache_touch_and_evict(hit);
+    return hit->doc;
+  }
+
+  /* 2. Reuse an existing unowned entry for the same path via incremental update. */
+  IdeTsCacheEntry *reuse = ts_cache_find_unowned_by_path(canon, lang);
+  if (reuse != NULL) {
+    if (!ide_ts_doc_update(reuse->doc, text, len, NULL, NULL)) {
+      ts_cache_entry_free(reuse);
+      return NULL;
+    }
+    reuse->content_len = len;
+    reuse->content_hash = sig;
+    ts_cache_touch_and_evict(reuse);
+    return reuse->doc;
+  }
+
+  /* 3. Cache miss: allocate and parse a new IdeTsDoc. */
+  IdeTsDoc *doc = ide_ts_doc_new(lang);
+  if (doc == NULL) {
+    return NULL;
+  }
+  if (!ide_ts_doc_update(doc, text, len, NULL, NULL)) {
+    ide_ts_doc_free(doc);
+    return NULL;
+  }
+
+  IdeTsCacheEntry *entry = g_new0(IdeTsCacheEntry, 1);
+  entry->canon_path = g_steal_pointer(&canon);
+  entry->lang = lang;
+  entry->content_len = len;
+  entry->content_hash = sig;
+  entry->doc = doc;
+  entry->owner = NULL;
+  ts_cache_touch_and_evict(entry);
+  return entry->doc;
+}
+
+const IdeTsDoc *
+ide_ts_cache_update_owner(gpointer         owner,
+                          const char      *file_path,
+                          IdeTsLang        lang,
+                          const char      *text,
+                          gsize            len,
+                          const IdeTsEdit *edits,
+                          gsize            n_edits,
+                          gsize           *dirty_start,
+                          gsize           *dirty_end)
+{
+  if (owner == NULL || lang == IDE_TS_LANG_NONE || text == NULL) {
+    return NULL;
+  }
+  if (g_ts_cache_owners == NULL) {
+    g_ts_cache_owners = g_hash_table_new(g_direct_hash, g_direct_equal);
+  }
+
+  g_autofree char *canon = ts_canonical_path(file_path);
+  guint64 sig = ts_content_signature(text, len);
+
+  IdeTsCacheEntry *entry = g_hash_table_lookup(g_ts_cache_owners, owner);
+  if (entry != NULL && entry->lang != lang) {
+    g_hash_table_remove(g_ts_cache_owners, owner);
+    ts_cache_entry_free(entry);
+    entry = NULL;
+  }
+  if (entry == NULL) {
+    entry = g_new0(IdeTsCacheEntry, 1);
+    entry->lang = lang;
+    entry->owner = owner;
+    g_hash_table_insert(g_ts_cache_owners, owner, entry);
+  }
+
+  g_free(entry->canon_path);
+  entry->canon_path = g_steal_pointer(&canon);
+
+  gboolean fresh = (entry->doc == NULL);
+  if (fresh) {
+    /* Adopt a matching unowned entry if Code Strip already parsed this file. */
+    IdeTsCacheEntry *unowned = ts_cache_find_matching(entry->canon_path, lang, text, len, sig, TRUE);
+    if (unowned != NULL) {
+      g_ts_cache_hits++;
+      entry->doc = g_steal_pointer(&unowned->doc);
+      entry->content_len = len;
+      entry->content_hash = sig;
+      ts_cache_entry_free(unowned);
+      ts_cache_touch_and_evict(entry);
+      if (dirty_start) *dirty_start = 0;
+      if (dirty_end) *dirty_end = len;
+      return entry->doc;
+    }
+
+    IdeTsDoc *doc = ide_ts_doc_new(lang);
+    if (doc == NULL) {
+      g_hash_table_remove(g_ts_cache_owners, owner);
+      ts_cache_entry_free(entry);
+      return NULL;
+    }
+    entry->doc = doc;
+  }
+
+  ts_cache_touch_and_evict(entry);
+
+  if (!ide_ts_doc_update_edits(entry->doc, text, len,
+                               fresh ? NULL : edits, fresh ? 0 : n_edits,
+                               dirty_start, dirty_end)) {
+    g_hash_table_remove(g_ts_cache_owners, owner);
+    ts_cache_entry_free(entry);
+    return NULL;
+  }
+  entry->content_len = len;
+  entry->content_hash = sig;
+  return entry->doc;
+}
+
+const IdeTsDoc *
+ide_ts_cache_get_owner(gpointer owner)
+{
+  if (owner == NULL || g_ts_cache_owners == NULL) {
+    return NULL;
+  }
+  IdeTsCacheEntry *entry = g_hash_table_lookup(g_ts_cache_owners, owner);
+  if (entry != NULL && entry->doc != NULL) {
+    ts_cache_touch_and_evict(entry);
+    return entry->doc;
+  }
+  return NULL;
+}
+
+gboolean
+ide_ts_cache_owner_is_evicted(gpointer owner)
+{
+  if (owner == NULL || g_ts_cache_owners == NULL) {
+    return FALSE;
+  }
+  IdeTsCacheEntry *entry = g_hash_table_lookup(g_ts_cache_owners, owner);
+  return entry != NULL && entry->doc == NULL;
+}
+
+void
+ide_ts_cache_touch_owner(gpointer owner)
+{
+  if (owner == NULL || g_ts_cache_owners == NULL) {
+    return;
+  }
+  IdeTsCacheEntry *entry = g_hash_table_lookup(g_ts_cache_owners, owner);
+  if (entry != NULL && entry->doc != NULL) {
+    ts_cache_touch_and_evict(entry);
+  }
+}
+
+void
+ide_ts_cache_remove_owner(gpointer owner)
+{
+  if (owner == NULL || g_ts_cache_owners == NULL) {
+    return;
+  }
+  IdeTsCacheEntry *entry = g_hash_table_lookup(g_ts_cache_owners, owner);
+  if (entry != NULL) {
+    g_hash_table_remove(g_ts_cache_owners, owner);
+    ts_cache_entry_free(entry);
+  }
+}
+
+guint
+ide_ts_cache_count(void)
+{
+  return g_ts_cache_lru.length;
+}
+
+guint
+ide_ts_cache_capacity(void)
+{
+  return IDE_TS_CACHE_MAX;
+}
+
+void
+ide_ts_cache_clear(void)
+{
+  while (!g_queue_is_empty(&g_ts_cache_lru)) {
+    IdeTsCacheEntry *e = g_queue_pop_head(&g_ts_cache_lru);
+    if (e == NULL) {
+      continue;
+    }
+    e->lru_link = NULL;
+    g_clear_pointer(&e->doc, ide_ts_doc_free);
+    if (e->owner == NULL) {
+      g_free(e->canon_path);
+      g_free(e);
+    }
+  }
+}
+
+guint64
+ide_ts_cache_get_parse_count(void)
+{
+  return g_ts_parse_count;
+}
+
+guint64
+ide_ts_cache_get_hit_count(void)
+{
+  return g_ts_cache_hits;
+}
+
+void
+ide_ts_cache_reset_stats(void)
+{
+  g_ts_parse_count = 0;
+  g_ts_cache_hits = 0;
+}

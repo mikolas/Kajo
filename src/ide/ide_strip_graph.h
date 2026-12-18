@@ -55,6 +55,11 @@ typedef void (*IdeStripGraphAsyncCb)(GPtrArray *entries,
                                      gboolean   is_fallback,
                                      gpointer   user_data);
 
+/* Async workspace indexing completion callback. */
+typedef void (*IdeStripGraphIndexCb)(IdeStripGraph *g,
+                                     gboolean       cancelled,
+                                     gpointer       user_data);
+
 /* Strict workspace-only boundary check: canonicalizes paths, rejects NULL/empty,
  * non-file URIs (e.g. jdt://), paths outside workspace_root (strict separator
  * boundary), and excluded build/vendor directories (.git, builddir, build,
@@ -70,6 +75,13 @@ const char    *ide_strip_graph_get_workspace_root(const IdeStripGraph *g);
 void           ide_strip_graph_invalidate_file(IdeStripGraph *g,
                                                const char    *file_path);
 void           ide_strip_graph_ensure_indexed(IdeStripGraph *g);
+gboolean       ide_strip_graph_is_indexed(const IdeStripGraph *g);
+gboolean       ide_strip_graph_is_indexing(const IdeStripGraph *g);
+void           ide_strip_graph_index_async(IdeStripGraph       *g,
+                                           IdeStripGraphIndexCb cb,
+                                           gpointer             user_data,
+                                           GDestroyNotify       user_data_free);
+void           ide_strip_graph_cancel_async(IdeStripGraph *g);
 guint          ide_strip_graph_file_count(const IdeStripGraph *g);
 guint          ide_strip_graph_symbol_count(const IdeStripGraph *g);
 
@@ -106,6 +118,18 @@ GPtrArray *ide_strip_graph_extract_targets(IdeStripGraph *g,
  * (GPtrArray<IdeBuffer*>). */
 GPtrArray *ide_strip_graph_extract_diff_targets(IdeStripGraph *g,
                                                 GPtrArray     *open_buffers);
+
+/* Asynchronous streaming IMPACT fallback on a background GTask worker thread.
+ * Resolves the enclosing symbol on the main thread, then streams workspace files
+ * through a bounded file cache on a worker thread. Returns FALSE (and invokes
+ * user_data_free if non-NULL) if not indexed or no enclosing symbol is found. */
+gboolean ide_strip_graph_extract_impact_fallback_async(IdeStripGraph       *g,
+                                                       const char          *file_path,
+                                                       const char          *text,
+                                                       guint                start_line,
+                                                       IdeStripGraphAsyncCb cb,
+                                                       gpointer             user_data,
+                                                       GDestroyNotify       user_data_free);
 
 /* Asynchronous LSP enrichment for CALLS (0: prepareCallHierarchy -> outgoingCalls)
  * and IMPACT (2: textDocument/references). Returns FALSE without invoking `cb`
