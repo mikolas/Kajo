@@ -19,11 +19,24 @@
 namespace kajo_web {
 
 using detail::ExtractUrlExtension;
+using detail::IsHttpOrHttpsUrl;
 using detail::StripCrLf;
 using detail::ToLowerAscii;
 using detail::TrimAscii;
 
 namespace {
+
+constexpr const char* kHlsAllowedExtensions =
+    "m3u8,m3u,ts,m2ts,mts,m4s,m4v,m4a,mp4,fmp4,cmfv,cmfa,cmft,"
+    "aac,mp3,ac3,eac3,ec3,flac,ogg,oga,ogv,opus,webm,mkv,mov,mpeg,mpegts,mpg,3gp,wav,"
+    "vtt,webvtt,ttml,srt,key,bin,jpg,jpeg,png,webp";
+constexpr const char* kHlsAllowedSegmentExtensions =
+    "ts,m2ts,mts,m4s,m4v,m4a,mp4,fmp4,cmfv,cmfa,cmft,"
+    "aac,mp3,ac3,eac3,ec3,flac,ogg,oga,ogv,opus,webm,mkv,mov,mpeg,mpegts,mpg,3gp,wav,"
+    "vtt,webvtt,ttml,srt,jpg,jpeg,png,webp";
+constexpr const char* kDashAllowedExtensions =
+    "mpd,xml,m4s,m4v,m4a,mp4,fmp4,cmfv,cmfa,cmft,aac,mp3,ac3,eac3,ec3,"
+    "webm,mkv,mov,ts,ogg,opus,vtt,webvtt,ttml";
 
 int64_t ParseUnitBytes(double val, const std::string& unit) {
   if (val <= 0.0) return 0;
@@ -197,6 +210,7 @@ std::vector<std::string> BuildFfmpegRemuxArgs(const std::string& ffmpeg_bin,
                                               const std::string& headers_arg,
                                               const std::string& user_agent,
                                               bool mkv_fallback) {
+  const bool is_http = IsHttpOrHttpsUrl(uri);
   std::vector<std::string> args = {
       ffmpeg_bin.empty() ? "ffmpeg" : ffmpeg_bin,
       "-y",
@@ -207,19 +221,19 @@ std::vector<std::string> BuildFfmpegRemuxArgs(const std::string& ffmpeg_bin,
       "-progress",
       "pipe:1",
       "-protocol_whitelist",
-      "file,http,https,tcp,tls,crypto,data",
+      is_http ? "http,https,tcp,tls,crypto" : "file,crypto",
   };
   if (ToLowerAscii(uri).find(".m3u8") != std::string::npos) {
     args.emplace_back("-allowed_extensions");
-    args.emplace_back("ALL");
+    args.emplace_back(kHlsAllowedExtensions);
     args.emplace_back("-allowed_segment_extensions");
-    args.emplace_back("ALL");
+    args.emplace_back(kHlsAllowedSegmentExtensions);
     args.emplace_back("-extension_picky");
     args.emplace_back("0");
     args.emplace_back("-seg_max_retry");
     args.emplace_back("3");
   }
-  if (uri.rfind("http://", 0) == 0 || uri.rfind("https://", 0) == 0) {
+  if (is_http) {
     if (!user_agent.empty()) {
       args.emplace_back("-user_agent");
       args.push_back(StripCrLf(user_agent));
@@ -256,26 +270,33 @@ std::vector<std::string> BuildFfmpegJobArgs(const FfmpegJobSpec& spec) {
   };
 
   auto append_input_opts = [&](const std::string& url, const std::string& fmt_override) {
+    const bool is_http = IsHttpOrHttpsUrl(url);
     args.emplace_back("-protocol_whitelist");
-    args.emplace_back("file,http,https,tcp,tls,crypto,data");
+    if (spec.proxied) {
+      args.emplace_back("http,tcp,crypto");
+    } else if (is_http) {
+      args.emplace_back("http,https,tcp,tls,crypto");
+    } else {
+      args.emplace_back("file,crypto");
+    }
     if (!fmt_override.empty()) {
       args.emplace_back("-f");
       args.push_back(fmt_override);
       if (fmt_override == "hls") {
         args.emplace_back("-allowed_extensions");
-        args.emplace_back("ALL");
+        args.emplace_back(kHlsAllowedExtensions);
         args.emplace_back("-allowed_segment_extensions");
-        args.emplace_back("ALL");
+        args.emplace_back(kHlsAllowedSegmentExtensions);
         args.emplace_back("-extension_picky");
         args.emplace_back("0");
         args.emplace_back("-seg_max_retry");
         args.emplace_back("3");
       } else if (fmt_override == "dash") {
         args.emplace_back("-allowed_extensions");
-        args.emplace_back("ALL");
+        args.emplace_back(kDashAllowedExtensions);
       }
     }
-    if (url.rfind("http://", 0) == 0 || url.rfind("https://", 0) == 0) {
+    if (is_http) {
       if (spec.proxied) {
         args.emplace_back("-http_persistent");
         args.emplace_back("0");

@@ -29,6 +29,11 @@ inline std::string TrimAscii(const std::string& in) {
   return in.substr(a, b - a);
 }
 
+inline bool IsHttpOrHttpsUrl(const std::string& url) {
+  const std::string lower = ToLowerAscii(TrimAscii(url));
+  return lower.rfind("http://", 0) == 0 || lower.rfind("https://", 0) == 0;
+}
+
 inline std::string ExtractUrlExtension(const std::string& url) {
   size_t end = url.find_first_of("?#");
   std::string path = (end == std::string::npos) ? url : url.substr(0, end);

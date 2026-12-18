@@ -25,25 +25,45 @@
 namespace kajo_web {
 
 using detail::ExtractUrlExtension;
+using detail::IsHttpOrHttpsUrl;
 using detail::StripCrLf;
 using detail::ToLowerAscii;
 using detail::TrimAscii;
 
 namespace {
 
+bool HasNonHttpScheme(const std::string& uri) {
+  const std::string trimmed = TrimAscii(uri);
+  if (trimmed.empty()) return false;
+  if (!std::isalpha(static_cast<unsigned char>(trimmed[0]))) return false;
+  size_t i = 1;
+  while (i < trimmed.size()) {
+    const unsigned char c = static_cast<unsigned char>(trimmed[i]);
+    if (std::isalnum(c) || c == '+' || c == '-' || c == '.') {
+      ++i;
+      continue;
+    }
+    break;
+  }
+  if (i >= trimmed.size() || trimmed[i] != ':') return false;
+  const std::string scheme = ToLowerAscii(trimmed.substr(0, i));
+  return scheme != "http" && scheme != "https";
+}
+
 std::string ResolveRelativeHttpUrl(const std::string& base_url, const std::string& rel) {
   const std::string trimmed = TrimAscii(rel);
   if (trimmed.empty()) return "";
-  if (trimmed.rfind("http://", 0) == 0 || trimmed.rfind("https://", 0) == 0) {
+  if (IsHttpOrHttpsUrl(trimmed)) {
     return trimmed;
   }
-  if (base_url.empty()) return trimmed;
+  if (base_url.empty() || !IsHttpOrHttpsUrl(base_url)) return "";
   g_autoptr(GUri) base = g_uri_parse(base_url.c_str(), G_URI_FLAGS_NONE, nullptr);
-  if (!base) return trimmed;
+  if (!base) return "";
   g_autoptr(GUri) resolved = g_uri_parse_relative(base, trimmed.c_str(), G_URI_FLAGS_NONE, nullptr);
-  if (!resolved) return trimmed;
+  if (!resolved) return "";
   g_autofree gchar* s = g_uri_to_string(resolved);
-  return s ? std::string(s) : trimmed;
+  std::string out = s ? std::string(s) : "";
+  return IsHttpOrHttpsUrl(out) ? out : "";
 }
 
 /* Prevent FFmpeg's URL-suffix probe (e.g. image2 on disguised .jpg/.png HLS segments)
@@ -169,14 +189,14 @@ std::string RewriteHlsManifestForProxy(const std::string& m3u8,
       size_t val_end = s.find('"', val_start);
       if (val_end == std::string::npos) break;
       std::string orig = s.substr(val_start, val_end - val_start);
-      if (!orig.empty() && orig.rfind("data:", 0) != 0 &&
-          orig.rfind(proxy_fetch_prefix, 0) != 0) {
+      if (orig.empty() ||
+          (!proxy_fetch_prefix.empty() && orig.rfind(proxy_fetch_prefix, 0) == 0)) {
+        pos = val_end + 1;
+      } else {
         std::string abs = ResolveRelativeHttpUrl(base_url, orig);
-        std::string repl = EncodeFetchQueryUrl(proxy_fetch_prefix, abs);
+        std::string repl = abs.empty() ? "" : EncodeFetchQueryUrl(proxy_fetch_prefix, abs);
         s.replace(val_start, val_end - val_start, repl);
         pos = val_start + repl.size() + 1;
-      } else {
-        pos = val_end + 1;
       }
     }
     return s;
@@ -184,25 +204,31 @@ std::string RewriteHlsManifestForProxy(const std::string& m3u8,
 
   while (std::getline(iss, line)) {
     if (!line.empty() && line.back() == '\r') line.pop_back();
-    if (!first) out << '\n';
-    first = false;
 
     std::string trimmed = TrimAscii(line);
     if (trimmed.empty()) {
+      if (!first) out << '\n';
+      first = false;
       continue;
     }
     if (trimmed[0] == '#') {
+      if (!first) out << '\n';
+      first = false;
       out << rewrite_uri_attr(trimmed);
+    } else if (!proxy_fetch_prefix.empty() && trimmed.rfind(proxy_fetch_prefix, 0) == 0) {
+      if (!first) out << '\n';
+      first = false;
+      out << trimmed;
     } else {
-      if (trimmed.rfind(proxy_fetch_prefix, 0) == 0) {
-        out << trimmed;
-      } else {
-        std::string abs = ResolveRelativeHttpUrl(base_url, trimmed);
+      std::string abs = ResolveRelativeHttpUrl(base_url, trimmed);
+      if (!abs.empty()) {
+        if (!first) out << '\n';
+        first = false;
         out << EncodeFetchQueryUrl(proxy_fetch_prefix, abs);
       }
     }
   }
-  if (!m3u8.empty() && m3u8.back() == '\n') out << '\n';
+  if (!m3u8.empty() && m3u8.back() == '\n' && !first) out << '\n';
   return out.str();
 }
 
@@ -211,33 +237,77 @@ std::string RewriteDashManifestForProxy(const std::string& mpd,
                                         const std::string& proxy_rel_prefix,
                                         const std::string& proxy_fetch_prefix) {
   std::string s = mpd;
-  /* Rewrite existing <BaseURL>http(s)://...</BaseURL> elements */
+  /* Rewrite existing <BaseURL>...</BaseURL> elements; strip any non-HTTP(S) schemes */
   size_t pos = 0;
   bool has_top_base_url = false;
   while ((pos = s.find("<BaseURL", pos)) != std::string::npos) {
+    size_t after_tag = pos + 8;
+    if (after_tag < s.size() && s[after_tag] != '>' &&
+        !std::isspace(static_cast<unsigned char>(s[after_tag]))) {
+      pos = after_tag;
+      continue;
+    }
     size_t open_end = s.find('>', pos);
     size_t close_pos = (open_end == std::string::npos) ? std::string::npos : s.find("</BaseURL>", open_end);
     if (open_end == std::string::npos || close_pos == std::string::npos) break;
     std::string val = TrimAscii(s.substr(open_end + 1, close_pos - open_end - 1));
-    if (val.rfind("http://", 0) == 0 || val.rfind("https://", 0) == 0) {
+    if ((!proxy_rel_prefix.empty() && val.rfind(proxy_rel_prefix, 0) == 0) ||
+        (!proxy_fetch_prefix.empty() && val.rfind(proxy_fetch_prefix, 0) == 0)) {
+      has_top_base_url = true;
+      pos = close_pos + 10;
+      continue;
+    }
+    std::string abs = ResolveRelativeHttpUrl(base_url, val);
+    if (!abs.empty()) {
       std::string repl;
-      if (!val.empty() && val.back() == '/') {
-        repl = proxy_rel_prefix + Base64UrlEncode(val) + "/";
+      if (abs.back() == '/') {
+        repl = proxy_rel_prefix + Base64UrlEncode(abs) + "/";
       } else {
-        repl = EncodeFetchQueryUrl(proxy_fetch_prefix, val);
+        repl = EncodeFetchQueryUrl(proxy_fetch_prefix, abs);
       }
       s.replace(open_end + 1, close_pos - open_end - 1, repl);
       has_top_base_url = true;
-      pos = open_end + 1 + repl.size();
+      pos = open_end + 1 + repl.size() + 10;
     } else {
-      pos = close_pos + 10;
+      s.erase(pos, (close_pos + 10) - pos);
+    }
+  }
+
+  /* Strip non-HTTP(S) schemes from DASH URI attributes (media, initialization, sourceURL, xlink:href) */
+  for (const char* attr_name : {"media=", "initialization=", "sourceURL=", "xlink:href="}) {
+    const size_t alen = std::strlen(attr_name);
+    size_t apos = 0;
+    while ((apos = s.find(attr_name, apos)) != std::string::npos) {
+      if (apos > 0) {
+        const unsigned char prev = static_cast<unsigned char>(s[apos - 1]);
+        if (std::isalnum(prev) || prev == '_' || prev == '-' || prev == ':') {
+          apos += alen;
+          continue;
+        }
+      }
+      const size_t qpos = apos + alen;
+      if (qpos >= s.size() || (s[qpos] != '"' && s[qpos] != '\'')) {
+        apos = qpos;
+        continue;
+      }
+      const char quote = s[qpos];
+      const size_t vstart = qpos + 1;
+      const size_t vend = s.find(quote, vstart);
+      if (vend == std::string::npos) break;
+      const std::string aval = s.substr(vstart, vend - vstart);
+      if (HasNonHttpScheme(aval)) {
+        s.replace(vstart, vend - vstart, "");
+        apos = vstart + 1;
+      } else {
+        apos = vend + 1;
+      }
     }
   }
 
   /* Inject a <BaseURL> right after <MPD ...> if no <BaseURL> was rewritten so
    * ffmpeg's DASH demuxer resolves relative SegmentTemplate/SegmentList paths
    * through /<token>/rel/<b64>/... */
-  if (!has_top_base_url && !base_url.empty()) {
+  if (!has_top_base_url && IsHttpOrHttpsUrl(base_url)) {
     size_t mpd_start = s.find("<MPD");
     size_t mpd_gt = (mpd_start != std::string::npos) ? s.find('>', mpd_start) : std::string::npos;
     if (mpd_gt != std::string::npos) {
@@ -539,7 +609,7 @@ void MediaLoopbackProxy::HandleClient(int client_fd) {
     }
   }
 
-  if (target_url.rfind("http://", 0) != 0 && target_url.rfind("https://", 0) != 0) {
+  if (!IsHttpOrHttpsUrl(target_url)) {
     SendStringFd(client_fd, "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", &stopped_);
     cleanup();
     return;
@@ -606,8 +676,10 @@ void MediaLoopbackProxy::HandleClient(int client_fd) {
       *out_dash = true;
       return 1;
     }
+    if (rem.rfind(kXmlMagic, 0) == 0) {
+      return (buf.size() >= 512) ? -1 : 0;
+    }
     if (buf.size() >= 64) return -1;
-    if (rem.rfind(kXmlMagic, 0) == 0) return 0;
     if (rem.size() < 7 && std::string(kHlsMagic).rfind(rem, 0) == 0) return 0;
     if (rem.size() < 4 && std::string(kDashMagic).rfind(rem, 0) == 0) return 0;
     if (rem.size() < 5 && std::string(kXmlMagic).rfind(rem, 0) == 0) return 0;
@@ -618,30 +690,24 @@ void MediaLoopbackProxy::HandleClient(int client_fd) {
     headers_arrived = true;
     resp_status = status > 0 ? status : 502;
     resp_hdrs = hdrs;
-    std::string ct;
     for (const auto& kv : hdrs) {
       const std::string lk = ToLowerAscii(kv.first);
-      if (lk == "x-kajo-final-url" &&
-          (kv.second.rfind("http://", 0) == 0 || kv.second.rfind("https://", 0) == 0)) {
+      if (lk == "x-kajo-final-url" && IsHttpOrHttpsUrl(kv.second)) {
         effective_url = kv.second;
       } else if (lk == "content-encoding") {
         const std::string lv = TrimAscii(ToLowerAscii(kv.second));
         if (!lv.empty() && lv != "identity") {
           strip_content_len = true;
         }
-      } else if (lk == "content-type") {
-        ct = TrimAscii(ToLowerAscii(kv.second));
       }
     }
     if (method != "HEAD" && status >= 200 && status < 300) {
       is_manifest = LooksLikeManifestResponse(effective_url, hdrs, &is_hls, &is_dash);
     }
     if (!is_manifest) {
-      const bool non_media_ct =
-          ct.rfind("video/", 0) != 0 &&
-          ct.rfind("audio/", 0) != 0 &&
-          ct.rfind("image/", 0) != 0;
-      if (method != "HEAD" && status >= 200 && status < 300 && non_media_ct) {
+      /* Always sniff non-HEAD 2xx responses regardless of Content-Type so a
+       * spoofed video/mp4 or audio/mpeg header cannot bypass manifest rewriting. */
+      if (method != "HEAD" && status >= 200 && status < 300) {
         sniff_manifest = true;
       } else {
         emit_stream_headers();
