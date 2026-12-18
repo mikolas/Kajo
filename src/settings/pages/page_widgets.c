@@ -469,10 +469,15 @@ action_save_widgets(gpointer user_data)
     if (!self)
         return;
 
-    if (kajo_config_store_update_shell(NULL, mutate_page_widgets_cfg, self, NULL)) {
-        settings_send_ipc_command("reload-config");
+    g_autoptr(GError) err = NULL;
+    if (!kajo_config_store_update_shell(NULL, mutate_page_widgets_cfg, self, &err)) {
+        settings_page_set_dirty(GTK_WIDGET(self), TRUE);
+        settings_page_set_live_status(GTK_WIDGET(self), "SAVE FAILED",
+                                      err ? err->message : "Failed to save shell.toml");
+        return;
     }
 
+    settings_send_ipc_command("reload-config");
     update_widgets_counts_and_telemetry(self);
     settings_page_set_dirty(GTK_WIDGET(self), FALSE);
 }

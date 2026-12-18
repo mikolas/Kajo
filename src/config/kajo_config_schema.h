@@ -209,6 +209,15 @@ gboolean kajo_config_comp_save_effects(const char               *config_dir,
                                        size_t                    n_ns,
                                        GError                  **error);
 
+gboolean kajo_config_comp_save_all(const char               *config_dir,
+                                   int                       gap_px,
+                                   const KajoCompEffectsCfg *fx,
+                                   const char *const        *ns_ids,
+                                   const int                *ns_opacity_pct,
+                                   const gboolean           *ns_xray,
+                                   size_t                    n_ns,
+                                   GError                  **error);
+
 gboolean kajo_config_comp_save_inactive_border_color(const char *config_dir,
                                                      const char *hex_color,
                                                      GError    **error);

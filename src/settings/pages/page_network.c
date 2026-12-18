@@ -34,6 +34,7 @@ typedef struct _SettingsPageNetwork {
     guint            refresh_timer_id;
     guint            auth_gen;
     guint            ap_scan_gen;
+    guint            active_conn_gen;
     gboolean         syncing_ui;
     gboolean         wifi_enabled;
     gchar           *primary_id;
@@ -218,8 +219,7 @@ on_net_connect_done(const char *error_message, gpointer user_data)
         g_autofree gchar *title = g_strdup_printf(
             "⚠ CONNECTION FAILED — %s",
             self->auth_ssid ? self->auth_ssid : "NETWORK");
-        net_auth_show(self, title, error_message,
-                      needs_pass && gtk_widget_get_visible(self->auth_entry));
+        net_auth_show(self, title, error_message, needs_pass);
     } else {
         net_auth_hide(self);
     }
@@ -472,6 +472,7 @@ on_net_secondary_scan(gpointer user_data)
 
 typedef struct {
     GWeakRef self_ref;
+    guint    gen;
     gchar   *conn_path;
     gchar   *conn_id;
     gchar   *conn_type;
@@ -535,7 +536,7 @@ on_ip4_address_data_ready(GObject *src, GAsyncResult *res, gpointer user_data)
 
     if (!g_error_matches(err, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
         g_autoptr(SettingsPageNetwork) self = g_weak_ref_get(&ctx->self_ref);
-        if (self) {
+        if (self && ctx->gen == self->active_conn_gen) {
             g_autofree gchar *ip_cidr = NULL;
             if (ret) {
                 g_autoptr(GVariant) v_arr = NULL;
@@ -572,7 +573,7 @@ on_active_conn_props_ready(GObject *src, GAsyncResult *res, gpointer user_data)
     }
 
     g_autoptr(SettingsPageNetwork) self = g_weak_ref_get(&ctx->self_ref);
-    if (!self || !self->sys_bus) {
+    if (!self || !self->sys_bus || ctx->gen != self->active_conn_gen) {
         active_conn_query_ctx_free(ctx);
         return;
     }
@@ -729,6 +730,7 @@ on_nm_props_ready(GObject *src, GAsyncResult *res, gpointer user_data)
     gtk_switch_set_active(GTK_SWITCH(self->sw_wifi), self->wifi_enabled);
     self->syncing_ui = FALSE;
 
+    self->active_conn_gen++;
     g_clear_pointer(&self->primary_id, g_free);
     g_clear_pointer(&self->primary_ipv4, g_free);
     clear_box_children(self->active_conns_box);
@@ -742,6 +744,7 @@ on_nm_props_ready(GObject *src, GAsyncResult *res, gpointer user_data)
         while (g_variant_iter_loop(&iter, "&o", &conn_path)) {
             ActiveConnQueryCtx *ctx = g_new0(ActiveConnQueryCtx, 1);
             g_weak_ref_init(&ctx->self_ref, self);
+            ctx->gen = self->active_conn_gen;
             ctx->conn_path = g_strdup(conn_path);
             g_dbus_connection_call(
                 self->sys_bus,
@@ -842,6 +845,7 @@ settings_page_network_dispose(GObject *object)
     }
 
     scrub_password_entry(self->auth_entry);
+    self->auth_entry = NULL;
     g_clear_object(&self->sys_bus);
     g_clear_pointer(&self->auth_ap_path, g_free);
     g_clear_pointer(&self->auth_ssid, g_free);

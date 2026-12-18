@@ -849,29 +849,63 @@ parse_line_section_header(const char *line, size_t line_len, gboolean *out_is_ar
     if (i >= line_len || line[i] != '[')
         return NULL;
 
-    if (i + 1 < line_len && line[i + 1] == '[') {
-        if (out_is_array_table)
-            *out_is_array_table = TRUE;
-        i += 2;
-        while (i < line_len && (line[i] == ' ' || line[i] == '\t'))
+    gboolean is_arr = (i + 1 < line_len && line[i + 1] == '[');
+    if (out_is_array_table)
+        *out_is_array_table = is_arr;
+
+    i += is_arr ? 2 : 1;
+    while (i < line_len && (line[i] == ' ' || line[i] == '\t'))
+        i++;
+
+    size_t start = i;
+    char quote = 0;
+    while (i < line_len) {
+        char c = line[i];
+        if (quote) {
+            if (quote == '"' && c == '\\' && i + 1 < line_len) {
+                i += 2;
+                continue;
+            }
+            if (c == quote)
+                quote = 0;
             i++;
-        size_t start = i;
-        while (i < line_len && line[i] != ']' && line[i] != ' ' && line[i] != '\t')
+            continue;
+        }
+        if (c == '"' || c == '\'') {
+            quote = c;
             i++;
-        return g_strndup(line + start, i - start);
+            continue;
+        }
+        if (c == ']')
+            break;
+        if (c == '#')
+            return NULL;
+        i++;
     }
 
-    i++;
-    while (i < line_len && (line[i] == ' ' || line[i] == '\t'))
-        i++;
-    size_t start = i;
-    while (i < line_len && line[i] != ']' && line[i] != ' ' && line[i] != '\t')
-        i++;
-    size_t end = i;
-    while (i < line_len && (line[i] == ' ' || line[i] == '\t'))
-        i++;
-    if (i >= line_len || line[i] != ']')
+    if (quote || i >= line_len || line[i] != ']')
         return NULL;
+
+    size_t close_pos = i;
+    if (is_arr) {
+        if (close_pos + 1 >= line_len || line[close_pos + 1] != ']')
+            return NULL;
+        i = close_pos + 2;
+    } else {
+        i = close_pos + 1;
+    }
+
+    while (i < line_len && (line[i] == ' ' || line[i] == '\t'))
+        i++;
+    if (i < line_len && line[i] != '#')
+        return NULL;
+
+    size_t end = close_pos;
+    while (end > start && (line[end - 1] == ' ' || line[end - 1] == '\t'))
+        end--;
+    if (end == start)
+        return NULL;
+
     return g_strndup(line + start, end - start);
 }
 
@@ -905,6 +939,11 @@ match_line_scalar_key(const char *line,
         i++;
 
     size_t val_start = i;
+    if (i + 2 < line_len &&
+        ((line[i] == '"' && line[i + 1] == '"' && line[i + 2] == '"') ||
+         (line[i] == '\'' && line[i + 1] == '\'' && line[i + 2] == '\''))) {
+        return FALSE;
+    }
     if (i < line_len && line[i] == '"') {
         i++;
         while (i < line_len) {
@@ -1006,8 +1045,14 @@ patch_or_insert_scalar_in_doc(GString    *doc,
                 g_string_append(doc, new_line);
             }
         } else if (target_sec_insert_offset >= 0) {
+            if (target_sec_insert_offset > 0 && doc->str[target_sec_insert_offset - 1] != '\n') {
+                g_string_insert_c(doc, target_sec_insert_offset, '\n');
+                target_sec_insert_offset++;
+            }
             g_string_insert(doc, target_sec_insert_offset, new_line);
         } else {
+            if (doc->len > 0 && doc->str[doc->len - 1] != '\n')
+                g_string_append_c(doc, '\n');
             g_string_append(doc, new_line);
         }
     } else {
@@ -1133,15 +1178,24 @@ kajo_cfg_domain_patch_toml(const KajoDomainSchema *schema,
 /* Parses `text` into a fresh domain struct without logging syntax errors.
  * Returns FALSE if the text is not valid TOML. */
 static gboolean
-parse_text_quiet(const KajoDomainSchema *schema, void *dst, const char *text)
+parse_text_quiet(const KajoDomainSchema *schema,
+                 void                   *dst,
+                 const char             *text,
+                 gboolean                apply_shipped_defaults)
 {
     kajo_cfg_domain_init_defaults(schema, dst);
+    if (apply_shipped_defaults) {
+        g_autofree gchar *def_path = kajo_config_find_default_file(schema->filename);
+        if (def_path && g_file_test(def_path, G_FILE_TEST_EXISTS)) {
+            kajo_cfg_domain_parse_toml_file(schema, dst, def_path, TRUE);
+        }
+    }
     toml_result_t res = toml_parse(text, (int)strlen(text));
     if (!res.ok) {
         toml_free(res);
         return FALSE;
     }
-    kajo_cfg_domain_apply_toml_table(schema, dst, res.toptab, FALSE, "patched result");
+    kajo_cfg_domain_apply_toml_table(schema, dst, res.toptab, apply_shipped_defaults, "patched result");
     toml_free(res);
     return TRUE;
 }
@@ -1159,8 +1213,8 @@ patched_text_matches_draft(const KajoDomainSchema *schema,
 
     void *expected = g_malloc0(schema->struct_size);
     void *got      = g_malloc0(schema->struct_size);
-    gboolean ok = parse_text_quiet(schema, expected, expected_text) &&
-                  parse_text_quiet(schema, got, patched) &&
+    gboolean ok = parse_text_quiet(schema, expected, expected_text, FALSE) &&
+                  parse_text_quiet(schema, got, patched, TRUE) &&
                   kajo_cfg_domain_equal(schema, expected, got);
     kajo_cfg_domain_clear(schema, expected);
     kajo_cfg_domain_clear(schema, got);

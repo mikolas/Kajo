@@ -1,6 +1,7 @@
 #include "kajo_config_store.h"
 #include "kajo_config_migrate.h"
 #include <gio/gio.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <sys/file.h>
 #include <unistd.h>
@@ -21,6 +22,7 @@ typedef struct {
 } KajoConfigSub;
 
 struct _KajoConfigStore {
+    gint                ref_count;
     GMutex              lock;
     GMutex              write_lock;
     gchar              *config_dir;
@@ -44,6 +46,47 @@ struct _KajoConfigStore {
     GPtrArray          *subscribers; /* KajoConfigSub* */
     guint               next_sub_id;
 };
+
+static KajoConfigStore *
+store_ref(KajoConfigStore *store)
+{
+    if (store)
+        g_atomic_int_inc(&store->ref_count);
+    return store;
+}
+
+static void
+store_unref(KajoConfigStore *store)
+{
+    if (!store || !g_atomic_int_dec_and_test(&store->ref_count))
+        return;
+
+    kajo_theme_cfg_unref(store->theme_snap);
+    kajo_shell_cfg_unref(store->shell_snap);
+    kajo_ide_cfg_unref(store->ide_snap);
+    kajo_files_cfg_unref(store->files_snap);
+    kajo_mod_cfg_unref(store->mod_snap);
+    kajo_web_cfg_unref(store->web_snap);
+    kajo_amiga_cfg_unref(store->amiga_snap);
+
+    g_free(store->config_dir);
+    g_mutex_clear(&store->write_lock);
+    g_mutex_clear(&store->lock);
+    g_free(store);
+}
+
+static gboolean
+flock_ex_retry(int fd, GError **error)
+{
+    while (flock(fd, LOCK_EX) < 0) {
+        if (errno == EINTR)
+            continue;
+        g_set_error(error, G_FILE_ERROR, g_file_error_from_errno(errno),
+                    "Failed to lock config file: %s", g_strerror(errno));
+        return FALSE;
+    }
+    return TRUE;
+}
 
 static KajoConfigSub *
 sub_ref(KajoConfigSub *sub)
@@ -175,6 +218,7 @@ pending_notify_free(gpointer data)
 {
     PendingNotify *pn = (PendingNotify *)data;
     sub_unref(pn->sub);
+    store_unref(pn->store);
     g_free(pn);
 }
 
@@ -197,7 +241,7 @@ notify_subscribers(KajoConfigStore *store, KajoConfigDomain changed_mask)
             KajoConfigDomain matched = (KajoConfigDomain)(sub->domains & changed_mask);
             if (matched != 0 && sub->cb && g_atomic_int_get(&sub->active)) {
                 PendingNotify *pn = g_new0(PendingNotify, 1);
-                pn->store   = store;
+                pn->store   = store_ref(store);
                 pn->sub     = sub_ref(sub);
                 pn->matched = matched;
                 g_ptr_array_add(calls, pn);
@@ -226,7 +270,10 @@ kajo_config_store_reload(KajoConfigStore *store, KajoConfigDomain domains)
 
     if (domains & KAJO_CONFIG_DOMAIN_THEME) {
         const KajoDomainSchema *s = kajo_schema_get_theme();
-        const KajoThemeCfg *new_snap = (const KajoThemeCfg *)build_effective_rc_snapshot(store, s, store->theme_snap == NULL);
+        g_mutex_lock(&store->lock);
+        gboolean fallback = (store->theme_snap == NULL);
+        g_mutex_unlock(&store->lock);
+        const KajoThemeCfg *new_snap = (const KajoThemeCfg *)build_effective_rc_snapshot(store, s, fallback);
         const KajoThemeCfg *old_snap = NULL;
 
         if (new_snap) {
@@ -248,7 +295,10 @@ kajo_config_store_reload(KajoConfigStore *store, KajoConfigDomain domains)
 
     if (domains & KAJO_CONFIG_DOMAIN_SHELL) {
         const KajoDomainSchema *s = kajo_schema_get_shell();
-        const KajoShellCfg *new_snap = (const KajoShellCfg *)build_effective_rc_snapshot(store, s, store->shell_snap == NULL);
+        g_mutex_lock(&store->lock);
+        gboolean fallback = (store->shell_snap == NULL);
+        g_mutex_unlock(&store->lock);
+        const KajoShellCfg *new_snap = (const KajoShellCfg *)build_effective_rc_snapshot(store, s, fallback);
         const KajoShellCfg *old_snap = NULL;
 
         if (new_snap) {
@@ -270,7 +320,10 @@ kajo_config_store_reload(KajoConfigStore *store, KajoConfigDomain domains)
 
     if (domains & KAJO_CONFIG_DOMAIN_IDE) {
         const KajoDomainSchema *s = kajo_schema_get_ide();
-        const KajoIdeCfg *new_snap = (const KajoIdeCfg *)build_effective_rc_snapshot(store, s, store->ide_snap == NULL);
+        g_mutex_lock(&store->lock);
+        gboolean fallback = (store->ide_snap == NULL);
+        g_mutex_unlock(&store->lock);
+        const KajoIdeCfg *new_snap = (const KajoIdeCfg *)build_effective_rc_snapshot(store, s, fallback);
         const KajoIdeCfg *old_snap = NULL;
 
         if (new_snap) {
@@ -292,7 +345,10 @@ kajo_config_store_reload(KajoConfigStore *store, KajoConfigDomain domains)
 
     if (domains & KAJO_CONFIG_DOMAIN_FILES) {
         const KajoDomainSchema *s = kajo_schema_get_files();
-        const KajoFilesCfg *new_snap = (const KajoFilesCfg *)build_effective_rc_snapshot(store, s, store->files_snap == NULL);
+        g_mutex_lock(&store->lock);
+        gboolean fallback = (store->files_snap == NULL);
+        g_mutex_unlock(&store->lock);
+        const KajoFilesCfg *new_snap = (const KajoFilesCfg *)build_effective_rc_snapshot(store, s, fallback);
         const KajoFilesCfg *old_snap = NULL;
 
         if (new_snap) {
@@ -314,7 +370,10 @@ kajo_config_store_reload(KajoConfigStore *store, KajoConfigDomain domains)
 
     if (domains & KAJO_CONFIG_DOMAIN_MOD) {
         const KajoDomainSchema *s = kajo_schema_get_mod();
-        const KajoModCfg *new_snap = (const KajoModCfg *)build_effective_rc_snapshot(store, s, store->mod_snap == NULL);
+        g_mutex_lock(&store->lock);
+        gboolean fallback = (store->mod_snap == NULL);
+        g_mutex_unlock(&store->lock);
+        const KajoModCfg *new_snap = (const KajoModCfg *)build_effective_rc_snapshot(store, s, fallback);
         const KajoModCfg *old_snap = NULL;
 
         if (new_snap) {
@@ -336,7 +395,10 @@ kajo_config_store_reload(KajoConfigStore *store, KajoConfigDomain domains)
 
     if (domains & KAJO_CONFIG_DOMAIN_WEB) {
         const KajoDomainSchema *s = kajo_schema_get_web();
-        const KajoWebCfg *new_snap = (const KajoWebCfg *)build_effective_rc_snapshot(store, s, store->web_snap == NULL);
+        g_mutex_lock(&store->lock);
+        gboolean fallback = (store->web_snap == NULL);
+        g_mutex_unlock(&store->lock);
+        const KajoWebCfg *new_snap = (const KajoWebCfg *)build_effective_rc_snapshot(store, s, fallback);
         const KajoWebCfg *old_snap = NULL;
 
         if (new_snap) {
@@ -358,7 +420,10 @@ kajo_config_store_reload(KajoConfigStore *store, KajoConfigDomain domains)
 
     if (domains & KAJO_CONFIG_DOMAIN_AMIGA) {
         const KajoDomainSchema *s = kajo_schema_get_amiga();
-        const KajoAmigaCfg *new_snap = (const KajoAmigaCfg *)build_effective_rc_snapshot(store, s, store->amiga_snap == NULL);
+        g_mutex_lock(&store->lock);
+        gboolean fallback = (store->amiga_snap == NULL);
+        g_mutex_unlock(&store->lock);
+        const KajoAmigaCfg *new_snap = (const KajoAmigaCfg *)build_effective_rc_snapshot(store, s, fallback);
         const KajoAmigaCfg *old_snap = NULL;
 
         if (new_snap) {
@@ -497,6 +562,7 @@ KajoConfigStore *
 kajo_config_store_new_for_dir(const gchar *config_dir)
 {
     KajoConfigStore *store = g_new0(KajoConfigStore, 1);
+    store->ref_count = 1;
     g_mutex_init(&store->lock);
     g_mutex_init(&store->write_lock);
 
@@ -560,27 +626,22 @@ kajo_config_store_destroy(KajoConfigStore *store)
         g_clear_object(&store->confd_monitor);
     }
 
-    if (store->subscribers) {
-        for (guint i = 0; i < store->subscribers->len; i++) {
-            KajoConfigSub *sub = (KajoConfigSub *)g_ptr_array_index(store->subscribers, i);
+    g_mutex_lock(&store->lock);
+    GPtrArray *subs_to_free = store->subscribers;
+    store->subscribers = NULL;
+    if (subs_to_free) {
+        for (guint i = 0; i < subs_to_free->len; i++) {
+            KajoConfigSub *sub = (KajoConfigSub *)g_ptr_array_index(subs_to_free, i);
             g_atomic_int_set(&sub->active, 0);
         }
-        g_ptr_array_free(store->subscribers, TRUE);
-        store->subscribers = NULL;
+    }
+    g_mutex_unlock(&store->lock);
+
+    if (subs_to_free) {
+        g_ptr_array_free(subs_to_free, TRUE);
     }
 
-    kajo_theme_cfg_unref(store->theme_snap);
-    kajo_shell_cfg_unref(store->shell_snap);
-    kajo_ide_cfg_unref(store->ide_snap);
-    kajo_files_cfg_unref(store->files_snap);
-    kajo_mod_cfg_unref(store->mod_snap);
-    kajo_web_cfg_unref(store->web_snap);
-    kajo_amiga_cfg_unref(store->amiga_snap);
-
-    g_free(store->config_dir);
-    g_mutex_clear(&store->write_lock);
-    g_mutex_clear(&store->lock);
-    g_free(store);
+    store_unref(store);
 }
 
 const gchar *
@@ -702,8 +763,10 @@ update_domain_generic(KajoConfigStore        *store,
     g_autofree gchar *lock_name = g_strdup_printf(".%s.lock", schema->filename);
     g_autofree gchar *lock_path = g_build_filename(store->config_dir, lock_name, NULL);
     int lock_fd = open(lock_path, O_CREAT | O_RDWR, 0600);
-    if (lock_fd >= 0) {
-        flock(lock_fd, LOCK_EX);
+    if (lock_fd >= 0 && !flock_ex_retry(lock_fd, error)) {
+        close(lock_fd);
+        g_mutex_unlock(&store->write_lock);
+        return FALSE;
     }
 
     g_autofree gchar *filepath = g_build_filename(store->config_dir, schema->filename, NULL);
@@ -714,6 +777,11 @@ update_domain_generic(KajoConfigStore        *store,
     kajo_cfg_domain_init_defaults(schema, old_base);
 
     if (g_file_test(filepath, G_FILE_TEST_EXISTS)) {
+        g_autofree gchar *def_path = kajo_config_find_default_file(schema->filename);
+        if (def_path && g_file_test(def_path, G_FILE_TEST_EXISTS)) {
+            kajo_cfg_domain_parse_toml_file(schema, old_base, def_path, TRUE);
+        }
+
         if (!g_file_get_contents(filepath, &existing_toml, &existing_len, error)) {
             kajo_cfg_domain_clear(schema, old_base);
             g_free(old_base);
@@ -726,7 +794,7 @@ update_domain_generic(KajoConfigStore        *store,
         }
 
         if (!kajo_cfg_domain_parse_toml_str(schema, old_base, existing_toml,
-                                            (gssize)existing_len, FALSE, filepath)) {
+                                            (gssize)existing_len, TRUE, filepath)) {
             g_set_error(error, G_FILE_ERROR, G_FILE_ERROR_FAILED,
                         "Refusing to overwrite '%s' because the existing file contains a TOML syntax error",
                         filepath);
@@ -936,6 +1004,10 @@ kajo_config_store_subscribe(KajoConfigStore    *store,
         return 0;
 
     g_mutex_lock(&store->lock);
+    if (!store->subscribers) {
+        g_mutex_unlock(&store->lock);
+        return 0;
+    }
     guint id = store->next_sub_id++;
     KajoConfigSub *sub = g_new0(KajoConfigSub, 1);
     sub->ref            = 1;
@@ -960,16 +1032,21 @@ kajo_config_store_unsubscribe(KajoConfigStore *store, guint sub_id)
     if (sub_id == 0)
         return;
 
+    KajoConfigSub *removed = NULL;
     g_mutex_lock(&store->lock);
     if (store->subscribers) {
         for (guint i = 0; i < store->subscribers->len; i++) {
             KajoConfigSub *sub = (KajoConfigSub *)g_ptr_array_index(store->subscribers, i);
             if (sub->id == sub_id) {
                 g_atomic_int_set(&sub->active, 0);
+                removed = sub_ref(sub);
                 g_ptr_array_remove_index(store->subscribers, i);
                 break;
             }
         }
     }
     g_mutex_unlock(&store->lock);
+
+    if (removed)
+        sub_unref(removed);
 }

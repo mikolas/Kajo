@@ -21,8 +21,11 @@ typedef struct _SettingsPageBluetooth {
     gchar           *adapter_path;
     gchar           *adapter_short;
     gboolean         adapter_powered;
+    gboolean         discovering;
+    gboolean         keep_status_once;
     gboolean         syncing_ui;
     guint            refresh_timer_id;
+    guint            stop_discovery_timer_id;
 } SettingsPageBluetooth;
 
 typedef struct _SettingsPageBluetoothClass {
@@ -103,6 +106,45 @@ update_bluetooth_telemetry(SettingsPageBluetooth *self,
 }
 
 static void
+on_bt_stop_discovery_done(GObject *src, GAsyncResult *res, gpointer user_data G_GNUC_UNUSED)
+{
+    g_autoptr(GError) err = NULL;
+    g_autoptr(GVariant) ret = g_dbus_connection_call_finish(G_DBUS_CONNECTION(src), res, &err);
+    (void)ret;
+}
+
+static void
+stop_bt_discovery(SettingsPageBluetooth *self)
+{
+    if (!self)
+        return;
+    if (self->stop_discovery_timer_id != 0) {
+        g_source_remove(self->stop_discovery_timer_id);
+        self->stop_discovery_timer_id = 0;
+    }
+    if (!self->discovering)
+        return;
+    self->discovering = FALSE;
+    if (self->sys_bus && self->adapter_path) {
+        g_dbus_connection_call(
+            self->sys_bus, "org.bluez", self->adapter_path,
+            "org.bluez.Adapter1", "StopDiscovery",
+            NULL, NULL, G_DBUS_CALL_FLAGS_NONE, 5000,
+            NULL, on_bt_stop_discovery_done, NULL);
+    }
+}
+
+static gboolean
+on_bt_discovery_timeout(gpointer user_data)
+{
+    SettingsPageBluetooth *self = user_data;
+    self->stop_discovery_timer_id = 0;
+    stop_bt_discovery(self);
+    refresh_bluetooth_state(self);
+    return G_SOURCE_REMOVE;
+}
+
+static void
 on_bt_async_op_done(GObject *src, GAsyncResult *res, gpointer user_data)
 {
     GWeakRef *ref = user_data;
@@ -113,6 +155,89 @@ on_bt_async_op_done(GObject *src, GAsyncResult *res, gpointer user_data)
     if (!g_error_matches(err, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
         g_autoptr(SettingsPageBluetooth) self = g_weak_ref_get(ref);
         if (self) {
+            if (err) {
+                self->keep_status_once = TRUE;
+                settings_page_set_live_status(GTK_WIDGET(self), "⚠ BLUEZ ERROR", err->message);
+            }
+            refresh_bluetooth_state(self);
+            schedule_bt_refresh(self, 1200);
+        }
+    }
+    g_weak_ref_clear(ref);
+    g_free(ref);
+}
+
+typedef struct {
+    GWeakRef  page_ref;
+    gchar    *dev_path;
+} BtPairCtx;
+
+static void
+bt_pair_ctx_free(BtPairCtx *ctx)
+{
+    if (!ctx)
+        return;
+    g_weak_ref_clear(&ctx->page_ref);
+    g_free(ctx->dev_path);
+    g_free(ctx);
+}
+
+static void
+on_bt_pair_done(GObject *src, GAsyncResult *res, gpointer user_data)
+{
+    BtPairCtx *ctx = user_data;
+    g_autoptr(GError) err = NULL;
+    g_autoptr(GVariant) ret = g_dbus_connection_call_finish(G_DBUS_CONNECTION(src), res, &err);
+    (void)ret;
+
+    if (!g_error_matches(err, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
+        g_autoptr(SettingsPageBluetooth) self = g_weak_ref_get(&ctx->page_ref);
+        if (self) {
+            gboolean already_paired = (err && err->message && strstr(err->message, "AlreadyExists") != NULL);
+            if (!err || already_paired) {
+                if (self->sys_bus && ctx->dev_path) {
+                    GWeakRef *cref = g_new0(GWeakRef, 1);
+                    g_weak_ref_init(cref, self);
+                    g_dbus_connection_call(
+                        self->sys_bus, "org.bluez", ctx->dev_path,
+                        "org.bluez.Device1", "Connect",
+                        NULL, NULL, G_DBUS_CALL_FLAGS_NONE, 15000,
+                        self->cancellable, on_bt_async_op_done, cref);
+                } else {
+                    refresh_bluetooth_state(self);
+                }
+            } else {
+                self->keep_status_once = TRUE;
+                settings_page_set_live_status(GTK_WIDGET(self), "⚠ PAIR FAILED", err->message);
+                refresh_bluetooth_state(self);
+                schedule_bt_refresh(self, 1200);
+            }
+        }
+    }
+    bt_pair_ctx_free(ctx);
+}
+
+static void
+on_bt_start_discovery_done(GObject *src, GAsyncResult *res, gpointer user_data)
+{
+    GWeakRef *ref = user_data;
+    g_autoptr(GError) err = NULL;
+    g_autoptr(GVariant) ret = g_dbus_connection_call_finish(G_DBUS_CONNECTION(src), res, &err);
+    (void)ret;
+
+    if (!g_error_matches(err, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
+        g_autoptr(SettingsPageBluetooth) self = g_weak_ref_get(ref);
+        if (self) {
+            if (err && (!err->message || !strstr(err->message, "InProgress"))) {
+                self->discovering = FALSE;
+                self->keep_status_once = TRUE;
+                settings_page_set_live_status(GTK_WIDGET(self), "⚠ SCAN FAILED", err->message);
+            } else {
+                self->discovering = TRUE;
+                if (self->stop_discovery_timer_id != 0)
+                    g_source_remove(self->stop_discovery_timer_id);
+                self->stop_discovery_timer_id = g_timeout_add_seconds(25, on_bt_discovery_timeout, self);
+            }
             refresh_bluetooth_state(self);
             schedule_bt_refresh(self, 1200);
         }
@@ -129,6 +254,8 @@ on_bt_power_switch_changed(GObject *obj, GParamSpec *pspec G_GNUC_UNUSED, gpoint
         return;
 
     gboolean state = gtk_switch_get_active(GTK_SWITCH(obj));
+    if (!state)
+        stop_bt_discovery(self);
     self->adapter_powered = state;
 
     GWeakRef *ref = g_new0(GWeakRef, 1);
@@ -152,10 +279,6 @@ invoke_device_method(GtkButton *btn, SettingsPageBluetooth *self, const char *me
     if (!dev_path || !self || !self->sys_bus)
         return;
 
-    gtk_widget_set_sensitive(GTK_WIDGET(btn), FALSE);
-    GWeakRef *ref = g_new0(GWeakRef, 1);
-    g_weak_ref_init(ref, self);
-
     if (g_strcmp0(method, "RemoveDevice") == 0) {
         g_autofree gchar *adap_fallback = NULL;
         const char *adap_path = self->adapter_path;
@@ -167,10 +290,13 @@ invoke_device_method(GtkButton *btn, SettingsPageBluetooth *self, const char *me
             }
         }
         if (!adap_path) {
-            g_weak_ref_clear(ref);
-            g_free(ref);
+            settings_page_set_live_status(GTK_WIDGET(self), "⚠ BLUEZ ERROR",
+                                          "No Bluetooth adapter available to remove device");
             return;
         }
+        gtk_widget_set_sensitive(GTK_WIDGET(btn), FALSE);
+        GWeakRef *ref = g_new0(GWeakRef, 1);
+        g_weak_ref_init(ref, self);
         g_dbus_connection_call(
             self->sys_bus, "org.bluez", adap_path,
             "org.bluez.Adapter1", "RemoveDevice",
@@ -180,6 +306,22 @@ invoke_device_method(GtkButton *btn, SettingsPageBluetooth *self, const char *me
         return;
     }
 
+    gtk_widget_set_sensitive(GTK_WIDGET(btn), FALSE);
+
+    if (g_strcmp0(method, "Pair") == 0) {
+        BtPairCtx *ctx = g_new0(BtPairCtx, 1);
+        g_weak_ref_init(&ctx->page_ref, self);
+        ctx->dev_path = g_strdup(dev_path);
+        g_dbus_connection_call(
+            self->sys_bus, "org.bluez", dev_path,
+            "org.bluez.Device1", "Pair",
+            NULL, NULL, G_DBUS_CALL_FLAGS_NONE, 30000,
+            self->cancellable, on_bt_pair_done, ctx);
+        return;
+    }
+
+    GWeakRef *ref = g_new0(GWeakRef, 1);
+    g_weak_ref_init(ref, self);
     g_dbus_connection_call(
         self->sys_bus, "org.bluez", dev_path,
         "org.bluez.Device1", method,
@@ -208,24 +350,25 @@ on_bt_device_forget_clicked(GtkButton *btn, gpointer user_data)
 static void
 on_bt_device_pair_clicked(GtkButton *btn, gpointer user_data)
 {
-    invoke_device_method(btn, (SettingsPageBluetooth *)user_data, "Connect");
+    invoke_device_method(btn, (SettingsPageBluetooth *)user_data, "Pair");
 }
 
 static void
 trigger_bt_discovery(SettingsPageBluetooth *self)
 {
-    if (!self || !self->sys_bus || !self->adapter_path)
+    if (!self || !self->sys_bus || !self->adapter_path || !self->adapter_powered)
         return;
 
+    self->keep_status_once = TRUE;
     settings_page_set_live_status(GTK_WIDGET(self), "🔍 DISCOVERING",
-                                  "Scanning nearby BLE & Classic Bluetooth peripherals…");
+                                  "Scanning nearby BLE & Classic Bluetooth peripherals (25s)…");
     GWeakRef *ref = g_new0(GWeakRef, 1);
     g_weak_ref_init(ref, self);
     g_dbus_connection_call(
         self->sys_bus, "org.bluez", self->adapter_path,
         "org.bluez.Adapter1", "StartDiscovery",
         NULL, NULL, G_DBUS_CALL_FLAGS_NONE, 8000,
-        self->cancellable, on_bt_async_op_done, ref);
+        self->cancellable, on_bt_start_discovery_done, ref);
 }
 
 static void
@@ -396,8 +539,15 @@ on_managed_objects_ready(GObject *src, GAsyncResult *res, gpointer user_data)
     }
 
     update_bluetooth_telemetry(self, paired_count, connected_name);
-    settings_page_set_live_status(GTK_WIDGET(self), "✓ LIVE D-BUS",
-                                  "org.bluez • Pairing & power apply immediately");
+    if (self->keep_status_once) {
+        self->keep_status_once = FALSE;
+    } else if (self->discovering) {
+        settings_page_set_live_status(GTK_WIDGET(self), "🔍 DISCOVERING",
+                                      "Scanning nearby BLE & Classic Bluetooth peripherals…");
+    } else {
+        settings_page_set_live_status(GTK_WIDGET(self), "✓ LIVE D-BUS",
+                                      "org.bluez • Pairing & power apply immediately");
+    }
 }
 
 static void
@@ -473,6 +623,7 @@ settings_page_bluetooth_dispose(GObject *object)
 {
     SettingsPageBluetooth *self = (SettingsPageBluetooth *)object;
 
+    stop_bt_discovery(self);
     if (self->cancellable) {
         g_cancellable_cancel(self->cancellable);
         g_clear_object(&self->cancellable);

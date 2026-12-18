@@ -73,7 +73,7 @@ action_copy_system_info(gpointer user_data)
         "Memory:     %s\n"
         "Compositor: %s\n"
         "Toolkit:    %s\n"
-        "Binaries:   kajo-comp, kajo, kajo-settings, kajo-ide, kajo-files, kajo-player, kajo-mod, kajo-web, kajo-viewer, kajo-greeter\n",
+        "Binaries:   kajo-comp, kajo, kajo-settings, kajo-ide, kajo-amiga, kajo-files, kajo-player, kajo-mod, kajo-web, kajo-viewer, kajo-greeter\n",
         self->kernel_summary ? self->kernel_summary : "Unknown",
         self->cpu_summary ? self->cpu_summary : "Unknown",
         self->mem_summary ? self->mem_summary : "Unknown",
