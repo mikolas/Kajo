@@ -24,7 +24,7 @@ static void keyboard_layout_rebuild_radios(KeyboardLayoutWidget *kl);
 static void on_kl_settings_clicked(GtkButton *btn G_GNUC_UNUSED, gpointer user_data)
 {
     KeyboardLayoutWidget *kl = user_data;
-    shell_spawn_settings("panel", kl ? kl->popover : NULL);
+    shell_spawn_settings("input", kl ? kl->popover : NULL);
 }
 
 static void keyboard_layout_update_panel(KeyboardLayoutWidget *kl)
@@ -197,7 +197,7 @@ static ShellWidget *keyboard_layout_create(ShellCompositor *compositor)
         "popover-compact", "KEYBOARD LAYOUT", "[ -- ]",
         &kl->badge_label, &kl->layouts_box, &footer));
 
-    kl->settings_btn = gtk_button_new_with_label("PANEL & INPUT SETTINGS");
+    kl->settings_btn = gtk_button_new_with_label("INPUT SETTINGS");
     gtk_widget_set_hexpand(kl->settings_btn, TRUE);
     gtk_widget_set_halign(kl->settings_btn, GTK_ALIGN_END);
     gtk_widget_set_valign(kl->settings_btn, GTK_ALIGN_CENTER);

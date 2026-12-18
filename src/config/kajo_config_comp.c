@@ -1471,3 +1471,197 @@ kajo_config_comp_save_sdr_white_nits(const char *config_dir,
     comp_lock_release(lock_fd);
     return ok;
 }
+
+void
+kajo_config_comp_input_init_defaults(KajoCompInputCfg *out_input)
+{
+    if (!out_input)
+        return;
+    memset(out_input, 0, sizeof(*out_input));
+    g_strlcpy(out_input->xkb_layout, "us", sizeof(out_input->xkb_layout));
+    out_input->xkb_options[0]          = '\0';
+    out_input->numlock_on_startup      = TRUE;
+    out_input->repeat_rate             = 35;
+    out_input->repeat_delay            = 250;
+
+    out_input->touchpad_tap            = TRUE;
+    out_input->touchpad_natural_scroll = TRUE;
+    out_input->touchpad_dwt            = TRUE;
+
+    g_strlcpy(out_input->mouse_accel_profile, "flat", sizeof(out_input->mouse_accel_profile));
+    out_input->mouse_accel_speed       = 0.0;
+    out_input->mouse_natural_scroll    = FALSE;
+}
+
+static void
+visit_input_table(toml_datum_t tab, gpointer user_data)
+{
+    KajoCompInputCfg *cfg = (KajoCompInputCfg *)user_data;
+    if (!cfg || tab.type != TOML_TABLE)
+        return;
+
+    toml_datum_t inp = toml_get(tab, COMP_SEC_INPUT);
+    if (inp.type != TOML_TABLE)
+        return;
+
+    toml_datum_t kb = toml_get(inp, COMP_SEC_INPUT_KEYBOARD);
+    if (kb.type == TOML_TABLE) {
+        toml_datum_t xl = toml_get(kb, COMP_KEY_XKB_LAYOUT);
+        if (xl.type == TOML_STRING && xl.u.s) {
+            g_autofree gchar *trimmed = g_strstrip(g_strdup(xl.u.s));
+            g_strlcpy(cfg->xkb_layout,
+                      (trimmed && trimmed[0] != '\0') ? trimmed : "us",
+                      sizeof(cfg->xkb_layout));
+        }
+        toml_datum_t xo = toml_get(kb, COMP_KEY_XKB_OPTIONS);
+        if (xo.type == TOML_STRING && xo.u.s)
+            g_strlcpy(cfg->xkb_options, xo.u.s, sizeof(cfg->xkb_options));
+
+        toml_datum_t nl = toml_get(kb, COMP_KEY_NUMLOCK_ON_STARTUP);
+        if (nl.type == TOML_BOOLEAN)
+            cfg->numlock_on_startup = nl.u.boolean ? TRUE : FALSE;
+
+        toml_datum_t rr = toml_get(kb, COMP_KEY_REPEAT_RATE);
+        if (rr.type == TOML_INT64 && rr.u.int64 >= 1 && rr.u.int64 <= 200)
+            cfg->repeat_rate = (int)rr.u.int64;
+
+        toml_datum_t rd = toml_get(kb, COMP_KEY_REPEAT_DELAY);
+        if (rd.type == TOML_INT64 && rd.u.int64 >= 50 && rd.u.int64 <= 2000)
+            cfg->repeat_delay = (int)rd.u.int64;
+    }
+
+    toml_datum_t tp = toml_get(inp, COMP_SEC_INPUT_TOUCHPAD);
+    if (tp.type == TOML_TABLE) {
+        toml_datum_t tap = toml_get(tp, COMP_KEY_TAP);
+        if (tap.type == TOML_BOOLEAN)
+            cfg->touchpad_tap = tap.u.boolean ? TRUE : FALSE;
+
+        toml_datum_t ns = toml_get(tp, COMP_KEY_NATURAL_SCROLL);
+        if (ns.type == TOML_BOOLEAN)
+            cfg->touchpad_natural_scroll = ns.u.boolean ? TRUE : FALSE;
+
+        toml_datum_t dwt = toml_get(tp, COMP_KEY_DWT);
+        if (dwt.type == TOML_BOOLEAN)
+            cfg->touchpad_dwt = dwt.u.boolean ? TRUE : FALSE;
+    }
+
+    toml_datum_t ms = toml_get(inp, COMP_SEC_INPUT_MOUSE);
+    if (ms.type == TOML_TABLE) {
+        toml_datum_t ap = toml_get(ms, COMP_KEY_ACCEL_PROFILE);
+        if (ap.type == TOML_STRING && ap.u.s) {
+            if (g_ascii_strcasecmp(ap.u.s, "flat") == 0)
+                g_strlcpy(cfg->mouse_accel_profile, "flat", sizeof(cfg->mouse_accel_profile));
+            else if (g_ascii_strcasecmp(ap.u.s, "adaptive") == 0)
+                g_strlcpy(cfg->mouse_accel_profile, "adaptive", sizeof(cfg->mouse_accel_profile));
+        }
+
+        double spd = 0.0;
+        if (toml_datum_as_double(toml_get(ms, COMP_KEY_ACCEL_SPEED), &spd) &&
+            spd >= -1.0 && spd <= 1.0) {
+            cfg->mouse_accel_speed = (fabs(spd) < 0.0005) ? 0.0 : spd;
+        }
+
+        toml_datum_t ns = toml_get(ms, COMP_KEY_NATURAL_SCROLL);
+        if (ns.type == TOML_BOOLEAN)
+            cfg->mouse_natural_scroll = ns.u.boolean ? TRUE : FALSE;
+    }
+}
+
+gboolean
+kajo_config_comp_read_input(const char       *config_dir,
+                            KajoCompInputCfg *out_input)
+{
+    if (!out_input)
+        return FALSE;
+
+    kajo_config_comp_input_init_defaults(out_input);
+    comp_foreach_config_table(config_dir, visit_input_table, out_input);
+    return TRUE;
+}
+
+gboolean
+kajo_config_comp_save_input(const char             *config_dir,
+                            const KajoCompInputCfg *input,
+                            GError                **error)
+{
+    if (!input) {
+        g_set_error(error, G_FILE_ERROR, G_FILE_ERROR_INVAL,
+                    "input configuration must not be NULL");
+        return FALSE;
+    }
+
+    g_autofree gchar *dir = comp_ensure_config_dir(config_dir, error);
+    if (!dir)
+        return FALSE;
+
+    int lock_fd = -1;
+    if (!comp_lock_acquire(dir, COMP_CFG_FILE_COMP, &lock_fd, error))
+        return FALSE;
+
+    g_autofree gchar *comp_path = NULL;
+    GString *comp_doc = comp_load_doc_with_default(
+        dir, COMP_CFG_FILE_COMP, "# comp.toml — Kajo Compositor Configuration\n", &comp_path);
+
+    g_autofree gchar *layout_clean = g_strstrip(g_strdup(input->xkb_layout));
+    const char *layout_val = (layout_clean && layout_clean[0] != '\0') ? layout_clean : "us";
+    g_autofree gchar *opts_clean = g_strstrip(g_strdup(input->xkb_options));
+    const char *opts_val = opts_clean ? opts_clean : "";
+
+    int repeat_rate  = CLAMP(input->repeat_rate, 1, 200);
+    int repeat_delay = CLAMP(input->repeat_delay, 50, 2000);
+
+    const char *accel_profile = (g_ascii_strcasecmp(input->mouse_accel_profile, "adaptive") == 0)
+        ? "adaptive"
+        : "flat";
+    double accel_speed = isfinite(input->mouse_accel_speed)
+        ? CLAMP(input->mouse_accel_speed, -1.0, 1.0)
+        : 0.0;
+    if (fabs(accel_speed) < 0.005)
+        accel_speed = 0.0;
+
+    GString *rhs = g_string_new(NULL);
+    char num_buf[32];
+
+    const char *sec_kb = COMP_SEC_INPUT "." COMP_SEC_INPUT_KEYBOARD;
+    kajo_toml_append_quoted_string(rhs, layout_val);
+    kajo_toml_patch_or_insert_scalar(comp_doc, sec_kb, COMP_KEY_XKB_LAYOUT, rhs->str);
+
+    g_string_truncate(rhs, 0);
+    kajo_toml_append_quoted_string(rhs, opts_val);
+    kajo_toml_patch_or_insert_scalar(comp_doc, sec_kb, COMP_KEY_XKB_OPTIONS, rhs->str);
+
+    kajo_toml_patch_or_insert_scalar(comp_doc, sec_kb, COMP_KEY_NUMLOCK_ON_STARTUP,
+                                     input->numlock_on_startup ? "true" : "false");
+
+    snprintf(num_buf, sizeof(num_buf), "%d", repeat_rate);
+    kajo_toml_patch_or_insert_scalar(comp_doc, sec_kb, COMP_KEY_REPEAT_RATE, num_buf);
+
+    snprintf(num_buf, sizeof(num_buf), "%d", repeat_delay);
+    kajo_toml_patch_or_insert_scalar(comp_doc, sec_kb, COMP_KEY_REPEAT_DELAY, num_buf);
+
+    const char *sec_tp = COMP_SEC_INPUT "." COMP_SEC_INPUT_TOUCHPAD;
+    kajo_toml_patch_or_insert_scalar(comp_doc, sec_tp, COMP_KEY_TAP,
+                                     input->touchpad_tap ? "true" : "false");
+    kajo_toml_patch_or_insert_scalar(comp_doc, sec_tp, COMP_KEY_NATURAL_SCROLL,
+                                     input->touchpad_natural_scroll ? "true" : "false");
+    kajo_toml_patch_or_insert_scalar(comp_doc, sec_tp, COMP_KEY_DWT,
+                                     input->touchpad_dwt ? "true" : "false");
+
+    const char *sec_ms = COMP_SEC_INPUT "." COMP_SEC_INPUT_MOUSE;
+    g_string_truncate(rhs, 0);
+    kajo_toml_append_quoted_string(rhs, accel_profile);
+    kajo_toml_patch_or_insert_scalar(comp_doc, sec_ms, COMP_KEY_ACCEL_PROFILE, rhs->str);
+
+    g_ascii_formatd(num_buf, sizeof(num_buf), "%.2f", accel_speed);
+    kajo_toml_patch_or_insert_scalar(comp_doc, sec_ms, COMP_KEY_ACCEL_SPEED, num_buf);
+
+    kajo_toml_patch_or_insert_scalar(comp_doc, sec_ms, COMP_KEY_NATURAL_SCROLL,
+                                     input->mouse_natural_scroll ? "true" : "false");
+
+    g_string_free(rhs, TRUE);
+
+    gboolean ok = comp_write_validated_toml(comp_path, comp_doc, error);
+    g_string_free(comp_doc, TRUE);
+    comp_lock_release(lock_fd);
+    return ok;
+}

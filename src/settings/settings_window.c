@@ -2,6 +2,8 @@
 #include "settings_common.h"
 #include "settings_pages.h"
 #include "../compositor/compositor.h"
+#include "../config/kajo_config_schema.h"
+#include <math.h>
 #include <sys/utsname.h>
 #include <string.h>
 
@@ -19,7 +21,7 @@ typedef struct {
 
 static const SettingsPageMeta k_page_meta[] = {
     {
-        "displays", "01 / 14", "01 / 14 • DISPLAYS",
+        "displays", "01 / 15", "01 / 15 • DISPLAYS",
         "DISPLAYS, IDLE SCREENSAVER & 360° FOLDABLE POSTURE",
         "Compositor output management (outputs.toml), ext-idle-notify-v1 & IIO hinge sensors",
         "COMPOSITOR IPC", "OUTPUTS.TOML",
@@ -27,7 +29,7 @@ static const SettingsPageMeta k_page_meta[] = {
         { "Compositor IPC", "outputs.toml", "ext-idle-v1", "IIO Sensor" }
     },
     {
-        "network", "02 / 14", "02 / 14 • NETWORK",
+        "network", "02 / 15", "02 / 15 • NETWORK",
         "NETWORKMANAGER WI-FI & ACTIVE INTERFACES",
         "Live D-Bus org.freedesktop.NetworkManager access point scanning & inline WPA auth",
         "LIVE D-BUS", "NETWORKMANAGER",
@@ -35,7 +37,7 @@ static const SettingsPageMeta k_page_meta[] = {
         { "NetworkManager", "System Bus", "802.11", "Live Query" }
     },
     {
-        "bluetooth", "03 / 14", "03 / 14 • BLUETOOTH",
+        "bluetooth", "03 / 15", "03 / 15 • BLUETOOTH",
         "BLUEZ 5 BLUETOOTH ADAPTER & PERIPHERALS",
         "Live GDBusObjectManager org.bluez adapter power, pairing & audio profiles",
         "LIVE D-BUS", "ORG.BLUEZ",
@@ -43,7 +45,7 @@ static const SettingsPageMeta k_page_meta[] = {
         { "BlueZ 5", "org.bluez", "Live Query", "Idle" }
     },
     {
-        "audio", "04 / 14", "04 / 14 • AUDIO",
+        "audio", "04 / 15", "04 / 15 • AUDIO",
         "PIPEWIRE / PULSEAUDIO ROUTING & CHANNEL MAPS",
         "Multi-channel sink preservation (sink_channels), default routing & auto-reconnect",
         "PIPEWIRE", "LIBPULSE",
@@ -51,7 +53,15 @@ static const SettingsPageMeta k_page_meta[] = {
         { "PipeWire-Pulse", "Default Sink", "Preserved", "Auto-Reconnect" }
     },
     {
-        "theme", "05 / 14", "05 / 14 • THEME",
+        "input", "05 / 15", "05 / 15 • INPUT",
+        "KEYBOARD, TOUCHPAD & MOUSE INPUT",
+        "Compositor XKB layouts, key repeat & libinput device tuning (comp.toml)",
+        "COMP.TOML", "LIVE RELOAD",
+        { "LAYOUT", "REPEAT", "TOUCHPAD", "POINTER" },
+        { "US", "35 CPS / 250MS", "TAP + DWT", "FLAT (0.00)" }
+    },
+    {
+        "theme", "06 / 15", "06 / 15 • THEME",
         "AERO + METRO ACCENT PALETTE & TYPOGRAPHY",
         "Live CSS token generation (~/.config/kajo/style.d/00-accent.css) & 4 font categories",
         "00-ACCENT.CSS", "FIRA CODE",
@@ -59,7 +69,7 @@ static const SettingsPageMeta k_page_meta[] = {
         { "#0078D4 COBALT", "14PX", "13PX", "11PX" }
     },
     {
-        "panel", "06 / 14", "06 / 14 • PANEL & OSK",
+        "panel", "07 / 15", "07 / 15 • PANEL & OSK",
         "WAYLAND PANEL, TOUCH GESTURES & VIRTUAL KEYBOARD",
         "Layer-shell anchor geometry, bezel swipe gestures & zwp_input_method_v2 ShellOSK",
         "LAYER-SHELL", "SHELLOSK",
@@ -67,7 +77,7 @@ static const SettingsPageMeta k_page_meta[] = {
         { "TOP (32PX)", "DISABLED", "ENABLED", "260PX" }
     },
     {
-        "widgets", "07 / 14", "07 / 14 • WIDGETS",
+        "widgets", "08 / 15", "08 / 15 • WIDGETS",
         "PANEL BAR WIDGET SECTIONS (LEFT / CENTER / RIGHT)",
         "Configure and reorder the 22 built-in ShellWidget modules across panel zones",
         "22 MODULES", "SHELL.TOML",
@@ -75,7 +85,7 @@ static const SettingsPageMeta k_page_meta[] = {
         { "0 WIDGETS", "0 WIDGETS", "0 WIDGETS", "0 ACTIVE" }
     },
     {
-        "notifications", "08 / 14", "08 / 14 • NOTIFICATIONS",
+        "notifications", "09 / 15", "09 / 15 • NOTIFICATIONS",
         "NOTIFICATION TOASTS & FREEDESKTOP DAEMON",
         "Toast timeout, source-window focus activation & Notification Center ring buffer",
         "DBUS DAEMON", "SHELL.TOML",
@@ -83,7 +93,7 @@ static const SettingsPageMeta k_page_meta[] = {
         { "OFF", "5000MS (5S)", "50 ITEMS", "FOCUS WINDOW" }
     },
     {
-        "niri", "09 / 14", "09 / 14 • COMPOSITOR & EFFECTS",
+        "niri", "10 / 15", "10 / 15 • COMPOSITOR & EFFECTS",
         "COMPOSITOR LAYOUT, EFFECTS & TRANSITIONS",
         "Unified compositor settings (comp.toml / rules.toml + Niri KDL compatibility)",
         "COMP.TOML", "RULES.TOML",
@@ -91,7 +101,7 @@ static const SettingsPageMeta k_page_meta[] = {
         { "kajo (85%)", "12PX", "DEFAULT", "DEFAULT" }
     },
     {
-        "ide", "10 / 14", "10 / 14 • KAJO IDE",
+        "ide", "11 / 15", "11 / 15 • KAJO IDE",
         "KAJO IDE — MODAL CODE EDITOR & CAIRO GUTTER",
         "GtkSourceView-5 color schemes, Tree-sitter queries, 6-column gutter & live preview",
         "ORG.KAJO.IDE", "TREE-SITTER",
@@ -99,7 +109,7 @@ static const SettingsPageMeta k_page_meta[] = {
         { "METRO DARK", "FIRA CODE 13PX", "4 SPACES", "6-COL CAIRO" }
     },
     {
-        "mod", "11 / 14", "11 / 14 • KAJO MOD",
+        "mod", "12 / 15", "12 / 15 • KAJO MOD",
         "KAJO MOD — RETRO AMIGA, C64 SID & TRACKER ENGINE",
         "Persistent global defaults in ~/.config/kajo/mod.toml • Live monitor in org.kajo.Mod",
         "LIBUADE + RESIDFP", "MOD.TOML",
@@ -107,7 +117,7 @@ static const SettingsPageMeta k_page_meta[] = {
         { "A500 + AUTO", "AUTO (PSID)", "70% SEP", "180S" }
     },
     {
-        "web", "12 / 14", "12 / 14 • KAJO WEB",
+        "web", "13 / 15", "13 / 15 • KAJO WEB",
         "KAJO WEB — CHROMIUM BROWSER, PRIVACY & PERFORMANCE",
         "Persistent browser defaults in ~/.config/kajo/web.toml • Live hot-reload in org.kajo.Web",
         "CHROMIUM / CEF", "WEB.TOML",
@@ -115,7 +125,7 @@ static const SettingsPageMeta k_page_meta[] = {
         { "AUTOHIDE", "VA-API GPU", "SHIELD ON", "DDG" }
     },
     {
-        "amiga", "13 / 14", "13 / 14 • KAJO AMIGA",
+        "amiga", "14 / 15", "14 / 15 • KAJO AMIGA",
         "KAJO AMIGA — 68000 / C / OCS-AGA STUDIO",
         "Amiberry >= 8.5.0 GDB RSP, Option D toolchain & in-process ADFlib (~/.config/kajo/amiga.toml)",
         "AMIBERRY RSP", "AMIGA.TOML",
@@ -123,7 +133,7 @@ static const SettingsPageMeta k_page_meta[] = {
         { "A500_OCS", "ELF2HUNK", "0.10.7", "127.0.0.1:2345" }
     },
     {
-        "about", "14 / 14", "14 / 14 • ABOUT",
+        "about", "15 / 15", "15 / 15 • ABOUT",
         "ABOUT KAJO // OS & DESKTOP SUITE INVENTORY",
         "System kernel, CPU, memory & native C17 / GTK4 / Wayland application suite",
         "KAJO SUITE 0.1", "GTK4 WAYLAND",
@@ -175,6 +185,30 @@ populate_live_config_telemetry_defaults(const gchar *page_name,
         out_vals[2] = g_strdup(has_kc ? "kajo-comp IPC Active"
                                       : ((niri_sock && niri_sock[0]) ? "Niri IPC Active" : "Wayland"));
         out_vals[3] = g_strdup("11 Binaries");
+        return;
+    }
+
+    if (g_strcmp0(page_name, "input") == 0) {
+        KajoCompInputCfg icfg;
+        kajo_config_comp_read_input(NULL, &icfg);
+        out_vals[0] = g_ascii_strup(icfg.xkb_layout[0] ? icfg.xkb_layout : "us", -1);
+        out_vals[1] = g_strdup_printf("%d CPS / %dMS", icfg.repeat_rate, icfg.repeat_delay);
+        if (icfg.touchpad_tap && icfg.touchpad_dwt)
+            out_vals[2] = g_strdup("TAP + DWT");
+        else if (icfg.touchpad_tap)
+            out_vals[2] = g_strdup("TAP");
+        else if (icfg.touchpad_dwt)
+            out_vals[2] = g_strdup("DWT");
+        else if (icfg.touchpad_natural_scroll)
+            out_vals[2] = g_strdup("NAT SCROLL");
+        else
+            out_vals[2] = g_strdup("DISABLED");
+        double spd = fabs(icfg.mouse_accel_speed) < 0.005 ? 0.0 : icfg.mouse_accel_speed;
+        char spd_buf[32];
+        g_ascii_formatd(spd_buf, sizeof(spd_buf), "%.2f", spd);
+        const char *prof_up = (g_ascii_strcasecmp(icfg.mouse_accel_profile, "adaptive") == 0)
+            ? "ADAPTIVE" : "FLAT";
+        out_vals[3] = g_strdup_printf("%s (%s)", prof_up, spd_buf);
         return;
     }
 
@@ -417,6 +451,8 @@ ensure_settings_page(SettingsApp *app_ctx, const gchar *page_name)
         page = build_page_bluetooth();
     else if (g_strcmp0(page_name, "audio") == 0)
         page = build_page_audio();
+    else if (g_strcmp0(page_name, "input") == 0)
+        page = build_page_input();
     else if (g_strcmp0(page_name, "theme") == 0)
         page = build_page_theme();
     else if (g_strcmp0(page_name, "panel") == 0)
@@ -959,7 +995,7 @@ desktop_settings_window_new_with_page(GtkApplication *app, const char *initial_p
     gtk_widget_set_halign(app_ctx->hdr_title_lbl, GTK_ALIGN_START);
     gtk_widget_set_valign(app_ctx->hdr_title_lbl, GTK_ALIGN_CENTER);
 
-    app_ctx->hdr_page_badge = gtk_label_new("01 / 14 • DISPLAYS");
+    app_ctx->hdr_page_badge = gtk_label_new("01 / 15 • DISPLAYS");
     gtk_widget_add_css_class(app_ctx->hdr_page_badge, "shell-popover-badge");
     gtk_widget_add_css_class(app_ctx->hdr_page_badge, "accent");
     gtk_widget_set_valign(app_ctx->hdr_page_badge, GTK_ALIGN_CENTER);
@@ -1042,6 +1078,9 @@ desktop_settings_window_new_with_page(GtkApplication *app, const char *initial_p
     append_nav_item(nav, "🔊", "Audio & PipeWire", "PW", NULL,
                     "Audio Routing & PipeWire", "audio",
                     "audio sound volume speaker microphone mic headset pipewire pulse sink source mixer channels");
+    append_nav_item(nav, "⌨", "Input", "XKB", NULL,
+                    "Keyboard Layouts, Key Repeat, Touchpad & Mouse (comp.toml)", "input",
+                    "input keyboard layout xkb options shortcut repeat rate delay numlock touchpad tap natural scroll dwt palm mouse pointer speed accel flat adaptive libinput");
 
     /* Category 2: SHELL & COMPOSITOR */
     add_sidebar_category(nav, "SHELL & COMPOSITOR");
