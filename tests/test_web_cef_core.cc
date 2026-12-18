@@ -1,5 +1,6 @@
 #include "config/kajo_config_types.h"
 #include "web_cef/cef_callback_gate.h"
+#include "web_cef/cef_chrome_ui.h"
 #include "web_cef/cef_prefs_helper.h"
 #include "web_cef/cef_ipc.h"
 #include "web_cef/cef_media_dl.h"
@@ -11,6 +12,7 @@
 #include <gio/gio.h>
 #include <glib.h>
 #include <glib/gstdio.h>
+#include <json-glib/json-glib.h>
 #include <sys/stat.h>
 
 #include <atomic>
@@ -1534,6 +1536,305 @@ static void test_compat_helpers_protocols_certs_pdf_and_perms(void) {
   g_assert_cmpstr(p5.c_str(), ==, "Protocol Handler");
 }
 
+static JsonObject* parse_json_obj_or_fail(const std::string& json, JsonParser** out_parser) {
+  JsonParser* parser = json_parser_new();
+  g_assert_true(json_parser_load_from_data(parser, json.data(), static_cast<gssize>(json.size()), nullptr));
+  JsonNode* root = json_parser_get_root(parser);
+  g_assert_nonnull(root);
+  g_assert_true(JSON_NODE_HOLDS_OBJECT(root));
+  *out_parser = parser;
+  return json_node_get_object(root);
+}
+
+static void assert_has_theme_tokens(JsonObject* obj) {
+  static const char* const kThemeKeys[] = {
+      "private_mode", "accent_color", "profile_accent", "ui_font_family",
+      "ui_font_size_px", "heading_size_px", "sub_size_px", "badge_size_px",
+      "topbar_height_px", "control_height_px", "icon_size_px",
+  };
+  for (const char* k : kThemeKeys) {
+    g_assert_true(json_object_has_member(obj, k));
+  }
+}
+
+static ChromeStateSnapshot make_rich_chrome_fixture(size_t n_tabs,
+                                                    size_t n_bookmarks,
+                                                    size_t n_history,
+                                                    size_t n_downloads) {
+  ChromeStateSnapshot s;
+  s.private_mode = false;
+  s.accent_color = "#0078d4";
+  s.profile_accent = "#2ea043";
+  s.profile_id = "work";
+  s.profile_name = "WORK";
+  s.ui_font_family = "Fira Code";
+  s.active_tab_id = 1;
+  s.active_url = "https://example.com/page/7";
+  s.active_title = "Example Page 7";
+  s.active_host = "example.com";
+  s.is_bookmarked = true;
+  s.ac_visible = true;
+  s.ac_selected_idx = 2;
+  s.tab_blocked = 12;
+  s.total_blocked = 345;
+  s.adblock_rules = 85000;
+  s.filter_update_busy = false;
+  s.host_paused = false;
+  s.ffmpeg_available = true;
+  s.yt_dlp_available = true;
+  s.ytdlp_probing = false;
+  s.ytdlp_probe_error = "";
+  s.find_query = "needle";
+  s.find_active = 2;
+  s.find_count = 9;
+  s.find_match_case = true;
+  s.download_dir = "/home/user/Downloads";
+  s.downloads_filter = "active";
+  s.downloads_search_query = "archive";
+
+  for (size_t i = 0; i < n_tabs; ++i) {
+    ChromeTabView t;
+    t.id = i + 1;
+    t.title = "Tab Title " + std::to_string(i);
+    t.url = "https://example.com/page/" + std::to_string(i);
+    t.domain = "example.com";
+    t.group = (i % 5 == 0) ? "WORK" : "";
+    t.favicon_url = "https://example.com/favicon.ico";
+    t.active = (i == 0);
+    t.blocked_count = static_cast<int64_t>(i * 3);
+    s.tabs.push_back(std::move(t));
+  }
+  s.collapsed_groups = {"WORK"};
+
+  std::vector<ChromeBookmarkView> bms;
+  bms.reserve(n_bookmarks);
+  for (size_t i = 0; i < n_bookmarks; ++i) {
+    ChromeBookmarkView bm;
+    bm.uuid = "bm-" + std::to_string(i);
+    bm.title = "Bookmark " + std::to_string(i);
+    bm.url = "https://example.com/page/" + std::to_string(i);
+    bm.folder = (i % 3 == 0) ? "Docs" : ((i % 3 == 1) ? "Work" : "");
+    bms.push_back(std::move(bm));
+  }
+  ApplyBookmarkCacheToSnapshot(bms, &s);
+
+  for (size_t i = 0; i < n_history; ++i) {
+    ChromeHistoryView h;
+    h.title = "History " + std::to_string(i);
+    h.url = "https://history.example.com/" + std::to_string(i);
+    h.visit_count = static_cast<int>(i + 1);
+    h.last_visit_ms = 1700000000000LL + static_cast<int64_t>(i);
+    s.recent_history.push_back(std::move(h));
+  }
+
+  for (size_t i = 0; i < n_downloads; ++i) {
+    ChromeDownloadView d;
+    d.id = static_cast<uint32_t>(i + 1);
+    d.db_id = static_cast<int64_t>(i + 100);
+    d.filename = "archive-" + std::to_string(i) + ".tar.gz";
+    d.url = "https://cdn.example.com/files/archive-" + std::to_string(i) + ".tar.gz";
+    d.full_path = "/home/user/Downloads/" + d.filename;
+    d.percent = static_cast<int>((i * 7) % 101);
+    d.received_bytes = static_cast<int64_t>(i * 4096);
+    d.total_bytes = 1048576;
+    d.current_speed = 65536;
+    d.in_progress = (i < 5);
+    d.complete = (i >= 5);
+    s.downloads.push_back(std::move(d));
+  }
+
+  ChromeMediaView mv;
+  mv.kind = "HLS";
+  mv.label = "1080p";
+  mv.uri = "https://cdn.example.com/v.m3u8";
+  mv.mime_type = "application/vnd.apple.mpegurl";
+  s.media_streams.push_back(std::move(mv));
+  s.profiles.push_back({"default", "DEFAULT", "🌐", "#0078d4", false});
+  s.profiles.push_back({"work", "WORK", "💼", "#2ea043", true});
+  s.autocomplete.push_back({"tab", "Example", "https://example.com", "switch_tab", "https://example.com", 1});
+  s.palette_results.push_back({"command", "New Tab", "Ctrl+T", "new_tab", "", 0});
+  s.filter_lists.push_back({"easylist", "EasyList", "https://easylist.to/easylist/easylist.txt", true, 50000});
+  s.active_permission = {42, "https://meet.example.com", "Camera & Microphone", "media:av"};
+  s.active_js_dialog = {7, "confirm", "https://example.com", "Proceed?", "", false};
+  s.active_auth_dialog = {8, false, "auth.example.com", 443, "Corp", "Basic"};
+  s.active_cert_error = {9, -202, "ERR_CERT_AUTHORITY_INVALID", "badssl.example", "https://badssl.example/"};
+  s.active_ext_proto = {10, "mailto", "mailto:user@example.com"};
+  s.active_unresponsive = {1, "Hung Tab", "https://example.com/hung"};
+  s.install_draft = {"Example App", "https://example.com/", "https://example.com/", "#0078d4",
+                     "https://example.com/icon.png", "https://example.com/manifest.json", false, ""};
+  s.saved_permissions.push_back({"https://meet.example.com", "media:av", "Camera & Microphone", true});
+  s.webapps.push_back({"example-app", "Example App", "https://example.com/", "https://example.com/",
+                       "#0078d4", "", "", "kajo-webapp-work-example-app.desktop", "kajo-webapp-work-example-app", 100});
+  return s;
+}
+
+static void test_chrome_state_store_shared_snapshot_and_scopes(void) {
+  ChromeStateStore store;
+  g_assert_nonnull(store.SnapshotPtr().get());
+
+  auto snap = std::make_shared<ChromeStateSnapshot>(make_rich_chrome_fixture(5, 8, 4, 4));
+  const ChromeStateSnapshot* raw_ptr = snap.get();
+  store.Update(snap);
+  auto got = store.SnapshotPtr();
+  g_assert_true(got.get() == raw_ptr);
+
+  /* Null update falls back safely to a non-null empty snapshot. */
+  store.Update(std::shared_ptr<const ChromeStateSnapshot>{});
+  g_assert_nonnull(store.SnapshotPtr().get());
+  g_assert_true(store.SnapshotPtr()->tabs.empty());
+
+  /* Restore rich fixture for scope serialization checks. */
+  store.Update(snap);
+
+  /* INFOBAR scope */
+  {
+    JsonParser* p = nullptr;
+    JsonObject* o = parse_json_obj_or_fail(store.SnapshotJson(ChromeJsonScope::INFOBAR), &p);
+    assert_has_theme_tokens(o);
+    g_assert_true(json_object_has_member(o, "overlay_mode"));
+    g_assert_true(json_object_has_member(o, "active_permission"));
+    g_assert_true(json_object_has_member(o, "active_js_dialog"));
+    g_assert_true(json_object_has_member(o, "active_unresponsive"));
+    g_assert_false(json_object_has_member(o, "tabs"));
+    g_assert_false(json_object_has_member(o, "downloads"));
+    g_assert_false(json_object_has_member(o, "autocomplete"));
+    g_assert_false(json_object_has_member(o, "webapps"));
+    g_object_unref(p);
+  }
+
+  /* AC scope */
+  {
+    JsonParser* p = nullptr;
+    JsonObject* o = parse_json_obj_or_fail(store.SnapshotJson(ChromeJsonScope::AC), &p);
+    assert_has_theme_tokens(o);
+    g_assert_true(json_object_has_member(o, "ac_selected_idx"));
+    g_assert_true(json_object_has_member(o, "autocomplete"));
+    g_assert_cmpint(json_object_get_int_member(o, "ac_selected_idx"), ==, 2);
+    g_assert_false(json_object_has_member(o, "tabs"));
+    g_assert_false(json_object_has_member(o, "downloads"));
+    g_assert_false(json_object_has_member(o, "active_permission"));
+    g_object_unref(p);
+  }
+
+  /* DOWNLOADS scope */
+  {
+    JsonParser* p = nullptr;
+    JsonObject* o = parse_json_obj_or_fail(store.SnapshotJson(ChromeJsonScope::DOWNLOADS), &p);
+    g_assert_cmpuint(json_object_get_size(o), ==, 3);
+    g_assert_true(json_object_has_member(o, "downloads_filter"));
+    g_assert_true(json_object_has_member(o, "downloads_search_query"));
+    g_assert_true(json_object_has_member(o, "downloads"));
+    g_assert_cmpstr(json_object_get_string_member(o, "downloads_filter"), ==, "active");
+    g_assert_cmpstr(json_object_get_string_member(o, "downloads_search_query"), ==, "archive");
+    g_assert_cmpuint(json_array_get_length(json_object_get_array_member(o, "downloads")), ==, 4);
+    g_object_unref(p);
+  }
+
+  /* OVERLAY scope across every supported overlay_mode */
+  struct OverlayCase {
+    const char* mode;
+    std::vector<const char*> required_keys;
+    std::vector<const char*> forbidden_keys;
+  };
+  const std::vector<OverlayCase> cases = {
+      {"", {}, {"tabs", "downloads", "find_query", "palette_results", "media_streams"}},
+      {"find", {"find_query", "find_active", "find_count", "find_match_case"}, {"tabs", "downloads", "palette_results"}},
+      {"palette", {"palette_results"}, {"tabs", "downloads", "find_query"}},
+      {"adblock", {"tab_blocked", "total_blocked", "adblock_rules", "filter_lists", "filter_update_busy", "host_paused", "active_host"}, {"tabs", "downloads", "palette_results"}},
+      {"media", {"media_streams", "active_url", "ffmpeg_available", "yt_dlp_available", "ytdlp_probing", "ytdlp_probe_error"}, {"tabs", "downloads", "filter_lists"}},
+      {"downloads", {"downloads", "download_dir"}, {"tabs", "media_streams", "palette_results"}},
+      {"bookmark", {"active_bookmark", "active_title", "active_url", "bookmark_folders"}, {"tabs", "downloads", "profiles"}},
+      {"new_group", {}, {"tabs", "downloads", "profiles", "active_bookmark"}},
+      {"install_app", {"install_draft", "active_title", "active_host", "active_url"}, {"tabs", "downloads", "profiles"}},
+      {"profiles", {"profiles", "profile_id"}, {"tabs", "downloads", "install_draft"}},
+      {"jsdialog", {"active_js_dialog"}, {"tabs", "downloads", "active_auth_dialog"}},
+      {"auth", {"active_auth_dialog"}, {"tabs", "downloads", "active_js_dialog"}},
+      {"certerror", {"active_cert_error"}, {"tabs", "downloads", "active_ext_proto"}},
+      {"ext_proto", {"active_ext_proto"}, {"tabs", "downloads", "active_cert_error"}},
+  };
+
+  for (const auto& tc : cases) {
+    auto mode_snap = std::make_shared<ChromeStateSnapshot>(*snap);
+    mode_snap->overlay_mode = tc.mode;
+    store.Update(mode_snap);
+    JsonParser* p = nullptr;
+    JsonObject* o = parse_json_obj_or_fail(store.SnapshotJson(ChromeJsonScope::OVERLAY), &p);
+    assert_has_theme_tokens(o);
+    g_assert_cmpstr(json_object_get_string_member(o, "overlay_mode"), ==, tc.mode);
+    for (const char* req : tc.required_keys) {
+      g_assert_true(json_object_has_member(o, req));
+    }
+    for (const char* forb : tc.forbidden_keys) {
+      g_assert_false(json_object_has_member(o, forb));
+    }
+    g_object_unref(p);
+  }
+}
+
+static void test_chrome_state_bookmark_cache_parity(void) {
+  const std::vector<ChromeBookmarkView> cache = {
+      {"u1", "Alpha", "https://alpha.example/", "Work"},
+      {"u2", "Beta", "https://beta.example/docs", "Docs"},
+      {"u3", "Gamma", "https://gamma.example/", "Work"},
+      {"u4", "Root", "https://root.example/", ""},
+  };
+
+  ChromeStateSnapshot s;
+  s.active_url = "https://beta.example/docs";
+  ApplyBookmarkCacheToSnapshot(cache, &s);
+  g_assert_true(s.is_bookmarked);
+  g_assert_cmpstr(s.active_bookmark.uuid.c_str(), ==, "u2");
+  g_assert_cmpstr(s.active_bookmark.folder.c_str(), ==, "Docs");
+  g_assert_cmpuint(s.bookmarks.size(), ==, 4);
+  g_assert_cmpuint(s.bookmark_folders.size(), ==, 2);
+  g_assert_cmpstr(s.bookmark_folders[0].c_str(), ==, "Docs");
+  g_assert_cmpstr(s.bookmark_folders[1].c_str(), ==, "Work");
+
+  /* Non-matching URL clears stale bookmark flag and active_bookmark. */
+  s.active_url = "https://unbookmarked.example/";
+  ApplyBookmarkCacheToSnapshot(cache, &s);
+  g_assert_false(s.is_bookmarked);
+  g_assert_cmpstr(s.active_bookmark.uuid.c_str(), ==, "");
+
+  /* Empty active URL is never bookmarked. */
+  s.active_url.clear();
+  ApplyBookmarkCacheToSnapshot(cache, &s);
+  g_assert_false(s.is_bookmarked);
+}
+
+static void test_chrome_state_snapshot_json_budget_fixture(void) {
+  ChromeStateStore store;
+  auto snap = std::make_shared<ChromeStateSnapshot>(make_rich_chrome_fixture(50, 200, 25, 50));
+  snap->overlay_mode = "find";
+  store.Update(snap);
+
+  const std::string full_json = store.SnapshotJson(ChromeJsonScope::FULL);
+  const std::string inf_json = store.SnapshotJson(ChromeJsonScope::INFOBAR);
+  const std::string ac_json = store.SnapshotJson(ChromeJsonScope::AC);
+  const std::string ov_json = store.SnapshotJson(ChromeJsonScope::OVERLAY);
+  const std::string dl_json = store.SnapshotJson(ChromeJsonScope::DOWNLOADS);
+
+  g_assert_cmpuint(inf_json.size(), <, full_json.size() / 10);
+  g_assert_cmpuint(ac_json.size(), <, full_json.size() / 10);
+  g_assert_cmpuint(ov_json.size(), <, full_json.size() / 10);
+  g_assert_cmpuint(dl_json.size(), <, full_json.size());
+
+  const auto t0 = std::chrono::steady_clock::now();
+  size_t sink = 0;
+  for (int i = 0; i < 50; ++i) {
+    sink += store.SnapshotJson(ChromeJsonScope::INFOBAR).size();
+    sink += store.SnapshotJson(ChromeJsonScope::AC).size();
+    sink += store.SnapshotJson(ChromeJsonScope::OVERLAY).size();
+  }
+  const auto elapsed_us = std::chrono::duration_cast<std::chrono::microseconds>(
+                              std::chrono::steady_clock::now() - t0)
+                              .count();
+  g_assert_cmpuint(sink, >, 0);
+  g_test_message("fixture sizes: FULL=%zu INFOBAR=%zu AC=%zu OVERLAY(find)=%zu DOWNLOADS=%zu (50x scoped=%lld us)",
+                 full_json.size(), inf_json.size(), ac_json.size(), ov_json.size(), dl_json.size(),
+                 static_cast<long long>(elapsed_us));
+}
+
 int main(int argc, char** argv) {
   /* Never contact the user's live desktop notification daemon during unit tests. */
   g_setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent-kajo-test-dbus", TRUE);
@@ -1559,5 +1860,8 @@ int main(int argc, char** argv) {
   g_test_add_func("/web_cef/core/media_dl_cancel_race", test_media_dl_cancel_race_and_cancellable);
   g_test_add_func("/web_cef/core/notify_bridge_stress", test_notify_bridge_start_stop_stress);
   g_test_add_func("/web_cef/core/loopback_proxy_stress", test_loopback_proxy_start_stop_stress);
+  g_test_add_func("/web_cef/core/chrome_state_scopes", test_chrome_state_store_shared_snapshot_and_scopes);
+  g_test_add_func("/web_cef/core/chrome_state_bookmarks", test_chrome_state_bookmark_cache_parity);
+  g_test_add_func("/web_cef/core/chrome_state_budget", test_chrome_state_snapshot_json_budget_fixture);
   return g_test_run();
 }

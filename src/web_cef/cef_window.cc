@@ -898,6 +898,7 @@ void KajoBrowserWindow::ReapOverlay(int role) {
     browser = std::move(infobar_browser_);
     client = std::move(infobar_client_);
     infobar_ready_ = false;
+    last_infobar_json_.clear();
     if (infobar_ctrl_) infobar_ctrl_->SetVisible(false);
   } else if (role == ROLE_AC) {
     if (ac_visible_ || topbar_focused_) return;
@@ -907,6 +908,7 @@ void KajoBrowserWindow::ReapOverlay(int role) {
     browser = std::move(ac_browser_);
     client = std::move(ac_client_);
     ac_ready_ = false;
+    last_ac_json_.clear();
     if (ac_ctrl_) ac_ctrl_->SetVisible(false);
   } else if (role == ROLE_OVERLAY) {
     if (!overlay_mode_.empty() && (!IsFullscreen() || IsModalOverlayMode(overlay_mode_))) return;
@@ -916,6 +918,7 @@ void KajoBrowserWindow::ReapOverlay(int role) {
     browser = std::move(overlay_browser_);
     client = std::move(overlay_client_);
     overlay_ready_ = false;
+    last_overlay_json_.clear();
     if (overlay_ctrl_) overlay_ctrl_->SetVisible(false);
   } else if (role == ROLE_CTXMENU) {
     if (ctxmenu_open_ || ctxmenu_cb_) return;
@@ -1259,9 +1262,11 @@ void KajoBrowserWindow::OnChromeBrowserCreated(int role, CefRefPtr<CefBrowser> b
   } else if (role == ROLE_INFOBAR) {
     if (!infobar_view_) return;
     infobar_browser_ = browser;
+    last_infobar_json_.clear();
   } else if (role == ROLE_OVERLAY) {
     if (!overlay_view_) return;
     overlay_browser_ = browser;
+    last_overlay_json_.clear();
   } else if (role == ROLE_CTXMENU) {
     if (!ctxmenu_view_) return;
     ctxmenu_browser_ = browser;
@@ -1269,6 +1274,7 @@ void KajoBrowserWindow::OnChromeBrowserCreated(int role, CefRefPtr<CefBrowser> b
   } else if (role == ROLE_AC) {
     if (!ac_view_) return;
     ac_browser_ = browser;
+    last_ac_json_.clear();
   }
   PushStateImmediate();
 }

@@ -305,13 +305,24 @@ enum class ChromeJsonScope {
   FULL = 0,
   TOPBAR = 1,
   RAIL = 2,
+  INFOBAR = 3,
+  AC = 4,
+  OVERLAY = 5,
+  DOWNLOADS = 6,
 };
+
+/* Populates snapshot->bookmarks, bookmark_folders, is_bookmarked, and
+ * active_bookmark from an in-memory bookmark list without touching SQLite. */
+void ApplyBookmarkCacheToSnapshot(const std::vector<ChromeBookmarkView>& cached_bookmarks,
+                                  ChromeStateSnapshot* snapshot);
 
 /* Thread-safe store shared between TID_UI (writers) and TID_IO (scheme readers). */
 class ChromeStateStore {
 public:
   void Update(const ChromeStateSnapshot& snapshot);
+  void Update(std::shared_ptr<const ChromeStateSnapshot> snapshot);
   ChromeStateSnapshot Snapshot() const;
+  std::shared_ptr<const ChromeStateSnapshot> SnapshotPtr() const;
   std::string SnapshotJson(ChromeJsonScope scope = ChromeJsonScope::FULL) const;
   std::string RenderThemeCss() const;
   bool RenderKajoPage(const std::string& url,
@@ -323,7 +334,7 @@ public:
 
 private:
   mutable std::mutex mu_;
-  ChromeStateSnapshot state_;
+  std::shared_ptr<const ChromeStateSnapshot> state_ = std::make_shared<ChromeStateSnapshot>();
 };
 
 std::string JsonEscape(const std::string& s);

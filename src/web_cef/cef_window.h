@@ -489,6 +489,11 @@ private:
   IdleOverlayReaper overlay_reaper_;
   std::string last_topbar_json_;
   std::string last_rail_json_;
+  std::string last_infobar_json_;
+  std::string last_overlay_json_;
+  std::string last_ac_json_;
+  std::string last_downloads_json_;
+  std::unordered_set<uint64_t> last_downloads_tab_ids_;
   uint64_t ctxmenu_tab_id_ = 0;
   int ctxmenu_source_role_ = 0;
   CefRefPtr<CefMessageRouterBrowserSide> router_;

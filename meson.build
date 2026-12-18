@@ -509,6 +509,7 @@ if build_web_cef
     'src/web_cef/main.cc',
     'src/web_cef/cef_app.cc',
     'src/web_cef/cef_adblock.cc',
+    'src/web_cef/cef_chrome_state.cc',
     'src/web_cef/cef_chrome_ui.cc',
     'src/web_cef/cef_chrome_assets_bar.cc',
     'src/web_cef/cef_chrome_assets_rail.cc',
@@ -1529,6 +1530,7 @@ if build_web_cef
     'test-web-cef-core',
     files(
       'tests/test_web_cef_core.cc',
+      'src/web_cef/cef_chrome_state.cc',
       'src/web_cef/cef_prefs_helper.cc',
       'src/web_cef/cef_ipc.cc',
       'src/web_cef/cef_media_dl.cc',

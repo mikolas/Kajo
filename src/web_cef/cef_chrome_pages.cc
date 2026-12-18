@@ -98,7 +98,8 @@ static std::string BuildKajoShellPage(const ChromeStateSnapshot& s,
 bool ChromeStateStore::RenderKajoPage(const std::string& url,
                                       std::string* out_body,
                                       std::string* out_mime) const {
-  ChromeStateSnapshot s = Snapshot();
+  const auto sp = SnapshotPtr();
+  const ChromeStateSnapshot& s = *sp;
   std::string page, query;
   ExtractPathAndQuery(url, &page, &query);
   if (page.empty()) page = "newtab";
