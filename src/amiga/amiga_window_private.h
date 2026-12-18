@@ -121,6 +121,8 @@ struct _KajoAmigaWindow {
   bool                  show_cycle_gutter;
   bool                  show_sel_cycles;
   bool                  enable_hover_decoders;
+  GHashTable           *cycle_cache;      /* GUINT_TO_POINTER(line_1based) -> AmigaCycleInfo* */
+  IdeBuffer            *cycle_cache_buf;  /* borrowed buffer currently indexed in cycle_cache */
   char                 *inherited_scheme;
   int                   inherited_tab_width;
   int                   cfg_asm_tab_width;
@@ -288,6 +290,7 @@ void amiga_window_apply_half_screen_visibility(KajoAmigaWindow *self);
 void amiga_window_save_active_buffer(KajoAmigaWindow *self);
 void amiga_window_save_active_buffer_raw(KajoAmigaWindow *self);
 void amiga_window_sync_cycle_gutter(KajoAmigaWindow *self);
+void amiga_window_clear_cycle_cache(KajoAmigaWindow *self);
 bool amiga_window_is_asm_path(const char *path);
 const AmigaTarget    *amiga_window_get_selected_target(KajoAmigaWindow *self);
 const AmigaHwProfile *amiga_window_get_selected_profile(KajoAmigaWindow *self);

@@ -439,11 +439,22 @@ on_buffer_mark_set(GtkTextBuffer *tb, GtkTextIter *loc G_GNUC_UNUSED, GtkTextMar
   }
 }
 
+void
+amiga_window_clear_cycle_cache(KajoAmigaWindow *self)
+{
+  if (!self) return;
+  if (self->cycle_cache) {
+    g_hash_table_remove_all(self->cycle_cache);
+  }
+  self->cycle_cache_buf = NULL;
+}
+
 static void
 on_buffer_changed(GtkTextBuffer *tb, gpointer ud)
 {
   KajoAmigaWindow *self = KAJO_AMIGA_WINDOW(ud);
   if (!self->active_buf || tb != GTK_TEXT_BUFFER(ide_buffer_get_source_buffer(self->active_buf))) return;
+  amiga_window_clear_cycle_cache(self);
   if (self->gutter) gtk_widget_queue_draw(GTK_WIDGET(self->gutter));
   update_cursor_and_selection_cycles(self);
 }
@@ -451,6 +462,7 @@ on_buffer_changed(GtkTextBuffer *tb, gpointer ud)
 static void
 select_buffer(KajoAmigaWindow *self, IdeBuffer *buf, guint line_1based)
 {
+  amiga_window_clear_cycle_cache(self);
   self->active_buf = buf;
   self->editor_host.buffer = buf;
   if (buf) {
@@ -494,6 +506,7 @@ on_file_tab_close_clicked(GtkButton *b, gpointer ud)
     if (was_active) {
       if (self->open_bufs->len > 0) select_buffer(self, g_ptr_array_index(self->open_bufs, 0), 0);
       else {
+        amiga_window_clear_cycle_cache(self);
         self->active_buf = NULL; self->editor_host.buffer = NULL;
         gtk_text_view_set_buffer(GTK_TEXT_VIEW(self->source_view), NULL);
         kajo_ide_gutter_renderer_set_buffer(self->gutter, NULL);
@@ -1318,6 +1331,7 @@ kajo_amiga_window_dispose(GObject *obj)
   }
   self->dma_view = NULL;
   self->hrm_view = NULL;
+  amiga_window_clear_cycle_cache(self);
   self->active_buf = NULL;
   self->editor_host.source_view = NULL;
   self->editor_host.buffer = NULL;
@@ -1352,6 +1366,7 @@ kajo_amiga_window_finalize(GObject *obj)
   g_clear_pointer(&self->toolchain, amiga_toolchain_status_free);
   g_clear_pointer(&self->diags, g_ptr_array_unref);
   g_clear_pointer(&self->bp_addrs, g_hash_table_unref);
+  g_clear_pointer(&self->cycle_cache, g_hash_table_unref);
   g_clear_pointer(&self->attach_host, g_free);
   amiga_window_debug_finalize(self);
 
@@ -1477,6 +1492,7 @@ kajo_amiga_window_init(KajoAmigaWindow *self)
   self->rsp = amiga_rsp_client_new();
   amiga_rsp_client_set_stop_callback(self->rsp, amiga_window_debug_on_rsp_stop, self);
   self->bp_addrs = g_hash_table_new(g_direct_hash, g_direct_equal);
+  self->cycle_cache = g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, g_free);
   self->diags = g_ptr_array_new_with_free_func((GDestroyNotify)amiga_build_diag_free);
   self->open_bufs = g_ptr_array_new_with_free_func((GDestroyNotify)ide_buffer_free);
   self->fsm = ide_fsm_new();
@@ -1541,6 +1557,7 @@ kajo_amiga_window_open_project_dir(KajoAmigaWindow *self, const char *dir_path)
   self->setup_tab_open = false;
   g_clear_pointer(&self->offline_disasm_path, g_free);
   if (self->disasm_cancel) { g_cancellable_cancel(self->disasm_cancel); g_clear_object(&self->disasm_cancel); }
+  amiga_window_clear_cycle_cache(self);
   g_ptr_array_set_size(self->open_bufs, 0);
   self->active_buf = NULL;
 
