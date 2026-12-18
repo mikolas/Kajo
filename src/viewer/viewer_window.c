@@ -342,6 +342,23 @@ on_pdf_navigate_uri(const char *uri, gpointer user_data)
 }
 
 static void
+unload_inactive_subview(KajoViewerWindow *self, ViewerDocKind prev_mode, ViewerDocKind next_mode)
+{
+    if (!self)
+        return;
+
+    if (prev_mode == VIEWER_KIND_PDF && next_mode != VIEWER_KIND_PDF) {
+        viewer_pdf_view_clear(self->pdf_view);
+        viewer_sidebar_set_pdf_doc(self->sidebar, NULL);
+    } else if (prev_mode == VIEWER_KIND_MARKDOWN && next_mode != VIEWER_KIND_MARKDOWN) {
+        viewer_markdown_view_clear(self->md_view);
+        viewer_sidebar_set_markdown_headings(self->sidebar, NULL, 1, FALSE, 0, 0, 0);
+    } else if (viewer_model_is_image_kind(prev_mode) && !viewer_model_is_image_kind(next_mode)) {
+        viewer_image_view_clear(self->img_view);
+    }
+}
+
+static void
 open_file_internal(KajoViewerWindow *self, GFile *file, gboolean push_hist, int page_hint, double scroll_hint)
 {
     if (!self || !file)
@@ -369,11 +386,14 @@ open_file_internal(KajoViewerWindow *self, GFile *file, gboolean push_hist, int 
             0.0);
     }
 
+    ViewerDocKind prev_mode = self->mode;
     g_set_object(&self->current_file, file);
     g_free(self->current_path);
     self->current_path = path ? g_strdup(path) : g_file_get_uri(file);
     self->current_file_size = fsize;
     self->mode = kind;
+
+    unload_inactive_subview(self, prev_mode, kind);
 
     gtk_widget_set_visible(self->lock_bar, FALSE);
     gtk_widget_set_visible(self->find_bar, FALSE);
@@ -1257,7 +1277,10 @@ kajo_viewer_window_open_preview_mode(KajoViewerWindow *self, const char *mode)
             "- [x] Shared Poppler and Mermaid renderers\n"
             "- [ ] Headless screenshot review complete\n";
 
+        ViewerDocKind prev_mode = self->mode;
+        g_clear_object(&self->current_file);
         self->mode = VIEWER_KIND_MARKDOWN;
+        unload_inactive_subview(self, prev_mode, VIEWER_KIND_MARKDOWN);
         g_free(self->current_path);
         self->current_path = g_strdup("kajo-viewer-preview.md");
         self->current_file_size = strlen(sample_md);
@@ -1306,7 +1329,10 @@ kajo_viewer_window_open_preview_mode(KajoViewerWindow *self, const char *mode)
         g_autoptr(GdkTexture) tex = gdk_memory_texture_new(w, h, fmt, bytes, (gsize)stride);
         cairo_surface_destroy(s);
 
+        ViewerDocKind prev_mode = self->mode;
+        g_clear_object(&self->current_file);
         self->mode = VIEWER_KIND_IMAGE;
+        unload_inactive_subview(self, prev_mode, VIEWER_KIND_IMAGE);
         g_free(self->current_path);
         self->current_path = g_strdup("kajo-viewer-preview.png");
         self->current_file_size = (guint64)(w * h * 4);

@@ -242,7 +242,7 @@ on_file_contents_loaded(GObject *source, GAsyncResult *res, gpointer user_data)
         return;
 
     ViewerMarkdownView *view = g_object_get_data(G_OBJECT(w), "viewer-md-self");
-    if (view) {
+    if (view && view->monitored_file && g_file_equal(G_FILE(source), view->monitored_file)) {
         g_autofree char *path = g_file_get_path(G_FILE(source));
         double frac = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(w), "viewer-md-init-frac")) / 10000.0;
         g_object_set_data(G_OBJECT(w), "viewer-md-init-frac", GINT_TO_POINTER(0));
@@ -379,6 +379,32 @@ clear_monitor_and_cancel(ViewerMarkdownView *view)
     if (view->load_cancel) {
         g_cancellable_cancel(view->load_cancel);
         g_clear_object(&view->load_cancel);
+    }
+}
+
+void
+viewer_markdown_view_clear(ViewerMarkdownView *view)
+{
+    if (!view)
+        return;
+    clear_monitor_and_cancel(view);
+    g_clear_pointer(&view->raw_text, g_free);
+    g_clear_pointer(&view->doc_path, g_free);
+    g_clear_pointer(&view->headings, g_array_unref);
+    g_clear_pointer(&view->search_query, g_free);
+    if (view->matches)
+        g_array_set_size(view->matches, 0);
+    view->match_idx = -1;
+    view->total_lines = 1;
+
+    if (view->raw_view) {
+        GtkTextBuffer *buf = gtk_text_view_get_buffer(GTK_TEXT_VIEW(view->raw_view));
+        if (buf)
+            gtk_text_buffer_set_text(buf, "", 0);
+    }
+    if (view->md_view) {
+        ide_markdown_view_set_context(view->md_view, NULL, NULL);
+        ide_markdown_view_render(view->md_view, "");
     }
 }
 

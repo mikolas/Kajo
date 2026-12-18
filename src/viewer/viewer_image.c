@@ -33,8 +33,7 @@ struct _ViewerImageView {
 
     /* Loaded image backing */
     GdkTexture        *texture;
-    cairo_surface_t   *cairo_surf;
-    cairo_pattern_t   *checker_pattern;
+    GdkTexture        *checker_texture;
 #ifdef HAVE_LIBRSVG
     RsvgHandle        *rsvg;
     double             svg_w;
@@ -80,24 +79,6 @@ notify_state(ViewerImageView *view)
         view->state_cb(view->user_data);
 }
 
-static cairo_surface_t *
-texture_to_cairo_surface(GdkTexture *tex)
-{
-    if (!tex)
-        return NULL;
-    int w = gdk_texture_get_width(tex);
-    int h = gdk_texture_get_height(tex);
-    if (w <= 0 || h <= 0)
-        return NULL;
-
-    cairo_surface_t *surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);
-    cairo_surface_flush(surf);
-    gdk_texture_download(tex, cairo_image_surface_get_data(surf),
-                         (gsize)cairo_image_surface_get_stride(surf));
-    cairo_surface_mark_dirty(surf);
-    return surf;
-}
-
 static void
 stop_anim_timer(ViewerImageView *view)
 {
@@ -127,8 +108,6 @@ on_anim_frame_tick(gpointer user_data)
     g_autoptr(GdkTexture) tex = gly_gtk_frame_get_texture(frame);
     if (tex) {
         g_set_object(&view->texture, tex);
-        g_clear_pointer(&view->cairo_surf, cairo_surface_destroy);
-        view->cairo_surf = texture_to_cairo_surface(tex);
         gtk_widget_queue_draw(view->canvas);
     }
 
@@ -157,7 +136,6 @@ clear_image_payload(ViewerImageView *view)
         g_clear_object(&view->load_cancel);
     }
     g_clear_object(&view->texture);
-    g_clear_pointer(&view->cairo_surf, cairo_surface_destroy);
 #ifdef HAVE_LIBRSVG
     g_clear_object(&view->rsvg);
     view->svg_w = 0.0;
@@ -217,38 +195,57 @@ recompute_fit_zoom(ViewerImageView *view)
 }
 
 static void
-ensure_checker_pattern(ViewerImageView *view)
+ensure_checker_texture(ViewerImageView *view)
 {
-    if (view->checker_pattern)
+    if (view->checker_texture)
         return;
-    cairo_surface_t *pat_s = cairo_image_surface_create(CAIRO_FORMAT_RGB24, 16, 16);
-    cairo_t *cr = cairo_create(pat_s);
-    cairo_set_source_rgb(cr, 0.133, 0.133, 0.133);
-    cairo_paint(cr);
-    cairo_set_source_rgb(cr, 0.188, 0.188, 0.188);
-    cairo_rectangle(cr, 0, 0, 8, 8);
-    cairo_rectangle(cr, 8, 8, 8, 8);
-    cairo_fill(cr);
-    cairo_destroy(cr);
 
-    view->checker_pattern = cairo_pattern_create_for_surface(pat_s);
-    cairo_pattern_set_extend(view->checker_pattern, CAIRO_EXTEND_REPEAT);
-    cairo_surface_destroy(pat_s);
+    /* 16x16 RGBA checkerboard matching #222222 / #303030 in 8x8 quadrants */
+    guint8 pixels[16 * 16 * 4];
+    for (int y = 0; y < 16; y++) {
+        for (int x = 0; x < 16; x++) {
+            gboolean light = ((x < 8) == (y < 8));
+            guint8 c = light ? 0x30 : 0x22;
+            gsize off = (gsize)(y * 16 + x) * 4u;
+            pixels[off + 0] = c;
+            pixels[off + 1] = c;
+            pixels[off + 2] = c;
+            pixels[off + 3] = 0xff;
+        }
+    }
+
+    g_autoptr(GBytes) bytes = g_bytes_new(pixels, sizeof(pixels));
+    view->checker_texture = gdk_memory_texture_new(16, 16, GDK_MEMORY_R8G8B8A8, bytes, 16 * 4);
 }
 
+#define VIEWER_TYPE_IMAGE_CANVAS (viewer_image_canvas_get_type())
+G_DECLARE_FINAL_TYPE(ViewerImageCanvas, viewer_image_canvas, VIEWER, IMAGE_CANVAS, GtkWidget)
+
+struct _ViewerImageCanvas {
+    GtkWidget        parent_instance;
+    ViewerImageView *view; /* non-owning; cleared in viewer_image_view_detach */
+};
+
+G_DEFINE_FINAL_TYPE(ViewerImageCanvas, viewer_image_canvas, GTK_TYPE_WIDGET)
+
 static void
-on_image_draw(GtkDrawingArea *area G_GNUC_UNUSED,
-              cairo_t        *cr,
-              int             width,
-              int             height,
-              gpointer        user_data)
+viewer_image_canvas_snapshot(GtkWidget *widget, GtkSnapshot *snapshot)
 {
-    ViewerImageView *view = user_data;
+    ViewerImageCanvas *self = VIEWER_IMAGE_CANVAS(widget);
+    ViewerImageView *view = self->view;
     if (!view)
         return;
 
-    cairo_set_source_rgb(cr, 0.063, 0.063, 0.063); /* #101010 recessed canvas */
-    cairo_paint(cr);
+    int width = gtk_widget_get_width(widget);
+    int height = gtk_widget_get_height(widget);
+    if (width <= 0 || height <= 0)
+        return;
+
+    graphene_rect_t canvas_bounds = GRAPHENE_RECT_INIT(0.0f, 0.0f, (float)width, (float)height);
+
+    /* #101010 recessed canvas */
+    GdkRGBA bg = { 0.063f, 0.063f, 0.063f, 1.0f };
+    gtk_snapshot_append_color(snapshot, &bg, &canvas_bounds);
 
     double iw = 0.0, ih = 0.0;
     gboolean is_svg = FALSE;
@@ -259,9 +256,9 @@ on_image_draw(GtkDrawingArea *area G_GNUC_UNUSED,
         is_svg = TRUE;
     }
 #endif
-    if (!is_svg && view->cairo_surf) {
-        iw = (double)cairo_image_surface_get_width(view->cairo_surf);
-        ih = (double)cairo_image_surface_get_height(view->cairo_surf);
+    if (!is_svg && view->texture) {
+        iw = (double)gdk_texture_get_width(view->texture);
+        ih = (double)gdk_texture_get_height(view->texture);
     }
     if (iw <= 0.0 || ih <= 0.0)
         return;
@@ -272,24 +269,33 @@ on_image_draw(GtkDrawingArea *area G_GNUC_UNUSED,
 
     double draw_w = iw * view->zoom;
     double draw_h = ih * view->zoom;
+    graphene_rect_t draw_bounds = GRAPHENE_RECT_INIT(
+        (float)(-draw_w * 0.5), (float)(-draw_h * 0.5),
+        (float)draw_w, (float)draw_h);
 
-    cairo_save(cr);
-    cairo_translate(cr, (double)width * 0.5 + view->pan_x, (double)height * 0.5 + view->pan_y);
+    gtk_snapshot_push_clip(snapshot, &canvas_bounds);
+    gtk_snapshot_save(snapshot);
+
+    gtk_snapshot_translate(snapshot,
+                           &GRAPHENE_POINT_INIT((float)((double)width * 0.5 + view->pan_x),
+                                                (float)((double)height * 0.5 + view->pan_y)));
     if (view->rotation_deg != 0)
-        cairo_rotate(cr, (double)view->rotation_deg * G_PI / 180.0);
-    cairo_scale(cr, view->flip_h ? -1.0 : 1.0, view->flip_v ? -1.0 : 1.0);
+        gtk_snapshot_rotate(snapshot, (float)view->rotation_deg);
+    gtk_snapshot_scale(snapshot, view->flip_h ? -1.0f : 1.0f, view->flip_v ? -1.0f : 1.0f);
 
     if (view->checkerboard) {
-        ensure_checker_pattern(view);
-        cairo_save(cr);
-        cairo_set_source(cr, view->checker_pattern);
-        cairo_rectangle(cr, -draw_w * 0.5, -draw_h * 0.5, draw_w, draw_h);
-        cairo_fill(cr);
-        cairo_restore(cr);
+        ensure_checker_texture(view);
+        if (view->checker_texture) {
+            graphene_rect_t tile_bounds = GRAPHENE_RECT_INIT(0.0f, 0.0f, 16.0f, 16.0f);
+            gtk_snapshot_push_repeat(snapshot, &draw_bounds, &tile_bounds);
+            gtk_snapshot_append_texture(snapshot, view->checker_texture, &tile_bounds);
+            gtk_snapshot_pop(snapshot);
+        }
     }
 
 #ifdef HAVE_LIBRSVG
     if (is_svg && view->rsvg) {
+        cairo_t *cr = gtk_snapshot_append_cairo(snapshot, &draw_bounds);
         RsvgRectangle vp = {
             .x = -draw_w * 0.5,
             .y = -draw_h * 0.5,
@@ -297,23 +303,42 @@ on_image_draw(GtkDrawingArea *area G_GNUC_UNUSED,
             .height = draw_h,
         };
         rsvg_handle_render_document(view->rsvg, cr, &vp, NULL);
-        cairo_restore(cr);
+        cairo_destroy(cr);
+        gtk_snapshot_restore(snapshot);
+        gtk_snapshot_pop(snapshot);
         return;
     }
 #endif
 
-    if (view->cairo_surf) {
-        cairo_save(cr);
-        cairo_scale(cr, view->zoom, view->zoom);
-        cairo_set_source_surface(cr, view->cairo_surf, -iw * 0.5, -ih * 0.5);
-        cairo_pattern_t *pat = cairo_get_source(cr);
-        cairo_pattern_set_filter(pat,
-                                 view->zoom >= 3.0 ? CAIRO_FILTER_NEAREST : CAIRO_FILTER_BILINEAR);
-        cairo_paint(cr);
-        cairo_restore(cr);
+    if (view->texture) {
+        GskScalingFilter filter = (view->zoom >= 3.0)
+            ? GSK_SCALING_FILTER_NEAREST
+            : GSK_SCALING_FILTER_LINEAR;
+        gtk_snapshot_append_scaled_texture(snapshot, view->texture, filter, &draw_bounds);
     }
 
-    cairo_restore(cr);
+    gtk_snapshot_restore(snapshot);
+    gtk_snapshot_pop(snapshot);
+}
+
+static void
+viewer_image_canvas_class_init(ViewerImageCanvasClass *klass)
+{
+    GtkWidgetClass *widget_class = GTK_WIDGET_CLASS(klass);
+    widget_class->snapshot = viewer_image_canvas_snapshot;
+}
+
+static void
+viewer_image_canvas_init(ViewerImageCanvas *self G_GNUC_UNUSED)
+{
+}
+
+static GtkWidget *
+viewer_image_canvas_new(ViewerImageView *view)
+{
+    ViewerImageCanvas *self = g_object_new(VIEWER_TYPE_IMAGE_CANVAS, NULL);
+    self->view = view;
+    return GTK_WIDGET(self);
 }
 
 #ifdef HAVE_LIBEXIF
@@ -511,8 +536,9 @@ on_image_load_done(GObject *source G_GNUC_UNUSED, GAsyncResult *res, gpointer us
         return;
 
     ViewerImageView *view = g_object_get_data(G_OBJECT(canvas), "viewer-image-self");
+    GCancellable *cancel = g_task_get_cancellable(G_TASK(res));
     gboolean ok = g_task_propagate_boolean(G_TASK(res), NULL);
-    if (!view || !ok || !d->texture) {
+    if (!view || !ok || !d->texture || (cancel && g_cancellable_is_cancelled(cancel))) {
         g_object_unref(canvas);
         return;
     }
@@ -523,8 +549,6 @@ on_image_load_done(GObject *source G_GNUC_UNUSED, GAsyncResult *res, gpointer us
     }
 
     g_set_object(&view->texture, d->texture);
-    g_clear_pointer(&view->cairo_surf, cairo_surface_destroy);
-    view->cairo_surf = texture_to_cairo_surface(d->texture);
 
     g_strlcpy(view->meta.decoder, d->decoder, sizeof(view->meta.decoder));
     g_strlcpy(view->meta.mime_type, d->mime_type, sizeof(view->meta.mime_type));
@@ -696,10 +720,10 @@ viewer_image_view_new(ViewerImageStateCb state_cb, gpointer user_data)
     gtk_widget_set_hexpand(view->root_box, TRUE);
     gtk_widget_set_vexpand(view->root_box, TRUE);
 
-    view->canvas = gtk_drawing_area_new();
+    view->canvas = viewer_image_canvas_new(view);
     gtk_widget_set_hexpand(view->canvas, TRUE);
     gtk_widget_set_vexpand(view->canvas, TRUE);
-    gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(view->canvas), on_image_draw, view, NULL);
+    gtk_widget_set_overflow(view->canvas, GTK_OVERFLOW_HIDDEN);
     g_object_set_data(G_OBJECT(view->canvas), "viewer-image-self", view);
 
     GtkGesture *drag = gtk_gesture_drag_new();
@@ -745,7 +769,7 @@ viewer_image_view_detach(ViewerImageView *view)
         g_clear_object(&view->load_cancel);
     }
     if (view->canvas) {
-        gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(view->canvas), NULL, NULL, NULL);
+        VIEWER_IMAGE_CANVAS(view->canvas)->view = NULL;
         g_object_set_data(G_OBJECT(view->canvas), "viewer-image-self", NULL);
     }
     if (view->root_box) {
@@ -766,12 +790,38 @@ viewer_image_view_free(ViewerImageView *view)
         return;
     viewer_image_view_detach(view);
     clear_image_payload(view);
-    g_clear_pointer(&view->checker_pattern, cairo_pattern_destroy);
+    g_clear_object(&view->checker_texture);
     g_free(view->current_path);
     if (view->siblings)
         g_ptr_array_free(view->siblings, TRUE);
     g_ptr_array_free(view->film_buttons, TRUE);
     g_free(view);
+}
+
+void
+viewer_image_view_clear(ViewerImageView *view)
+{
+    if (!view)
+        return;
+    clear_image_payload(view);
+    g_clear_pointer(&view->current_path, g_free);
+    if (view->siblings)
+        g_ptr_array_set_size(view->siblings, 0);
+    view->sibling_idx = -1;
+    if (view->filmstrip_box) {
+        GtkWidget *child;
+        while ((child = gtk_widget_get_first_child(view->filmstrip_box)) != NULL)
+            gtk_box_remove(GTK_BOX(view->filmstrip_box), child);
+    }
+    if (view->film_buttons)
+        g_ptr_array_set_size(view->film_buttons, 0);
+    view->pan_x = 0.0;
+    view->pan_y = 0.0;
+    view->rotation_deg = 0;
+    view->flip_h = FALSE;
+    view->flip_v = FALSE;
+    if (view->canvas)
+        gtk_widget_queue_draw(view->canvas);
 }
 
 GtkWidget *
@@ -802,9 +852,9 @@ viewer_image_view_load_texture(ViewerImageView *view,
     view->current_path = g_strdup(virtual_name ? virtual_name : "preview.png");
     g_ptr_array_set_size(view->siblings, 0);
     view->sibling_idx = 0;
+    rebuild_filmstrip(view);
 
     view->texture = g_object_ref(texture);
-    view->cairo_surf = texture_to_cairo_surface(texture);
     view->meta.width = gdk_texture_get_width(texture);
     view->meta.height = gdk_texture_get_height(texture);
     view->meta.file_size = (guint64)view->meta.width * (guint64)view->meta.height * 4u;

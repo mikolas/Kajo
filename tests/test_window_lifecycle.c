@@ -1,5 +1,7 @@
 #include <gtk/gtk.h>
 #include <gio/gio.h>
+#include <glib/gstdio.h>
+#include <string.h>
 
 #include "../src/viewer/viewer_window.h"
 #include "../src/viewer/viewer_image.h"
@@ -30,6 +32,29 @@ drain_main_context(void)
     for (int i = 0; i < 32 && g_main_context_iteration(NULL, FALSE); i++) {
         /* drain pending idle/timeout sources */
     }
+}
+
+static void
+pump_main_loop_ms(int ms)
+{
+    gint64 deadline = g_get_monotonic_time() + (gint64)ms * 1000;
+    while (g_get_monotonic_time() < deadline) {
+        if (!g_main_context_iteration(NULL, FALSE)) {
+            g_usleep(2000);
+        }
+    }
+}
+
+static int
+count_widgets_with_css_class(GtkWidget *root, const char *css_class)
+{
+    if (!root)
+        return 0;
+    int total = gtk_widget_has_css_class(root, css_class) ? 1 : 0;
+    for (GtkWidget *c = gtk_widget_get_first_child(root); c != NULL; c = gtk_widget_get_next_sibling(c)) {
+        total += count_widgets_with_css_class(c, css_class);
+    }
+    return total;
 }
 
 static void
@@ -101,6 +126,177 @@ test_viewer_window_lifecycle(void)
         kajo_viewer_window_open_preview_mode(win, modes[i]);
         dispose_twice_and_unref(GTK_WIDGET(win));
     }
+}
+
+static void
+test_viewer_window_mode_switch_unloading(void)
+{
+    g_autofree char *md_path = g_build_filename(g_get_tmp_dir(), "kajo-test-switch-XXXXXX.md", NULL);
+    int fd = g_mkstemp(md_path);
+    g_assert_cmpint(fd, >=, 0);
+    close(fd);
+    g_assert_true(g_file_set_contents(md_path, "# First Heading\n\nBody text.\n", -1, NULL));
+
+    KajoViewerWindow *win = kajo_viewer_window_new(NULL);
+    gtk_window_set_default_size(GTK_WINDOW(win), 1000, 700);
+    gtk_window_present(GTK_WINDOW(win));
+    pump_main_loop_ms(80);
+
+    /* 1. Open PDF preview -> populates PDF page slots and sidebar thumbnail cards */
+    kajo_viewer_window_open_preview_mode(win, "pdf");
+    pump_main_loop_ms(120);
+    g_assert_cmpint(count_widgets_with_css_class(GTK_WIDGET(win), "viewer-thumb-preview"), ==, 3);
+
+    /* 2. Switch to Image preview -> PDF page slots and sidebar thumbnail cards must be cleared */
+    kajo_viewer_window_open_preview_mode(win, "image");
+    pump_main_loop_ms(120);
+    g_assert_cmpint(count_widgets_with_css_class(GTK_WIDGET(win), "viewer-thumb-preview"), ==, 0);
+
+    /* 3. Open real Markdown file -> starts GFileMonitor and populates TOC headings */
+    g_autoptr(GFile) md_file = g_file_new_for_path(md_path);
+    kajo_viewer_window_open_file(win, md_file);
+    pump_main_loop_ms(150);
+    g_assert_cmpint(count_widgets_with_css_class(GTK_WIDGET(win), "viewer-toc-item"), ==, 1);
+
+    /* 4. Switch to Image preview -> Markdown TOC headings cleared and GFileMonitor stopped */
+    kajo_viewer_window_open_preview_mode(win, "image");
+    pump_main_loop_ms(100);
+    g_assert_cmpint(count_widgets_with_css_class(GTK_WIDGET(win), "viewer-toc-item"), ==, 0);
+
+    /* 5. Modify the hidden Markdown file on disk -> must not trigger reload or rebuild TOC */
+    g_assert_true(g_file_set_contents(md_path, "# First\n\n## Second\n", -1, NULL));
+    pump_main_loop_ms(350);
+    g_assert_cmpint(count_widgets_with_css_class(GTK_WIDGET(win), "viewer-toc-item"), ==, 0);
+
+    /* 6. Switch back to Markdown preview -> image cleared cleanly */
+    kajo_viewer_window_open_preview_mode(win, "md");
+    pump_main_loop_ms(80);
+
+    dispose_twice_and_unref(GTK_WIDGET(win));
+    g_unlink(md_path);
+}
+
+static void
+test_viewer_image_canvas_and_clear(void)
+{
+    GtkWidget *win = gtk_window_new();
+    gtk_window_set_default_size(GTK_WINDOW(win), 640, 480);
+
+    ViewerImageView *img = viewer_image_view_new(NULL, NULL);
+    gtk_window_set_child(GTK_WINDOW(win), viewer_image_view_get_widget(img));
+    gtk_window_present(GTK_WINDOW(win));
+    pump_main_loop_ms(80);
+
+    /* Create a 16x16 RGBA texture and load it into the GPU-composited canvas */
+    guint8 pixels[16 * 16 * 4];
+    memset(pixels, 0x80, sizeof(pixels));
+    g_autoptr(GBytes) bytes = g_bytes_new(pixels, sizeof(pixels));
+    g_autoptr(GdkTexture) tex = gdk_memory_texture_new(16, 16, GDK_MEMORY_R8G8B8A8, bytes, 16 * 4);
+
+    viewer_image_view_load_texture(img, tex, "/tmp/test-gpu.png", "TEST");
+    viewer_image_view_toggle_checkerboard(img);
+    viewer_image_view_rotate(img, 90);
+    viewer_image_view_flip(img, TRUE);
+    pump_main_loop_ms(80);
+
+    /* Exercise >= 300% zoom (GSK_SCALING_FILTER_NEAREST path) */
+    viewer_image_view_set_fit_mode(img, VIEWER_FIT_ACTUAL);
+    while (viewer_image_view_get_zoom(img) < 3.5)
+        viewer_image_view_step_zoom(img, 1);
+    pump_main_loop_ms(80);
+
+    g_assert_true(viewer_image_view_copy_to_clipboard(img));
+    g_assert_cmpstr(viewer_image_view_get_current_path(img), ==, "/tmp/test-gpu.png");
+    g_assert_cmpint(viewer_image_view_get_meta(img)->width, ==, 16);
+    g_assert_cmpint(viewer_image_view_get_meta(img)->height, ==, 16);
+
+    /* Clear must drop texture, path, siblings, and metadata while keeping checkerboard pref */
+    viewer_image_view_clear(img);
+    pump_main_loop_ms(60);
+    g_assert_null(viewer_image_view_get_current_path(img));
+    g_assert_cmpint(viewer_image_view_get_sibling_count(img), ==, 0);
+    g_assert_cmpint(viewer_image_view_get_sibling_index(img), ==, -1);
+    g_assert_cmpint(viewer_image_view_get_meta(img)->width, ==, 0);
+    g_assert_cmpint(viewer_image_view_get_meta(img)->height, ==, 0);
+    g_assert_false(viewer_image_view_copy_to_clipboard(img));
+    g_assert_true(viewer_image_view_get_checkerboard(img));
+
+    viewer_image_view_detach(img);
+    gtk_window_destroy(GTK_WINDOW(win));
+    pump_main_loop_ms(40);
+    viewer_image_view_free(img);
+}
+
+static void
+test_viewer_markdown_clear_stops_monitor(void)
+{
+    g_autofree char *md_path = g_build_filename(g_get_tmp_dir(), "kajo-test-md-mon-XXXXXX.md", NULL);
+    int fd = g_mkstemp(md_path);
+    g_assert_cmpint(fd, >=, 0);
+    close(fd);
+    g_assert_true(g_file_set_contents(md_path, "# Initial\n\nParagraph.\n", -1, NULL));
+
+    SpyCounter spy = {0};
+    GtkWidget *win = gtk_window_new();
+    gtk_window_set_default_size(GTK_WINDOW(win), 640, 480);
+
+    ViewerMarkdownView *md = viewer_markdown_view_new(spy_void_cb, NULL, &spy);
+    gtk_window_set_child(GTK_WINDOW(win), viewer_markdown_view_get_widget(md));
+    gtk_window_present(GTK_WINDOW(win));
+    pump_main_loop_ms(60);
+
+    g_autoptr(GFile) file = g_file_new_for_path(md_path);
+    g_assert_true(viewer_markdown_view_load_file(md, file, 0.0));
+
+    /* Wait for initial async load */
+    gint64 deadline = g_get_monotonic_time() + 2000 * 1000;
+    while (g_get_monotonic_time() < deadline) {
+        while (g_main_context_iteration(NULL, FALSE)) {
+        }
+        GArray *h = viewer_markdown_view_get_headings(md);
+        if (h && h->len == 1)
+            break;
+        g_usleep(5000);
+    }
+    g_assert_true(viewer_markdown_view_has_monitor(md));
+    g_assert_nonnull(viewer_markdown_view_get_headings(md));
+    g_assert_cmpuint(viewer_markdown_view_get_headings(md)->len, ==, 1);
+
+    /* While active, editing on disk live-reloads after 150 ms debounce */
+    g_assert_true(g_file_set_contents(md_path, "# Updated\n\n## Second\n", -1, NULL));
+    deadline = g_get_monotonic_time() + 2000 * 1000;
+    while (g_get_monotonic_time() < deadline) {
+        while (g_main_context_iteration(NULL, FALSE)) {
+        }
+        GArray *h = viewer_markdown_view_get_headings(md);
+        if (h && h->len == 2)
+            break;
+        g_usleep(5000);
+    }
+    g_assert_cmpuint(viewer_markdown_view_get_headings(md)->len, ==, 2);
+
+    /* Set user preferences before clear */
+    viewer_markdown_view_set_width_mode(md, VIEWER_MD_WIDTH_NARROW);
+    viewer_markdown_view_step_font(md, 20);
+
+    /* Clear must stop GFileMonitor, free headings, and keep user preferences */
+    viewer_markdown_view_clear(md);
+    g_assert_false(viewer_markdown_view_has_monitor(md));
+    g_assert_null(viewer_markdown_view_get_headings(md));
+    g_assert_cmpint(viewer_markdown_view_get_width_mode(md), ==, VIEWER_MD_WIDTH_NARROW);
+    g_assert_cmpint(viewer_markdown_view_get_font_pct(md), ==, 120);
+
+    int calls_after_clear = spy.calls;
+    g_assert_true(g_file_set_contents(md_path, "# Hidden Edit\n\n## Should Not Reload\n", -1, NULL));
+    pump_main_loop_ms(400);
+    g_assert_cmpint(spy.calls, ==, calls_after_clear);
+    g_assert_null(viewer_markdown_view_get_headings(md));
+
+    viewer_markdown_view_detach(md);
+    gtk_window_destroy(GTK_WINDOW(win));
+    pump_main_loop_ms(40);
+    viewer_markdown_view_free(md);
+    g_unlink(md_path);
 }
 
 static void
@@ -327,12 +523,15 @@ main(int argc, char **argv)
     }
 
     g_test_add_func("/lifecycle/window/viewer", test_viewer_window_lifecycle);
+    g_test_add_func("/lifecycle/window/viewer-mode-switch", test_viewer_window_mode_switch_unloading);
     g_test_add_func("/lifecycle/window/ide", test_ide_window_lifecycle);
     g_test_add_func("/lifecycle/window/player", test_player_window_lifecycle);
     g_test_add_func("/lifecycle/window/files", test_files_window_lifecycle);
     g_test_add_func("/lifecycle/window/files-chooser", test_files_chooser_lifecycle);
 
     g_test_add_func("/lifecycle/subview/viewer", test_viewer_subviews_detach);
+    g_test_add_func("/lifecycle/subview/viewer-image-canvas", test_viewer_image_canvas_and_clear);
+    g_test_add_func("/lifecycle/subview/viewer-markdown-clear", test_viewer_markdown_clear_stops_monitor);
     g_test_add_func("/lifecycle/subview/ide", test_ide_subviews_detach);
     g_test_add_func("/lifecycle/subview/player-and-files", test_player_and_files_subviews_detach);
 
