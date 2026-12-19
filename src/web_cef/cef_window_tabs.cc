@@ -185,7 +185,7 @@ void KajoBrowserWindow::StartDownloadForMediaView(const ChromeMediaView& mv,
   }
 
   MediaFetchStreamFn fetcher = CreateCefMediaFetcher(
-      request_context_, std::move(headers), referer, effective_ua);
+      request_context_, std::move(headers), referer, effective_ua, mv.uri);
 
   const bool is_stream = (mv.kind == "HLS" || mv.kind == "DASH" ||
                           mv.uri.find(".m3u8") != std::string::npos ||
@@ -932,24 +932,23 @@ void KajoBrowserWindow::BuildAutocomplete(const std::string& query) {
       ac_results_.push_back(s);
     }
   }
-  /* History + Bookmarks via SQLite */
-  if (storage_) {
-    GPtrArray* bms = web_storage_list_bookmarks(storage_, FALSE);
-    for (guint i = 0; bms && i < bms->len && ac_results_.size() < 7; ++i) {
-      const auto* b = static_cast<const KajoWebBookmark*>(g_ptr_array_index(bms, i));
-      if (ContainsInsensitive(b->title ? b->title : "", query) ||
-          ContainsInsensitive(b->uri ? b->uri : "", query)) {
+  /* Bookmarks from in-memory cache (zero SQLite on TID_UI) */
+  if (cached_bookmarks_) {
+    for (const auto& b : *cached_bookmarks_) {
+      if (ac_results_.size() >= 7) break;
+      if (ContainsInsensitive(b.title, query) || ContainsInsensitive(b.url, query)) {
         ChromeSuggestionView s;
         s.kind = "bookmark";
-        s.label = b->title ? b->title : b->uri;
-        s.sublabel = b->uri ? b->uri : "";
+        s.label = !b.title.empty() ? b.title : b.url;
+        s.sublabel = b.url;
         s.action = "navigate";
         s.payload = s.sublabel;
-        ac_results_.push_back(s);
+        ac_results_.push_back(std::move(s));
       }
     }
-    if (bms) g_ptr_array_unref(bms);
-
+  }
+  /* History via SQLite (limit 6) */
+  if (storage_) {
     GPtrArray* hist = web_storage_search_history(storage_, query.c_str(), 6);
     for (guint i = 0; hist && i < hist->len && ac_results_.size() < 10; ++i) {
       const auto* h = static_cast<const KajoWebHistoryEntry*>(g_ptr_array_index(hist, i));

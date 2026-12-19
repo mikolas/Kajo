@@ -78,13 +78,23 @@ std::vector<std::string> BuildFfmpegRemuxArgs(const std::string& ffmpeg_bin,
                                               const std::string& user_agent,
                                               bool mkv_fallback);
 std::vector<std::string> BuildFfmpegJobArgs(const FfmpegJobSpec& spec);
+std::string ExtractHttpOrigin(const std::string& url);
+std::string ComputeAllowedLocalOrigin(const std::string& initial_url);
+bool IsAllowedMediaProxyTargetUrl(const std::string& target_url,
+                                  const std::string& allowed_local_origin = "",
+                                  bool resolve_dns = true);
+using MediaHostResolverFn = std::function<std::vector<std::string>(const std::string& host)>;
+void SetMediaProxyHostResolverForTesting(MediaHostResolverFn resolver);
+
 std::string RewriteHlsManifestForProxy(const std::string& m3u8,
                                        const std::string& base_url,
-                                       const std::string& proxy_fetch_prefix);
+                                       const std::string& proxy_fetch_prefix,
+                                       const std::string& allowed_local_origin = "");
 std::string RewriteDashManifestForProxy(const std::string& mpd,
                                         const std::string& base_url,
                                         const std::string& proxy_rel_prefix,
-                                        const std::string& proxy_fetch_prefix);
+                                        const std::string& proxy_fetch_prefix,
+                                        const std::string& allowed_local_origin = "");
 std::string FormatNetscapeCookieLine(const std::string& domain,
                                      bool include_subdomains,
                                      const std::string& path,
@@ -106,7 +116,8 @@ bool IsYtDlpAvailable();
  * Chromium's CefURLRequest stack (cookies, TLS, HTTP/2, captured headers). */
 class MediaLoopbackProxy {
 public:
-  explicit MediaLoopbackProxy(MediaFetchStreamFn fetch_fn);
+  explicit MediaLoopbackProxy(MediaFetchStreamFn fetch_fn,
+                              std::string initial_url = "");
   ~MediaLoopbackProxy();
 
   MediaLoopbackProxy(const MediaLoopbackProxy&) = delete;
@@ -132,6 +143,7 @@ private:
   void HandleClient(int client_fd);
 
   MediaFetchStreamFn fetch_fn_;
+  std::string allowed_local_origin_;
   int listen_fd_ = -1;
   int wake_pipe_[2] = {-1, -1};
   uint16_t port_ = 0;

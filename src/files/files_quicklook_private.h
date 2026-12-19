@@ -69,6 +69,11 @@ struct _KajoQuickLook {
     GtkWidget *ql_media_seek_scale;
     GtkWidget *ql_media_time_lbl;
     gboolean ql_updating_seek;
+    gboolean ql_media_ui_initialized;
+    gboolean ql_last_playing;
+    gint64 ql_last_pos_sec;
+    gint64 ql_last_dur_sec;
+    double ql_last_seek_frac;
     GtkWidget *ql_text_view;
     GtkTextBuffer *ql_text_buf;
     GtkWidget *ql_folder_summary_lbl;

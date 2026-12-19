@@ -31,6 +31,7 @@
 #include <wlr/render/drm_format_set.h>
 #include <wlr/render/interface.h>
 #include <wlr/render/pass.h>
+#include <wlr/render/pixman.h>
 #include <wlr/render/swapchain.h>
 #include <wlr/render/vulkan.h>
 #include <wlr/render/wlr_renderer.h>
@@ -1275,6 +1276,181 @@ test_color_mgmt_output_changed(void)
     wl_display_destroy(srv_dpy);
 }
 
+static void
+test_direct_scanout_kfx_gating(void)
+{
+#if !defined(WLR_HAS_KFX) || !WLR_HAS_KFX
+    g_test_skip("Built without KFX support");
+    return;
+#else
+    struct wl_display *dpy = wl_display_create();
+    g_assert_nonnull(dpy);
+    struct wl_event_loop *loop = wl_display_get_event_loop(dpy);
+    struct wlr_backend *backend = wlr_headless_backend_create(loop);
+    g_assert_nonnull(backend);
+    struct wlr_renderer *renderer = wlr_pixman_renderer_create();
+    g_assert_nonnull(renderer);
+    struct wlr_allocator *alloc = wlr_allocator_autocreate(backend, renderer);
+    g_assert_nonnull(alloc);
+
+    struct wlr_output *wo = wlr_headless_add_output(backend, 64, 64);
+    g_assert_nonnull(wo);
+    g_assert_true(wlr_output_init_render(wo, alloc, renderer));
+
+    struct wlr_output_state st;
+    wlr_output_state_init(&st);
+    wlr_output_state_set_enabled(&st, true);
+    g_assert_true(wlr_output_commit_state(wo, &st));
+    wlr_output_state_finish(&st);
+
+    struct wlr_scene *scene = wlr_scene_create();
+    g_assert_nonnull(scene);
+    struct wlr_scene_output *so = wlr_scene_output_create(scene, wo);
+    g_assert_nonnull(so);
+
+    CompConfig *cfg = comp_config_new_defaults(0);
+    g_assert_true(cfg->fx.enabled);
+    g_assert_true(cfg->fx.dither);
+    g_assert_true(cfg->fx.tonemap);
+
+    CompServer srv = {0};
+    wl_list_init(&srv.outputs);
+    wl_list_init(&srv.windows);
+    wl_list_init(&srv.layer_surfaces);
+    srv.display   = dpy;
+    srv.backend   = backend;
+    srv.renderer  = renderer;
+    srv.allocator = alloc;
+    srv.scene     = scene;
+    srv.config    = cfg;
+
+    CompOutput out = {0};
+    out.server         = &srv;
+    out.wlr_output     = wo;
+    out.scene_output   = so;
+    out.hdr_brightness = 1.0f;
+    wl_list_insert(&srv.outputs, &out.link);
+
+    g_assert_true(comp_fx_init(&srv));
+    /* Exercise output FX color settings even on headless pixman without /dev/dri */
+    srv.fx->supported = true;
+
+    struct wlr_buffer *client_buf = create_solid_xrgb2101010_buffer(64, 64, 512);
+    struct wlr_scene_buffer *sb = wlr_scene_buffer_create(&scene->tree, client_buf);
+    g_assert_nonnull(sb);
+    wlr_scene_buffer_set_dest_size(sb, 64, 64);
+
+    /* 1. SDR output with default FX (dither=true, tonemap=true):
+     * apply_output_fx_color_settings() must gate tonemap & sdr_white_nits off,
+     * and single opaque fullscreen buffer must achieve direct scanout. */
+    cfg->fx.sdr_white_nits    = 250.0;
+    cfg->fx.tonemap           = true;
+    cfg->fx.tonemap_peak_nits = 400.0;
+    comp_fx_config_apply(&srv, cfg);
+    comp_fx_output_prepare(&out, 1.0);
+
+    float tm_peak = -1.0f;
+    g_assert_false(wlr_kfx_output_get_tonemap(wo, &tm_peak));
+    g_assert_cmpfloat_with_epsilon(tm_peak, 0.0f, 1e-4f);
+    g_assert_cmpfloat_with_epsilon(wlr_kfx_output_get_sdr_white_nits(wo), 0.0f, 1e-4f);
+    g_assert_cmpfloat_with_epsilon(wlr_kfx_output_get_brightness(wo), 1.0f, 1e-4f);
+
+    wlr_output_state_init(&st);
+    g_assert_true(wlr_scene_output_build_state(so, &st, NULL));
+    g_assert_true(st.buffer == client_buf);
+    wlr_output_state_finish(&st);
+
+    /* 2. Enabling night-light color filter disables direct scanout immediately */
+    cfg->fx.color_filter            = COMP_FX_FILTER_NIGHT_LIGHT;
+    cfg->fx.night_light_temperature = 3500;
+    comp_fx_config_apply(&srv, cfg);
+    comp_fx_output_prepare(&out, 2.0);
+    struct wlr_color_transform *nl_ct = comp_fx_output_get_color_transform(&out);
+    g_assert_nonnull(nl_ct);
+
+    wlr_output_state_init(&st);
+    g_assert_true(wlr_scene_output_build_state(so, &st,
+        &(struct wlr_scene_output_state_options){ .color_transform = nl_ct }));
+    g_assert_nonnull(st.buffer);
+    g_assert_true(st.buffer != client_buf);
+    wlr_output_state_finish(&st);
+
+    /* 3. Disabling color filter restores direct scanout */
+    cfg->fx.color_filter = COMP_FX_FILTER_NONE;
+    comp_fx_config_apply(&srv, cfg);
+    comp_fx_output_prepare(&out, 3.0);
+    g_assert_null(comp_fx_output_get_color_transform(&out));
+
+    wlr_output_state_init(&st);
+    g_assert_true(wlr_scene_output_build_state(so, &st, NULL));
+    g_assert_true(st.buffer == client_buf);
+    wlr_output_state_finish(&st);
+
+    /* 4. HDR10 PQ output with matching PQ BT.2020 fullscreen buffer */
+    const struct wlr_output_image_description hdr_desc = {
+        .primaries           = WLR_COLOR_NAMED_PRIMARIES_BT2020,
+        .transfer_function   = WLR_COLOR_TRANSFER_FUNCTION_ST2084_PQ,
+        .mastering_luminance = { .min = 0.001, .max = 600.0 },
+        .max_cll             = 600,
+    };
+    const struct wlr_output_image_description *orig_img_desc = wo->image_description;
+    wo->image_description = &hdr_desc;
+    out.hdr_active        = true;
+    out.hdr_edid_max_cll  = 600.0f;
+    wlr_scene_buffer_set_transfer_function(sb, WLR_COLOR_TRANSFER_FUNCTION_ST2084_PQ);
+    wlr_scene_buffer_set_primaries(sb, WLR_COLOR_NAMED_PRIMARIES_BT2020);
+
+    /* 4a. Active tonemap on PQ pushes tonemap=true and blocks direct scanout */
+    cfg->fx.tonemap           = true;
+    cfg->fx.tonemap_peak_nits = 0.0;
+    comp_fx_config_apply(&srv, cfg);
+    comp_fx_output_prepare(&out, 4.0);
+    g_assert_true(wlr_kfx_output_get_tonemap(wo, &tm_peak));
+    g_assert_cmpfloat(wlr_kfx_output_get_sdr_white_nits(wo), >, 0.0f);
+
+    wlr_output_state_init(&st);
+    g_assert_true(wlr_scene_output_build_state(so, &st, NULL));
+    g_assert_nonnull(st.buffer);
+    g_assert_true(st.buffer != client_buf);
+    wlr_output_state_finish(&st);
+
+    /* 4b. PQ with tonemap=false, brightness=1.0 allows direct scanout for PQ buffer */
+    cfg->fx.tonemap = false;
+    comp_fx_config_apply(&srv, cfg);
+    comp_fx_output_prepare(&out, 5.0);
+    g_assert_false(wlr_kfx_output_get_tonemap(wo, NULL));
+
+    wlr_output_state_init(&st);
+    g_assert_true(wlr_scene_output_build_state(so, &st, NULL));
+    g_assert_true(st.buffer == client_buf);
+    wlr_output_state_finish(&st);
+
+    /* 4c. PQ with software brightness dimming (< 1.0) blocks direct scanout */
+    out.hdr_brightness = 0.5f;
+    comp_fx_output_prepare(&out, 6.0);
+    g_assert_cmpfloat_with_epsilon(wlr_kfx_output_get_brightness(wo), 0.5f, 1e-4f);
+
+    wlr_output_state_init(&st);
+    g_assert_true(wlr_scene_output_build_state(so, &st, NULL));
+    g_assert_nonnull(st.buffer);
+    g_assert_true(st.buffer != client_buf);
+    wlr_output_state_finish(&st);
+
+    wo->image_description = orig_img_desc;
+    wlr_buffer_drop(client_buf);
+    comp_fx_finish(&srv);
+    wl_list_remove(&out.link);
+    wlr_scene_output_destroy(so);
+    wlr_scene_node_destroy(&scene->tree.node);
+    wlr_output_destroy(wo);
+    wlr_allocator_destroy(alloc);
+    wlr_renderer_destroy(renderer);
+    wlr_backend_destroy(backend);
+    wl_display_destroy(dpy);
+    comp_config_free(cfg);
+#endif
+}
+
 int
 main(int argc, char **argv)
 {
@@ -1286,5 +1462,6 @@ main(int argc, char **argv)
     g_test_add_func("/comp/hdr/fractional-scale-sharpness", test_fractional_scale_sharpness);
     g_test_add_func("/comp/hdr/surface-hdr-classification", test_surface_hdr_classification);
     g_test_add_func("/comp/hdr/color-mgmt-output-changed", test_color_mgmt_output_changed);
+    g_test_add_func("/comp/hdr/direct-scanout-kfx-gating", test_direct_scanout_kfx_gating);
     return g_test_run();
 }

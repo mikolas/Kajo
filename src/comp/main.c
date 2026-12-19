@@ -3,6 +3,9 @@
  * Runs bare metal, nested (WLR_BACKENDS=wayland) or headless (WLR_BACKENDS=headless),
  * and provides the `kajo-comp msg <subcommand>` IPC client.
  */
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 #include "comp_server.h"
 
 #include "core/comp_binds.h"
@@ -198,8 +201,21 @@ is_numeric_key_val(const char *key, const char *val)
 static int
 connect_unix_socket(const char *path)
 {
-    if (!path || !*path)
+    if (!path || !*path) {
+        errno = EINVAL;
         return -1;
+    }
+    struct stat st;
+    if (lstat(path, &st) < 0)
+        return -1;
+    if (S_ISLNK(st.st_mode)) {
+        errno = ELOOP;
+        return -1;
+    }
+    if (!S_ISSOCK(st.st_mode)) {
+        errno = ENOTSOCK;
+        return -1;
+    }
     struct sockaddr_un addr = {0};
     addr.sun_family = AF_UNIX;
     if (strlen(path) >= sizeof(addr.sun_path)) {
@@ -214,6 +230,19 @@ connect_unix_socket(const char *path)
         int saved = errno;
         close(fd);
         errno = saved;
+        return -1;
+    }
+    struct ucred cred = {0};
+    socklen_t cred_len = sizeof(cred);
+    if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &cred, &cred_len) < 0) {
+        int saved = errno;
+        close(fd);
+        errno = saved;
+        return -1;
+    }
+    if (cred_len != sizeof(cred) || cred.uid != getuid()) {
+        close(fd);
+        errno = EACCES;
         return -1;
     }
     return fd;
@@ -325,20 +354,33 @@ run_msg_cli(int argc, char *argv[])
     }
     fclose(req_fp);
 
-    char sock_path[256];
+    char sock_path[256] = {0};
+    char fallback_dir[128] = {0};
     const char *env_sock = getenv(COMP_IPC_ENV_SOCKET);
     const char *xdg_run  = getenv("XDG_RUNTIME_DIR");
-    if (env_sock && *env_sock)
-        snprintf(sock_path, sizeof(sock_path), "%s", env_sock);
-    else if (xdg_run && *xdg_run)
-        snprintf(sock_path, sizeof(sock_path), "%s/%s", xdg_run, COMP_IPC_SOCK_NAME);
-    else
-        snprintf(sock_path, sizeof(sock_path), "/tmp/kajo-comp-%d.sock", (int)getuid());
+    const char *scan_dir = NULL;
+    int fd = -1;
 
-    int fd = connect_unix_socket(sock_path);
-    if (fd < 0 && (!env_sock || !*env_sock)) {
+    if (env_sock && *env_sock) {
+        snprintf(sock_path, sizeof(sock_path), "%s", env_sock);
+        fd = connect_unix_socket(sock_path);
+    } else if (xdg_run && *xdg_run) {
+        snprintf(sock_path, sizeof(sock_path), "%s/%s", xdg_run, COMP_IPC_SOCK_NAME);
+        scan_dir = xdg_run;
+        fd = connect_unix_socket(sock_path);
+    } else if (comp_ipc_fallback_runtime_dir(fallback_dir, sizeof(fallback_dir), false)) {
+        snprintf(sock_path, sizeof(sock_path), "%s/%s", fallback_dir, COMP_IPC_SOCK_NAME);
+        scan_dir = fallback_dir;
+        fd = connect_unix_socket(sock_path);
+    } else {
         int saved_err = errno;
-        const char *scan_dir = (xdg_run && *xdg_run) ? xdg_run : "/tmp";
+        snprintf(sock_path, sizeof(sock_path), "%s",
+                 fallback_dir[0] ? fallback_dir : "/tmp/kajo-runtime");
+        errno = saved_err;
+    }
+
+    if (fd < 0 && scan_dir) {
+        int saved_err = errno;
         fd = connect_nested_fallback_socket(scan_dir, sock_path, sizeof(sock_path));
         if (fd < 0)
             errno = saved_err;

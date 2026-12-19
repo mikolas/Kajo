@@ -5,6 +5,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -406,6 +407,7 @@ private:
   void StartFilterListUpdates();
   void FinishFilterListReloadOnUi(size_t ok_count, size_t fail_count);
   void RefreshStorageCache();
+  void InvalidateDownloadsSnapshot() { cached_downloads_snapshot_.reset(); }
   void PushStateToChrome();
   void PushStateImmediate(bool force_overlays = false);
   void ScheduleBlockedBadgePush();
@@ -501,6 +503,7 @@ private:
   std::map<uint64_t, TabEntry> tabs_;
   std::map<uint32_t, uint64_t> active_download_tabs_;
   std::vector<ChromeDownloadView> downloads_;
+  std::shared_ptr<const std::vector<ChromeDownloadView>> cached_downloads_snapshot_;
   std::map<uint32_t, CefRefPtr<CefDownloadItemCallback>> download_callbacks_;
   std::unordered_set<uint32_t> dismissed_downloads_;
   std::vector<CefDraggableRegion> cached_topbar_drag_regions_;
@@ -566,8 +569,17 @@ private:
   std::string history_query_;
   std::vector<ChromeSuggestionView> ac_results_;
   std::vector<ChromeSuggestionView> palette_results_;
-  std::vector<ChromeBookmarkView> cached_bookmarks_;
-  std::vector<ChromeHistoryView> cached_recent_history_;
+  std::shared_ptr<const std::vector<ChromeBookmarkView>> cached_bookmarks_ =
+      EmptySharedVec<ChromeBookmarkView>();
+  std::shared_ptr<const std::vector<std::string>> cached_bookmark_folders_ =
+      EmptySharedVec<std::string>();
+  std::unordered_map<std::string, size_t> cached_bookmark_uris_;
+  std::shared_ptr<const std::vector<ChromeHistoryView>> cached_recent_history_ =
+      EmptySharedVec<ChromeHistoryView>();
+  std::shared_ptr<const std::vector<ChromeSavedPermissionView>> cached_saved_permissions_;
+  uint64_t cached_permissions_version_ = 0;
+  std::shared_ptr<const std::vector<ChromeWebAppView>> cached_webapps_;
+  uint64_t cached_webapps_version_ = 0;
   std::vector<ChromeHistoryView> history_results_;
 
   bool filter_update_busy_ = false;

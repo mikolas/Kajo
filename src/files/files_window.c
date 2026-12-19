@@ -1763,6 +1763,7 @@ kajo_files_window_dispose(GObject *object)
     g_clear_pointer(&self->context_popover, gtk_widget_unparent);
     kajo_files_sidebar_detach(self->sidebar);
     kajo_quicklook_detach(self->quicklook);
+    g_clear_pointer(&self->thumb_cache, kajo_files_thumb_cache_free);
 
     if (self->selection_model) {
         g_signal_handlers_disconnect_by_data(self->selection_model, self);
@@ -1907,6 +1908,10 @@ kajo_files_window_init(KajoFilesWindow *self)
 
     self->history = g_ptr_array_new_with_free_func(g_free);
     self->nested_archive_origin = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+    self->thumb_cache = kajo_files_thumb_cache_new(
+        KAJO_FILES_THUMB_DEFAULT_BUDGET_BYTES,
+        KAJO_FILES_THUMB_DEFAULT_MAX_WORKERS
+    );
     self->history_pos = -1;
     self->ops_cancel = g_cancellable_new();
     self->view_mode = KAJO_VIEW_GRID;

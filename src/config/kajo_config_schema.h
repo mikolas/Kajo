@@ -242,6 +242,29 @@ gboolean kajo_config_comp_save_sdr_white_nits(const char *config_dir,
                                               int         sdr_white_nits,
                                               GError    **error);
 
+typedef struct {
+    char     xkb_layout[128];
+    char     xkb_options[256];
+    gboolean numlock_on_startup;
+    int      repeat_rate;
+    int      repeat_delay;
+
+    gboolean touchpad_tap;
+    gboolean touchpad_natural_scroll;
+    gboolean touchpad_dwt;
+
+    char     mouse_accel_profile[16];
+    double   mouse_accel_speed;
+    gboolean mouse_natural_scroll;
+} KajoCompInputCfg;
+
+void     kajo_config_comp_input_init_defaults(KajoCompInputCfg *out_input);
+gboolean kajo_config_comp_read_input(const char       *config_dir,
+                                     KajoCompInputCfg *out_input);
+gboolean kajo_config_comp_save_input(const char             *config_dir,
+                                     const KajoCompInputCfg *input,
+                                     GError                **error);
+
 #ifdef __cplusplus
 }
 #endif

@@ -355,6 +355,7 @@ settings_sources = files(
   'src/settings/pages/page_network.c',
   'src/settings/pages/page_bluetooth.c',
   'src/settings/pages/page_audio.c',
+  'src/settings/pages/page_input.c',
   'src/audio/pa_conn.c',
   'src/settings/pages/page_notifications.c',
   'src/settings/pages/page_theme.c',
@@ -417,6 +418,7 @@ files_sources = files(
   'src/files/main.c',
   'src/files/files_window.c',
   'src/files/files_window_views.c',
+  'src/files/files_thumb_cache.c',
   'src/files/files_window_ctxmenu.c',
   'src/files/files_window_keys.c',
   'src/files/files_model.c',
@@ -1132,6 +1134,18 @@ test_files_model_exe = executable(
 )
 test('files-model', test_files_model_exe)
 
+test_files_thumb_cache_exe = executable(
+  'test-files-thumb-cache',
+  files(
+    'tests/test_files_thumb_cache.c',
+    'src/files/files_thumb_cache.c',
+    'src/common/alive_token.c',
+  ),
+  dependencies: [gtk4_dep, gio_dep],
+  build_by_default: false,
+)
+test('files-thumb-cache', test_files_thumb_cache_exe)
+
 test_portals_exe = executable(
   'test-portals',
   files(
@@ -1506,6 +1520,7 @@ test_window_lifecycle_exe = executable(
     'src/player/player_mpris.c',
     'src/files/files_window.c',
     'src/files/files_window_views.c',
+    'src/files/files_thumb_cache.c',
     'src/files/files_window_ctxmenu.c',
     'src/files/files_window_keys.c',
     'src/files/files_model.c',
@@ -1565,6 +1580,7 @@ if build_web_cef
     files(
       'tests/test_web_cef_core.cc',
       'src/web_cef/cef_chrome_state.cc',
+      'src/web_cef/cef_chrome_pages.cc',
       'src/web_cef/cef_prefs_helper.cc',
       'src/web_cef/cef_ipc.cc',
       'src/web_cef/cef_media_dl.cc',
@@ -1939,6 +1955,48 @@ test_comp_window_info_exe = executable(
   build_by_default: false,
 )
 test('comp-window-info', test_comp_window_info_exe)
+
+test_comp_ipc_exe = executable(
+  'test-comp-ipc',
+  files(
+    'tests/test_comp_ipc.c',
+    'src/comp/comp_listen.c',
+    'src/comp/comp_server.c',
+    'src/comp/comp_output.c',
+    'src/comp/comp_window.c',
+    'src/comp/comp_window_chrome.c',
+    'src/comp/comp_layer.c',
+    'src/comp/comp_lock_idle.c',
+    'src/comp/comp_protocols.c',
+    'src/comp/comp_xwayland.c',
+    'src/comp/comp_input.c',
+    'src/comp/comp_drag.c',
+    'src/comp/comp_ipc.c',
+    'src/comp/comp_ipc_watch.c',
+    'src/comp/comp_spawn.c',
+    'src/comp/comp_text.c',
+    'src/comp/comp_surface_mirror.c',
+    'src/comp/comp_switcher.c',
+    'src/comp/comp_overview.c',
+    'src/comp/comp_scene_snapshot.c',
+    'src/comp/comp_screenshot.c',
+    'src/comp/comp_screenshot_ui.c',
+  ),
+  comp_fx_sources,
+  comp_fx_shader_headers,
+  wlr_layer_shell_server_h,
+  wlr_output_power_server_h,
+  c_args: comp_strict_args + ['-DWLR_USE_UNSTABLE'],
+  dependencies: [comp_core_dep, comp_wlroots_dep, comp_wl_server_dep, comp_talloc_dep,
+                 dependency('libinput', include_type: 'system'),
+                 dependency('xkbcommon', include_type: 'system'),
+                 dependency('cairo', include_type: 'system'),
+                 dependency('pangocairo', include_type: 'system'),
+                 dependency('libpng', include_type: 'system'),
+                 gio_dep],
+  build_by_default: false,
+)
+test('comp-ipc', test_comp_ipc_exe)
 
 test('comp-headless', find_program('tests/comp/comp_headless_smoke.sh'),
   args: [kajo_comp_exe, comp_test_client_exe],

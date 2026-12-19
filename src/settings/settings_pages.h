@@ -12,6 +12,7 @@ GtkWidget *build_page_displays(void);
 GtkWidget *build_page_network(void);
 GtkWidget *build_page_bluetooth(void);
 GtkWidget *build_page_audio(void);
+GtkWidget *build_page_input(void);
 GtkWidget *build_page_notifications(void);
 GtkWidget *build_page_theme(void);
 GtkWidget *build_page_ide(void);

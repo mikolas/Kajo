@@ -1254,7 +1254,8 @@ void KajoBrowserWindow::RecordPrintedPdfDownload(const std::string& pdf_path) {
         dv.received_bytes, dv.total_bytes, "complete");
   }
   downloads_.insert(downloads_.begin(), dv);
-  if (downloads_.size() > 150) downloads_.resize(150);
+  TrimRetainedDownloads(&downloads_);
+  InvalidateDownloadsSnapshot();
   downloads_unseen_complete_ = true;
   ShowTopbarToast("Saved PDF: " + fn);
   PushStateImmediate();

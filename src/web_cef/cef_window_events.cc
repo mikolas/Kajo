@@ -631,6 +631,7 @@ bool KajoBrowserWindow::OnTabBeforeBrowseAction(uint64_t tab_id,
           std::remove_if(downloads_.begin(), downloads_.end(),
                          [](const ChromeDownloadView& d) { return d.complete || d.canceled; }),
           downloads_.end());
+      InvalidateDownloadsSnapshot();
       if (storage_ && !cfg_.private_mode) web_storage_clear_downloads(storage_);
     } else if (act == "filter") {
       const std::string f = GetQueryParam(query, "f");
@@ -664,12 +665,14 @@ bool KajoBrowserWindow::OnTabBeforeBrowseAction(uint64_t tab_id,
       if (auto it = download_callbacks_.find(did); it != download_callbacks_.end() && it->second) {
         it->second->Pause();
         for (auto& d : downloads_) { if (d.id == did) { d.paused = true; break; } }
+        InvalidateDownloadsSnapshot();
       }
     } else if (act == "resume") {
       const uint32_t did = static_cast<uint32_t>(std::strtoul(GetQueryParam(query, "id").c_str(), nullptr, 10));
       if (auto it = download_callbacks_.find(did); it != download_callbacks_.end() && it->second) {
         it->second->Resume();
         for (auto& d : downloads_) { if (d.id == did) { d.paused = false; break; } }
+        InvalidateDownloadsSnapshot();
       }
     } else if (act == "cancel") {
       const uint32_t did = static_cast<uint32_t>(std::strtoul(GetQueryParam(query, "id").c_str(), nullptr, 10));
@@ -989,6 +992,8 @@ void KajoBrowserWindow::OnTabDownloadUpdated(uint64_t tab_id,
         target_ptr->full_path.c_str(), target_ptr->received_bytes,
         target_ptr->total_bytes, target_ptr->complete ? "complete" : "canceled");
   }
+  TrimRetainedDownloads(&downloads_);
+  InvalidateDownloadsSnapshot();
   if (!found && dl.in_progress && downloads_auto_open_ && overlay_mode_ != "downloads") {
     ToggleOverlay("downloads");
   } else if (became_complete && overlay_mode_ != "downloads") {

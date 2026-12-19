@@ -72,10 +72,12 @@ public:
   std::vector<WebAppEntry> List() const;
   std::string MakeUniqueId(const std::string& preferred) const;
   size_t Size() const;
+  uint64_t Version() const;
 
 private:
   mutable std::mutex mu_;
   std::vector<WebAppEntry> apps_;
+  uint64_t version_ = 0;
 };
 
 /* Install / remove XDG desktop entry & hicolor icon under custom or XDG data dirs. */

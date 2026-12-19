@@ -977,6 +977,12 @@ clear_current_doc(ViewerPdfView *view)
 }
 
 void
+viewer_pdf_view_clear(ViewerPdfView *view)
+{
+    clear_current_doc(view);
+}
+
+void
 viewer_pdf_view_detach(ViewerPdfView *view)
 {
     if (!view)

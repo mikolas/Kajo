@@ -1398,6 +1398,116 @@ test_store_update_respects_shipped_defaults_dir(void)
     rm_rf(tmpdir);
 }
 
+static void
+test_comp_input_helpers(void)
+{
+    g_autofree gchar *tmpdir = g_dir_make_tmp("kajo-test-comp-input-XXXXXX", NULL);
+    g_assert_nonnull(tmpdir);
+
+    /* 1. Defaults when no user comp.toml exists */
+    KajoCompInputCfg cfg;
+    g_assert_true(kajo_config_comp_read_input(tmpdir, &cfg));
+    g_assert_cmpstr(cfg.xkb_layout, ==, "us");
+    g_assert_cmpstr(cfg.xkb_options, ==, "");
+    g_assert_true(cfg.numlock_on_startup);
+    g_assert_cmpint(cfg.repeat_rate, ==, 35);
+    g_assert_cmpint(cfg.repeat_delay, ==, 250);
+    g_assert_true(cfg.touchpad_tap);
+    g_assert_true(cfg.touchpad_natural_scroll);
+    g_assert_true(cfg.touchpad_dwt);
+    g_assert_cmpstr(cfg.mouse_accel_profile, ==, "flat");
+    g_assert_cmpfloat_with_epsilon(cfg.mouse_accel_speed, 0.0, 1e-6);
+    g_assert_false(cfg.mouse_natural_scroll);
+
+    /* 2. Save seeds comp.toml and round-trips all 11 keys */
+    g_strlcpy(cfg.xkb_layout, "us,de", sizeof(cfg.xkb_layout));
+    g_strlcpy(cfg.xkb_options, "grp:alt_shift_toggle", sizeof(cfg.xkb_options));
+    cfg.numlock_on_startup      = FALSE;
+    cfg.repeat_rate             = 60;
+    cfg.repeat_delay            = 180;
+    cfg.touchpad_tap            = FALSE;
+    cfg.touchpad_natural_scroll = FALSE;
+    cfg.touchpad_dwt            = FALSE;
+    g_strlcpy(cfg.mouse_accel_profile, "adaptive", sizeof(cfg.mouse_accel_profile));
+    cfg.mouse_accel_speed       = 0.35;
+    cfg.mouse_natural_scroll    = TRUE;
+
+    g_autoptr(GError) err = NULL;
+    g_assert_true(kajo_config_comp_save_input(tmpdir, &cfg, &err));
+    g_assert_no_error(err);
+
+    KajoCompInputCfg read_back;
+    g_assert_true(kajo_config_comp_read_input(tmpdir, &read_back));
+    g_assert_cmpstr(read_back.xkb_layout, ==, "us,de");
+    g_assert_cmpstr(read_back.xkb_options, ==, "grp:alt_shift_toggle");
+    g_assert_false(read_back.numlock_on_startup);
+    g_assert_cmpint(read_back.repeat_rate, ==, 60);
+    g_assert_cmpint(read_back.repeat_delay, ==, 180);
+    g_assert_false(read_back.touchpad_tap);
+    g_assert_false(read_back.touchpad_natural_scroll);
+    g_assert_false(read_back.touchpad_dwt);
+    g_assert_cmpstr(read_back.mouse_accel_profile, ==, "adaptive");
+    g_assert_cmpfloat_with_epsilon(read_back.mouse_accel_speed, 0.35, 1e-6);
+    g_assert_true(read_back.mouse_natural_scroll);
+
+    /* 3. Preserves custom comments and unrelated sections when patching */
+    g_autofree gchar *comp_path = g_build_filename(tmpdir, "comp.toml", NULL);
+    const char *custom_doc =
+        "# My custom header comment\n"
+        "[layout]\n"
+        "gap_px = 14 # keep layout comment\n"
+        "\n"
+        "[input.keyboard]\n"
+        "xkb_layout = \"us\" # inline comment\n"
+        "repeat_rate = 35\n";
+    g_assert_true(g_file_set_contents(comp_path, custom_doc, -1, NULL));
+
+    /* 4. Clamping & validation: empty layout -> "us", out-of-range numerics clamped, invalid profile -> "flat" */
+    KajoCompInputCfg bad;
+    kajo_config_comp_input_init_defaults(&bad);
+    g_strlcpy(bad.xkb_layout, "   ", sizeof(bad.xkb_layout));
+    bad.repeat_rate       = 999;
+    bad.repeat_delay      = 10;
+    g_strlcpy(bad.mouse_accel_profile, "bogus", sizeof(bad.mouse_accel_profile));
+    bad.mouse_accel_speed = -5.5;
+    g_assert_true(kajo_config_comp_save_input(tmpdir, &bad, &err));
+    g_assert_no_error(err);
+
+    g_autofree gchar *patched = NULL;
+    g_assert_true(g_file_get_contents(comp_path, &patched, NULL, NULL));
+    g_assert_nonnull(strstr(patched, "# My custom header comment"));
+    g_assert_nonnull(strstr(patched, "gap_px = 14 # keep layout comment"));
+
+    KajoCompInputCfg clamped;
+    g_assert_true(kajo_config_comp_read_input(tmpdir, &clamped));
+    g_assert_cmpstr(clamped.xkb_layout, ==, "us");
+    g_assert_cmpint(clamped.repeat_rate, ==, 200);
+    g_assert_cmpint(clamped.repeat_delay, ==, 50);
+    g_assert_cmpstr(clamped.mouse_accel_profile, ==, "flat");
+    g_assert_cmpfloat_with_epsilon(clamped.mouse_accel_speed, -1.0, 1e-6);
+
+    /* 5. conf.d drop-in overlay overrides comp.toml */
+    g_autofree gchar *confd_dir = g_build_filename(tmpdir, "conf.d", NULL);
+    g_assert_cmpint(g_mkdir_with_parents(confd_dir, 0755), ==, 0);
+    g_autofree gchar *dropin = g_build_filename(confd_dir, "50-input.toml", NULL);
+    g_assert_true(g_file_set_contents(dropin,
+        "[input.keyboard]\n"
+        "xkb_layout = \"us,fi\"\n"
+        "repeat_rate = 50\n"
+        "[input.mouse]\n"
+        "accel_profile = \"adaptive\"\n"
+        "accel_speed = 0.25\n", -1, NULL));
+
+    KajoCompInputCfg overlaid;
+    g_assert_true(kajo_config_comp_read_input(tmpdir, &overlaid));
+    g_assert_cmpstr(overlaid.xkb_layout, ==, "us,fi");
+    g_assert_cmpint(overlaid.repeat_rate, ==, 50);
+    g_assert_cmpstr(overlaid.mouse_accel_profile, ==, "adaptive");
+    g_assert_cmpfloat_with_epsilon(overlaid.mouse_accel_speed, 0.25, 1e-6);
+
+    rm_rf(tmpdir);
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -1422,6 +1532,7 @@ main(int argc, char *argv[])
     g_test_add_func("/config/store/unsubscribe-reentrant-and-destroy-pending-notify", test_store_unsubscribe_reentrant_and_destroy_pending_notify);
     g_test_add_func("/config/patcher/quoted-sections-and-multiline-strings", test_toml_patcher_quoted_sections_and_multiline_strings);
     g_test_add_func("/config/store/update-respects-shipped-defaults-dir", test_store_update_respects_shipped_defaults_dir);
+    g_test_add_func("/config/comp-toml-helpers/input", test_comp_input_helpers);
 
     return g_test_run();
 }

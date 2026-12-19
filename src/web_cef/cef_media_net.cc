@@ -248,14 +248,39 @@ private:
   IMPLEMENT_REFCOUNTING(NetscapeCookieExportVisitor);
 };
 
+bool IsRedirectStatus(int status) {
+  return status == 301 || status == 302 || status == 303 ||
+         status == 307 || status == 308;
+}
+
+std::string ResolveRedirectUrl(const std::string& base_url, const std::string& loc) {
+  size_t a = 0;
+  size_t b = loc.size();
+  while (a < b && (loc[a] == ' ' || loc[a] == '\t' || loc[a] == '\r' || loc[a] == '\n')) ++a;
+  while (b > a && (loc[b - 1] == ' ' || loc[b - 1] == '\t' || loc[b - 1] == '\r' || loc[b - 1] == '\n')) --b;
+  const std::string trimmed = loc.substr(a, b - a);
+  if (trimmed.empty()) return "";
+  g_autoptr(GUri) base = g_uri_parse(base_url.c_str(), G_URI_FLAGS_NONE, nullptr);
+  if (!base) return trimmed;
+  g_autoptr(GUri) resolved = g_uri_parse_relative(base, trimmed.c_str(), G_URI_FLAGS_NONE, nullptr);
+  if (!resolved) return trimmed;
+  g_autofree gchar* s = g_uri_to_string(resolved);
+  return s ? std::string(s) : trimmed;
+}
+
 }  // namespace
 
 MediaFetchStreamFn CreateCefMediaFetcher(CefRefPtr<CefRequestContext> ctx,
                                          std::map<std::string, std::string> captured_headers,
                                          std::string referer,
-                                         std::string user_agent) {
+                                         std::string user_agent,
+                                         std::string initial_url) {
+  const std::string initial_origin = ExtractHttpOrigin(initial_url);
+  const std::string allowed_local_origin = ComputeAllowedLocalOrigin(initial_url);
+
   return [ctx, captured_headers = std::move(captured_headers),
-          referer = std::move(referer), user_agent = std::move(user_agent)](
+          referer = std::move(referer), user_agent = std::move(user_agent),
+          initial_origin, allowed_local_origin](
              const std::string& url,
              const std::string& method,
              const std::map<std::string, std::string>& req_headers,
@@ -268,114 +293,177 @@ MediaFetchStreamFn CreateCefMediaFetcher(CefRefPtr<CefRequestContext> ctx,
       return;
     }
 
-    auto state = std::make_shared<StreamBridgeState>();
-    CefRefPtr<BridgeUrlRequestClient> client(new BridgeUrlRequestClient(state));
-
-    /* Build merged request header map */
-    CefRequest::HeaderMap hmap;
-    auto put_hdr = [&](const std::string& k, const std::string& v) {
-      const std::string lk = LowerAscii(k);
-      if (lk.empty() || v.empty()) return;
-      if (lk == "host" || lk == "content-length" || lk == "connection" ||
-          lk == "accept-encoding" || lk == "referer") {
-        return;
-      }
-      /* Replace any previous entry with same lowercase key */
-      for (auto it = hmap.begin(); it != hmap.end();) {
-        if (LowerAscii(it->first.ToString()) == lk) it = hmap.erase(it);
-        else ++it;
-      }
-      hmap.emplace(k, v);
-    };
-
-    for (const auto& kv : captured_headers) put_hdr(kv.first, kv.second);
-    if (!user_agent.empty()) put_hdr("User-Agent", user_agent);
-    for (const auto& kv : req_headers) put_hdr(kv.first, kv.second);
-
+    static constexpr int kMaxRedirects = 5;
+    std::string current_url = url;
     std::string eff_method = method.empty() ? "GET" : method;
-    CefPostTask(TID_UI, new MediaUiTask([ctx, state, client, url, eff_method, referer, hmap]() {
-      if (state->aborted.load(std::memory_order_acquire)) {
-        std::lock_guard<std::mutex> lock(state->mu);
-        state->finished = true;
-        state->error = "Canceled";
-        state->cv.notify_all();
-        return;
-      }
-      CefRefPtr<CefRequest> req = CefRequest::Create();
-      req->SetURL(url);
-      req->SetMethod(eff_method);
-      req->SetFlags(UR_FLAG_ALLOW_STORED_CREDENTIALS);
-      if (!referer.empty()) {
-        req->SetReferrer(referer, REFERRER_POLICY_DEFAULT);
-      }
-      if (!hmap.empty()) {
-        req->SetHeaderMap(hmap);
-      }
-      CefRefPtr<CefURLRequest> ureq = CefURLRequest::Create(req, client, ctx);
-      if (!ureq) {
-        std::lock_guard<std::mutex> lock(state->mu);
-        state->finished = true;
-        state->error = "Failed to create CefURLRequest";
-        state->cv.notify_all();
-        return;
-      }
-      client->AttachRequest(ureq);
-    }));
 
-    bool dispatched_headers = false;
-    bool chunk_aborted = false;
-    for (;;) {
-      std::unique_lock<std::mutex> lock(state->mu);
-      state->cv.wait_for(lock, std::chrono::milliseconds(50), [&]() {
-        return (!dispatched_headers && (state->headers_ready || state->finished)) ||
-               !state->chunks.empty() || state->finished ||
-               (cancel_flag && cancel_flag->load(std::memory_order_acquire));
-      });
-
-      if (cancel_flag && cancel_flag->load(std::memory_order_acquire)) {
-        state->aborted.store(true, std::memory_order_release);
-        CefPostTask(TID_UI, new MediaUiTask([state]() {
-          if (state->req) state->req->Cancel();
-        }));
-        lock.unlock();
-        if (on_done) on_done(false, "Canceled");
+    for (int hop = 0; hop <= kMaxRedirects; ++hop) {
+      if (!IsAllowedMediaProxyTargetUrl(current_url, allowed_local_origin, /*resolve_dns=*/true)) {
+        if (on_headers) on_headers(403, {});
+        if (on_done) on_done(false, "Blocked target URL");
         return;
       }
 
-      if (!dispatched_headers && (state->headers_ready || state->finished)) {
-        dispatched_headers = true;
-        int st = state->headers_ready ? state->status : 502;
-        auto rh = state->resp_headers;
-        lock.unlock();
-        if (on_headers) on_headers(st, rh);
-        lock.lock();
-      }
+      auto state = std::make_shared<StreamBridgeState>();
+      CefRefPtr<BridgeUrlRequestClient> client(new BridgeUrlRequestClient(state));
 
-      while (!state->chunks.empty() && !chunk_aborted) {
-        std::string chunk = std::move(state->chunks.front());
-        state->chunks.pop_front();
-        if (state->buffered_bytes >= chunk.size()) state->buffered_bytes -= chunk.size();
-        else state->buffered_bytes = 0;
-        lock.unlock();
-        bool keep = on_chunk ? on_chunk(chunk.data(), chunk.size()) : true;
-        lock.lock();
-        if (!keep) {
-          chunk_aborted = true;
+      /* Build merged request header map; scope captured_headers strictly to initial_origin. */
+      CefRequest::HeaderMap hmap;
+      auto put_hdr = [&](const std::string& k, const std::string& v) {
+        const std::string lk = LowerAscii(k);
+        if (lk.empty() || v.empty()) return;
+        if (lk == "host" || lk == "content-length" || lk == "connection" ||
+            lk == "accept-encoding" || lk == "referer") {
+          return;
+        }
+        /* Replace any previous entry with same lowercase key */
+        for (auto it = hmap.begin(); it != hmap.end();) {
+          if (LowerAscii(it->first.ToString()) == lk) it = hmap.erase(it);
+          else ++it;
+        }
+        hmap.emplace(k, v);
+      };
+
+      const bool same_origin =
+          !initial_origin.empty() && ExtractHttpOrigin(current_url) == initial_origin;
+      if (same_origin) {
+        for (const auto& kv : captured_headers) put_hdr(kv.first, kv.second);
+      }
+      if (!user_agent.empty()) put_hdr("User-Agent", user_agent);
+      for (const auto& kv : req_headers) put_hdr(kv.first, kv.second);
+
+      const std::string req_url = current_url;
+      const std::string req_method = eff_method;
+      CefPostTask(TID_UI, new MediaUiTask([ctx, state, client, req_url, req_method, referer, hmap]() {
+        if (state->aborted.load(std::memory_order_acquire)) {
+          std::lock_guard<std::mutex> lock(state->mu);
+          state->finished = true;
+          state->error = "Canceled";
+          state->cv.notify_all();
+          return;
+        }
+        CefRefPtr<CefRequest> req = CefRequest::Create();
+        req->SetURL(req_url);
+        req->SetMethod(req_method);
+        req->SetFlags(UR_FLAG_ALLOW_STORED_CREDENTIALS | UR_FLAG_STOP_ON_REDIRECT);
+        if (!referer.empty()) {
+          req->SetReferrer(referer, REFERRER_POLICY_DEFAULT);
+        }
+        if (!hmap.empty()) {
+          req->SetHeaderMap(hmap);
+        }
+        CefRefPtr<CefURLRequest> ureq = CefURLRequest::Create(req, client, ctx);
+        if (!ureq) {
+          std::lock_guard<std::mutex> lock(state->mu);
+          state->finished = true;
+          state->error = "Failed to create CefURLRequest";
+          state->cv.notify_all();
+          return;
+        }
+        client->AttachRequest(ureq);
+      }));
+
+      bool dispatched_headers = false;
+      bool chunk_aborted = false;
+      bool follow_redirect = false;
+      std::string next_url;
+
+      for (;;) {
+        std::unique_lock<std::mutex> lock(state->mu);
+        state->cv.wait_for(lock, std::chrono::milliseconds(50), [&]() {
+          return (!dispatched_headers && (state->headers_ready || state->finished)) ||
+                 !state->chunks.empty() || state->finished ||
+                 (cancel_flag && cancel_flag->load(std::memory_order_acquire));
+        });
+
+        if (cancel_flag && cancel_flag->load(std::memory_order_acquire)) {
           state->aborted.store(true, std::memory_order_release);
           CefPostTask(TID_UI, new MediaUiTask([state]() {
             if (state->req) state->req->Cancel();
           }));
-          break;
+          lock.unlock();
+          if (on_done) on_done(false, "Canceled");
+          return;
+        }
+
+        if (!dispatched_headers && (state->headers_ready || state->finished)) {
+          if (state->headers_ready && IsRedirectStatus(state->status)) {
+            std::string location;
+            for (const auto& kv : state->resp_headers) {
+              if (LowerAscii(kv.first) == "location") {
+                location = kv.second;
+                break;
+              }
+            }
+            if (!location.empty()) {
+              state->aborted.store(true, std::memory_order_release);
+              CefPostTask(TID_UI, new MediaUiTask([state]() {
+                if (state->req) state->req->Cancel();
+              }));
+              const int redir_status = state->status;
+              lock.unlock();
+
+              const std::string resolved = ResolveRedirectUrl(current_url, location);
+              if (!IsAllowedMediaProxyTargetUrl(resolved, allowed_local_origin, /*resolve_dns=*/true)) {
+                if (on_headers) on_headers(403, {});
+                if (on_done) on_done(false, "Blocked redirect target");
+                return;
+              }
+              if (hop >= kMaxRedirects) {
+                if (on_headers) on_headers(502, {});
+                if (on_done) on_done(false, "Too many redirects");
+                return;
+              }
+              next_url = resolved;
+              if (redir_status == 303 && eff_method != "HEAD") {
+                eff_method = "GET";
+              }
+              follow_redirect = true;
+              break;
+            }
+          }
+
+          dispatched_headers = true;
+          int st = state->headers_ready ? state->status : 502;
+          auto rh = state->resp_headers;
+          rh["X-Kajo-Final-Url"] = current_url;
+          lock.unlock();
+          if (on_headers) on_headers(st, rh);
+          lock.lock();
+        }
+
+        while (!state->chunks.empty() && !chunk_aborted) {
+          std::string chunk = std::move(state->chunks.front());
+          state->chunks.pop_front();
+          if (state->buffered_bytes >= chunk.size()) state->buffered_bytes -= chunk.size();
+          else state->buffered_bytes = 0;
+          lock.unlock();
+          bool keep = on_chunk ? on_chunk(chunk.data(), chunk.size()) : true;
+          lock.lock();
+          if (!keep) {
+            chunk_aborted = true;
+            state->aborted.store(true, std::memory_order_release);
+            CefPostTask(TID_UI, new MediaUiTask([state]() {
+              if (state->req) state->req->Cancel();
+            }));
+            break;
+          }
+        }
+
+        if (chunk_aborted || (state->finished && state->chunks.empty())) {
+          const bool ok = !chunk_aborted && state->ok;
+          const std::string err = state->error;
+          lock.unlock();
+          if (on_done) on_done(ok, err);
+          return;
         }
       }
 
-      if (chunk_aborted || (state->finished && state->chunks.empty())) {
-        const bool ok = !chunk_aborted && state->ok;
-        const std::string err = state->error;
-        lock.unlock();
-        if (on_done) on_done(ok, err);
-        return;
+      if (follow_redirect) {
+        current_url = std::move(next_url);
+        continue;
       }
+      return;
     }
   };
 }
