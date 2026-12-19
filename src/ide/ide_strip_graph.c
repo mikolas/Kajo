@@ -34,7 +34,7 @@ ide_strip_graph_sym_def_free(gpointer data)
 }
 
 static void
-file_entry_free(gpointer data)
+file_entry_clear(gpointer data)
 {
   FileEntry *fe = data;
   if (fe == NULL) {
@@ -43,7 +43,20 @@ file_entry_free(gpointer data)
   g_free(fe->file_path);
   g_free(fe->rel_path);
   g_clear_pointer(&fe->defs, g_ptr_array_unref);
-  g_free(fe);
+}
+
+static FileEntry *
+file_entry_ref(FileEntry *fe)
+{
+  return fe != NULL ? g_atomic_rc_box_acquire(fe) : NULL;
+}
+
+static void
+file_entry_unref(gpointer data)
+{
+  if (data != NULL) {
+    g_atomic_rc_box_release_full(data, file_entry_clear);
+  }
 }
 
 static void
@@ -52,6 +65,60 @@ ptr_array_unref_cb(gpointer data)
   if (data != NULL) {
     g_ptr_array_unref(data);
   }
+}
+
+static void
+snapshot_clear(gpointer data)
+{
+  StripIndexSnapshot *snap = data;
+  if (snap == NULL) {
+    return;
+  }
+  g_clear_pointer(&snap->by_name, g_hash_table_destroy);
+  g_clear_pointer(&snap->files, g_hash_table_destroy);
+  g_free(snap->workspace_root);
+}
+
+static StripIndexSnapshot *
+snapshot_new(const char *workspace_root)
+{
+  StripIndexSnapshot *snap = g_atomic_rc_box_new0(StripIndexSnapshot);
+  snap->workspace_root = g_strdup(workspace_root);
+  snap->files = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, file_entry_unref);
+  snap->by_name = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, ptr_array_unref_cb);
+  return snap;
+}
+
+static StripIndexSnapshot *
+snapshot_ref(StripIndexSnapshot *snap)
+{
+  return snap != NULL ? g_atomic_rc_box_acquire(snap) : NULL;
+}
+
+static void
+snapshot_unref(gpointer data)
+{
+  if (data != NULL) {
+    g_atomic_rc_box_release_full(data, snapshot_clear);
+  }
+}
+
+static void
+snapshot_add_file_entry(StripIndexSnapshot *snap, FileEntry *fe)
+{
+  if (snap == NULL || fe == NULL) {
+    return;
+  }
+  for (guint i = 0; i < fe->defs->len; i++) {
+    SymDef *d = g_ptr_array_index(fe->defs, i);
+    GPtrArray *bucket = g_hash_table_lookup(snap->by_name, d->name);
+    if (bucket == NULL) {
+      bucket = g_ptr_array_new();
+      g_hash_table_insert(snap->by_name, g_strdup(d->name), bucket);
+    }
+    g_ptr_array_add(bucket, d);
+  }
+  g_hash_table_insert(snap->files, g_strdup(fe->file_path), fe);
 }
 
 /* ═══════════════════════════ Path & Workspace Filter ═══════════════════════════ */
@@ -296,47 +363,99 @@ ide_strip_graph_line_index_end_byte_for_line(const LineIndex *li, guint line_1ba
   return g_array_index(li->starts, gsize, line_1based);
 }
 
-void
-ide_strip_graph_cached_file_text_free(gpointer data)
+static void
+file_lru_entry_free(StripFileLruEntry *e)
 {
-  CachedFileText *cf = data;
-  if (cf == NULL) {
+  if (e == NULL) {
     return;
   }
-  ide_strip_graph_line_index_clear(&cf->lines);
-  g_free(cf->text);
-  g_free(cf);
+  ide_strip_graph_line_index_clear(&e->data.lines);
+  g_free(e->data.text);
+  g_free(e->file_path);
+  g_free(e);
+}
+
+void
+ide_strip_graph_file_cache_init(StripFileLruCache *cache, guint max_entries)
+{
+  if (cache == NULL) {
+    return;
+  }
+  cache->map = g_hash_table_new(g_str_hash, g_str_equal);
+  g_queue_init(&cache->lru);
+  cache->max_entries = max_entries > 0 ? max_entries : STRIP_FILE_CACHE_MAX;
+  cache->peak_entries = 0;
+  cache->evictions = 0;
+}
+
+void
+ide_strip_graph_file_cache_clear(StripFileLruCache *cache)
+{
+  if (cache == NULL) {
+    return;
+  }
+  g_clear_pointer(&cache->map, g_hash_table_destroy);
+  while (!g_queue_is_empty(&cache->lru)) {
+    StripFileLruEntry *e = g_queue_pop_head(&cache->lru);
+    if (e != NULL) {
+      e->lru_link = NULL;
+      file_lru_entry_free(e);
+    }
+  }
 }
 
 const CachedFileText *
-ide_strip_graph_get_cached_text(GHashTable *cache, const char *file_path,
-                                const char *override_path, const char *override_text,
-                                gsize override_len)
+ide_strip_graph_file_cache_get(StripFileLruCache *cache, const char *file_path,
+                               const char *override_path, const char *override_text,
+                               gsize override_len)
 {
-  if (file_path == NULL) {
+  if (cache == NULL || cache->map == NULL || file_path == NULL) {
     return NULL;
   }
-  CachedFileText *cf = g_hash_table_lookup(cache, file_path);
-  if (cf != NULL) {
-    return cf;
+  StripFileLruEntry *e = g_hash_table_lookup(cache->map, file_path);
+  if (e != NULL) {
+    if (e->lru_link != NULL) {
+      g_queue_unlink(&cache->lru, e->lru_link);
+      g_queue_push_head_link(&cache->lru, e->lru_link);
+    }
+    return &e->data;
   }
-  cf = g_new0(CachedFileText, 1);
+
+  e = g_new0(StripFileLruEntry, 1);
   if (override_path != NULL && override_text != NULL && strcmp(file_path, override_path) == 0) {
-    cf->text = g_strndup(override_text, override_len);
-    cf->len = override_len;
+    e->data.text = g_strndup(override_text, override_len);
+    e->data.len = override_len;
   } else {
     gsize len = 0;
     char *contents = NULL;
     if (!g_file_get_contents(file_path, &contents, &len, NULL)) {
-      g_free(cf);
+      g_free(e);
       return NULL;
     }
-    cf->text = contents;
-    cf->len = len;
+    e->data.text = contents;
+    e->data.len = len;
   }
-  ide_strip_graph_line_index_init(&cf->lines, cf->text, cf->len);
-  g_hash_table_insert(cache, g_strdup(file_path), cf);
-  return cf;
+  e->file_path = g_strdup(file_path);
+  ide_strip_graph_line_index_init(&e->data.lines, e->data.text, e->data.len);
+
+  g_queue_push_head(&cache->lru, e);
+  e->lru_link = cache->lru.head;
+  g_hash_table_insert(cache->map, e->file_path, e);
+
+  while (cache->lru.length > cache->max_entries) {
+    StripFileLruEntry *victim = g_queue_pop_tail(&cache->lru);
+    if (victim == NULL) {
+      break;
+    }
+    victim->lru_link = NULL;
+    g_hash_table_remove(cache->map, victim->file_path);
+    file_lru_entry_free(victim);
+    cache->evictions++;
+  }
+  if (cache->lru.length > cache->peak_entries) {
+    cache->peak_entries = cache->lru.length;
+  }
+  return &e->data;
 }
 
 /* ═══════════════════════════ Peek Reader ═══════════════════════════ */
@@ -459,82 +578,121 @@ ide_strip_graph_read_peek(const char *file_path,
 
 /* ═══════════════════════════ Workspace Index Lifecycle ═══════════════════════════ */
 
+typedef struct {
+  IdeStripGraphIndexCb cb;
+  gpointer             user_data;
+  GDestroyNotify       user_data_free;
+} IndexWaiter;
+
 static void
-clear_index_tables(IdeStripGraph *g)
+index_waiter_free(gpointer data)
 {
-  g_hash_table_remove_all(g->by_name);
-  g_hash_table_remove_all(g->files);
-  g->indexed = FALSE;
+  IndexWaiter *w = data;
+  if (w == NULL) {
+    return;
+  }
+  if (w->user_data_free != NULL) {
+    w->user_data_free(w->user_data);
+  }
+  g_free(w);
 }
 
 static void
-reset_cached_child_counts(IdeStripGraph *g)
+notify_and_clear_index_waiters(IdeStripGraph *g, gboolean cancelled)
 {
+  if (g == NULL || g->index_waiters == NULL || g->index_waiters->len == 0) {
+    return;
+  }
+  GPtrArray *waiters = g->index_waiters;
+  g->index_waiters = g_ptr_array_new_with_free_func(index_waiter_free);
+  for (guint i = 0; i < waiters->len; i++) {
+    IndexWaiter *w = g_ptr_array_index(waiters, i);
+    if (w != NULL && w->cb != NULL) {
+      w->cb(g, cancelled, w->user_data);
+    }
+  }
+  g_ptr_array_unref(waiters);
+}
+
+static void
+reset_cached_child_counts(const StripIndexSnapshot *snap)
+{
+  if (snap == NULL || snap->files == NULL) {
+    return;
+  }
   GHashTableIter it;
   gpointer k, v;
-  g_hash_table_iter_init(&it, g->files);
+  g_hash_table_iter_init(&it, snap->files);
   while (g_hash_table_iter_next(&it, &k, &v)) {
     FileEntry *fe = v;
     for (guint i = 0; i < fe->defs->len; i++) {
       SymDef *d = g_ptr_array_index(fe->defs, i);
-      d->cached_child_count = -1;
+      g_atomic_int_set(&d->cached_child_count, -1);
     }
   }
 }
 
-static void
-index_single_file(IdeStripGraph *g, const char *canon_path)
+static FileEntry *
+build_file_entry(const char *workspace_root, const char *canon_path, GCancellable *cancellable)
 {
-  if (g == NULL || canon_path == NULL || !ide_strip_path_in_workspace(canon_path, g->workspace_root)) {
-    return;
+  if (workspace_root == NULL || canon_path == NULL ||
+      g_cancellable_is_cancelled(cancellable) ||
+      !ide_strip_path_in_workspace(canon_path, workspace_root)) {
+    return NULL;
   }
   if (!is_supported_source_file(canon_path)) {
-    return;
+    return NULL;
   }
 
   g_autoptr(GFile) gf = g_file_new_for_path(canon_path);
   g_autoptr(GFileInfo) info = g_file_query_info(gf, G_FILE_ATTRIBUTE_STANDARD_SIZE ","
                                                     G_FILE_ATTRIBUTE_STANDARD_TYPE,
-                                                G_FILE_QUERY_INFO_NONE, NULL, NULL);
+                                                G_FILE_QUERY_INFO_NONE, cancellable, NULL);
   if (info == NULL || g_file_info_get_file_type(info) != G_FILE_TYPE_REGULAR) {
-    return;
+    return NULL;
   }
   if ((guint64)g_file_info_get_size(info) > STRIP_MAX_FILE_BYTES) {
-    return;
+    return NULL;
   }
 
   g_autofree char *contents = NULL;
   gsize len = 0;
-  if (!g_file_get_contents(canon_path, &contents, &len, NULL)) {
-    return;
+  if (g_cancellable_is_cancelled(cancellable) ||
+      !g_file_get_contents(canon_path, &contents, &len, NULL)) {
+    return NULL;
   }
 
   LineIndex li;
   ide_strip_graph_line_index_init(&li, contents, len);
 
-  FileEntry *fe = g_new0(FileEntry, 1);
+  FileEntry *fe = g_atomic_rc_box_new0(FileEntry);
   fe->file_path = g_strdup(canon_path);
-  fe->rel_path = make_rel_path(canon_path, g->workspace_root);
+  fe->rel_path = make_rel_path(canon_path, workspace_root);
   fe->line_count = ide_strip_graph_line_index_count(&li);
   fe->defs = ide_strip_graph_extract_file_defs(fe->file_path, fe->rel_path, contents, len, &li);
   ide_strip_graph_line_index_clear(&li);
-
-  for (guint i = 0; i < fe->defs->len; i++) {
-    SymDef *d = g_ptr_array_index(fe->defs, i);
-    GPtrArray *bucket = g_hash_table_lookup(g->by_name, d->name);
-    if (bucket == NULL) {
-      bucket = g_ptr_array_new();
-      g_hash_table_insert(g->by_name, g_strdup(d->name), bucket);
-    }
-    g_ptr_array_add(bucket, d);
-  }
-  g_hash_table_insert(g->files, g_strdup(fe->file_path), fe);
+  return fe;
 }
 
 static void
-scan_dir_recursive(IdeStripGraph *g, const char *dir_path, guint *file_budget)
+index_single_file(StripIndexSnapshot *snap, const char *canon_path, GCancellable *cancellable)
 {
-  if (*file_budget >= STRIP_MAX_FILES) {
+  if (snap == NULL) {
+    return;
+  }
+  FileEntry *fe = build_file_entry(snap->workspace_root, canon_path, cancellable);
+  if (fe != NULL) {
+    snapshot_add_file_entry(snap, fe);
+  }
+}
+
+static void
+scan_dir_recursive(StripIndexSnapshot *snap,
+                   const char         *dir_path,
+                   guint              *file_budget,
+                   GCancellable       *cancellable)
+{
+  if (*file_budget >= STRIP_MAX_FILES || g_cancellable_is_cancelled(cancellable)) {
     return;
   }
   GDir *dir = g_dir_open(dir_path, 0, NULL);
@@ -542,7 +700,9 @@ scan_dir_recursive(IdeStripGraph *g, const char *dir_path, guint *file_budget)
     return;
   }
   const char *name = NULL;
-  while (*file_budget < STRIP_MAX_FILES && (name = g_dir_read_name(dir)) != NULL) {
+  while (*file_budget < STRIP_MAX_FILES &&
+         !g_cancellable_is_cancelled(cancellable) &&
+         (name = g_dir_read_name(dir)) != NULL) {
     if (name[0] == '.') {
       continue; /* skip hidden files & directories (.git, .cache, ...) */
     }
@@ -554,11 +714,11 @@ scan_dir_recursive(IdeStripGraph *g, const char *dir_path, guint *file_budget)
       continue; /* avoid symlink loops */
     }
     if (g_file_test(full, G_FILE_TEST_IS_DIR)) {
-      scan_dir_recursive(g, full, file_budget);
+      scan_dir_recursive(snap, full, file_budget, cancellable);
     } else if (g_file_test(full, G_FILE_TEST_IS_REGULAR) && is_supported_source_file(name)) {
       g_autofree char *canon = ide_strip_graph_canonicalize_dir(full);
-      if (canon != NULL && !g_hash_table_contains(g->files, canon)) {
-        index_single_file(g, canon);
+      if (canon != NULL && !g_hash_table_contains(snap->files, canon)) {
+        index_single_file(snap, canon, cancellable);
         (*file_budget)++;
       }
     }
@@ -566,15 +726,112 @@ scan_dir_recursive(IdeStripGraph *g, const char *dir_path, guint *file_budget)
   g_dir_close(dir);
 }
 
+static StripIndexSnapshot *
+snapshot_scan_workspace(const char *workspace_root, GCancellable *cancellable)
+{
+  StripIndexSnapshot *snap = snapshot_new(workspace_root);
+  guint budget = 0;
+  scan_dir_recursive(snap, workspace_root, &budget, cancellable);
+  return snap;
+}
+
+typedef struct {
+  KajoAliveToken *alive;
+  guint64         gen;
+} IndexTaskCtx;
+
+static void
+index_task_ctx_free(IndexTaskCtx *ctx)
+{
+  if (ctx == NULL) {
+    return;
+  }
+  g_clear_pointer(&ctx->alive, kajo_alive_token_unref);
+  g_free(ctx);
+}
+
+static void
+index_task_thread_func(GTask        *task,
+                       gpointer      source_object G_GNUC_UNUSED,
+                       gpointer      task_data,
+                       GCancellable *cancellable)
+{
+  const char *workspace_root = task_data;
+  if (g_task_return_error_if_cancelled(task)) {
+    return;
+  }
+  StripIndexSnapshot *snap = snapshot_scan_workspace(workspace_root, cancellable);
+  if (g_cancellable_is_cancelled(cancellable)) {
+    snapshot_unref(snap);
+    g_task_return_error_if_cancelled(task);
+    return;
+  }
+  g_task_return_pointer(task, snap, snapshot_unref);
+}
+
+static void
+on_index_task_done(GObject      *source_object G_GNUC_UNUSED,
+                   GAsyncResult *res,
+                   gpointer      user_data)
+{
+  IndexTaskCtx *ctx = user_data;
+  IdeStripGraph *g = ctx != NULL ? kajo_alive_token_get(ctx->alive) : NULL;
+  guint64 gen = ctx != NULL ? ctx->gen : 0;
+  index_task_ctx_free(ctx);
+
+  g_autoptr(GError) err = NULL;
+  StripIndexSnapshot *snap = g_task_propagate_pointer(G_TASK(res), &err);
+
+  if (g == NULL) {
+    snapshot_unref(snap);
+    return;
+  }
+  if (gen != g->index_gen) {
+    snapshot_unref(snap);
+    return;
+  }
+
+  g->indexing = FALSE;
+  gboolean cancelled = (snap == NULL || g_cancellable_is_cancelled(g->index_cancel));
+  if (!cancelled) {
+    g_clear_pointer(&g->snapshot, snapshot_unref);
+    g->snapshot = snap;
+    g->indexed = TRUE;
+  } else {
+    snapshot_unref(snap);
+  }
+  notify_and_clear_index_waiters(g, cancelled);
+}
+
 IdeStripGraph *
 ide_strip_graph_new(const char *workspace_root)
 {
   IdeStripGraph *g = g_new0(IdeStripGraph, 1);
   g->workspace_root = ide_strip_graph_canonicalize_dir(workspace_root ? workspace_root : ".");
-  g->files = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, file_entry_free);
-  g->by_name = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, ptr_array_unref_cb);
-  g->alive = g_cancellable_new();
+  g->snapshot = snapshot_new(g->workspace_root);
+  g->alive = kajo_alive_token_new(g);
+  g->index_waiters = g_ptr_array_new_with_free_func(index_waiter_free);
   return g;
+}
+
+void
+ide_strip_graph_cancel_async(IdeStripGraph *g)
+{
+  if (g == NULL) {
+    return;
+  }
+  g->index_gen++;
+  g->impact_gen++;
+  g->indexing = FALSE;
+  if (g->index_cancel != NULL) {
+    g_cancellable_cancel(g->index_cancel);
+    g_clear_object(&g->index_cancel);
+  }
+  if (g->impact_cancel != NULL) {
+    g_cancellable_cancel(g->impact_cancel);
+    g_clear_object(&g->impact_cancel);
+  }
+  notify_and_clear_index_waiters(g, TRUE);
 }
 
 void
@@ -583,13 +840,19 @@ ide_strip_graph_free(IdeStripGraph *g)
   if (g == NULL) {
     return;
   }
-  if (g->alive != NULL) {
-    g_cancellable_cancel(g->alive);
-    g_clear_object(&g->alive);
+  kajo_alive_token_invalidate(g->alive);
+  if (g->index_cancel != NULL) {
+    g_cancellable_cancel(g->index_cancel);
+    g_clear_object(&g->index_cancel);
   }
-  g_clear_pointer(&g->by_name, g_hash_table_destroy);
-  g_clear_pointer(&g->files, g_hash_table_destroy);
+  if (g->impact_cancel != NULL) {
+    g_cancellable_cancel(g->impact_cancel);
+    g_clear_object(&g->impact_cancel);
+  }
+  g_clear_pointer(&g->index_waiters, g_ptr_array_unref);
+  g_clear_pointer(&g->snapshot, snapshot_unref);
   g_free(g->workspace_root);
+  g_clear_pointer(&g->alive, kajo_alive_token_unref);
   g_free(g);
 }
 
@@ -602,9 +865,12 @@ ide_strip_graph_set_workspace_root(IdeStripGraph *g, const char *workspace_root)
     g_free(next);
     return;
   }
+  ide_strip_graph_cancel_async(g);
   g_free(g->workspace_root);
   g->workspace_root = next;
-  clear_index_tables(g);
+  g_clear_pointer(&g->snapshot, snapshot_unref);
+  g->snapshot = snapshot_new(g->workspace_root);
+  g->indexed = FALSE;
 }
 
 const char *
@@ -619,15 +885,87 @@ ide_strip_graph_ensure_indexed(IdeStripGraph *g)
   if (g == NULL || g->indexed || g->workspace_root == NULL) {
     return;
   }
-  guint budget = 0;
-  scan_dir_recursive(g, g->workspace_root, &budget);
+  if (g->indexing) {
+    g->index_gen++;
+    g->indexing = FALSE;
+    if (g->index_cancel != NULL) {
+      g_cancellable_cancel(g->index_cancel);
+      g_clear_object(&g->index_cancel);
+    }
+  }
+  StripIndexSnapshot *snap = snapshot_scan_workspace(g->workspace_root, NULL);
+  g_clear_pointer(&g->snapshot, snapshot_unref);
+  g->snapshot = snap;
   g->indexed = TRUE;
+  notify_and_clear_index_waiters(g, FALSE);
+}
+
+gboolean
+ide_strip_graph_is_indexed(const IdeStripGraph *g)
+{
+  return g != NULL && g->indexed;
+}
+
+gboolean
+ide_strip_graph_is_indexing(const IdeStripGraph *g)
+{
+  return g != NULL && g->indexing;
+}
+
+void
+ide_strip_graph_index_async(IdeStripGraph       *g,
+                            IdeStripGraphIndexCb cb,
+                            gpointer             user_data,
+                            GDestroyNotify       user_data_free)
+{
+  if (g == NULL || g->workspace_root == NULL) {
+    if (user_data_free != NULL) {
+      user_data_free(user_data);
+    }
+    return;
+  }
+  if (g->indexed) {
+    if (cb != NULL) {
+      cb(g, FALSE, user_data);
+    }
+    if (user_data_free != NULL) {
+      user_data_free(user_data);
+    }
+    return;
+  }
+
+  if (cb != NULL || user_data_free != NULL) {
+    IndexWaiter *w = g_new0(IndexWaiter, 1);
+    w->cb = cb;
+    w->user_data = user_data;
+    w->user_data_free = user_data_free;
+    g_ptr_array_add(g->index_waiters, w);
+  }
+  if (g->indexing) {
+    return;
+  }
+
+  if (g->index_cancel != NULL) {
+    g_cancellable_cancel(g->index_cancel);
+    g_clear_object(&g->index_cancel);
+  }
+  g->index_cancel = g_cancellable_new();
+  g->index_gen++;
+  g->indexing = TRUE;
+
+  IndexTaskCtx *ctx = g_new0(IndexTaskCtx, 1);
+  ctx->alive = kajo_alive_token_ref(g->alive);
+  ctx->gen = g->index_gen;
+
+  g_autoptr(GTask) task = g_task_new(NULL, g->index_cancel, on_index_task_done, ctx);
+  g_task_set_task_data(task, g_strdup(g->workspace_root), g_free);
+  g_task_run_in_thread(task, index_task_thread_func);
 }
 
 void
 ide_strip_graph_invalidate_file(IdeStripGraph *g, const char *file_path)
 {
-  if (g == NULL || file_path == NULL || !g->indexed) {
+  if (g == NULL || file_path == NULL || !g->indexed || g->snapshot == NULL) {
     return;
   }
   g_autofree char *canon = ide_strip_graph_canonicalize_dir(file_path);
@@ -635,43 +973,48 @@ ide_strip_graph_invalidate_file(IdeStripGraph *g, const char *file_path)
     return;
   }
 
-  FileEntry *old_fe = g_hash_table_lookup(g->files, canon);
-  if (old_fe != NULL) {
-    for (guint i = 0; i < old_fe->defs->len; i++) {
-      SymDef *d = g_ptr_array_index(old_fe->defs, i);
-      GPtrArray *bucket = g_hash_table_lookup(g->by_name, d->name);
-      if (bucket != NULL) {
-        g_ptr_array_remove_fast(bucket, d);
-        if (bucket->len == 0) {
-          g_hash_table_remove(g->by_name, d->name);
-        }
-      }
+  /* Build a fresh immutable snapshot sharing unchanged FileEntry refs so any
+   * in-flight background IMPACT worker holding the previous snapshot stays
+   * completely race-free. */
+  StripIndexSnapshot *next = snapshot_new(g->workspace_root);
+  GHashTableIter it;
+  gpointer k, v;
+  g_hash_table_iter_init(&it, g->snapshot->files);
+  while (g_hash_table_iter_next(&it, &k, &v)) {
+    const char *path = k;
+    FileEntry *fe = v;
+    if (strcmp(path, canon) == 0) {
+      continue;
     }
-    g_hash_table_remove(g->files, canon);
+    snapshot_add_file_entry(next, file_entry_ref(fe));
   }
 
   if (g_file_test(canon, G_FILE_TEST_IS_REGULAR)) {
-    index_single_file(g, canon);
+    index_single_file(next, canon, NULL);
   }
-  reset_cached_child_counts(g);
+  reset_cached_child_counts(next);
+  g_clear_pointer(&g->snapshot, snapshot_unref);
+  g->snapshot = next;
 }
 
 guint
 ide_strip_graph_file_count(const IdeStripGraph *g)
 {
-  return (g != NULL && g->files != NULL) ? g_hash_table_size(g->files) : 0u;
+  return (g != NULL && g->snapshot != NULL && g->snapshot->files != NULL)
+             ? g_hash_table_size(g->snapshot->files)
+             : 0u;
 }
 
 guint
 ide_strip_graph_symbol_count(const IdeStripGraph *g)
 {
-  if (g == NULL || g->files == NULL) {
+  if (g == NULL || g->snapshot == NULL || g->snapshot->files == NULL) {
     return 0u;
   }
   guint total = 0;
   GHashTableIter it;
   gpointer k, v;
-  g_hash_table_iter_init(&it, g->files);
+  g_hash_table_iter_init(&it, g->snapshot->files);
   while (g_hash_table_iter_next(&it, &k, &v)) {
     FileEntry *fe = v;
     total += fe->defs->len;
@@ -680,13 +1023,15 @@ ide_strip_graph_symbol_count(const IdeStripGraph *g)
 }
 
 SymDef *
-ide_strip_graph_resolve_symbol(IdeStripGraph *g, const char *name, const char *prefer_file,
-                               gboolean want_type)
+ide_strip_graph_snapshot_resolve_symbol(const StripIndexSnapshot *snap,
+                                        const char               *name,
+                                        const char               *prefer_file,
+                                        gboolean                  want_type)
 {
-  if (g == NULL || name == NULL || name[0] == '\0') {
+  if (snap == NULL || snap->by_name == NULL || name == NULL || name[0] == '\0') {
     return NULL;
   }
-  GPtrArray *bucket = g_hash_table_lookup(g->by_name, name);
+  GPtrArray *bucket = g_hash_table_lookup(snap->by_name, name);
   if (bucket == NULL || bucket->len == 0) {
     return NULL;
   }
@@ -695,7 +1040,7 @@ ide_strip_graph_resolve_symbol(IdeStripGraph *g, const char *name, const char *p
   int best_score = -1;
   for (guint i = 0; i < bucket->len; i++) {
     SymDef *d = g_ptr_array_index(bucket, i);
-    if (!ide_strip_path_in_workspace(d->file_path, g->workspace_root)) {
+    if (!ide_strip_path_in_workspace(d->file_path, snap->workspace_root)) {
       continue;
     }
     int score = 0;
@@ -724,6 +1069,16 @@ ide_strip_graph_resolve_symbol(IdeStripGraph *g, const char *name, const char *p
   return best;
 }
 
+SymDef *
+ide_strip_graph_resolve_symbol(IdeStripGraph *g, const char *name, const char *prefer_file,
+                               gboolean want_type)
+{
+  if (g == NULL) {
+    return NULL;
+  }
+  return ide_strip_graph_snapshot_resolve_symbol(g->snapshot, name, prefer_file, want_type);
+}
+
 /* ═══════════════════════════ IMPACT & DIFF Lenses ═══════════════════════════ */
 
 static gint
@@ -741,18 +1096,20 @@ impact_entry_cmp(gconstpointer a, gconstpointer b)
   return g_strcmp0(x->name, y->name);
 }
 
-GPtrArray *
-ide_strip_graph_extract_impact_fallback(IdeStripGraph *g, const char *canon_file,
-                                        const char *text, gsize len,
-                                        guint start_line, GHashTable *file_cache)
+static GPtrArray *
+extract_impact_fallback_with_snapshot(const StripIndexSnapshot *snap,
+                                      const char               *canon_file,
+                                      const char               *override_text,
+                                      gsize                     override_len,
+                                      const char               *target_name,
+                                      guint                     sym_s,
+                                      guint                     sym_e,
+                                      int                       sym_kind,
+                                      StripFileLruCache        *file_cache,
+                                      GCancellable             *cancellable)
 {
   GPtrArray *out = g_ptr_array_new_with_free_func(ide_strip_graph_entry_free);
-  g_autofree char *target_name = NULL;
-  guint sym_s = 1, sym_e = 1;
-  int sym_kind = IDE_STRIP_SYM_FILE;
-  if (!ide_strip_graph_find_enclosing_symbol(g, canon_file, text, start_line,
-                                             &target_name, &sym_s, &sym_e, &sym_kind) ||
-      target_name == NULL || sym_kind == IDE_STRIP_SYM_FILE) {
+  if (snap == NULL || snap->files == NULL || target_name == NULL || target_name[0] == '\0') {
     return out;
   }
 
@@ -761,29 +1118,46 @@ ide_strip_graph_extract_impact_fallback(IdeStripGraph *g, const char *canon_file
 
   GHashTableIter it;
   gpointer k, v;
-  g_hash_table_iter_init(&it, g->files);
-  while (g_hash_table_iter_next(&it, &k, &v)) {
+  g_hash_table_iter_init(&it, snap->files);
+  while (!g_cancellable_is_cancelled(cancellable) && g_hash_table_iter_next(&it, &k, &v)) {
     FileEntry *fe = v;
-    const CachedFileText *cf = ide_strip_graph_get_cached_text(file_cache, fe->file_path,
-                                                               canon_file, text, len);
-    if (cf == NULL || cf->text == NULL || cf->len < tlen) {
-      continue;
-    }
     gboolean same_file = (canon_file != NULL && strcmp(fe->file_path, canon_file) == 0);
-    gsize i = 0;
-    while (i < cf->len) {
-      if (ide_strip_graph_skip_comment_or_string_c(cf->text, cf->len, &i)) {
+
+    /* Stream one file at a time and free its buffer immediately after scanning
+     * instead of accumulating every workspace file into file_cache. */
+    g_autofree char *streamed_alloc = NULL;
+    const char *ftext = NULL;
+    gsize flen = 0;
+    if (same_file && override_text != NULL) {
+      ftext = override_text;
+      flen = override_len;
+    } else {
+      if (!g_file_get_contents(fe->file_path, &streamed_alloc, &flen, NULL)) {
         continue;
       }
-      if (ide_strip_graph_is_ident_start(cf->text[i])) {
+      ftext = streamed_alloc;
+    }
+    if (ftext == NULL || flen < tlen) {
+      continue;
+    }
+
+    LineIndex li;
+    ide_strip_graph_line_index_init(&li, ftext, flen);
+
+    gsize i = 0;
+    while (i < flen) {
+      if (ide_strip_graph_skip_comment_or_string_c(ftext, flen, &i)) {
+        continue;
+      }
+      if (ide_strip_graph_is_ident_start(ftext[i])) {
         gsize ws = i;
-        while (i < cf->len && ide_strip_graph_is_ident_char(cf->text[i])) {
+        while (i < flen && ide_strip_graph_is_ident_char(ftext[i])) {
           i++;
         }
-        if (i - ws != tlen || strncmp(cf->text + ws, target_name, tlen) != 0) {
+        if (i - ws != tlen || strncmp(ftext + ws, target_name, tlen) != 0) {
           continue;
         }
-        guint ref_line = ide_strip_graph_line_index_line_for_byte(&cf->lines, ws);
+        guint ref_line = ide_strip_graph_line_index_line_for_byte(&li, ws);
         if (same_file && ref_line >= sym_s && ref_line <= sym_e) {
           continue; /* skip self-definition / recursive self-call */
         }
@@ -802,7 +1176,7 @@ ide_strip_graph_extract_impact_fallback(IdeStripGraph *g, const char *canon_file
           }
         }
         if (caller == NULL && sym_kind == IDE_STRIP_SYM_FUNC &&
-            ide_strip_graph_looks_like_c_prototype(cf->text, cf->len, ws, i)) {
+            ide_strip_graph_looks_like_c_prototype(ftext, flen, ws, i)) {
           continue; /* skip forward declaration prototypes */
         }
 
@@ -826,11 +1200,12 @@ ide_strip_graph_extract_impact_fallback(IdeStripGraph *g, const char *canon_file
         e->call_line = ref_line;
         e->call_count = 1;
         e->kind = ckind;
-        e->peek_code = ide_strip_graph_slice_peek(cf->text, cf->len, &cf->lines,
+        e->peek_code = ide_strip_graph_slice_peek(ftext, flen, &li,
                                                   ref_line, STRIP_DEFAULT_PEEK);
         e->child_count = caller
-                             ? ide_strip_graph_compute_child_count(g, (SymDef *)caller, file_cache,
-                                                                   canon_file, text, len)
+                             ? ide_strip_graph_compute_child_count_snap(
+                                   snap, (SymDef *)caller, file_cache,
+                                   fe->file_path, ftext, flen)
                              : 0;
         e->is_fallback = TRUE;
         g_ptr_array_add(out, e);
@@ -839,10 +1214,199 @@ ide_strip_graph_extract_impact_fallback(IdeStripGraph *g, const char *canon_file
         i++;
       }
     }
+
+    ide_strip_graph_line_index_clear(&li);
   }
 
   g_ptr_array_sort(out, impact_entry_cmp);
   return out;
+}
+
+GPtrArray *
+ide_strip_graph_extract_impact_fallback(IdeStripGraph     *g,
+                                        const char        *canon_file,
+                                        const char        *text,
+                                        gsize              len,
+                                        guint              start_line,
+                                        StripFileLruCache *file_cache)
+{
+  g_autofree char *target_name = NULL;
+  guint sym_s = 1, sym_e = 1;
+  int sym_kind = IDE_STRIP_SYM_FILE;
+  if (g == NULL ||
+      !ide_strip_graph_find_enclosing_symbol(g, canon_file, text, start_line,
+                                             &target_name, &sym_s, &sym_e, &sym_kind) ||
+      target_name == NULL || sym_kind == IDE_STRIP_SYM_FILE) {
+    return g_ptr_array_new_with_free_func(ide_strip_graph_entry_free);
+  }
+  return extract_impact_fallback_with_snapshot(g->snapshot, canon_file, text, len,
+                                               target_name, sym_s, sym_e, sym_kind,
+                                               file_cache, NULL);
+}
+
+typedef struct {
+  StripIndexSnapshot *snap;
+  char               *canon_file;
+  char               *text;
+  gsize               len;
+  char               *target_name;
+  guint               sym_s;
+  guint               sym_e;
+  int                 sym_kind;
+} ImpactWorkerData;
+
+static void
+impact_worker_data_free(gpointer data)
+{
+  ImpactWorkerData *w = data;
+  if (w == NULL) {
+    return;
+  }
+  g_clear_pointer(&w->snap, snapshot_unref);
+  g_free(w->canon_file);
+  g_free(w->text);
+  g_free(w->target_name);
+  g_free(w);
+}
+
+typedef struct {
+  KajoAliveToken       *alive;
+  guint64               gen;
+  IdeStripGraphAsyncCb  cb;
+  gpointer              user_data;
+  GDestroyNotify        user_data_free;
+} ImpactTaskCtx;
+
+static void
+impact_task_ctx_free(ImpactTaskCtx *ctx)
+{
+  if (ctx == NULL) {
+    return;
+  }
+  if (ctx->user_data_free != NULL) {
+    ctx->user_data_free(ctx->user_data);
+  }
+  g_clear_pointer(&ctx->alive, kajo_alive_token_unref);
+  g_free(ctx);
+}
+
+static void
+impact_task_thread_func(GTask        *task,
+                        gpointer      source_object G_GNUC_UNUSED,
+                        gpointer      task_data,
+                        GCancellable *cancellable)
+{
+  ImpactWorkerData *w = task_data;
+  if (g_task_return_error_if_cancelled(task)) {
+    return;
+  }
+  StripFileLruCache file_cache;
+  ide_strip_graph_file_cache_init(&file_cache, STRIP_FILE_CACHE_MAX);
+  GPtrArray *entries = extract_impact_fallback_with_snapshot(
+      w->snap, w->canon_file, w->text, w->len,
+      w->target_name, w->sym_s, w->sym_e, w->sym_kind,
+      &file_cache, cancellable);
+  ide_strip_graph_file_cache_clear(&file_cache);
+
+  if (g_cancellable_is_cancelled(cancellable)) {
+    g_ptr_array_unref(entries);
+    g_task_return_error_if_cancelled(task);
+    return;
+  }
+  g_task_return_pointer(task, entries, ptr_array_unref_cb);
+}
+
+static void
+on_impact_task_done(GObject      *source_object G_GNUC_UNUSED,
+                    GAsyncResult *res,
+                    gpointer      user_data)
+{
+  ImpactTaskCtx *ctx = user_data;
+  IdeStripGraph *g = ctx != NULL ? kajo_alive_token_get(ctx->alive) : NULL;
+
+  g_autoptr(GError) err = NULL;
+  g_autoptr(GPtrArray) entries = g_task_propagate_pointer(G_TASK(res), &err);
+
+  if (g != NULL && entries != NULL &&
+      ctx->gen == g->impact_gen &&
+      !g_cancellable_is_cancelled(g->impact_cancel)) {
+    ctx->cb(entries, 0, TRUE, ctx->user_data);
+  }
+  impact_task_ctx_free(ctx);
+}
+
+gboolean
+ide_strip_graph_extract_impact_fallback_async(IdeStripGraph       *g,
+                                              const char          *file_path,
+                                              const char          *text,
+                                              guint                start_line,
+                                              IdeStripGraphAsyncCb cb,
+                                              gpointer             user_data,
+                                              GDestroyNotify       user_data_free)
+{
+  if (g == NULL || cb == NULL || !g->indexed || g->snapshot == NULL) {
+    if (user_data_free != NULL) {
+      user_data_free(user_data);
+    }
+    return FALSE;
+  }
+
+  g_autofree char *canon_file = file_path ? ide_strip_graph_canonicalize_dir(file_path) : NULL;
+  g_autofree char *loaded = NULL;
+  gsize len = 0;
+  if (text != NULL) {
+    len = strlen(text);
+  } else if (canon_file != NULL && g_file_get_contents(canon_file, &loaded, &len, NULL)) {
+    text = loaded;
+  } else {
+    if (user_data_free != NULL) {
+      user_data_free(user_data);
+    }
+    return FALSE;
+  }
+
+  /* Resolve enclosing symbol on main thread (uses shared Tree-sitter LRU). */
+  g_autofree char *target_name = NULL;
+  guint sym_s = 1, sym_e = 1;
+  int sym_kind = IDE_STRIP_SYM_FILE;
+  if (!ide_strip_graph_find_enclosing_symbol(g, canon_file ? canon_file : file_path,
+                                             text, start_line,
+                                             &target_name, &sym_s, &sym_e, &sym_kind) ||
+      target_name == NULL || sym_kind == IDE_STRIP_SYM_FILE) {
+    if (user_data_free != NULL) {
+      user_data_free(user_data);
+    }
+    return FALSE;
+  }
+
+  if (g->impact_cancel != NULL) {
+    g_cancellable_cancel(g->impact_cancel);
+    g_clear_object(&g->impact_cancel);
+  }
+  g->impact_cancel = g_cancellable_new();
+  g->impact_gen++;
+
+  ImpactWorkerData *w = g_new0(ImpactWorkerData, 1);
+  w->snap = snapshot_ref(g->snapshot);
+  w->canon_file = g_steal_pointer(&canon_file);
+  w->text = g_strndup(text, len);
+  w->len = len;
+  w->target_name = g_steal_pointer(&target_name);
+  w->sym_s = sym_s;
+  w->sym_e = sym_e;
+  w->sym_kind = sym_kind;
+
+  ImpactTaskCtx *ctx = g_new0(ImpactTaskCtx, 1);
+  ctx->alive = kajo_alive_token_ref(g->alive);
+  ctx->gen = g->impact_gen;
+  ctx->cb = cb;
+  ctx->user_data = user_data;
+  ctx->user_data_free = user_data_free;
+
+  g_autoptr(GTask) task = g_task_new(NULL, g->impact_cancel, on_impact_task_done, ctx);
+  g_task_set_task_data(task, w, impact_worker_data_free);
+  g_task_run_in_thread(task, impact_task_thread_func);
+  return TRUE;
 }
 
 GPtrArray *
@@ -854,8 +1418,8 @@ ide_strip_graph_extract_diff_targets(IdeStripGraph *g, GPtrArray *open_buffers)
   }
   ide_strip_graph_ensure_indexed(g);
 
-  g_autoptr(GHashTable) file_cache =
-      g_hash_table_new_full(g_str_hash, g_str_equal, g_free, ide_strip_graph_cached_file_text_free);
+  StripFileLruCache file_cache;
+  ide_strip_graph_file_cache_init(&file_cache, STRIP_FILE_CACHE_MAX);
   g_autoptr(GHashTable) dedup = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
 
   for (guint b = 0; b < open_buffers->len; b++) {
@@ -922,7 +1486,7 @@ ide_strip_graph_extract_diff_targets(IdeStripGraph *g, GPtrArray *open_buffers)
       e->is_fallback = FALSE;
       SymDef *def = ide_strip_graph_resolve_symbol(g, e->name, canon, kind == IDE_STRIP_SYM_TYPE);
       if (def != NULL) {
-        e->child_count = ide_strip_graph_compute_child_count(g, def, file_cache, canon, text, len);
+        e->child_count = ide_strip_graph_compute_child_count(g, def, &file_cache, canon, text, len);
       }
       g_ptr_array_add(out, e);
       g_hash_table_insert(dedup, g_steal_pointer(&dkey), e);
@@ -947,14 +1511,14 @@ ide_strip_graph_extract_diff_targets(IdeStripGraph *g, GPtrArray *open_buffers)
     }
     ide_strip_graph_line_index_clear(&li);
   }
+  ide_strip_graph_file_cache_clear(&file_cache);
   return out;
 }
 
 /* ═══════════════════════════ Async LSP Raw Query Bridge ═══════════════════════════ */
 
 typedef struct {
-  IdeStripGraph       *graph;
-  GCancellable        *alive;
+  KajoAliveToken      *alive;
   IdeLspManager       *lsp;
   IdeBuffer           *buf;
   char                *source_path;
@@ -969,7 +1533,7 @@ strip_lsp_query_free(StripLspQuery *q)
   if (q == NULL) {
     return;
   }
-  g_clear_object(&q->alive);
+  g_clear_pointer(&q->alive, kajo_alive_token_unref);
   g_free(q->source_path);
   g_free(q);
 }
@@ -1028,7 +1592,8 @@ static void
 on_lsp_references_cb(JsonNode *result, const char *error, gpointer user_data)
 {
   StripLspQuery *q = user_data;
-  if (g_cancellable_is_cancelled(q->alive)) {
+  IdeStripGraph *g = q != NULL ? kajo_alive_token_get(q->alive) : NULL;
+  if (g == NULL) {
     strip_lsp_query_free(q);
     return;
   }
@@ -1040,12 +1605,9 @@ on_lsp_references_cb(JsonNode *result, const char *error, gpointer user_data)
     return;
   }
 
-  IdeStripGraph *g = q->graph;
-  ide_strip_graph_ensure_indexed(g);
-
   g_autoptr(GPtrArray) locs = ide_lsp_parse_locations(result);
-  g_autoptr(GHashTable) file_cache =
-      g_hash_table_new_full(g_str_hash, g_str_equal, g_free, ide_strip_graph_cached_file_text_free);
+  StripFileLruCache file_cache;
+  ide_strip_graph_file_cache_init(&file_cache, STRIP_FILE_CACHE_MAX);
   g_autoptr(GHashTable) dedup = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
   guint ext_suppressed = 0;
   if (JSON_NODE_HOLDS_ARRAY(result)) {
@@ -1092,13 +1654,14 @@ on_lsp_references_cb(JsonNode *result, const char *error, gpointer user_data)
     e->peek_code = ide_strip_graph_read_peek(canon, loc->line_1based, STRIP_DEFAULT_PEEK, NULL);
     SymDef *def = ide_strip_graph_resolve_symbol(g, e->name, canon, kind == IDE_STRIP_SYM_TYPE);
     if (def != NULL) {
-      e->child_count = ide_strip_graph_compute_child_count(g, def, file_cache, NULL, NULL, 0);
+      e->child_count = ide_strip_graph_compute_child_count(g, def, &file_cache, NULL, NULL, 0);
     }
     e->is_fallback = FALSE;
     g_ptr_array_add(entries, e);
     g_hash_table_insert(dedup, g_steal_pointer(&dkey), e);
   }
 
+  ide_strip_graph_file_cache_clear(&file_cache);
   q->cb(entries, ext_suppressed, FALSE, q->user_data);
   strip_lsp_query_free(q);
 }
@@ -1168,7 +1731,8 @@ static void
 on_lsp_outgoing_calls_cb(JsonNode *result, const char *error, gpointer user_data)
 {
   StripLspQuery *q = user_data;
-  if (g_cancellable_is_cancelled(q->alive)) {
+  IdeStripGraph *g = q != NULL ? kajo_alive_token_get(q->alive) : NULL;
+  if (g == NULL) {
     strip_lsp_query_free(q);
     return;
   }
@@ -1180,12 +1744,9 @@ on_lsp_outgoing_calls_cb(JsonNode *result, const char *error, gpointer user_data
     return;
   }
 
-  IdeStripGraph *g = q->graph;
-  ide_strip_graph_ensure_indexed(g);
-
   g_autoptr(GPtrArray) calls = ide_lsp_parse_call_hierarchy(result, TRUE);
-  g_autoptr(GHashTable) file_cache =
-      g_hash_table_new_full(g_str_hash, g_str_equal, g_free, ide_strip_graph_cached_file_text_free);
+  StripFileLruCache file_cache;
+  ide_strip_graph_file_cache_init(&file_cache, STRIP_FILE_CACHE_MAX);
   guint ext_suppressed = 0;
   if (JSON_NODE_HOLDS_ARRAY(result)) {
     guint raw_len = json_array_get_length(json_node_get_array(result));
@@ -1222,11 +1783,12 @@ on_lsp_outgoing_calls_cb(JsonNode *result, const char *error, gpointer user_data
     SymDef *def = ide_strip_graph_resolve_symbol(g, ce->name, canon, e->kind == IDE_STRIP_SYM_TYPE);
     if (def != NULL) {
       e->end_line = def->end_line;
-      e->child_count = ide_strip_graph_compute_child_count(g, def, file_cache, NULL, NULL, 0);
+      e->child_count = ide_strip_graph_compute_child_count(g, def, &file_cache, NULL, NULL, 0);
     }
     g_ptr_array_add(entries, e);
   }
 
+  ide_strip_graph_file_cache_clear(&file_cache);
   g_ptr_array_sort(entries, entry_by_call_line_cmp);
   q->cb(entries, ext_suppressed, FALSE, q->user_data);
   strip_lsp_query_free(q);
@@ -1236,7 +1798,7 @@ static void
 on_lsp_prepare_call_hierarchy_cb(JsonNode *result, const char *error, gpointer user_data)
 {
   StripLspQuery *q = user_data;
-  if (g_cancellable_is_cancelled(q->alive)) {
+  if (q == NULL || kajo_alive_token_get(q->alive) == NULL) {
     strip_lsp_query_free(q);
     return;
   }
@@ -1311,8 +1873,7 @@ ide_strip_graph_query_lsp_async(IdeStripGraph       *g,
   guint utf16 = utf16_col_for_buf_line(buf, line0, col_1based);
 
   StripLspQuery *q = g_new0(StripLspQuery, 1);
-  q->graph = g;
-  q->alive = g_object_ref(g->alive);
+  q->alive = kajo_alive_token_ref(g->alive);
   q->lsp = lsp;
   q->buf = buf;
   q->source_path = g_strdup(path);

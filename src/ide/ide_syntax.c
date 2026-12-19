@@ -760,60 +760,19 @@ highlight_markdown_document(IdeTagCursor     *tc,
   }
 }
 
-/* ─── Tree-sitter path with bounded LRU cache ─── */
-
-/* Active buffer plus 3 most recently used buffers retain live TSTree + text. */
-#define IDE_TS_LRU_MAX 4u
+/* ─── Tree-sitter path with shared bounded LRU cache (ide_ts.c) ─── */
 
 typedef struct {
-  IdeTsDoc *doc;      /* NULL when evicted by LRU */
-  IdeTsLang lang;
-  GList    *lru_link; /* link in g_ts_lru while doc != NULL */
-} IdeTsState;
-
-static GQueue g_ts_lru = G_QUEUE_INIT;
+  gpointer owner; /* GtkSourceBuffer* registered in ide_ts_cache */
+} IdeTsOwnerGuard;
 
 static void
-ts_lru_unlink(IdeTsState *st)
+ide_ts_owner_guard_free(gpointer data)
 {
-  if (st != NULL && st->lru_link != NULL) {
-    g_queue_delete_link(&g_ts_lru, st->lru_link);
-    st->lru_link = NULL;
-  }
-}
-
-static void
-ts_lru_touch_and_evict(IdeTsState *st)
-{
-  if (st == NULL || st->doc == NULL) {
-    return;
-  }
-  if (st->lru_link != NULL) {
-    g_queue_unlink(&g_ts_lru, st->lru_link);
-    g_queue_push_head_link(&g_ts_lru, st->lru_link);
-  } else {
-    g_queue_push_head(&g_ts_lru, st);
-    st->lru_link = g_ts_lru.head;
-  }
-
-  while (g_ts_lru.length > IDE_TS_LRU_MAX) {
-    IdeTsState *victim = g_queue_pop_tail(&g_ts_lru);
-    if (victim == NULL) {
-      break;
-    }
-    victim->lru_link = NULL;
-    g_clear_pointer(&victim->doc, ide_ts_doc_free);
-  }
-}
-
-static void
-ide_ts_state_free(gpointer data)
-{
-  IdeTsState *st = data;
-  if (st != NULL) {
-    ts_lru_unlink(st);
-    g_clear_pointer(&st->doc, ide_ts_doc_free);
-    g_free(st);
+  IdeTsOwnerGuard *g = data;
+  if (g != NULL) {
+    ide_ts_cache_remove_owner(g->owner);
+    g_free(g);
   }
 }
 
@@ -847,12 +806,7 @@ apply_ts_token(gsize start, gsize end, IdeTsToken token, gpointer user_data)
 const IdeTsDoc *
 ide_highlight_get_ts_doc(GtkSourceBuffer *sbuf)
 {
-  IdeTsState *st = sbuf != NULL ? g_object_get_data(G_OBJECT(sbuf), "ide-ts-state") : NULL;
-  if (st != NULL && st->doc != NULL) {
-    ts_lru_touch_and_evict(st);
-    return st->doc;
-  }
-  return NULL;
+  return ide_ts_cache_get_owner(sbuf);
 }
 
 gboolean
@@ -861,9 +815,8 @@ ide_highlight_ts_is_evicted(GtkSourceBuffer *sbuf, const char *file_path)
   if (sbuf == NULL) {
     return FALSE;
   }
-  IdeTsState *st = g_object_get_data(G_OBJECT(sbuf), "ide-ts-state");
-  if (st != NULL) {
-    return st->doc == NULL;
+  if (g_object_get_data(G_OBJECT(sbuf), "ide-ts-state") != NULL) {
+    return ide_ts_cache_owner_is_evicted(sbuf);
   }
   /* Also handle a non-empty buffer whose TS language is available but not yet parsed. */
   if (file_path != NULL && ide_ts_lang_for_path(file_path) != IDE_TS_LANG_NONE) {
@@ -875,31 +828,26 @@ ide_highlight_ts_is_evicted(GtkSourceBuffer *sbuf, const char *file_path)
 void
 ide_highlight_touch_ts(GtkSourceBuffer *sbuf)
 {
-  if (sbuf == NULL) {
-    return;
-  }
-  IdeTsState *st = g_object_get_data(G_OBJECT(sbuf), "ide-ts-state");
-  if (st != NULL && st->doc != NULL) {
-    ts_lru_touch_and_evict(st);
-  }
+  ide_ts_cache_touch_owner(sbuf);
 }
 
 guint
 ide_highlight_get_ts_lru_count(void)
 {
-  return g_ts_lru.length;
+  return ide_ts_cache_count();
 }
 
 guint
 ide_highlight_get_ts_lru_capacity(void)
 {
-  return IDE_TS_LRU_MAX;
+  return ide_ts_cache_capacity();
 }
 
 /* Parses (incrementally) and re-tags only the dirty region. Returns FALSE when
  * the language has no usable grammar so the caller can use the lexer. */
 static gboolean
 highlight_with_treesitter(GtkSourceBuffer  *sbuf,
+                          const char       *file_path,
                           IdeTsLang         lang,
                           const IdeSynTags *tags,
                           const char       *text,
@@ -908,32 +856,17 @@ highlight_with_treesitter(GtkSourceBuffer  *sbuf,
                           gsize             n_edits)
 {
   GtkTextBuffer *tbuf = GTK_TEXT_BUFFER(sbuf);
-  IdeTsState *st = g_object_get_data(G_OBJECT(sbuf), "ide-ts-state");
-
-  if (st != NULL && st->lang != lang) {
-    g_object_set_data(G_OBJECT(sbuf), "ide-ts-state", NULL);
-    st = NULL;
-  }
-  if (st == NULL) {
-    st = g_new0(IdeTsState, 1);
-    st->lang = lang;
-    g_object_set_data_full(G_OBJECT(sbuf), "ide-ts-state", st, ide_ts_state_free);
+  if (g_object_get_data(G_OBJECT(sbuf), "ide-ts-state") == NULL) {
+    IdeTsOwnerGuard *guard = g_new0(IdeTsOwnerGuard, 1);
+    guard->owner = sbuf;
+    g_object_set_data_full(G_OBJECT(sbuf), "ide-ts-state", guard, ide_ts_owner_guard_free);
   }
 
-  gboolean fresh = (st->doc == NULL);
-  if (fresh) {
-    IdeTsDoc *doc = ide_ts_doc_new(lang);
-    if (doc == NULL) {
-      g_object_set_data(G_OBJECT(sbuf), "ide-ts-state", NULL);
-      return FALSE;
-    }
-    st->doc = doc;
-  }
-
-  ts_lru_touch_and_evict(st);
-
+  gboolean fresh = (ide_ts_cache_get_owner(sbuf) == NULL);
   gsize ds = 0, de = 0;
-  if (!ide_ts_doc_update_edits(st->doc, text, len, fresh ? NULL : edits, fresh ? 0 : n_edits, &ds, &de)) {
+  const IdeTsDoc *doc = ide_ts_cache_update_owner(sbuf, file_path, lang, text, len,
+                                                  edits, n_edits, &ds, &de);
+  if (doc == NULL) {
     g_object_set_data(G_OBJECT(sbuf), "ide-ts-state", NULL);
     return FALSE;
   }
@@ -967,7 +900,7 @@ highlight_with_treesitter(GtkSourceBuffer  *sbuf,
   tc.cur_iter = it_start;
 
   IdeTsApply ap = { &tc, tags, text };
-  ide_ts_doc_walk(st->doc, ds, de, apply_ts_token, &ap);
+  ide_ts_doc_walk(doc, ds, de, apply_ts_token, &ap);
   return TRUE;
 }
 
@@ -1058,7 +991,7 @@ ide_highlight_source_buffer_with_edits(GtkSourceBuffer *sbuf,
 
   IdeTsLang ts_lang = ide_ts_lang_for_path(file_path);
   if (ts_lang != IDE_TS_LANG_NONE &&
-      highlight_with_treesitter(sbuf, ts_lang, &tags, text, len, edits, n_edits)) {
+      highlight_with_treesitter(sbuf, file_path, ts_lang, &tags, text, len, edits, n_edits)) {
     return;
   }
   g_object_set_data(G_OBJECT(sbuf), "ide-ts-state", NULL);

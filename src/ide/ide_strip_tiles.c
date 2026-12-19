@@ -175,7 +175,85 @@ ide_strip_tiles_schedule_viewport_band(IdeStripView *sv)
   sv->debounce_id = g_timeout_add(STRIP_DEBOUNCE_MS, on_viewport_debounce_timeout, sv);
 }
 
-/* ═══════════════════════════ Async LSP Enrichment & Target Extraction ═══════════════════════════ */
+/* ═══════════════════════════ Async Indexing, IMPACT & LSP Enrichment ═══════════════════════════ */
+
+static void
+strip_async_ctx_free(gpointer data)
+{
+  StripAsyncCtx *ctx = data;
+  if (ctx == NULL) {
+    return;
+  }
+  g_clear_pointer(&ctx->alive, kajo_alive_token_unref);
+  g_free(ctx);
+}
+
+static void
+on_graph_index_ready(IdeStripGraph *g G_GNUC_UNUSED,
+                     gboolean       cancelled,
+                     gpointer       user_data)
+{
+  StripAsyncCtx *ctx = user_data;
+  IdeStripView *sv = ctx != NULL ? kajo_alive_token_get(ctx->alive) : NULL;
+  if (sv == NULL || cancelled || sv->model == NULL || !sv->model->strip_active) {
+    return;
+  }
+  if (sv->query_gen != ctx->gen) {
+    return;
+  }
+  ide_strip_tiles_refresh_d1(sv);
+}
+
+static void
+on_impact_d1_ready(GPtrArray *entries,
+                   guint      ext_suppressed,
+                   gboolean   is_fallback,
+                   gpointer   user_data)
+{
+  StripAsyncCtx *ctx = user_data;
+  IdeStripView *sv = ctx != NULL ? kajo_alive_token_get(ctx->alive) : NULL;
+  if (sv == NULL || sv->model == NULL || sv->query_gen != ctx->gen) {
+    return;
+  }
+  IdeStripTrail *trail = ide_strip_model_get_active_trail(sv->model);
+  if (trail == NULL || trail->lens != ctx->lens) {
+    return;
+  }
+
+  GPtrArray *tiles = graph_entries_to_tiles(sv, entries);
+  ide_strip_trail_set_d1_tiles(trail, tiles, ext_suppressed, is_fallback);
+  ide_strip_view_rebuild_toolbar(sv);
+  ide_strip_tiles_rebuild_d1(sv);
+  ide_strip_tiles_run_viewport_band(sv, FALSE);
+  ide_strip_tiles_refresh_d2(sv);
+}
+
+static void
+on_impact_d2_ready(GPtrArray *entries,
+                   guint      ext_suppressed G_GNUC_UNUSED,
+                   gboolean   is_fallback G_GNUC_UNUSED,
+                   gpointer   user_data)
+{
+  StripAsyncCtx *ctx = user_data;
+  IdeStripView *sv = ctx != NULL ? kajo_alive_token_get(ctx->alive) : NULL;
+  if (sv == NULL || sv->model == NULL || sv->d2_query_gen != ctx->gen) {
+    return;
+  }
+  IdeStripTrail *trail = ide_strip_model_get_active_trail(sv->model);
+  if (trail == NULL) {
+    return;
+  }
+
+  GPtrArray *tiles = graph_entries_to_tiles(sv, entries);
+  ide_strip_trail_set_d2_tiles(trail, tiles);
+  ide_strip_tiles_rebuild_d2(sv);
+  if (sv->bridge_overlay != NULL) {
+    gtk_widget_queue_draw(sv->bridge_overlay);
+  }
+  if (sv->overview_canvas != NULL && trail->overview_mode) {
+    gtk_widget_queue_draw(sv->overview_canvas);
+  }
+}
 
 static void
 on_lsp_targets_ready(GPtrArray *entries,
@@ -183,21 +261,14 @@ on_lsp_targets_ready(GPtrArray *entries,
                      gboolean   is_fallback,
                      gpointer   user_data)
 {
-  StripLspCtx *ctx = user_data;
+  StripAsyncCtx *ctx = user_data;
   if (ctx == NULL) {
     return;
   }
-  if (g_cancellable_is_cancelled(ctx->alive)) {
-    g_object_unref(ctx->alive);
-    g_free(ctx);
-    return;
-  }
-
-  IdeStripView *sv = ctx->sv;
+  IdeStripView *sv = kajo_alive_token_get(ctx->alive);
   guint64 gen = ctx->gen;
   IdeStripLens lens = ctx->lens;
-  g_object_unref(ctx->alive);
-  g_free(ctx);
+  strip_async_ctx_free(ctx);
 
   if (sv == NULL || sv->query_gen != gen) {
     return;
@@ -235,16 +306,51 @@ ide_strip_tiles_refresh_d1(IdeStripView *sv)
   }
 
   sv->query_gen++;
+  sv->d2_query_gen++;
   guint ext_suppressed = 0;
   gboolean lsp_ready = (sv->lsp != NULL && sv->d0_buf != NULL &&
                         ide_lsp_manager_is_ready(sv->lsp, sv->d0_buf));
   gboolean using_fallback = !lsp_ready;
 
+  /* Never block the GTK main thread with synchronous workspace traversal:
+   * kick off a background GTask scan and populate tiles once the snapshot lands. */
+  if (!ide_strip_graph_is_indexed(sv->graph)) {
+    ide_strip_trail_set_d1_tiles(trail, NULL, 0, using_fallback);
+    ide_strip_trail_set_d2_tiles(trail, NULL);
+    ide_strip_view_rebuild_toolbar(sv);
+    ide_strip_tiles_rebuild_d1(sv);
+    ide_strip_tiles_rebuild_d2(sv);
+
+    StripAsyncCtx *ictx = g_new0(StripAsyncCtx, 1);
+    ictx->alive = kajo_alive_token_ref(sv->alive);
+    ictx->gen = sv->query_gen;
+    ictx->lens = trail->lens;
+    ide_strip_graph_index_async(sv->graph, on_graph_index_ready, ictx, strip_async_ctx_free);
+    return;
+  }
+
+  gboolean impact_async_launched = FALSE;
   GPtrArray *entries = NULL;
   if (trail->lens == IDE_STRIP_LENS_DIFF) {
     GPtrArray *open_bufs = sv->get_bufs_cb != NULL ? sv->get_bufs_cb(sv->user_data) : NULL;
     entries = ide_strip_graph_extract_diff_targets(sv->graph, open_bufs);
     using_fallback = FALSE;
+  } else if (trail->lens == IDE_STRIP_LENS_IMPACT) {
+    /* Never run IMPACT fallback synchronously on the GTK main thread. */
+    if (!lsp_ready && trail->root_tile != NULL && trail->root_tile->file_path != NULL) {
+      g_autofree char *text = sv->d0_buf != NULL ? ide_buffer_get_text(sv->d0_buf) : NULL;
+      guint s_line = (trail->root_tile->start_line > 0 &&
+                      trail->root_tile->kind != IDE_STRIP_TILE_FILE)
+                       ? trail->root_tile->start_line
+                       : ide_strip_view_get_d0_cursor_line(sv);
+      StripAsyncCtx *fctx = g_new0(StripAsyncCtx, 1);
+      fctx->alive = kajo_alive_token_ref(sv->alive);
+      fctx->gen = sv->query_gen;
+      fctx->lens = trail->lens;
+      impact_async_launched = ide_strip_graph_extract_impact_fallback_async(
+          sv->graph, trail->root_tile->file_path, text, s_line,
+          on_impact_d1_ready, fctx, strip_async_ctx_free);
+    }
   } else if (trail->root_tile != NULL && trail->root_tile->file_path != NULL) {
     g_autofree char *text = NULL;
     if (sv->d0_buf != NULL) {
@@ -268,7 +374,9 @@ ide_strip_tiles_refresh_d1(IdeStripView *sv)
   ide_strip_view_rebuild_toolbar(sv);
   ide_strip_tiles_rebuild_d1(sv);
   ide_strip_tiles_run_viewport_band(sv, FALSE);
-  ide_strip_tiles_refresh_d2(sv);
+  if (!impact_async_launched) {
+    ide_strip_tiles_refresh_d2(sv);
+  }
 
   /* Async LSP enrichment for CALLS / IMPACT when a ready server handles D0 */
   if (lsp_ready &&
@@ -282,9 +390,8 @@ ide_strip_tiles_refresh_d1(IdeStripView *sv)
       q_line = ide_strip_view_get_d0_cursor_line(sv);
       q_col = ide_strip_view_get_d0_cursor_col(sv);
     }
-    StripLspCtx *ctx = g_new0(StripLspCtx, 1);
-    ctx->sv = sv;
-    ctx->alive = g_object_ref(sv->alive);
+    StripAsyncCtx *ctx = g_new0(StripAsyncCtx, 1);
+    ctx->alive = kajo_alive_token_ref(sv->alive);
     ctx->gen = sv->query_gen;
     ctx->lens = trail->lens;
 
@@ -296,8 +403,7 @@ ide_strip_tiles_refresh_d1(IdeStripView *sv)
                                          (int)trail->lens,
                                          on_lsp_targets_ready,
                                          ctx)) {
-      g_object_unref(ctx->alive);
-      g_free(ctx);
+      strip_async_ctx_free(ctx);
     }
   }
 }
@@ -313,7 +419,10 @@ ide_strip_tiles_refresh_d2(IdeStripView *sv)
     return;
   }
 
-  if (trail->d1_tiles == NULL ||
+  sv->d2_query_gen++;
+
+  if (!ide_strip_graph_is_indexed(sv->graph) ||
+      trail->d1_tiles == NULL ||
       trail->active_d1_idx < 0 ||
       (guint)trail->active_d1_idx >= trail->d1_tiles->len) {
     ide_strip_trail_set_d2_tiles(trail, NULL);
@@ -337,6 +446,20 @@ ide_strip_tiles_refresh_d2(IdeStripView *sv)
   int d2_lens = (trail->lens == IDE_STRIP_LENS_DIFF)
                   ? IDE_STRIP_GRAPH_LENS_CALLS
                   : (int)trail->lens;
+  if (d2_lens == IDE_STRIP_GRAPH_LENS_IMPACT) {
+    StripAsyncCtx *d2ctx = g_new0(StripAsyncCtx, 1);
+    d2ctx->alive = kajo_alive_token_ref(sv->alive);
+    d2ctx->gen = sv->d2_query_gen;
+    d2ctx->lens = trail->lens;
+    if (!ide_strip_graph_extract_impact_fallback_async(
+            sv->graph, active_d1->file_path, override_text, active_d1->start_line,
+            on_impact_d2_ready, d2ctx, strip_async_ctx_free)) {
+      ide_strip_trail_set_d2_tiles(trail, NULL);
+      ide_strip_tiles_rebuild_d2(sv);
+    }
+    return;
+  }
+
   guint d2_ext = 0;
   GPtrArray *entries = ide_strip_graph_extract_targets(sv->graph,
                                                        active_d1->file_path,

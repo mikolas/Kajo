@@ -1,4 +1,6 @@
 #include "../src/ide/ide_strip_graph.h"
+#include "../src/ide/ide_strip_graph_private.h"
+#include "../src/ide/ide_ts.h"
 #include <glib.h>
 #include <stdio.h>
 #include <string.h>
@@ -492,6 +494,253 @@ test_lsp_async_queries_and_cancellation(void)
   g_unsetenv("KAJO_LSP_MOCK_CMD");
 }
 
+/* 7. Bounded file_cache LRU eviction and streaming IMPACT fallback */
+static void
+test_bounded_file_cache_eviction_and_impact_streaming(void)
+{
+  g_autofree char *ws = g_dir_make_tmp("kajo-strip-fcache-XXXXXX", NULL);
+
+  const char *leaf_c =
+      "void shared_leaf(void)\n"
+      "{\n"
+      "  int x = 1;\n"
+      "}\n";
+  write_file_helper(ws, "src/leaf.c", leaf_c);
+
+  const guint n_files = 40;
+  for (guint i = 0; i < n_files; i++) {
+    g_autofree char *rel = g_strdup_printf("src/caller_%02u.c", i);
+    g_autofree char *src = g_strdup_printf(
+        "void shared_leaf(void);\n"
+        "static void local_helper_%02u(void) {}\n"
+        "void caller_fn_%02u(void)\n"
+        "{\n"
+        "  local_helper_%02u();\n"
+        "  shared_leaf();\n"
+        "}\n",
+        i, i, i);
+    write_file_helper(ws, rel, src);
+  }
+
+  /* Direct StripFileLruCache eviction verification */
+  StripFileLruCache small_cache;
+  ide_strip_graph_file_cache_init(&small_cache, 4u);
+  for (guint i = 0; i < 12; i++) {
+    g_autofree char *base = g_strdup_printf("caller_%02u.c", i);
+    g_autofree char *path = g_build_filename(ws, "src", base, NULL);
+    const CachedFileText *cf = ide_strip_graph_file_cache_get(&small_cache, path, NULL, NULL, 0);
+    g_assert_nonnull(cf);
+    g_assert_cmpuint(small_cache.lru.length, <=, 4u);
+  }
+  g_assert_cmpuint(small_cache.peak_entries, ==, 4u);
+  g_assert_cmpuint(small_cache.evictions, ==, 8u);
+  ide_strip_graph_file_cache_clear(&small_cache);
+
+  /* Streaming IMPACT fallback across 40 files with bounded cache */
+  IdeStripGraph *g = ide_strip_graph_new(ws);
+  ide_strip_graph_ensure_indexed(g);
+  g_assert_cmpuint(ide_strip_graph_file_count(g), ==, n_files + 1);
+
+  g_autofree char *leaf_path = g_build_filename(ws, "src/leaf.c", NULL);
+  g_autofree char *canon_leaf = ide_strip_graph_canonicalize_dir(leaf_path);
+
+  StripFileLruCache impact_cache;
+  ide_strip_graph_file_cache_init(&impact_cache, STRIP_FILE_CACHE_MAX);
+  g_autoptr(GPtrArray) callers = ide_strip_graph_extract_impact_fallback(
+      g, canon_leaf, leaf_c, strlen(leaf_c), 2, &impact_cache);
+  g_assert_cmpuint(callers->len, ==, n_files);
+  g_assert_cmpuint(impact_cache.peak_entries, <=, STRIP_FILE_CACHE_MAX);
+  g_assert_cmpuint(impact_cache.lru.length, <=, STRIP_FILE_CACHE_MAX);
+  ide_strip_graph_file_cache_clear(&impact_cache);
+
+  ide_strip_graph_free(g);
+  rm_rf_simple(ws);
+}
+
+/* 8. Shared Tree-sitter LRU hits & single-parse sub-file target extraction */
+static void
+test_shared_ts_lru_hits_and_single_parse(void)
+{
+  if (!ide_ts_lang_available(IDE_TS_LANG_C)) {
+    g_test_skip("tree-sitter-c grammar not available");
+    return;
+  }
+
+  g_autofree char *ws = g_dir_make_tmp("kajo-strip-tslru-XXXXXX", NULL);
+  const char *src_a =
+      "static void helper_a(void) {}\n"
+      "static void helper_b(void) {}\n"
+      "void driver_a(void)\n"
+      "{\n"
+      "  helper_a();\n"
+      "  helper_b();\n"
+      "}\n";
+  const char *src_b =
+      "static void helper_c(void) {}\n"
+      "void driver_b(void)\n"
+      "{\n"
+      "  helper_c();\n"
+      "}\n";
+  write_file_helper(ws, "src/a.c", src_a);
+  write_file_helper(ws, "src/b.c", src_b);
+
+  g_autofree char *path_a = g_build_filename(ws, "src/a.c", NULL);
+  g_autofree char *path_b = g_build_filename(ws, "src/b.c", NULL);
+
+  IdeStripGraph *g = ide_strip_graph_new(ws);
+  ide_strip_graph_ensure_indexed(g);
+
+  ide_ts_cache_clear();
+  ide_ts_cache_reset_stats();
+
+  /* Sub-file range extraction on cache miss: MUST perform at most 1 parse (not 2) */
+  g_autoptr(GPtrArray) t1 = ide_strip_graph_extract_targets(
+      g, path_a, src_a, 3, 7, IDE_STRIP_GRAPH_LENS_CALLS, NULL);
+  g_assert_cmpuint(t1->len, ==, 2);
+  g_assert_cmpuint(ide_ts_cache_get_parse_count(), ==, 1);
+
+  /* Repeat sub-file extraction on same file+content: 0 parses, shared LRU hit */
+  g_autoptr(GPtrArray) t2 = ide_strip_graph_extract_targets(
+      g, path_a, src_a, 3, 7, IDE_STRIP_GRAPH_LENS_CALLS, NULL);
+  g_assert_cmpuint(t2->len, ==, 2);
+  g_assert_cmpuint(ide_ts_cache_get_parse_count(), ==, 1);
+  g_assert_cmpuint(ide_ts_cache_get_hit_count(), >=, 1);
+
+  /* Highlighting an IdeBuffer populates the shared LRU; Code Strip hits with 0 parses */
+  IdeBuffer *buf_b = ide_buffer_new(path_b);
+  ide_buffer_set_text(buf_b, src_b);
+  ide_buffer_flush_highlight(buf_b);
+
+  ide_ts_cache_reset_stats();
+  g_autoptr(GPtrArray) tb = ide_strip_graph_extract_targets(
+      g, path_b, src_b, 2, 5, IDE_STRIP_GRAPH_LENS_CALLS, NULL);
+  g_assert_cmpuint(tb->len, ==, 1);
+  g_assert_cmpuint(ide_ts_cache_get_parse_count(), ==, 0);
+  g_assert_cmpuint(ide_ts_cache_get_hit_count(), >=, 1);
+
+  /* Cache stays bounded at IDE_TS_CACHE_MAX */
+  for (guint i = 0; i < IDE_TS_CACHE_MAX + 3; i++) {
+    g_autofree char *rel = g_strdup_printf("src/extra_%u.c", i);
+    g_autofree char *code = g_strdup_printf("void extra_%u(void) { }\n", i);
+    write_file_helper(ws, rel, code);
+    g_autofree char *ep = g_build_filename(ws, rel, NULL);
+    g_assert_nonnull(ide_ts_cache_acquire(ep, IDE_TS_LANG_C, code, strlen(code)));
+    g_assert_cmpuint(ide_ts_cache_count(), <=, ide_ts_cache_capacity());
+  }
+
+  ide_buffer_free(buf_b);
+  ide_ts_cache_clear();
+  ide_strip_graph_free(g);
+  rm_rf_simple(ws);
+}
+
+/* 9. Async GTask indexing, IMPACT fallback, workspace switch & KajoAliveToken teardown */
+typedef struct {
+  gboolean done;
+  gboolean cancelled;
+  guint    files;
+} IndexProbe;
+
+static void
+on_index_probe_done(IdeStripGraph *g, gboolean cancelled, gpointer ud)
+{
+  IndexProbe *p = ud;
+  p->done = TRUE;
+  p->cancelled = cancelled;
+  p->files = g != NULL ? ide_strip_graph_file_count(g) : 0;
+}
+
+static void
+test_async_gtask_index_impact_and_cancellation(void)
+{
+  g_autofree char *ws1 = g_dir_make_tmp("kajo-strip-async1-XXXXXX", NULL);
+  g_autofree char *ws2 = g_dir_make_tmp("kajo-strip-async2-XXXXXX", NULL);
+
+  const char *ws1_a =
+      "void ws1_target(void) { int a = 1; }\n"
+      "void ws1_caller(void) { ws1_target(); }\n";
+  write_file_helper(ws1, "src/a.c", ws1_a);
+  for (guint i = 0; i < 30; i++) {
+    g_autofree char *rel = g_strdup_printf("src/pad_%02u.c", i);
+    g_autofree char *src = g_strdup_printf("void ws1_pad_%02u(void) { ws1_target(); }\n", i);
+    write_file_helper(ws1, rel, src);
+  }
+
+  const char *ws2_b = "void ws2_only_sym(void) {}\n";
+  write_file_helper(ws2, "src/b.c", ws2_b);
+
+  /* 1. Background GTask indexing completes asynchronously */
+  IdeStripGraph *g = ide_strip_graph_new(ws1);
+  g_assert_false(ide_strip_graph_is_indexed(g));
+  IndexProbe ip = { 0 };
+  ide_strip_graph_index_async(g, on_index_probe_done, &ip, NULL);
+  g_assert_true(ide_strip_graph_is_indexing(g));
+  SPIN_UNTIL(ip.done);
+  g_assert_false(ip.cancelled);
+  g_assert_true(ide_strip_graph_is_indexed(g));
+  g_assert_cmpuint(ip.files, ==, 31);
+
+  /* 2. Background GTask IMPACT fallback returns all callers */
+  g_autofree char *ws1_a_path = g_build_filename(ws1, "src/a.c", NULL);
+  AsyncProbe imp = { 0 };
+  g_assert_true(ide_strip_graph_extract_impact_fallback_async(
+      g, ws1_a_path, ws1_a, 1, on_strip_async_done, &imp, NULL));
+  SPIN_UNTIL(imp.done);
+  g_assert_true(imp.is_fallback);
+  g_assert_cmpuint(imp.count, ==, 31);
+  g_clear_pointer(&imp.first_name, g_free);
+
+  /* 3. Switching workspace root while indexing cancels stale scan */
+  ide_strip_graph_set_workspace_root(g, ws2);
+  g_assert_false(ide_strip_graph_is_indexed(g));
+  IndexProbe ip2 = { 0 };
+  ide_strip_graph_index_async(g, on_index_probe_done, &ip2, NULL);
+  SPIN_UNTIL(ip2.done);
+  g_assert_false(ip2.cancelled);
+  g_assert_cmpuint(ide_strip_graph_file_count(g), ==, 1);
+
+  /* 4. Workspace root switch while scan is in flight cancels waiter cleanly */
+  IdeStripGraph *g_switch = ide_strip_graph_new(ws1);
+  IndexProbe ip_stale = { 0 };
+  ide_strip_graph_index_async(g_switch, on_index_probe_done, &ip_stale, NULL);
+  ide_strip_graph_set_workspace_root(g_switch, ws2);
+  g_assert_true(ip_stale.done);
+  g_assert_true(ip_stale.cancelled);
+  IndexProbe ip_fresh = { 0 };
+  ide_strip_graph_index_async(g_switch, on_index_probe_done, &ip_fresh, NULL);
+  SPIN_UNTIL(ip_fresh.done);
+  g_assert_false(ip_fresh.cancelled);
+  g_assert_cmpuint(ide_strip_graph_file_count(g_switch), ==, 1);
+  ide_strip_graph_free(g_switch);
+
+  /* 5. Destroying IdeStripGraph during in-flight index & IMPACT exits safely via KajoAliveToken */
+  IdeStripGraph *g_teardown = ide_strip_graph_new(ws1);
+  IndexProbe ip_dead = { 0 };
+  ide_strip_graph_index_async(g_teardown, on_index_probe_done, &ip_dead, NULL);
+  ide_strip_graph_free(g_teardown);
+  for (int i = 0; i < 30; i++) {
+    g_main_context_iteration(NULL, FALSE);
+    g_usleep(3000);
+  }
+  g_assert_false(ip_dead.done);
+
+  IdeStripGraph *g_imp_dead = ide_strip_graph_new(ws1);
+  ide_strip_graph_ensure_indexed(g_imp_dead);
+  AsyncProbe imp_dead = { 0 };
+  g_assert_true(ide_strip_graph_extract_impact_fallback_async(
+      g_imp_dead, ws1_a_path, ws1_a, 1, on_strip_async_done, &imp_dead, NULL));
+  ide_strip_graph_free(g_imp_dead);
+  for (int i = 0; i < 30; i++) {
+    g_main_context_iteration(NULL, FALSE);
+    g_usleep(3000);
+  }
+  g_assert_false(imp_dead.done);
+
+  ide_strip_graph_free(g);
+  rm_rf_simple(ws1);
+  rm_rf_simple(ws2);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -504,5 +753,11 @@ main(int argc, char **argv)
   g_test_add_func("/ide/strip-graph/thousand-call-stress", test_thousand_call_stress);
   g_test_add_func("/ide/strip-graph/lsp-async-and-cancellation",
                   test_lsp_async_queries_and_cancellation);
+  g_test_add_func("/ide/strip-graph/bounded-file-cache-eviction",
+                  test_bounded_file_cache_eviction_and_impact_streaming);
+  g_test_add_func("/ide/strip-graph/shared-ts-lru-and-single-parse",
+                  test_shared_ts_lru_hits_and_single_parse);
+  g_test_add_func("/ide/strip-graph/async-gtask-and-alive-token-cancellation",
+                  test_async_gtask_index_impact_and_cancellation);
   return g_test_run();
 }

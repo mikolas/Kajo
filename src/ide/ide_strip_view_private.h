@@ -5,6 +5,7 @@
  * ide_strip_view.c, ide_strip_tiles.c, and ide_strip_canvas.c. Not a public API. */
 
 #include "ide_strip_view.h"
+#include "../common/alive_token.h"
 #include "../theme.h"
 #include "ide_gutter.h"
 
@@ -38,11 +39,10 @@ typedef struct {
 } OverviewHitbox;
 
 typedef struct {
-  IdeStripView *sv;
-  GCancellable *alive;
-  guint64       gen;
-  IdeStripLens  lens;
-} StripLspCtx;
+  KajoAliveToken *alive;
+  guint64         gen;
+  IdeStripLens    lens;
+} StripAsyncCtx;
 
 struct _IdeStripView {
   IdeStripModel        *model;
@@ -58,7 +58,7 @@ struct _IdeStripView {
   IdeStripCondBpCb      cond_bp_cb;
   gpointer              gutter_user_data;
 
-  GCancellable         *alive;
+  KajoAliveToken       *alive;
 
   /* Editor settings */
   char                 *font_family;
@@ -83,6 +83,7 @@ struct _IdeStripView {
 
   /* Async, timers & re-entrancy guards */
   guint64               query_gen;
+  guint64               d2_query_gen;
   guint                 debounce_id;
   guint                 tick_id;
   guint                 paned_idle_id;

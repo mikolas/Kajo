@@ -1054,7 +1054,7 @@ ide_strip_view_new(const char           *workspace_root,
   sv->status_cb = status_cb;
   sv->exit_cb = exit_cb;
   sv->user_data = user_data;
-  sv->alive = g_cancellable_new();
+  sv->alive = kajo_alive_token_new(sv);
 
   sv->font_family = g_strdup("Fira Code");
   sv->font_size_px = 13;
@@ -1078,10 +1078,10 @@ ide_strip_view_detach(IdeStripView *sv)
   if (sv == NULL) {
     return;
   }
-  if (sv->alive != NULL) {
-    g_cancellable_cancel(sv->alive);
-    g_clear_object(&sv->alive);
-  }
+  kajo_alive_token_invalidate(sv->alive);
+  sv->query_gen++;
+  sv->d2_query_gen++;
+  ide_strip_graph_cancel_async(sv->graph);
   if (sv->debounce_id != 0) {
     g_source_remove(sv->debounce_id);
     sv->debounce_id = 0;
@@ -1185,6 +1185,7 @@ ide_strip_view_free(IdeStripView *sv)
   g_clear_pointer(&sv->graph, ide_strip_graph_free);
   g_clear_pointer(&sv->model, ide_strip_model_free);
   g_free(sv->font_family);
+  g_clear_pointer(&sv->alive, kajo_alive_token_unref);
   g_free(sv);
 }
 
@@ -1294,9 +1295,13 @@ ide_strip_view_set_workspace_root(IdeStripView *sv, const char *workspace_root)
   if (sv == NULL) {
     return;
   }
+  sv->query_gen++;
+  sv->d2_query_gen++;
   ide_strip_graph_set_workspace_root(sv->graph, workspace_root);
   if (sv->model->strip_active && sv->d0_buf != NULL) {
     ide_strip_tiles_refresh_d1(sv);
+  } else if (sv->model->strip_active && !ide_strip_graph_is_indexed(sv->graph)) {
+    ide_strip_graph_index_async(sv->graph, NULL, NULL, NULL);
   }
 }
 
@@ -1313,6 +1318,8 @@ ide_strip_view_set_active(IdeStripView *sv, gboolean active)
     ide_strip_view_schedule_paned_layout(sv);
     if (sv->d0_buf != NULL) {
       ide_strip_tiles_refresh_d1(sv);
+    } else if (!ide_strip_graph_is_indexed(sv->graph)) {
+      ide_strip_graph_index_async(sv->graph, NULL, NULL, NULL);
     }
     ide_strip_view_rebuild_all_ui(sv);
   } else {
