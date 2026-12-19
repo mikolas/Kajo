@@ -74,21 +74,57 @@ void ExtractPathAndQuery(const std::string& url,
   *out_host_or_path = rest;
 }
 
+BookmarkCacheIndex BuildBookmarkCacheIndex(std::vector<ChromeBookmarkView> bookmarks) {
+  BookmarkCacheIndex out;
+  std::set<std::string> folders;
+  out.uri_to_index.reserve(bookmarks.size());
+  for (size_t i = 0; i < bookmarks.size(); ++i) {
+    const auto& bm = bookmarks[i];
+    if (!bm.folder.empty()) folders.insert(bm.folder);
+    if (!bm.url.empty()) out.uri_to_index[bm.url] = i;
+  }
+  out.bookmarks = std::make_shared<const std::vector<ChromeBookmarkView>>(std::move(bookmarks));
+  out.folders = std::make_shared<const std::vector<std::string>>(folders.begin(), folders.end());
+  return out;
+}
+
+void ApplyBookmarkIndexToSnapshot(const BookmarkCacheIndex& index,
+                                  ChromeStateSnapshot* snapshot) {
+  if (!snapshot) return;
+  snapshot->bookmarks = index.bookmarks ? index.bookmarks : EmptySharedVec<ChromeBookmarkView>();
+  snapshot->bookmark_folders = index.folders ? index.folders : EmptySharedVec<std::string>();
+  snapshot->is_bookmarked = false;
+  snapshot->active_bookmark = ChromeBookmarkView{};
+  if (!snapshot->active_url.empty() && index.bookmarks) {
+    const auto it = index.uri_to_index.find(snapshot->active_url);
+    if (it != index.uri_to_index.end() && it->second < index.bookmarks->size()) {
+      snapshot->is_bookmarked = true;
+      snapshot->active_bookmark = (*index.bookmarks)[it->second];
+    }
+  }
+}
+
 void ApplyBookmarkCacheToSnapshot(const std::vector<ChromeBookmarkView>& cached_bookmarks,
                                   ChromeStateSnapshot* snapshot) {
   if (!snapshot) return;
-  snapshot->bookmarks = cached_bookmarks;
-  snapshot->is_bookmarked = false;
-  snapshot->active_bookmark = ChromeBookmarkView{};
-  std::set<std::string> folders;
-  for (const auto& bm : cached_bookmarks) {
-    if (!bm.folder.empty()) folders.insert(bm.folder);
-    if (!snapshot->active_url.empty() && bm.url == snapshot->active_url) {
-      snapshot->is_bookmarked = true;
-      snapshot->active_bookmark = bm;
-    }
-  }
-  snapshot->bookmark_folders.assign(folders.begin(), folders.end());
+  ApplyBookmarkIndexToSnapshot(BuildBookmarkCacheIndex(cached_bookmarks), snapshot);
+}
+
+void TrimRetainedDownloads(std::vector<ChromeDownloadView>* downloads,
+                           size_t max_finished) {
+  if (!downloads) return;
+  size_t finished_kept = 0;
+  downloads->erase(
+      std::remove_if(downloads->begin(), downloads->end(),
+                     [&finished_kept, max_finished](const ChromeDownloadView& d) {
+                       if (d.in_progress) return false;
+                       if (finished_kept < max_finished) {
+                         ++finished_kept;
+                         return false;
+                       }
+                       return true;
+                     }),
+      downloads->end());
 }
 
 void ChromeStateStore::Update(const ChromeStateSnapshot& snapshot) {
@@ -115,7 +151,8 @@ ChromeStateSnapshot ChromeStateStore::Snapshot() const {
 
 std::string ChromeStateStore::RenderThemeCss() const {
   const auto sp = SnapshotPtr();
-  const ChromeStateSnapshot& s = *sp;
+  static const ChromeStateSnapshot kEmpty;
+  const ChromeStateSnapshot& s = sp ? *sp : kEmpty;
   std::string accent = s.private_mode ? "#b146c2" :
                        (!s.profile_accent.empty() ? s.profile_accent : s.accent_color);
   accent = SanitizeHexColor(accent, "#0078d4");
@@ -380,16 +417,22 @@ void AppendTabsArrayJson(std::ostringstream& o, const std::vector<ChromeTabView>
 
 }  // namespace
 
-std::string ChromeStateStore::SnapshotJson(ChromeJsonScope scope) const {
-  const auto sp = SnapshotPtr();
-  const ChromeStateSnapshot& s = *sp;
+std::string SerializeSnapshotJson(const ChromeStateSnapshot& s, ChromeJsonScope scope) {
+  static const std::vector<ChromeDownloadView> kEmptyDownloads;
+  static const std::vector<std::string> kEmptyStrings;
+  static const std::vector<ChromeSavedPermissionView> kEmptySavedPerms;
+  static const std::vector<ChromeWebAppView> kEmptyWebApps;
+  const auto& downloads = s.downloads ? *s.downloads : kEmptyDownloads;
+  const auto& bookmark_folders = s.bookmark_folders ? *s.bookmark_folders : kEmptyStrings;
+  const auto& saved_permissions = s.saved_permissions ? *s.saved_permissions : kEmptySavedPerms;
+  const auto& webapps = s.webapps ? *s.webapps : kEmptyWebApps;
   std::ostringstream o;
 
   if (scope == ChromeJsonScope::DOWNLOADS) {
     o << "{\"downloads_filter\":\"" << JsonEscape(s.downloads_filter) << "\","
       << "\"downloads_search_query\":\"" << JsonEscape(s.downloads_search_query) << "\","
       << "\"downloads\":";
-    AppendDownloadsArrayJson(o, s.downloads);
+    AppendDownloadsArrayJson(o, downloads);
     o << "}";
     return o.str();
   }
@@ -448,14 +491,14 @@ std::string ChromeStateStore::SnapshotJson(ChromeJsonScope scope) const {
     } else if (mode == "downloads") {
       o << ",\"download_dir\":\"" << JsonEscape(s.download_dir) << "\""
         << ",\"downloads\":";
-      AppendDownloadsArrayJson(o, s.downloads);
+      AppendDownloadsArrayJson(o, downloads);
     } else if (mode == "bookmark") {
       o << ",\"active_title\":\"" << JsonEscape(s.active_title) << "\""
         << ",\"active_url\":\"" << JsonEscape(s.active_url) << "\""
         << ",\"active_bookmark\":";
       AppendActiveBookmarkJson(o, s.active_bookmark);
       o << ",\"bookmark_folders\":";
-      AppendStringArrayJson(o, s.bookmark_folders);
+      AppendStringArrayJson(o, bookmark_folders);
     } else if (mode == "install_app") {
       o << ",\"active_title\":\"" << JsonEscape(s.active_title) << "\""
         << ",\"active_host\":\"" << JsonEscape(s.active_host) << "\""
@@ -545,8 +588,8 @@ std::string ChromeStateStore::SnapshotJson(ChromeJsonScope scope) const {
       o << "{}";
     }
     o << "],\"downloads\":[";
-    for (size_t i = 0; i < s.downloads.size(); ++i) {
-      const auto& d = s.downloads[i];
+    for (size_t i = 0; i < downloads.size(); ++i) {
+      const auto& d = downloads[i];
       if (i) o << ",";
       o << "{\"in_progress\":" << (d.in_progress ? "true" : "false")
         << ",\"percent\":" << d.percent << "}";
@@ -584,7 +627,7 @@ std::string ChromeStateStore::SnapshotJson(ChromeJsonScope scope) const {
   o << "\"downloads_filter\":\"" << JsonEscape(s.downloads_filter) << "\",";
   o << "\"downloads_search_query\":\"" << JsonEscape(s.downloads_search_query) << "\",";
   o << "\"downloads\":";
-  AppendDownloadsArrayJson(o, s.downloads);
+  AppendDownloadsArrayJson(o, downloads);
   o << ",";
 
   o << "\"media_streams\":";
@@ -612,7 +655,7 @@ std::string ChromeStateStore::SnapshotJson(ChromeJsonScope scope) const {
   o << ",";
 
   o << "\"bookmark_folders\":";
-  AppendStringArrayJson(o, s.bookmark_folders);
+  AppendStringArrayJson(o, bookmark_folders);
   o << ",";
 
   o << "\"active_permission\":";
@@ -640,8 +683,8 @@ std::string ChromeStateStore::SnapshotJson(ChromeJsonScope scope) const {
   o << ",";
 
   o << "\"saved_permissions\":[";
-  for (size_t i = 0; i < s.saved_permissions.size(); ++i) {
-    const auto& sp_item = s.saved_permissions[i];
+  for (size_t i = 0; i < saved_permissions.size(); ++i) {
+    const auto& sp_item = saved_permissions[i];
     if (i) o << ",";
     o << "{\"origin\":\"" << JsonEscape(sp_item.origin) << "\""
       << ",\"perm_key\":\"" << JsonEscape(sp_item.perm_key) << "\""
@@ -651,8 +694,8 @@ std::string ChromeStateStore::SnapshotJson(ChromeJsonScope scope) const {
   o << "],";
 
   o << "\"webapps\":[";
-  for (size_t i = 0; i < s.webapps.size(); ++i) {
-    const auto& wa = s.webapps[i];
+  for (size_t i = 0; i < webapps.size(); ++i) {
+    const auto& wa = webapps[i];
     if (i) o << ",";
     o << "{\"id\":\"" << JsonEscape(wa.id) << "\""
       << ",\"name\":\"" << JsonEscape(wa.name) << "\""
@@ -669,6 +712,12 @@ std::string ChromeStateStore::SnapshotJson(ChromeJsonScope scope) const {
 
   o << "}";
   return o.str();
+}
+
+std::string ChromeStateStore::SnapshotJson(ChromeJsonScope scope) const {
+  const auto sp = SnapshotPtr();
+  static const ChromeStateSnapshot kEmpty;
+  return SerializeSnapshotJson(sp ? *sp : kEmpty, scope);
 }
 
 }  // namespace kajo_web

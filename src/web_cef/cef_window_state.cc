@@ -225,7 +225,18 @@ void KajoBrowserWindow::PushStateImmediate(bool force_overlays) {
     }
   }
 
-  ApplyBookmarkCacheToSnapshot(cached_bookmarks_, &s);
+  s.bookmarks = cached_bookmarks_ ? cached_bookmarks_ : EmptySharedVec<ChromeBookmarkView>();
+  s.bookmark_folders =
+      cached_bookmark_folders_ ? cached_bookmark_folders_ : EmptySharedVec<std::string>();
+  s.is_bookmarked = false;
+  s.active_bookmark = ChromeBookmarkView{};
+  if (!s.active_url.empty() && cached_bookmarks_) {
+    const auto bm_it = cached_bookmark_uris_.find(s.active_url);
+    if (bm_it != cached_bookmark_uris_.end() && bm_it->second < cached_bookmarks_->size()) {
+      s.is_bookmarked = true;
+      s.active_bookmark = (*cached_bookmarks_)[bm_it->second];
+    }
+  }
   if (!pending_permissions_.empty()) {
     const auto& p = pending_permissions_.front();
     s.active_permission = {p.req_id, p.origin, p.label, p.perm_key};
@@ -263,7 +274,8 @@ void KajoBrowserWindow::PushStateImmediate(bool force_overlays) {
     s.active_unresponsive.title = act->title ? act->title : "";
     s.active_unresponsive.url = act->uri ? act->uri : "";
   }
-  s.recent_history = cached_recent_history_;
+  s.recent_history =
+      cached_recent_history_ ? cached_recent_history_ : EmptySharedVec<ChromeHistoryView>();
   if (storage_ && !history_query_.empty()) {
     s.history_search_query = history_query_;
     s.history_query_results = history_results_;
@@ -273,12 +285,23 @@ void KajoBrowserWindow::PushStateImmediate(bool force_overlays) {
   s.download_dir = download_dir_;
   s.downloads_filter = downloads_filter_;
   s.downloads_search_query = downloads_search_query_;
-  s.downloads = downloads_;
+  if (!cached_downloads_snapshot_) {
+    cached_downloads_snapshot_ =
+        std::make_shared<const std::vector<ChromeDownloadView>>(downloads_);
+  }
+  s.downloads = cached_downloads_snapshot_;
   if (coord_ && coord_->SharedPermissions()) {
-    for (const auto& pe : coord_->SharedPermissions()->ListEntries()) {
-      s.saved_permissions.push_back(
-          {pe.origin, pe.perm_key, FormatPermissionKeyLabel(pe.perm_key), pe.allow});
+    const uint64_t perm_ver = coord_->SharedPermissions()->Version();
+    if (!cached_saved_permissions_ || cached_permissions_version_ != perm_ver) {
+      auto perms = std::make_shared<std::vector<ChromeSavedPermissionView>>();
+      for (const auto& pe : coord_->SharedPermissions()->ListEntries()) {
+        perms->push_back(
+            {pe.origin, pe.perm_key, FormatPermissionKeyLabel(pe.perm_key), pe.allow});
+      }
+      cached_saved_permissions_ = std::move(perms);
+      cached_permissions_version_ = perm_ver;
     }
+    s.saved_permissions = cached_saved_permissions_;
   }
   s.install_draft = install_draft_;
   if (coord_ && coord_->AppStore()) {
@@ -290,25 +313,33 @@ void KajoBrowserWindow::PushStateImmediate(bool force_overlays) {
       s.install_draft.already_installed = false;
       s.install_draft.existing_id.clear();
     }
-    for (const auto& wa : coord_->AppStore()->List()) {
-      ChromeWebAppView wv;
-      wv.id = wa.id;
-      wv.name = wa.name;
-      wv.start_url = wa.start_url;
-      wv.scope = wa.scope;
-      wv.theme_color = wa.theme_color;
-      wv.icon_url = wa.icon_url;
-      wv.icon_path = wa.icon_path;
-      wv.desktop_id = wa.desktop_id;
-      wv.wayland_app_id = wa.wayland_app_id;
-      wv.last_launched_epoch = wa.last_launched_epoch;
-      s.webapps.push_back(std::move(wv));
+    const uint64_t app_ver = coord_->AppStore()->Version();
+    if (!cached_webapps_ || cached_webapps_version_ != app_ver) {
+      auto apps = std::make_shared<std::vector<ChromeWebAppView>>();
+      for (const auto& wa : coord_->AppStore()->List()) {
+        ChromeWebAppView wv;
+        wv.id = wa.id;
+        wv.name = wa.name;
+        wv.start_url = wa.start_url;
+        wv.scope = wa.scope;
+        wv.theme_color = wa.theme_color;
+        wv.icon_url = wa.icon_url;
+        wv.icon_path = wa.icon_path;
+        wv.desktop_id = wa.desktop_id;
+        wv.wayland_app_id = wa.wayland_app_id;
+        wv.last_launched_epoch = wa.last_launched_epoch;
+        apps->push_back(std::move(wv));
+      }
+      cached_webapps_ = std::move(apps);
+      cached_webapps_version_ = app_ver;
     }
+    s.webapps = cached_webapps_;
   }
   s.autocomplete = ac_results_;
   s.palette_results = palette_results_;
 
-  store_->Update(std::move(sp));
+  std::shared_ptr<const ChromeStateSnapshot> published = std::move(sp);
+  store_->Update(published);
 
   if (force_overlays) {
     last_infobar_json_.clear();
@@ -328,14 +359,14 @@ void KajoBrowserWindow::PushStateImmediate(bool force_overlays) {
   };
 
   if (topbar_browser_ && topbar_browser_->GetMainFrame()) {
-    const std::string top_json = store_->SnapshotJson(ChromeJsonScope::TOPBAR);
+    const std::string top_json = SerializeSnapshotJson(*published, ChromeJsonScope::TOPBAR);
     if (top_json != last_topbar_json_) {
       last_topbar_json_ = top_json;
       push_js(topbar_browser_, "window.__kajoApply && window.__kajoApply(" + top_json + ");");
     }
   }
   if (rail_browser_ && rail_browser_->GetMainFrame()) {
-    const std::string rail_json = store_->SnapshotJson(ChromeJsonScope::RAIL);
+    const std::string rail_json = SerializeSnapshotJson(*published, ChromeJsonScope::RAIL);
     if (rail_json != last_rail_json_) {
       last_rail_json_ = rail_json;
       push_js(rail_browser_, "window.__kajoApply && window.__kajoApply(" + rail_json + ");");
@@ -344,7 +375,7 @@ void KajoBrowserWindow::PushStateImmediate(bool force_overlays) {
 
   const bool push_inf = inf_vis || last_infobar_visible_ || (force_overlays && infobar_browser_);
   if (push_inf && infobar_browser_ && infobar_browser_->GetMainFrame()) {
-    const std::string inf_json = store_->SnapshotJson(ChromeJsonScope::INFOBAR);
+    const std::string inf_json = SerializeSnapshotJson(*published, ChromeJsonScope::INFOBAR);
     if (inf_json != last_infobar_json_) {
       last_infobar_json_ = inf_json;
       push_js(infobar_browser_, "window.__kajoApply && window.__kajoApply(" + inf_json + ");");
@@ -353,7 +384,7 @@ void KajoBrowserWindow::PushStateImmediate(bool force_overlays) {
 
   const bool push_ov = ov_vis || last_overlay_visible_ || (force_overlays && overlay_browser_);
   if (push_ov && overlay_browser_ && overlay_browser_->GetMainFrame()) {
-    const std::string ov_json = store_->SnapshotJson(ChromeJsonScope::OVERLAY);
+    const std::string ov_json = SerializeSnapshotJson(*published, ChromeJsonScope::OVERLAY);
     if (ov_json != last_overlay_json_) {
       last_overlay_json_ = ov_json;
       push_js(overlay_browser_, "window.__kajoApply && window.__kajoApply(" + ov_json + ");");
@@ -362,7 +393,7 @@ void KajoBrowserWindow::PushStateImmediate(bool force_overlays) {
 
   const bool push_ac = ac_vis || last_ac_visible_ || (force_overlays && ac_browser_);
   if (push_ac && ac_browser_ && ac_browser_->GetMainFrame()) {
-    const std::string ac_json = store_->SnapshotJson(ChromeJsonScope::AC);
+    const std::string ac_json = SerializeSnapshotJson(*published, ChromeJsonScope::AC);
     if (ac_json != last_ac_json_) {
       last_ac_json_ = ac_json;
       push_js(ac_browser_, "window.__kajoApply && window.__kajoApply(" + ac_json + ");");
@@ -381,7 +412,7 @@ void KajoBrowserWindow::PushStateImmediate(bool force_overlays) {
     last_downloads_json_.clear();
     last_downloads_tab_ids_.clear();
   } else {
-    const std::string dl_json = store_->SnapshotJson(ChromeJsonScope::DOWNLOADS);
+    const std::string dl_json = SerializeSnapshotJson(*published, ChromeJsonScope::DOWNLOADS);
     const bool dl_changed = (dl_json != last_downloads_json_);
     std::string dl_js;
     std::unordered_set<uint64_t> current_dl_ids;
@@ -441,6 +472,7 @@ void KajoBrowserWindow::RemoveDownload(uint32_t did, int64_t db_id, bool cancel_
                        return false;
                      }),
       downloads_.end());
+  InvalidateDownloadsSnapshot();
   if (model_) {
     std::set<uint64_t> busy_tabs;
     for (const auto& kv : active_download_tabs_) busy_tabs.insert(kv.second);
@@ -1135,6 +1167,7 @@ bool KajoBrowserWindow::OnQuery(CefRefPtr<CefBrowser> browser,
       for (auto& d : downloads_) {
         if (d.id == did) { d.paused = true; break; }
       }
+      InvalidateDownloadsSnapshot();
       PushStateImmediate();
     }
   } else if (cmd == "resume_download") {
@@ -1145,6 +1178,7 @@ bool KajoBrowserWindow::OnQuery(CefRefPtr<CefBrowser> browser,
       for (auto& d : downloads_) {
         if (d.id == did) { d.paused = false; break; }
       }
+      InvalidateDownloadsSnapshot();
       PushStateImmediate();
     }
   } else if (cmd == "cancel_download") {
@@ -1196,6 +1230,7 @@ bool KajoBrowserWindow::OnQuery(CefRefPtr<CefBrowser> browser,
         std::remove_if(downloads_.begin(), downloads_.end(),
                        [](const ChromeDownloadView& d) { return d.complete || d.canceled; }),
         downloads_.end());
+    InvalidateDownloadsSnapshot();
     if (storage_ && !cfg_.private_mode) {
       web_storage_clear_downloads(storage_);
     }

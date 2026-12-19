@@ -1531,6 +1531,7 @@ if build_web_cef
     files(
       'tests/test_web_cef_core.cc',
       'src/web_cef/cef_chrome_state.cc',
+      'src/web_cef/cef_chrome_pages.cc',
       'src/web_cef/cef_prefs_helper.cc',
       'src/web_cef/cef_ipc.cc',
       'src/web_cef/cef_media_dl.cc',

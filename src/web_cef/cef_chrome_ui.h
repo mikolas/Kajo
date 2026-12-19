@@ -6,12 +6,19 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "include/cef_menu_model.h"
 #include "include/cef_scheme.h"
 
 namespace kajo_web {
+
+template <typename T>
+inline std::shared_ptr<const std::vector<T>> EmptySharedVec() {
+  static const auto kEmpty = std::make_shared<const std::vector<T>>();
+  return kEmpty;
+}
 
 struct ChromeContextMenuItem {
   std::string type; /* "command", "check", "radio", "separator", "submenu" */
@@ -277,21 +284,27 @@ struct ChromeStateSnapshot {
   std::string download_dir;
   std::string downloads_filter;
   std::string downloads_search_query;
-  std::vector<ChromeDownloadView> downloads;
+  std::shared_ptr<const std::vector<ChromeDownloadView>> downloads =
+      EmptySharedVec<ChromeDownloadView>();
   std::vector<ChromeMediaView> media_streams;
-  std::vector<ChromeBookmarkView> bookmarks;
+  std::shared_ptr<const std::vector<ChromeBookmarkView>> bookmarks =
+      EmptySharedVec<ChromeBookmarkView>();
   ChromeBookmarkView active_bookmark;
-  std::vector<std::string> bookmark_folders;
+  std::shared_ptr<const std::vector<std::string>> bookmark_folders =
+      EmptySharedVec<std::string>();
   ChromePermissionView active_permission;
   ChromeJsDialogView active_js_dialog;
   ChromeAuthDialogView active_auth_dialog;
   ChromeCertErrorView active_cert_error;
   ChromeExtProtocolView active_ext_proto;
   ChromeUnresponsiveView active_unresponsive;
-  std::vector<ChromeSavedPermissionView> saved_permissions;
+  std::shared_ptr<const std::vector<ChromeSavedPermissionView>> saved_permissions =
+      EmptySharedVec<ChromeSavedPermissionView>();
   ChromeInstallAppDraft install_draft;
-  std::vector<ChromeWebAppView> webapps;
-  std::vector<ChromeHistoryView> recent_history;
+  std::shared_ptr<const std::vector<ChromeWebAppView>> webapps =
+      EmptySharedVec<ChromeWebAppView>();
+  std::shared_ptr<const std::vector<ChromeHistoryView>> recent_history =
+      EmptySharedVec<ChromeHistoryView>();
   std::vector<ChromeHistoryView> history_query_results;
   std::string history_search_query;
   std::vector<ChromeProfileView> profiles;
@@ -311,10 +324,36 @@ enum class ChromeJsonScope {
   DOWNLOADS = 6,
 };
 
+/* Precomputed immutable bookmark collections + O(1) URI lookup index. */
+struct BookmarkCacheIndex {
+  std::shared_ptr<const std::vector<ChromeBookmarkView>> bookmarks =
+      EmptySharedVec<ChromeBookmarkView>();
+  std::shared_ptr<const std::vector<std::string>> folders =
+      EmptySharedVec<std::string>();
+  std::unordered_map<std::string, size_t> uri_to_index;
+};
+
+BookmarkCacheIndex BuildBookmarkCacheIndex(std::vector<ChromeBookmarkView> bookmarks);
+
+/* Attaches shared bookmark collections and resolves active_url in O(1). */
+void ApplyBookmarkIndexToSnapshot(const BookmarkCacheIndex& index,
+                                  ChromeStateSnapshot* snapshot);
+
 /* Populates snapshot->bookmarks, bookmark_folders, is_bookmarked, and
  * active_bookmark from an in-memory bookmark list without touching SQLite. */
 void ApplyBookmarkCacheToSnapshot(const std::vector<ChromeBookmarkView>& cached_bookmarks,
                                   ChromeStateSnapshot* snapshot);
+
+constexpr size_t kMaxRetainedFinishedDownloads = 100;
+
+/* Keeps all in_progress downloads and caps finished (complete/canceled)
+ * entries at |max_finished|, preserving newest-first order. */
+void TrimRetainedDownloads(std::vector<ChromeDownloadView>* downloads,
+                           size_t max_finished = kMaxRetainedFinishedDownloads);
+
+/* Serializes |snapshot| for |scope| directly without copying ChromeStateSnapshot. */
+std::string SerializeSnapshotJson(const ChromeStateSnapshot& snapshot,
+                                  ChromeJsonScope scope = ChromeJsonScope::FULL);
 
 /* Thread-safe store shared between TID_UI (writers) and TID_IO (scheme readers). */
 class ChromeStateStore {

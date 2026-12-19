@@ -57,10 +57,12 @@ public:
   std::vector<Entry> ListEntries() const;
   void Clear();
   size_t Size() const { return entries_.size(); }
+  uint64_t Version() const { return version_; }
 
 private:
   static std::string MakeKey(const std::string& origin, const std::string& perm_key);
   std::map<std::string, bool> entries_;
+  uint64_t version_ = 0;
 };
 
 /* Human-readable permission label & persistence key from CEF bitmasks. */

@@ -2029,15 +2029,20 @@ static ChromeStateSnapshot make_rich_chrome_fixture(size_t n_tabs,
   }
   ApplyBookmarkCacheToSnapshot(bms, &s);
 
+  auto hist_vec = std::make_shared<std::vector<ChromeHistoryView>>();
+  hist_vec->reserve(n_history);
   for (size_t i = 0; i < n_history; ++i) {
     ChromeHistoryView h;
     h.title = "History " + std::to_string(i);
     h.url = "https://history.example.com/" + std::to_string(i);
     h.visit_count = static_cast<int>(i + 1);
     h.last_visit_ms = 1700000000000LL + static_cast<int64_t>(i);
-    s.recent_history.push_back(std::move(h));
+    hist_vec->push_back(std::move(h));
   }
+  s.recent_history = std::move(hist_vec);
 
+  auto dl_vec = std::make_shared<std::vector<ChromeDownloadView>>();
+  dl_vec->reserve(n_downloads);
   for (size_t i = 0; i < n_downloads; ++i) {
     ChromeDownloadView d;
     d.id = static_cast<uint32_t>(i + 1);
@@ -2051,8 +2056,9 @@ static ChromeStateSnapshot make_rich_chrome_fixture(size_t n_tabs,
     d.current_speed = 65536;
     d.in_progress = (i < 5);
     d.complete = (i >= 5);
-    s.downloads.push_back(std::move(d));
+    dl_vec->push_back(std::move(d));
   }
+  s.downloads = std::move(dl_vec);
 
   ChromeMediaView mv;
   mv.kind = "HLS";
@@ -2073,9 +2079,13 @@ static ChromeStateSnapshot make_rich_chrome_fixture(size_t n_tabs,
   s.active_unresponsive = {1, "Hung Tab", "https://example.com/hung"};
   s.install_draft = {"Example App", "https://example.com/", "https://example.com/", "#0078d4",
                      "https://example.com/icon.png", "https://example.com/manifest.json", false, ""};
-  s.saved_permissions.push_back({"https://meet.example.com", "media:av", "Camera & Microphone", true});
-  s.webapps.push_back({"example-app", "Example App", "https://example.com/", "https://example.com/",
-                       "#0078d4", "", "", "kajo-webapp-work-example-app.desktop", "kajo-webapp-work-example-app", 100});
+  auto saved_perms = std::make_shared<std::vector<ChromeSavedPermissionView>>();
+  saved_perms->push_back({"https://meet.example.com", "media:av", "Camera & Microphone", true});
+  s.saved_permissions = std::move(saved_perms);
+  auto webapps = std::make_shared<std::vector<ChromeWebAppView>>();
+  webapps->push_back({"example-app", "Example App", "https://example.com/", "https://example.com/",
+                      "#0078d4", "", "", "kajo-webapp-work-example-app.desktop", "kajo-webapp-work-example-app", 100});
+  s.webapps = std::move(webapps);
   return s;
 }
 
@@ -2196,10 +2206,29 @@ static void test_chrome_state_bookmark_cache_parity(void) {
   g_assert_true(s.is_bookmarked);
   g_assert_cmpstr(s.active_bookmark.uuid.c_str(), ==, "u2");
   g_assert_cmpstr(s.active_bookmark.folder.c_str(), ==, "Docs");
-  g_assert_cmpuint(s.bookmarks.size(), ==, 4);
-  g_assert_cmpuint(s.bookmark_folders.size(), ==, 2);
-  g_assert_cmpstr(s.bookmark_folders[0].c_str(), ==, "Docs");
-  g_assert_cmpstr(s.bookmark_folders[1].c_str(), ==, "Work");
+  g_assert_nonnull(s.bookmarks.get());
+  g_assert_nonnull(s.bookmark_folders.get());
+  g_assert_cmpuint(s.bookmarks->size(), ==, 4);
+  g_assert_cmpuint(s.bookmark_folders->size(), ==, 2);
+  g_assert_cmpstr((*s.bookmark_folders)[0].c_str(), ==, "Docs");
+  g_assert_cmpstr((*s.bookmark_folders)[1].c_str(), ==, "Work");
+
+  /* Precomputed BookmarkCacheIndex shares immutable vectors across snapshots without copying. */
+  const BookmarkCacheIndex idx = BuildBookmarkCacheIndex(cache);
+  ChromeStateSnapshot s1;
+  s1.active_url = "https://gamma.example/";
+  ApplyBookmarkIndexToSnapshot(idx, &s1);
+  ChromeStateSnapshot s2;
+  s2.active_url = "https://alpha.example/";
+  ApplyBookmarkIndexToSnapshot(idx, &s2);
+  g_assert_true(s1.bookmarks.get() == idx.bookmarks.get());
+  g_assert_true(s2.bookmarks.get() == idx.bookmarks.get());
+  g_assert_true(s1.bookmark_folders.get() == idx.folders.get());
+  g_assert_true(s2.bookmark_folders.get() == idx.folders.get());
+  g_assert_true(s1.is_bookmarked);
+  g_assert_cmpstr(s1.active_bookmark.uuid.c_str(), ==, "u3");
+  g_assert_true(s2.is_bookmarked);
+  g_assert_cmpstr(s2.active_bookmark.uuid.c_str(), ==, "u1");
 
   /* Non-matching URL clears stale bookmark flag and active_bookmark. */
   s.active_url = "https://unbookmarked.example/";
@@ -2244,6 +2273,128 @@ static void test_chrome_state_snapshot_json_budget_fixture(void) {
   g_test_message("fixture sizes: FULL=%zu INFOBAR=%zu AC=%zu OVERLAY(find)=%zu DOWNLOADS=%zu (50x scoped=%lld us)",
                  full_json.size(), inf_json.size(), ac_json.size(), ov_json.size(), dl_json.size(),
                  static_cast<long long>(elapsed_us));
+}
+
+static void test_chrome_state_store_concurrency(void) {
+  ChromeStateStore store;
+  const auto base = make_rich_chrome_fixture(8, 16, 10, 12);
+  store.Update(std::make_shared<ChromeStateSnapshot>(base));
+
+  std::atomic<bool> stop{false};
+  std::thread writer([&]() {
+    for (int i = 0; i < 200; ++i) {
+      auto next = std::make_shared<ChromeStateSnapshot>(base);
+      next->accent_color = (i % 2 == 0) ? "#0078d4" : "#2ea043";
+      next->total_blocked = i;
+      next->active_title = "Title " + std::to_string(i);
+      store.Update(std::move(next));
+    }
+    stop.store(true, std::memory_order_release);
+  });
+
+  std::vector<std::thread> readers;
+  for (int r = 0; r < 4; ++r) {
+    readers.emplace_back([&, r]() {
+      const char* pages[] = {
+          "kajo://newtab", "kajo://bookmarks", "kajo://history",
+          "kajo://downloads", "kajo://permissions", "kajo://apps", "kajo://about",
+      };
+      int iter = 0;
+      while (!stop.load(std::memory_order_acquire) || iter < 40) {
+        auto sp = store.SnapshotPtr();
+        g_assert_nonnull(sp.get());
+        const std::string j_top = store.SnapshotJson(ChromeJsonScope::TOPBAR);
+        const std::string j_rail = store.SnapshotJson(ChromeJsonScope::RAIL);
+        const std::string j_full = store.SnapshotJson(ChromeJsonScope::FULL);
+        g_assert_cmpuint(j_top.size(), >, 10);
+        g_assert_cmpuint(j_rail.size(), >, 10);
+        g_assert_cmpuint(j_full.size(), >, 10);
+        const std::string css = store.RenderThemeCss();
+        g_assert_true(css.find("--metro-accent:") != std::string::npos);
+        std::string body, mime;
+        g_assert_true(store.RenderKajoPage(pages[(iter + r) % 7], &body, &mime));
+        g_assert_cmpstr(mime.c_str(), ==, "text/html");
+        g_assert_true(body.find("<!doctype html>") != std::string::npos);
+        ++iter;
+      }
+    });
+  }
+
+  writer.join();
+  for (auto& t : readers) t.join();
+}
+
+static void test_chrome_state_serialize_snapshot_json_parity(void) {
+  ChromeStateStore store;
+  auto snap = std::make_shared<ChromeStateSnapshot>(make_rich_chrome_fixture(6, 10, 6, 8));
+  store.Update(snap);
+
+  const ChromeJsonScope scopes[] = {
+      ChromeJsonScope::FULL,
+      ChromeJsonScope::TOPBAR,
+      ChromeJsonScope::RAIL,
+      ChromeJsonScope::INFOBAR,
+      ChromeJsonScope::AC,
+      ChromeJsonScope::OVERLAY,
+      ChromeJsonScope::DOWNLOADS,
+  };
+  for (ChromeJsonScope sc : scopes) {
+    const std::string direct = SerializeSnapshotJson(*snap, sc);
+    const std::string via_store = store.SnapshotJson(sc);
+    g_assert_cmpstr(direct.c_str(), ==, via_store.c_str());
+  }
+
+  /* Null shared sub-collection pointers serialize cleanly as empty arrays. */
+  ChromeStateSnapshot empty_ptrs;
+  empty_ptrs.downloads.reset();
+  empty_ptrs.bookmarks.reset();
+  empty_ptrs.bookmark_folders.reset();
+  empty_ptrs.saved_permissions.reset();
+  empty_ptrs.webapps.reset();
+  empty_ptrs.recent_history.reset();
+  JsonParser* p = nullptr;
+  JsonObject* o = parse_json_obj_or_fail(SerializeSnapshotJson(empty_ptrs, ChromeJsonScope::FULL), &p);
+  g_assert_cmpuint(json_array_get_length(json_object_get_array_member(o, "downloads")), ==, 0);
+  g_assert_cmpuint(json_array_get_length(json_object_get_array_member(o, "bookmark_folders")), ==, 0);
+  g_assert_cmpuint(json_array_get_length(json_object_get_array_member(o, "saved_permissions")), ==, 0);
+  g_assert_cmpuint(json_array_get_length(json_object_get_array_member(o, "webapps")), ==, 0);
+  g_object_unref(p);
+}
+
+static void test_chrome_state_download_retention_cap(void) {
+  std::vector<ChromeDownloadView> dls;
+  /* Insert 125 completed/canceled downloads interspersed with 5 in_progress downloads. */
+  for (uint32_t i = 1; i <= 130; ++i) {
+    ChromeDownloadView d;
+    d.id = i;
+    d.filename = "file-" + std::to_string(i) + ".bin";
+    if (i == 1 || i == 30 || i == 60 || i == 110 || i == 130) {
+      d.in_progress = true;
+    } else if (i % 5 == 0) {
+      d.canceled = true;
+    } else {
+      d.complete = true;
+    }
+    dls.push_back(std::move(d));
+  }
+
+  TrimRetainedDownloads(&dls);
+
+  size_t active_count = 0;
+  size_t finished_count = 0;
+  for (const auto& d : dls) {
+    if (d.in_progress) {
+      ++active_count;
+    } else {
+      ++finished_count;
+    }
+  }
+  g_assert_cmpuint(active_count, ==, 5);
+  g_assert_cmpuint(finished_count, ==, kMaxRetainedFinishedDownloads);
+  g_assert_cmpuint(dls.size(), ==, 105);
+  /* Verify all 5 in_progress items survived, including those past index 100. */
+  g_assert_cmpuint(dls.front().id, ==, 1);
+  g_assert_cmpuint(dls.back().id, ==, 130);
 }
 
 static void test_media_proxy_ssrf_protection(void) {
@@ -2527,5 +2678,8 @@ int main(int argc, char** argv) {
   g_test_add_func("/web_cef/core/chrome_state_scopes", test_chrome_state_store_shared_snapshot_and_scopes);
   g_test_add_func("/web_cef/core/chrome_state_bookmarks", test_chrome_state_bookmark_cache_parity);
   g_test_add_func("/web_cef/core/chrome_state_budget", test_chrome_state_snapshot_json_budget_fixture);
+  g_test_add_func("/web_cef/core/chrome_state_concurrency", test_chrome_state_store_concurrency);
+  g_test_add_func("/web_cef/core/chrome_state_serialize_parity", test_chrome_state_serialize_snapshot_json_parity);
+  g_test_add_func("/web_cef/core/chrome_state_download_cap", test_chrome_state_download_retention_cap);
   return g_test_run();
 }
