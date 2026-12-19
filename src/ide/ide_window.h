@@ -9,6 +9,9 @@ G_BEGIN_DECLS
 G_DECLARE_FINAL_TYPE(KajoIdeWindow, kajo_ide_window, KAJO, IDE_WINDOW, GtkWindow)
 
 KajoIdeWindow *kajo_ide_window_new(GtkApplication *app, const char *workspace_dir);
+KajoIdeWindow *kajo_ide_window_new_with_options(GtkApplication *app,
+                                                const char     *workspace_dir,
+                                                gboolean        restore_session);
 
 void           kajo_ide_window_open_path(KajoIdeWindow *self,
                                          const char    *path,

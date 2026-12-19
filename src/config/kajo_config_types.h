@@ -322,6 +322,8 @@ typedef struct {
     gboolean   highlight_current_line;
     gboolean   start_in_strip_mode;
     gboolean   strip_magnetic_follow;
+    gboolean   hot_exit;               /* default TRUE */
+    gint       draft_autosave_ms;      /* [0..300000], default 5000 */
     GPtrArray *key_remaps;             /* KajoIdeKeyRemap* */
 } KajoIdeCfg;
 

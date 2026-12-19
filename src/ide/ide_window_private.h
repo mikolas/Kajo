@@ -17,6 +17,7 @@
 #include "ide_markdown.h"
 #include "ide_picker.h"
 #include "ide_search.h"
+#include "ide_session.h"
 #include "ide_strip_view.h"
 #include "ide_tree.h"
 #include <gdk/gdkkeysyms.h>
@@ -30,6 +31,14 @@ typedef struct {
   guint line_1based;
   guint col_1based;
 } IdeJumpEntry;
+
+typedef enum {
+  IDE_SAVE_AS_CONT_NONE = 0,
+  IDE_SAVE_AS_CONT_CLOSE_BUFFER,
+  IDE_SAVE_AS_CONT_SAVE_ALL,
+  IDE_SAVE_AS_CONT_SAVE_ALL_AND_CLOSE_WINDOW,
+  IDE_SAVE_AS_CONT_SAVE_ALL_AND_CLEAR_RECOVERY,
+} IdeSaveAsContinuation;
 
 struct _KajoIdeWindow {
   GtkWindow parent_instance;
@@ -82,6 +91,18 @@ struct _KajoIdeWindow {
   guint            toast_timer_id;
   GtkWidget       *conflict_bar;
   GtkWidget       *conflict_label;
+  GtkWidget       *recovery_bar;
+  GtkWidget       *recovery_label;
+  GtkWidget       *confirm_overlay;
+  GtkWidget       *confirm_title;
+  GtkWidget       *confirm_body;
+  GtkWidget       *confirm_list_box;
+  GtkWidget       *confirm_btn_save;
+  GtkWidget       *confirm_btn_discard;
+  GtkWidget       *confirm_btn_cancel;
+  GtkWidget       *confirm_hint_label;
+  gboolean         confirm_is_window_close;
+  guint            confirm_target_buf_idx;
   GtkWidget       *cond_bp_bar;
   GtkWidget       *cond_bp_label;
   GtkWidget       *cond_bp_entry;
@@ -116,7 +137,16 @@ struct _KajoIdeWindow {
   char            *active_font_family;
   int              active_font_size_px;
   gboolean         config_minimap_enabled;
+  gboolean         config_hot_exit;
+  int              config_draft_autosave_ms;
   gboolean         initial_config_applied;
+
+  /* Hot Exit & Close Guard State */
+  gboolean         restore_session_on_init;
+  char            *init_workspace_dir;
+  gboolean         allow_close_now;
+  guint            draft_autosave_timer_id;
+  guint            restored_draft_count;
 
   /* In-buffer search bar */
   GtkWidget       *inline_search_bar;
@@ -146,6 +176,21 @@ void       ide_window_schedule_markdown_sync(KajoIdeWindow *self);
 void       ide_window_zoom_editor_font(KajoIdeWindow *self, int delta_or_zero);
 void       ide_window_bind_active_buffer_to_view(KajoIdeWindow *self);
 void       ide_window_close_buffer_at(KajoIdeWindow *self, guint idx);
+void       ide_window_force_close_buffer_at(KajoIdeWindow *self, guint idx);
+void       ide_window_save_buffer_as_async(KajoIdeWindow        *self,
+                                           IdeBuffer            *buf,
+                                           IdeSaveAsContinuation cont,
+                                           guint                 target_idx);
+void       ide_window_save_all_buffers(KajoIdeWindow *self, gboolean close_after);
+void       ide_window_on_buffers_saved_or_cleaned(KajoIdeWindow *self);
+void       ide_window_schedule_draft_autosave(KajoIdeWindow *self);
+void       ide_window_checkpoint_session_now(KajoIdeWindow *self);
+void       ide_window_recovery_save_all(KajoIdeWindow *self);
+void       ide_window_recovery_review_next(KajoIdeWindow *self);
+void       ide_window_recovery_discard_drafts(KajoIdeWindow *self);
+void       ide_window_confirm_action_save(KajoIdeWindow *self);
+void       ide_window_confirm_action_discard(KajoIdeWindow *self);
+void       ide_window_confirm_action_cancel(KajoIdeWindow *self);
 void       ide_window_apply_config(KajoIdeWindow *self);
 void       ide_window_get_cursor_line_col(KajoIdeWindow *self, guint *out_line, guint *out_col);
 void       ide_window_move_cursor_to_line_col(KajoIdeWindow *self, guint line_1based, guint col_1based);
@@ -156,6 +201,11 @@ void       ide_window_on_gutter_cond_bp_requested(IdeBuffer *buf, guint line_1ba
 void       ide_window_build_ui(KajoIdeWindow *self);
 void       ide_window_show_toast(KajoIdeWindow *self, const char *msg);
 void       ide_window_sync_conflict_bar(KajoIdeWindow *self);
+void       ide_window_show_recovery_bar(KajoIdeWindow *self, guint draft_count, const char *names_summary);
+void       ide_window_hide_recovery_bar(KajoIdeWindow *self);
+void       ide_window_show_confirm_single(KajoIdeWindow *self, guint buf_idx);
+void       ide_window_show_confirm_window_close(KajoIdeWindow *self);
+void       ide_window_hide_confirm_overlay(KajoIdeWindow *self);
 void       ide_window_open_cond_bp_bar(KajoIdeWindow *self, guint line_1based);
 void       ide_window_close_cond_bp_bar(KajoIdeWindow *self);
 void       ide_window_update_status_bar_and_hud(KajoIdeWindow *self);

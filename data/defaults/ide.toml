@@ -13,3 +13,5 @@ relative_line_numbers          = false
 highlight_current_line         = true
 start_in_strip_mode            = false
 strip_magnetic_follow          = true
+hot_exit                       = true
+draft_autosave_ms              = 5000

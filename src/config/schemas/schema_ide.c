@@ -181,6 +181,22 @@ static const KajoFieldSpec k_ide_fields[] = {
         .offset  = offsetof(KajoIdeCfg, strip_magnetic_follow),
         .def.b   = TRUE,
     },
+    {
+        .section = NULL,
+        .key     = KAJO_CFG_KEY_IDE_HOT_EXIT,
+        .type    = KAJO_FIELD_BOOL,
+        .offset  = offsetof(KajoIdeCfg, hot_exit),
+        .def.b   = TRUE,
+    },
+    {
+        .section = NULL,
+        .key     = KAJO_CFG_KEY_IDE_DRAFT_AUTOSAVE,
+        .type    = KAJO_FIELD_INT,
+        .offset  = offsetof(KajoIdeCfg, draft_autosave_ms),
+        .def.i   = 5000,
+        .min_int = 0,
+        .max_int = 300000,
+    },
 };
 
 static void

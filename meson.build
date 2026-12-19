@@ -649,6 +649,7 @@ ide_core_lib = static_library(
     'src/ide/ide_fsm.c',
     'src/ide/ide_fsm_tables.c',
     'src/ide/ide_buffer.c',
+    'src/ide/ide_session.c',
     'src/ide/ide_syntax.c',
     'src/ide/ide_gutter.c',
     'src/ide/ide_editor_ops.c',
@@ -1221,6 +1222,39 @@ test_ide_buffer_exe = executable(
 test('ide-buffer', test_ide_buffer_exe,
   env: {'KAJO_SOURCE_ROOT': meson.project_source_root()})
 
+test_ide_session_exe = executable(
+  'test-ide-session',
+  files(
+    'tests/test_ide_session.c',
+    'src/ide/ide_window.c',
+    'src/ide/ide_window_ui.c',
+    'src/ide/ide_actions.c',
+    'src/ide/ide_lsp.c',
+    'src/ide/ide_lsp_popovers.c',
+    'src/ide/ide_lsp_actions.c',
+    'src/ide/ide_dap.c',
+    'src/ide/ide_dap_ui.c',
+    'src/ide/ide_dap_client.c',
+    'src/ide/ide_dap_launch.c',
+    'src/ide/ide_dap_java.c',
+    'src/ide/ide_agent_ipc.c',
+    'src/ide/ide_strip_layout.c',
+    'src/ide/ide_strip_graph.c',
+    'src/ide/ide_strip_graph_ts.c',
+    'src/ide/ide_strip_view.c',
+    'src/ide/ide_strip_tiles.c',
+    'src/ide/ide_strip_canvas.c',
+    'src/comp/core/comp_spring.c',
+    'src/compositor/niri.c',
+  ),
+  shell_resources,
+  dependencies: [ide_core_dep],
+  link_with: kajo_core,
+  build_by_default: false,
+)
+test('ide-session', test_ide_session_exe,
+  env: {'KAJO_SOURCE_ROOT': meson.project_source_root()})
+
 test_dap_client_exe = executable(
   'test-dap-client',
   files('tests/test_dap_client.c', 'src/ide/ide_dap_client.c', 'src/ide/ide_dap_launch.c', 'src/ide/ide_native_exe.c', 'src/ide/ide_dap_java.c', 'src/ide/ide_lsp_servers.c', 'src/ide/ide_jsonrpc.c'),
@@ -1449,6 +1483,7 @@ test_window_lifecycle_exe = executable(
     'src/ide/ide_fsm.c',
     'src/ide/ide_fsm_tables.c',
     'src/ide/ide_buffer.c',
+    'src/ide/ide_session.c',
     'src/ide/ide_syntax.c',
     'src/ide/ide_gutter.c',
     'src/ide/ide_tree.c',

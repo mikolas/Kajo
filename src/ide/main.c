@@ -31,7 +31,20 @@ static void on_app_open(GtkApplication *app,
                         const gchar    *hint G_GNUC_UNUSED,
                         gpointer        user_data G_GNUC_UNUSED) {
   ensure_theme_and_schemes_loaded();
-  KajoIdeWindow *win = kajo_ide_window_new(app, NULL);
+  gboolean has_explicit_files = FALSE;
+  g_autofree char *dir_arg = NULL;
+  for (gint i = 0; i < n_files; i++) {
+    g_autofree char *p = g_file_get_path(files[i]);
+    if (!p) continue;
+    if (g_file_test(p, G_FILE_TEST_IS_DIR)) {
+      g_free(dir_arg);
+      dir_arg = g_strdup(p);
+    } else {
+      has_explicit_files = TRUE;
+    }
+  }
+  KajoIdeWindow *win = kajo_ide_window_new_with_options(
+      app, dir_arg, !has_explicit_files);
   kajo_ide_window_open_files(win, files, n_files);
   gtk_window_present(GTK_WINDOW(win));
 }

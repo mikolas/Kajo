@@ -445,6 +445,120 @@ window.shell-ide-window .ide-conflict-bar {
     color: @metro-fg-bright;
 }
 
+/* Inline Hot Exit session recovery banner in kajo-ide */
+window.shell-ide-window .ide-recovery-bar {
+    background-color: @metro-surface-3;
+    border-bottom: 1px solid @metro-border;
+    border-left: 3px solid @metro-warning;
+    padding: 5px 12px;
+    font-family: "Fira Code", "FiraCode Nerd Font", monospace;
+    font-size: 11px;
+    color: @metro-fg-bright;
+}
+
+window.shell-ide-window .ide-recovery-icon {
+    color: @metro-warning;
+    font-family: "Fira Code", "FiraCode Nerd Font", monospace;
+    font-size: 12px;
+    font-weight: 700;
+}
+
+window.shell-ide-window .ide-recovery-label {
+    font-family: "Fira Code", "FiraCode Nerd Font", monospace;
+    font-size: 11px;
+    font-weight: 600;
+    color: @metro-fg-bright;
+}
+
+window.shell-ide-window button.ide-recovery-btn-primary {
+    background: none;
+    background-image: none;
+    background-color: @metro-accent;
+    border: 1px solid @metro-accent;
+    border-radius: 0px;
+    padding: 2px 10px;
+    min-height: 24px;
+    font-family: "Fira Code", "FiraCode Nerd Font", monospace;
+    font-size: 10.5px;
+    font-weight: 700;
+    letter-spacing: 0.4px;
+    color: @metro-fg-primary;
+}
+
+window.shell-ide-window button.ide-recovery-btn-primary:hover {
+    background-color: @metro-accent-hover;
+    border-color: @metro-accent-hover;
+}
+
+window.shell-ide-window button.ide-recovery-btn-danger {
+    background: none;
+    background-image: none;
+    background-color: @metro-surface-1;
+    border: 1px solid @metro-urgent;
+    border-radius: 0px;
+    padding: 2px 10px;
+    min-height: 24px;
+    font-family: "Fira Code", "FiraCode Nerd Font", monospace;
+    font-size: 10.5px;
+    font-weight: 700;
+    letter-spacing: 0.4px;
+    color: @metro-urgent-text;
+}
+
+window.shell-ide-window button.ide-recovery-btn-danger:hover {
+    background-color: @metro-urgent;
+    color: @metro-fg-primary;
+}
+
+/* Aero+Metro close-guard confirmation modal overlay */
+window.shell-ide-window .ide-confirm-scrim {
+    background-color: rgba(0, 0, 0, 0.65);
+}
+
+window.shell-ide-window .ide-confirm-card {
+    background-color: @metro-surface-bg;
+    border: 1px solid @metro-border-strong;
+    border-top: 3px solid @metro-warning;
+    border-radius: 0px;
+    padding: 16px 20px;
+    min-width: 440px;
+    box-shadow: 0 18px 48px rgba(0, 0, 0, 0.88);
+    font-family: "Fira Code", "FiraCode Nerd Font", monospace;
+}
+
+window.shell-ide-window .ide-confirm-title {
+    font-family: "Fira Code", "FiraCode Nerd Font", monospace;
+    font-size: 13px;
+    font-weight: 700;
+    letter-spacing: 0.5px;
+    color: @metro-fg-bright;
+}
+
+window.shell-ide-window .ide-confirm-body {
+    font-family: "Fira Code", "FiraCode Nerd Font", monospace;
+    font-size: 11.5px;
+    color: @metro-fg-soft;
+}
+
+window.shell-ide-window .ide-confirm-file-list {
+    background-color: @metro-surface-1;
+    border: 1px solid @metro-border;
+    border-radius: 0px;
+    padding: 6px 10px;
+}
+
+window.shell-ide-window .ide-confirm-file-row {
+    font-family: "Fira Code", "FiraCode Nerd Font", monospace;
+    font-size: 11px;
+    color: @metro-fg-primary;
+}
+
+window.shell-ide-window .ide-confirm-hint {
+    font-family: "Fira Code", "FiraCode Nerd Font", monospace;
+    font-size: 10px;
+    color: @metro-fg-muted;
+}
+
 /* Inline conditional breakpoint prompt bar in kajo-ide */
 window.shell-ide-window .ide-cond-bp-bar {
     background-color: @metro-surface-3;
