@@ -553,6 +553,67 @@ test_pdf_rapid_switch_cancel_in_flight(void)
     g_unlink(pdf_b);
 }
 
+static void
+test_pdf_view_clear(void)
+{
+    if (!gtk_init_check() || !gdk_display_get_default()) {
+        g_test_skip("No display available for GTK4 PDF tests");
+        return;
+    }
+
+    g_autofree char *pdf_path = generate_test_pdf(10);
+    g_autoptr(GFile) file = g_file_new_for_path(pdf_path);
+
+    GtkWidget *win = gtk_window_new();
+    gtk_window_set_default_size(GTK_WINDOW(win), 900, 700);
+
+    ViewerPdfView *view = viewer_pdf_view_new(NULL, NULL, NULL);
+    gtk_window_set_child(GTK_WINDOW(win), viewer_pdf_view_get_widget(view));
+    gtk_window_present(GTK_WINDOW(win));
+    pump_main_loop_ms(100);
+
+    g_autoptr(GError) err = NULL;
+    g_assert_cmpint(viewer_pdf_view_load_file(view, file, NULL, &err), ==, VIEWER_PDF_LOAD_OK);
+    g_assert_no_error(err);
+    viewer_pdf_view_set_tone(view, KAJO_PDF_TONE_DARK);
+    viewer_pdf_view_set_spread(view, TRUE);
+    g_assert_true(wait_for_page_rendered(view, 0, 3000));
+
+    SlotStats before;
+    collect_pdf_slot_stats(view, 0, &before);
+    g_assert_cmpint(before.total_slots, ==, 10);
+    g_assert_cmpint(before.populated_slots, >=, 1);
+    g_assert_cmpuint(before.total_bytes, >, 0);
+    g_assert_nonnull(viewer_pdf_view_get_document(view));
+    g_assert_nonnull(viewer_pdf_view_get_render_document(view));
+
+    viewer_pdf_view_clear(view);
+    pump_main_loop_ms(80);
+
+    SlotStats after;
+    collect_pdf_slot_stats(view, 0, &after);
+    g_assert_cmpint(viewer_pdf_view_get_num_pages(view), ==, 0);
+    g_assert_null(viewer_pdf_view_get_document(view));
+    g_assert_null(viewer_pdf_view_get_render_document(view));
+    g_assert_cmpint(after.total_slots, ==, 0);
+    g_assert_cmpint(after.populated_slots, ==, 0);
+    g_assert_cmpuint(after.total_bytes, ==, 0);
+
+    /* User preferences must survive clear */
+    g_assert_cmpint(viewer_pdf_view_get_tone(view), ==, KAJO_PDF_TONE_DARK);
+    g_assert_true(viewer_pdf_view_get_spread(view));
+
+    /* Reloading after clear must work cleanly */
+    g_assert_cmpint(viewer_pdf_view_load_file(view, file, NULL, &err), ==, VIEWER_PDF_LOAD_OK);
+    g_assert_no_error(err);
+    g_assert_true(wait_for_page_rendered(view, 0, 3000));
+
+    viewer_pdf_view_free(view);
+    gtk_window_destroy(GTK_WINDOW(win));
+    pump_main_loop_ms(50);
+    g_unlink(pdf_path);
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -563,6 +624,7 @@ main(int argc, char *argv[])
     g_test_add_func("/viewer-pdf/tone-css-classes-and-search", test_pdf_tone_classes_and_search);
     g_test_add_func("/viewer-pdf/sidebar-gated-async-thumbnails", test_sidebar_gated_async_thumbnails);
     g_test_add_func("/viewer-pdf/rapid-switch-cancel-in-flight", test_pdf_rapid_switch_cancel_in_flight);
+    g_test_add_func("/viewer-pdf/view-clear", test_pdf_view_clear);
 
     return g_test_run();
 }

@@ -14,6 +14,7 @@ typedef void (*ViewerImageStateCb)(gpointer user_data);
 ViewerImageView *viewer_image_view_new(ViewerImageStateCb state_cb, gpointer user_data);
 void             viewer_image_view_detach(ViewerImageView *view);
 void             viewer_image_view_free(ViewerImageView *view);
+void             viewer_image_view_clear(ViewerImageView *view);
 
 GtkWidget       *viewer_image_view_get_widget(ViewerImageView *view);
 gboolean         viewer_image_view_load_file(ViewerImageView *view, GFile *file);

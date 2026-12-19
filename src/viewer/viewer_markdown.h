@@ -22,6 +22,7 @@ ViewerMarkdownView *viewer_markdown_view_new(ViewerMdStateCb      state_cb,
                                              gpointer             user_data);
 void                viewer_markdown_view_detach(ViewerMarkdownView *view);
 void                viewer_markdown_view_free(ViewerMarkdownView *view);
+void                viewer_markdown_view_clear(ViewerMarkdownView *view);
 
 GtkWidget          *viewer_markdown_view_get_widget(ViewerMarkdownView *view);
 gboolean            viewer_markdown_view_load_file(ViewerMarkdownView *view,
