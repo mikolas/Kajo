@@ -417,6 +417,7 @@ files_sources = files(
   'src/files/main.c',
   'src/files/files_window.c',
   'src/files/files_window_views.c',
+  'src/files/files_thumb_cache.c',
   'src/files/files_window_ctxmenu.c',
   'src/files/files_window_keys.c',
   'src/files/files_model.c',
@@ -1131,6 +1132,18 @@ test_files_model_exe = executable(
 )
 test('files-model', test_files_model_exe)
 
+test_files_thumb_cache_exe = executable(
+  'test-files-thumb-cache',
+  files(
+    'tests/test_files_thumb_cache.c',
+    'src/files/files_thumb_cache.c',
+    'src/common/alive_token.c',
+  ),
+  dependencies: [gtk4_dep, gio_dep],
+  build_by_default: false,
+)
+test('files-thumb-cache', test_files_thumb_cache_exe)
+
 test_portals_exe = executable(
   'test-portals',
   files(
@@ -1472,6 +1485,7 @@ test_window_lifecycle_exe = executable(
     'src/player/player_mpris.c',
     'src/files/files_window.c',
     'src/files/files_window_views.c',
+    'src/files/files_thumb_cache.c',
     'src/files/files_window_ctxmenu.c',
     'src/files/files_window_keys.c',
     'src/files/files_model.c',
