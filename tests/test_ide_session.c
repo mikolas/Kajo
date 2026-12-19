@@ -66,10 +66,8 @@ static void
 test_session_atomic_roundtrip(void)
 {
   g_autofree char *tmp = g_dir_make_tmp("kajo-sess-rt-XXXXXX", NULL);
-  g_autofree char *state_dir = g_build_filename(tmp, "state", NULL);
   g_autofree char *ws_dir = g_build_filename(tmp, "workspace", NULL);
   g_assert_cmpint(g_mkdir_with_parents(ws_dir, 0700), ==, 0);
-  g_setenv("XDG_STATE_HOME", state_dir, TRUE);
 
   g_autofree char *f1 = g_build_filename(ws_dir, "main.c", NULL);
   g_autofree char *f2 = g_build_filename(ws_dir, "util.c", NULL);
@@ -209,10 +207,8 @@ test_window_close_guard_and_hot_exit(void)
   }
 
   g_autofree char *tmp = g_dir_make_tmp("kajo-win-he-XXXXXX", NULL);
-  g_autofree char *state_dir = g_build_filename(tmp, "state", NULL);
   g_autofree char *ws_dir = g_build_filename(tmp, "ws", NULL);
   g_assert_cmpint(g_mkdir_with_parents(ws_dir, 0700), ==, 0);
-  g_setenv("XDG_STATE_HOME", state_dir, TRUE);
 
   g_autofree char *f_path = g_build_filename(ws_dir, "demo.c", NULL);
   g_assert_true(g_file_set_contents(f_path, "line1\nline2\nline3\nline4\n", -1, NULL));
@@ -321,6 +317,9 @@ test_window_close_guard_and_hot_exit(void)
 int
 main(int argc, char *argv[])
 {
+  g_autofree char *test_state_dir = g_dir_make_tmp("kajo-ide-session-state-XXXXXX", NULL);
+  g_setenv("XDG_STATE_HOME", test_state_dir, TRUE);
+
   gtk_init_check();
   gtk_source_init();
   g_test_init(&argc, &argv, NULL);
@@ -330,5 +329,7 @@ main(int argc, char *argv[])
   g_test_add_func("/ide/buffer/save_as_unnamed", test_buffer_save_as_unnamed);
   g_test_add_func("/ide/window/close_guard_and_hot_exit", test_window_close_guard_and_hot_exit);
 
-  return g_test_run();
+  int rc = g_test_run();
+  rm_rf(test_state_dir);
+  return rc;
 }

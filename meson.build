@@ -1483,6 +1483,7 @@ test_window_lifecycle_exe = executable(
     'src/ide/ide_fsm.c',
     'src/ide/ide_fsm_tables.c',
     'src/ide/ide_buffer.c',
+    'src/ide/ide_session.c',
     'src/ide/ide_syntax.c',
     'src/ide/ide_gutter.c',
     'src/ide/ide_tree.c',

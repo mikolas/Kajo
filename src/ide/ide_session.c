@@ -1,3 +1,5 @@
+#define _DEFAULT_SOURCE
+
 #include "ide_session.h"
 #include "ide_buffer.h"
 
@@ -84,7 +86,11 @@ char *
 ide_session_get_dir(const char *workspace_root)
 {
   g_autofree char *hash = ide_session_workspace_hash(workspace_root);
-  return g_build_filename(g_get_user_state_dir(), "kajo", "ide", "sessions", hash, NULL);
+  const char *state_dir = g_getenv("XDG_STATE_HOME");
+  if (!state_dir || !g_path_is_absolute(state_dir)) {
+    state_dir = g_get_user_state_dir();
+  }
+  return g_build_filename(state_dir, "kajo", "ide", "sessions", hash, NULL);
 }
 
 char *

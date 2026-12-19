@@ -779,7 +779,8 @@ static void on_file_dialog_save_done(GObject      *source,
   if (cont == IDE_SAVE_AS_CONT_CLOSE_BUFFER) {
     ide_window_force_close_buffer_at(self, cur_idx);
     ide_window_show_toast(self, "✓ Saved and closed buffer");
-  } else if (cont == IDE_SAVE_AS_CONT_SAVE_ALL_AND_CLOSE_WINDOW ||
+  } else if (cont == IDE_SAVE_AS_CONT_SAVE_ALL ||
+             cont == IDE_SAVE_AS_CONT_SAVE_ALL_AND_CLOSE_WINDOW ||
              cont == IDE_SAVE_AS_CONT_SAVE_ALL_AND_CLEAR_RECOVERY) {
     continue_save_all_unnamed_or_finish(self, cont);
   } else {
@@ -833,7 +834,7 @@ void ide_window_save_all_buffers(KajoIdeWindow *self, gboolean close_after) {
 
   IdeSaveAsContinuation cont = close_after
       ? IDE_SAVE_AS_CONT_SAVE_ALL_AND_CLOSE_WINDOW
-      : IDE_SAVE_AS_CONT_NONE;
+      : IDE_SAVE_AS_CONT_SAVE_ALL;
   continue_save_all_unnamed_or_finish(self, cont);
 }
 
@@ -882,8 +883,8 @@ void ide_window_recovery_discard_drafts(KajoIdeWindow *self) {
   for (int i = (int)self->buffers->len - 1; i >= 0; i--) {
     IdeBuffer *b = g_ptr_array_index(self->buffers, (guint)i);
     if (!b || !ide_buffer_get_modified(b)) continue;
-    if (ide_buffer_get_file_path(b) != NULL) {
-      ide_buffer_load_from_disk(b, NULL);
+    if (ide_buffer_get_file_path(b) != NULL && ide_buffer_load_from_disk(b, NULL)) {
+      ide_buffer_clear_collision(b);
       ide_buffer_set_modified(b, FALSE);
     } else {
       ide_window_force_close_buffer_at(self, (guint)i);
@@ -1091,6 +1092,14 @@ static void ide_window_restore_session(KajoIdeWindow *self) {
     return;
   }
 
+  for (guint i = 0; i < self->buffers->len; i++) {
+    IdeBuffer *old_b = g_ptr_array_index(self->buffers, i);
+    if (!old_b) continue;
+    ide_buffer_set_diff_updated_callback(old_b, NULL, NULL);
+    ide_buffer_set_external_change_callback(old_b, NULL, NULL);
+    GtkSourceBuffer *old_sb = ide_buffer_get_source_buffer(old_b);
+    if (old_sb) g_signal_handlers_disconnect_by_data(old_sb, self);
+  }
   g_ptr_array_set_size(self->buffers, 0);
   guint restored_drafts = 0;
   g_autoptr(GString) draft_names = g_string_new("");
@@ -1620,7 +1629,12 @@ static void kajo_ide_window_dispose(GObject *object) {
   if (self->buffers) {
     for (guint i = 0; i < self->buffers->len; i++) {
       IdeBuffer *b = g_ptr_array_index(self->buffers, i);
-      if (b) ide_buffer_set_diff_updated_callback(b, NULL, NULL);
+      if (b) {
+        ide_buffer_set_diff_updated_callback(b, NULL, NULL);
+        ide_buffer_set_external_change_callback(b, NULL, NULL);
+        GtkSourceBuffer *sb = ide_buffer_get_source_buffer(b);
+        if (sb) g_signal_handlers_disconnect_by_data(sb, self);
+      }
     }
   }
   if (self->lsp) {
