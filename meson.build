@@ -355,6 +355,7 @@ settings_sources = files(
   'src/settings/pages/page_network.c',
   'src/settings/pages/page_bluetooth.c',
   'src/settings/pages/page_audio.c',
+  'src/settings/pages/page_input.c',
   'src/audio/pa_conn.c',
   'src/settings/pages/page_notifications.c',
   'src/settings/pages/page_theme.c',
