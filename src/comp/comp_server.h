@@ -250,6 +250,7 @@ typedef struct CompServer {
     CompGrabMode                          grab_mode;
     bool                                  grab_resizing;
     bool                                  grab_from_mod;
+    bool                                  grab_dirty;
     uint32_t                              grab_button;
     uint32_t                              grab_edges;
     double                                grab_start_cx, grab_start_cy;
@@ -426,6 +427,7 @@ void               comp_window_begin_xwayland_move(struct CompWindow *w);
 void               comp_window_begin_xwayland_resize(struct CompWindow *w, uint32_t edges);
 bool               comp_window_begin_mod_grab(CompServer *server, struct CompWindow *w, bool resize, uint32_t button);
 void               comp_window_update_grab(CompServer *server);
+void               comp_window_flush_grab(CompServer *server);
 void               comp_window_end_grab(CompServer *server);
 bool               comp_window_handle_bind(CompServer *server, const CompBind *bind);
 /* comp_text.c */

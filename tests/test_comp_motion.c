@@ -591,6 +591,80 @@ test_motion_snap_commits_target_camera_immediately(void)
     comp_layout_free(L);
 }
 
+/* Verify O(1) indexed lookup in comp_motion_sync preserves spring states across
+ * large window counts, additions, removals, and workspace shifts. */
+static void
+test_motion_sync_indexed_lookup_and_shifts(void)
+{
+    CompLayout *L = new_layout();
+    CompMotion *M = new_motion(true);
+
+    /* Populate 120 windows across 6 workspaces (20 per workspace) to exercise
+     * hash table growth, probing, and reusable scratch buffers. */
+    for (CompWinId id = 1; id <= 120; id++) {
+        if (id > 1 && ((id - 1) % 20) == 0) {
+            size_t tail = comp_layout_workspace_count(L) - 1;
+            g_assert_true(comp_layout_focus_workspace_index(L, tail));
+        }
+        g_assert_true(comp_layout_add_window(L, id));
+    }
+    g_assert_true(comp_motion_sync(M, L, VW, VH, 0.0));
+
+    CompWindowGeometry buf[160];
+    size_t n = comp_motion_sample(M, 5.0, buf, 160, NULL, NULL);
+    g_assert_cmpuint(n, ==, 120);
+    g_assert_false(comp_motion_is_animating(M, 5.0));
+
+    /* Focus window 21 on workspace 1, resize its column, and verify it animates smoothly. */
+    g_assert_true(comp_layout_focus_window(L, 21));
+    g_assert_true(comp_motion_sync(M, L, VW, VH, 5.0));
+    g_assert_true(comp_layout_adjust_column_width(L, 0.15));
+    g_assert_true(comp_motion_sync(M, L, VW, VH, 10.0));
+
+    n = comp_motion_sample(M, 10.03, buf, 160, NULL, NULL);
+    g_assert_cmpuint(n, ==, 120);
+    const CompWindowGeometry *g21 = NULL;
+    for (size_t i = 0; i < n; i++) {
+        if (buf[i].id == 21) {
+            g21 = &buf[i];
+            break;
+        }
+    }
+    g_assert_nonnull(g21);
+    g_assert_true(g21->resizing);
+    double mid_w21 = g21->rect.w;
+
+    /* Remove all 20 windows on workspace 0 while mid-animation so workspace 1
+     * shifts to index 0; window 21's spring state must be preserved across the shift. */
+    for (CompWinId id = 1; id <= 20; id++)
+        g_assert_true(comp_layout_remove_window(L, id));
+    g_assert_cmpuint(comp_layout_active_workspace(L), ==, 0);
+    g_assert_true(comp_motion_sync(M, L, VW, VH, 10.03));
+
+    n = comp_motion_sample(M, 10.03, buf, 160, NULL, NULL);
+    g_assert_cmpuint(n, ==, 100);
+    g21 = NULL;
+    for (size_t i = 0; i < n; i++) {
+        if (buf[i].id == 21) {
+            g21 = &buf[i];
+            break;
+        }
+    }
+    g_assert_nonnull(g21);
+    g_assert_cmpfloat_with_epsilon(g21->rect.w, mid_w21, 1e-6);
+
+    /* Add new windows and let springs settle. */
+    g_assert_true(comp_layout_add_window(L, 200));
+    g_assert_true(comp_layout_add_window(L, 201));
+    g_assert_true(comp_motion_sync(M, L, VW, VH, 10.05));
+    n = comp_motion_sample(M, 15.0, buf, 160, NULL, NULL);
+    g_assert_cmpuint(n, ==, 102);
+    g_assert_false(comp_motion_is_animating(M, 15.0));
+
+    comp_motion_free(M);
+    comp_layout_free(L);
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -609,5 +683,6 @@ main(int argc, char *argv[])
     g_test_add_func("/comp/gesture/snap-picks", test_gesture_snap_picks);
     g_test_add_func("/comp/gesture/release-snapshot", test_gesture_release_snapshot);
     g_test_add_func("/comp/motion/snap-commits-target-camera", test_motion_snap_commits_target_camera_immediately);
+    g_test_add_func("/comp/motion/indexed-lookup-and-shifts", test_motion_sync_indexed_lookup_and_shifts);
     return g_test_run();
 }

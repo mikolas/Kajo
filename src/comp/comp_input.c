@@ -856,8 +856,11 @@ cursor_motion(void *owner, void *data)
         comp_overview_handle_motion(s, s->cursor->x, s->cursor->y);
         return;
     }
-    if (s->grab_win != 0 && !s->locked)
-        comp_window_update_grab(s);
+    if (s->grab_win != 0 && !s->locked) {
+        s->grab_dirty = true;
+        comp_server_schedule_frames(s);
+        return;
+    }
     pointer_focus_at_cursor(s, ev->time_msec);
 }
 
@@ -903,8 +906,11 @@ cursor_motion_absolute(void *owner, void *data)
         comp_overview_handle_motion(s, s->cursor->x, s->cursor->y);
         return;
     }
-    if (s->grab_win != 0 && !s->locked)
-        comp_window_update_grab(s);
+    if (s->grab_win != 0 && !s->locked) {
+        s->grab_dirty = true;
+        comp_server_schedule_frames(s);
+        return;
+    }
     pointer_focus_at_cursor(s, ev->time_msec);
 }
 

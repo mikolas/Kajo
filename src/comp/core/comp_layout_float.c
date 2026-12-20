@@ -25,8 +25,12 @@ comp_layout_add_floating(CompLayout *L, CompWinId id, CompRect rect)
         return false;
     if (!isfinite(rect.x) || !isfinite(rect.y) || !isfinite(rect.w) || !isfinite(rect.h))
         rect = (CompRect){ 0 };
-    if (!comp_layout_add_floating_to(comp_layout_active_ws(L), id, rect))
+    if (!comp_layout_win_index_set(L, id, L->active))
         return false;
+    if (!comp_layout_add_floating_to(comp_layout_active_ws(L), id, rect)) {
+        comp_layout_win_index_remove(L, id);
+        return false;
+    }
     comp_layout_normalize_workspaces(L);
     return true;
 }
@@ -52,7 +56,14 @@ comp_layout_set_floating_rect(CompLayout *L, CompWinId id, CompRect rect)
         return false;
     if (!isfinite(rect.x) || !isfinite(rect.y) || !isfinite(rect.w) || !isfinite(rect.h))
         return false;
-    L->ws[loc.ws].fl[loc.fl].rect = rect;
+    CompRect *cur = &L->ws[loc.ws].fl[loc.fl].rect;
+    if (fabs(cur->x - rect.x) <= POS_EPS &&
+        fabs(cur->y - rect.y) <= POS_EPS &&
+        fabs(cur->w - rect.w) <= POS_EPS &&
+        fabs(cur->h - rect.h) <= POS_EPS) {
+        return false;
+    }
+    *cur = rect;
     return true;
 }
 

@@ -64,6 +64,136 @@ focused_col(const Workspace *w)
     return comp_layout_focused_col(w);
 }
 
+/* ───────────────────────── window-to-workspace index ───────────────────────── */
+
+static inline size_t
+hash_win_id(CompWinId id)
+{
+    uint64_t x = id;
+    x ^= x >> 30;
+    x *= 0xbf58476d1ce4e5b9ULL;
+    x ^= x >> 27;
+    x *= 0x94d049bb133111ebULL;
+    x ^= x >> 31;
+    return (size_t)x;
+}
+
+static bool
+win_index_rehash(CompLayout *L, size_t new_cap)
+{
+    WinWsSlot *nt = calloc(new_cap, sizeof(*nt));
+    if (!nt)
+        return false;
+    size_t mask = new_cap - 1;
+    for (size_t i = 0; i < L->win_idx_cap; i++) {
+        CompWinId id = L->win_idx[i].id;
+        if (id == 0)
+            continue;
+        size_t slot = hash_win_id(id) & mask;
+        while (nt[slot].id != 0)
+            slot = (slot + 1) & mask;
+        nt[slot] = L->win_idx[i];
+    }
+    free(L->win_idx);
+    L->win_idx     = nt;
+    L->win_idx_cap = new_cap;
+    return true;
+}
+
+static bool
+win_index_get(const CompLayout *L, CompWinId id, size_t *out_ws)
+{
+    if (!L || id == 0 || !L->win_idx || L->win_idx_cap == 0 || L->win_idx_len == 0)
+        return false;
+    size_t mask = L->win_idx_cap - 1;
+    size_t slot = hash_win_id(id) & mask;
+    for (;;) {
+        CompWinId k = L->win_idx[slot].id;
+        if (k == 0)
+            return false;
+        if (k == id) {
+            if (out_ws)
+                *out_ws = L->win_idx[slot].ws_idx;
+            return true;
+        }
+        slot = (slot + 1) & mask;
+    }
+}
+
+bool
+comp_layout_win_index_set(CompLayout *L, CompWinId id, size_t ws_idx)
+{
+    if (!L || id == 0)
+        return false;
+    if (L->win_idx_cap == 0 || (L->win_idx_len + 1) * 2 > L->win_idx_cap) {
+        size_t ncap = L->win_idx_cap ? L->win_idx_cap * 2 : 16;
+        while ((L->win_idx_len + 1) * 2 > ncap)
+            ncap *= 2;
+        if (!win_index_rehash(L, ncap))
+            return false;
+    }
+    size_t mask = L->win_idx_cap - 1;
+    size_t slot = hash_win_id(id) & mask;
+    for (;;) {
+        CompWinId k = L->win_idx[slot].id;
+        if (k == 0) {
+            L->win_idx[slot].id     = id;
+            L->win_idx[slot].ws_idx = ws_idx;
+            L->win_idx_len++;
+            return true;
+        }
+        if (k == id) {
+            L->win_idx[slot].ws_idx = ws_idx;
+            return true;
+        }
+        slot = (slot + 1) & mask;
+    }
+}
+
+void
+comp_layout_win_index_remove(CompLayout *L, CompWinId id)
+{
+    if (!L || id == 0 || !L->win_idx || L->win_idx_cap == 0 || L->win_idx_len == 0)
+        return;
+    size_t mask = L->win_idx_cap - 1;
+    size_t slot = hash_win_id(id) & mask;
+    for (;;) {
+        CompWinId k = L->win_idx[slot].id;
+        if (k == 0)
+            return;
+        if (k == id)
+            break;
+        slot = (slot + 1) & mask;
+    }
+    L->win_idx[slot].id = 0;
+    L->win_idx_len--;
+    size_t hole = slot;
+    size_t cur  = (hole + 1) & mask;
+    while (L->win_idx[cur].id != 0) {
+        size_t ideal = hash_win_id(L->win_idx[cur].id) & mask;
+        if (((hole - ideal) & mask) < ((cur - ideal) & mask)) {
+            L->win_idx[hole]   = L->win_idx[cur];
+            L->win_idx[cur].id = 0;
+            hole = cur;
+        }
+        cur = (cur + 1) & mask;
+    }
+}
+
+static void
+win_index_sync_workspace(CompLayout *L, size_t ws_idx)
+{
+    if (!L || ws_idx >= L->nws)
+        return;
+    const Workspace *ws = &L->ws[ws_idx];
+    for (size_t c = 0; c < ws->n; c++) {
+        for (size_t i = 0; i < ws->cols[c].n; i++)
+            (void)comp_layout_win_index_set(L, ws->cols[c].wins[i].id, ws_idx);
+    }
+    for (size_t f = 0; f < ws->nfl; f++)
+        (void)comp_layout_win_index_set(L, ws->fl[f].id, ws_idx);
+}
+
 /* ───────────────────────── configuration ───────────────────────── */
 
 void
@@ -142,6 +272,7 @@ comp_layout_free(CompLayout *L)
     for (size_t i = 0; i < L->nws; i++)
         workspace_free(&L->ws[i]);
     free(L->ws);
+    free(L->win_idx);
     free(L);
 }
 
@@ -159,6 +290,8 @@ void
 comp_layout_normalize_workspaces(CompLayout *L)
 {
     size_t i = 0;
+    bool shifted = false;
+    size_t first_shifted = L->nws;
     while (i + 1 < L->nws) {
         if (i != L->active && workspace_empty(&L->ws[i])) {
             workspace_free(&L->ws[i]);
@@ -166,6 +299,9 @@ comp_layout_normalize_workspaces(CompLayout *L)
             L->nws--;
             if (L->active > i)
                 L->active--;
+            if (!shifted)
+                first_shifted = i;
+            shifted = true;
             continue;
         }
         i++;
@@ -176,6 +312,10 @@ comp_layout_normalize_workspaces(CompLayout *L)
            workspace_empty(&L->ws[L->nws - 2]) && L->active != L->nws - 1) {
         workspace_free(&L->ws[L->nws - 1]);
         L->nws--;
+    }
+    if (shifted) {
+        for (size_t w = first_shifted; w < L->nws; w++)
+            win_index_sync_workspace(L, w);
     }
 }
 
@@ -190,23 +330,22 @@ normalize_workspaces(CompLayout *L)
 bool
 comp_layout_find_window(const CompLayout *L, CompWinId id, Loc *out)
 {
-    if (id == 0)
+    size_t w = 0;
+    if (!L || id == 0 || !win_index_get(L, id, &w) || w >= L->nws)
         return false;
-    for (size_t w = 0; w < L->nws; w++) {
-        const Workspace *ws = &L->ws[w];
-        for (size_t c = 0; c < ws->n; c++) {
-            for (size_t i = 0; i < ws->cols[c].n; i++) {
-                if (ws->cols[c].wins[i].id == id) {
-                    *out = (Loc){ .ws = w, .col = c, .win = i, .floating = false };
-                    return true;
-                }
-            }
-        }
-        for (size_t f = 0; f < ws->nfl; f++) {
-            if (ws->fl[f].id == id) {
-                *out = (Loc){ .ws = w, .fl = f, .floating = true };
+    const Workspace *ws = &L->ws[w];
+    for (size_t c = 0; c < ws->n; c++) {
+        for (size_t i = 0; i < ws->cols[c].n; i++) {
+            if (ws->cols[c].wins[i].id == id) {
+                *out = (Loc){ .ws = w, .col = c, .win = i, .floating = false };
                 return true;
             }
+        }
+    }
+    for (size_t f = 0; f < ws->nfl; f++) {
+        if (ws->fl[f].id == id) {
+            *out = (Loc){ .ws = w, .fl = f, .floating = true };
+            return true;
         }
     }
     return false;
@@ -221,20 +360,13 @@ find_window(const CompLayout *L, CompWinId id, Loc *out)
 bool
 comp_layout_contains(const CompLayout *L, CompWinId id)
 {
-    Loc loc;
-    return L && find_window(L, id, &loc);
+    return L && id != 0 && win_index_get(L, id, NULL);
 }
 
 size_t
 comp_layout_window_count(const CompLayout *L)
 {
-    size_t n = 0;
-    for (size_t w = 0; L && w < L->nws; w++) {
-        for (size_t c = 0; c < L->ws[w].n; c++)
-            n += L->ws[w].cols[c].n;
-        n += L->ws[w].nfl;
-    }
-    return n;
+    return L ? L->win_idx_len : 0;
 }
 
 CompWinId
@@ -335,9 +467,13 @@ comp_layout_add_window(CompLayout *L, CompWinId id)
 {
     if (!L || id == 0 || comp_layout_contains(L, id))
         return false;
-    Win win = { .id = id, .height = 0.0, .preset = -1 };
-    if (!comp_layout_add_tiled_to(L, L->active, win, L->cfg.default_width))
+    if (!comp_layout_win_index_set(L, id, L->active))
         return false;
+    Win win = { .id = id, .height = 0.0, .preset = -1 };
+    if (!comp_layout_add_tiled_to(L, L->active, win, L->cfg.default_width)) {
+        comp_layout_win_index_remove(L, id);
+        return false;
+    }
     normalize_workspaces(L);
     return true;
 }
@@ -359,6 +495,7 @@ comp_layout_remove_window(CompLayout *L, CompWinId id)
         if (ws->n == 0 && ws->nfl)
             ws->focus_floating = true;
     }
+    comp_layout_win_index_remove(L, id);
     normalize_workspaces(L);
     return true;
 }
@@ -462,11 +599,11 @@ comp_layout_workspace_window_count(const CompLayout *L, size_t ws_index)
 bool
 comp_layout_window_workspace(const CompLayout *L, CompWinId id, size_t *out_ws_index)
 {
-    Loc loc;
-    if (!L || id == 0 || !find_window(L, id, &loc))
+    size_t ws_idx = 0;
+    if (!L || id == 0 || !win_index_get(L, id, &ws_idx))
         return false;
     if (out_ws_index)
-        *out_ws_index = loc.ws;
+        *out_ws_index = ws_idx;
     return true;
 }
 
@@ -532,6 +669,8 @@ move_column_to_workspace(CompLayout *L, size_t target)
         return false;
     src = active_ws(L);
     remove_column(src, src->focus, false);
+    for (size_t i = 0; i < col.n; i++)
+        (void)comp_layout_win_index_set(L, col.wins[i].id, target);
     dst->focus          = at;
     dst->focus_floating = false;
     L->active           = target;
@@ -554,6 +693,8 @@ static bool
     Workspace tmp = L->ws[a];
     L->ws[a]  = L->ws[b];
     L->ws[b]  = tmp;
+    win_index_sync_workspace(L, a);
+    win_index_sync_workspace(L, b);
     L->active = b;
     normalize_workspaces(L);
     return true;
@@ -1361,7 +1502,13 @@ comp_layout_check_invariants(const CompLayout *L, const char **why)
             return false;
         }
     }
-    size_t total = comp_layout_window_count(L);
+    size_t total = 0;
+    for (size_t w = 0; w < L->nws; w++) {
+        for (size_t c = 0; c < L->ws[w].n; c++)
+            total += L->ws[w].cols[c].n;
+        total += L->ws[w].nfl;
+    }
+    if (total != L->win_idx_len) { *why = "win_idx length mismatch"; return false; }
     CompWinId *ids = total ? malloc(total * sizeof(CompWinId)) : NULL;
     if (total && !ids) { *why = "out of memory while checking"; return false; }
     size_t k = 0;
@@ -1384,11 +1531,19 @@ comp_layout_check_invariants(const CompLayout *L, const char **why)
                 if (col->wins[i].height < 0.0 || col->wins[i].height > 1.0 + WIDTH_EPS) {
                     *why = "window height out of range"; ok = false; break;
                 }
+                size_t idx_ws = 0;
+                if (!win_index_get(L, col->wins[i].id, &idx_ws) || idx_ws != w) {
+                    *why = "win_idx workspace mismatch"; ok = false; break;
+                }
                 ids[k++] = col->wins[i].id;
             }
         }
         for (size_t f = 0; f < ws->nfl && ok; f++) {
             if (ws->fl[f].id == 0) { *why = "zero floating id"; ok = false; break; }
+            size_t idx_ws = 0;
+            if (!win_index_get(L, ws->fl[f].id, &idx_ws) || idx_ws != w) {
+                *why = "win_idx floating workspace mismatch"; ok = false; break;
+            }
             ids[k++] = ws->fl[f].id;
         }
     }
