@@ -15,6 +15,9 @@ extern guint    ide_picker_get_filtered_count_for_test(const IdePicker *picker);
 extern guint64  ide_picker_get_preview_read_count_for_test(const IdePicker *picker);
 extern char    *ide_picker_dup_preview_text_for_test(const IdePicker *picker);
 extern gboolean ide_picker_is_walk_in_flight_for_test(const IdePicker *picker);
+extern guint    ide_tree_get_entry_count_for_test(const IdeTree *tree);
+extern gboolean ide_tree_has_entry_named_for_test(const IdeTree *tree, const char *rel_path);
+extern guint    ide_tree_get_monitor_count_for_test(const IdeTree *tree);
 
 static void
 test_utf8_utf16_lsp_coordinates(void)
@@ -1537,6 +1540,114 @@ test_picker_detach_free_during_inflight_ops(void)
   picker_test_rm_rf(tmp_dir);
 }
 
+static gboolean
+tree_test_wait_for_entry(IdeTree *tree, const char *rel_path, gboolean want_present, gint64 max_ms)
+{
+  gint64 deadline = g_get_monotonic_time() + max_ms * 1000;
+  GMainContext *ctx = g_main_context_default();
+  while (g_get_monotonic_time() < deadline) {
+    while (g_main_context_iteration(ctx, FALSE)) {
+    }
+    if (ide_tree_has_entry_named_for_test(tree, rel_path) == want_present) {
+      return TRUE;
+    }
+    g_usleep(10000);
+  }
+  while (g_main_context_iteration(ctx, FALSE)) {
+  }
+  return ide_tree_has_entry_named_for_test(tree, rel_path) == want_present;
+}
+
+static void
+test_tree_live_fs_watch_root_and_expanded_subdir(void)
+{
+  if (!gtk_init_check()) {
+    g_test_skip("GTK4 display not available");
+    return;
+  }
+
+  g_autofree char *tmp_dir = g_dir_make_tmp("kajo-tree-watch-XXXXXX", NULL);
+  g_assert_nonnull(tmp_dir);
+  g_autofree char *sub_dir = g_build_filename(tmp_dir, "sub", NULL);
+  g_assert_cmpint(g_mkdir_with_parents(sub_dir, 0755), ==, 0);
+
+  g_autofree char *main_c = g_build_filename(tmp_dir, "main.c", NULL);
+  g_autofree char *sub_init_c = g_build_filename(sub_dir, "init.c", NULL);
+  g_assert_true(g_file_set_contents(main_c, "int main(void) { return 0; }\n", -1, NULL));
+  g_assert_true(g_file_set_contents(sub_init_c, "void init(void) {}\n", -1, NULL));
+
+  IdeTree *tree = ide_tree_new(tmp_dir, NULL, NULL);
+  GtkWidget *w = g_object_ref_sink(ide_tree_get_widget(tree));
+
+  g_assert_cmpuint(ide_tree_get_monitor_count_for_test(tree), ==, 1);
+  g_assert_true(ide_tree_has_entry_named_for_test(tree, "sub"));
+  g_assert_true(ide_tree_has_entry_named_for_test(tree, "main.c"));
+  g_assert_false(ide_tree_has_entry_named_for_test(tree, "sub/init.c"));
+
+  /* 1. External file creation in workspace root updates tree automatically */
+  g_autofree char *ext_c = g_build_filename(tmp_dir, "created_externally.c", NULL);
+  g_assert_true(g_file_set_contents(ext_c, "int ext = 1;\n", -1, NULL));
+  g_assert_true(tree_test_wait_for_entry(tree, "created_externally.c", TRUE, 1500));
+
+  /* 2. Expanding 'sub' (index 0 since directories sort before files) watches it */
+  ide_tree_move_top(tree);
+  ide_tree_toggle_or_open(tree);
+  g_assert_true(ide_tree_has_entry_named_for_test(tree, "sub/init.c"));
+  g_assert_cmpuint(ide_tree_get_monitor_count_for_test(tree), ==, 2);
+
+  /* 3. External file creation inside expanded subdirectory updates tree */
+  g_autofree char *sub_new_c = g_build_filename(sub_dir, "added_in_sub.c", NULL);
+  g_assert_true(g_file_set_contents(sub_new_c, "void sub_added(void) {}\n", -1, NULL));
+  g_assert_true(tree_test_wait_for_entry(tree, "sub/added_in_sub.c", TRUE, 1500));
+
+  /* 4. External file deletion removes the entry automatically */
+  g_assert_cmpint(g_unlink(ext_c), ==, 0);
+  g_assert_true(tree_test_wait_for_entry(tree, "created_externally.c", FALSE, 1500));
+
+  /* 5. Collapsing 'sub' releases its directory monitor */
+  ide_tree_move_top(tree);
+  ide_tree_collapse_or_parent(tree);
+  g_assert_false(ide_tree_has_entry_named_for_test(tree, "sub/init.c"));
+  g_assert_cmpuint(ide_tree_get_monitor_count_for_test(tree), ==, 1);
+
+  ide_tree_detach(tree);
+  g_assert_cmpuint(ide_tree_get_monitor_count_for_test(tree), ==, 0);
+  ide_tree_free(tree);
+  g_object_run_dispose(G_OBJECT(w));
+  g_object_unref(w);
+  picker_test_rm_rf(tmp_dir);
+}
+
+static void
+test_tree_detach_free_with_pending_fs_refresh(void)
+{
+  if (!gtk_init_check()) {
+    g_test_skip("GTK4 display not available");
+    return;
+  }
+
+  g_autofree char *tmp_dir = g_dir_make_tmp("kajo-tree-life-XXXXXX", NULL);
+  g_assert_nonnull(tmp_dir);
+
+  IdeTree *tree = ide_tree_new(tmp_dir, NULL, NULL);
+  GtkWidget *w = g_object_ref_sink(ide_tree_get_widget(tree));
+
+  /* Trigger fs monitor event to arm debounce timer, then immediately detach & free */
+  g_autofree char *f = g_build_filename(tmp_dir, "burst.c", NULL);
+  g_assert_true(g_file_set_contents(f, "int x;\n", -1, NULL));
+  picker_test_pump_ms(20);
+
+  ide_tree_detach(tree);
+  ide_tree_detach(tree);
+  ide_tree_free(tree);
+  g_object_run_dispose(G_OBJECT(w));
+  g_object_unref(w);
+
+  /* Drain past the 150 ms debounce window to ensure no UAF or dangling timers */
+  picker_test_pump_ms(220);
+  picker_test_rm_rf(tmp_dir);
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -1587,6 +1698,10 @@ main(int argc, char *argv[])
                   test_picker_debounced_bounded_preview);
   g_test_add_func("/ide/picker/detach-free-during-inflight-ops",
                   test_picker_detach_free_during_inflight_ops);
+  g_test_add_func("/ide/tree/live-fs-watch-root-and-expanded-subdir",
+                  test_tree_live_fs_watch_root_and_expanded_subdir);
+  g_test_add_func("/ide/tree/detach-free-with-pending-fs-refresh",
+                  test_tree_detach_free_with_pending_fs_refresh);
 
   return g_test_run();
 }
