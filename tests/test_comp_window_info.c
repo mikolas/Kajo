@@ -11,6 +11,7 @@
 #include <wlr/backend/headless.h>
 #include <wlr/render/allocator.h>
 #include <wlr/render/pixman.h>
+#include <wlr/types/wlr_cursor.h>
 #include <wlr/types/wlr_ext_foreign_toplevel_list_v1.h>
 #include <wlr/types/wlr_ext_image_capture_source_v1.h>
 
@@ -472,6 +473,81 @@ test_capture_anchor_lifecycle_and_isolation(void)
     free_test_server(s);
 }
 
+static void
+test_grab_coalesce_and_end_flush(void)
+{
+    CompServer *s = make_test_server();
+    s->usable_area     = (CompRect){ 0.0, 0.0, 1280.0, 720.0 };
+    s->has_usable_area = true;
+
+    struct wlr_cursor cursor = { 0 };
+    cursor.x = 100.0;
+    cursor.y = 100.0;
+    s->cursor = &cursor;
+
+    CompWindow *w = add_test_window(s, "Float", "org.kajo.float",
+                                    true, true, false, false, 1, false);
+    w->last_screen_rect = (CompRect){ 50.0, 60.0, 400.0, 300.0 };
+    g_assert_true(comp_layout_add_floating(s->layout, w->id, w->last_screen_rect));
+
+    g_assert_true(comp_window_begin_mod_grab(s, w, false, 0x110));
+    g_assert_cmpuint(s->grab_win, ==, w->id);
+    g_assert_cmpint(s->grab_mode, ==, COMP_GRAB_FLOATING_MOVE);
+    g_assert_false(s->grab_dirty);
+
+    /* Multiple raw pointer motions before a frame only mark grab_dirty. */
+    for (int i = 1; i <= 10; i++) {
+        cursor.x = 100.0 + (double)(i * 5);
+        cursor.y = 100.0 + (double)(i * 2);
+        s->grab_dirty = true;
+    }
+    CompWindowGeometry g[4];
+    size_t n = comp_layout_arrange(s->layout, 1280.0, 720.0, g, 4);
+    g_assert_cmpuint(n, ==, 1);
+    g_assert_cmpfloat_with_epsilon(g[0].rect.x, 50.0, 1e-6);
+    g_assert_cmpfloat_with_epsilon(g[0].rect.y, 60.0, 1e-6);
+
+    /* A single frame flush applies the coalesced cursor position once. */
+    comp_window_flush_grab(s);
+    g_assert_false(s->grab_dirty);
+    n = comp_layout_arrange(s->layout, 1280.0, 720.0, g, 4);
+    g_assert_cmpuint(n, ==, 1);
+    g_assert_cmpfloat_with_epsilon(g[0].rect.x, 100.0, 1e-6);
+    g_assert_cmpfloat_with_epsilon(g[0].rect.y, 80.0, 1e-6);
+
+    /* Motion followed by comp_window_end_grab flushes the final delta before clearing state. */
+    cursor.x = 180.0;
+    cursor.y = 140.0;
+    s->grab_dirty = true;
+    comp_window_end_grab(s);
+    g_assert_cmpuint(s->grab_win, ==, 0);
+    g_assert_cmpint(s->grab_mode, ==, COMP_GRAB_NONE);
+    g_assert_false(s->grab_dirty);
+    n = comp_layout_arrange(s->layout, 1280.0, 720.0, g, 4);
+    g_assert_cmpuint(n, ==, 1);
+    g_assert_cmpfloat_with_epsilon(g[0].rect.x, 130.0, 1e-6);
+    g_assert_cmpfloat_with_epsilon(g[0].rect.y, 100.0, 1e-6);
+
+    /* Mid-grab unmap clears grab_dirty safely without applying stale motion. */
+    w->last_screen_rect = g[0].rect;
+    g_assert_true(comp_window_begin_mod_grab(s, w, false, 0x110));
+    cursor.x = 300.0;
+    cursor.y = 300.0;
+    s->grab_dirty = true;
+    w->mapped = false;
+    comp_window_end_grab(s);
+    g_assert_cmpuint(s->grab_win, ==, 0);
+    g_assert_cmpint(s->grab_mode, ==, COMP_GRAB_NONE);
+    g_assert_false(s->grab_dirty);
+    n = comp_layout_arrange(s->layout, 1280.0, 720.0, g, 4);
+    g_assert_cmpuint(n, ==, 1);
+    g_assert_cmpfloat_with_epsilon(g[0].rect.x, 130.0, 1e-6);
+    g_assert_cmpfloat_with_epsilon(g[0].rect.y, 100.0, 1e-6);
+
+    s->cursor = NULL;
+    free_test_server(s);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -483,5 +559,6 @@ main(int argc, char **argv)
     g_test_add_func("/comp/window_info/switcher_many_windows_and_empty", test_switcher_many_windows_and_empty);
     g_test_add_func("/comp/window_info/switcher_live_metadata_and_stale_id", test_switcher_live_metadata_and_stale_id);
     g_test_add_func("/comp/window_info/capture_anchor_lifecycle_and_isolation", test_capture_anchor_lifecycle_and_isolation);
+    g_test_add_func("/comp/window_info/grab_coalesce_and_end_flush", test_grab_coalesce_and_end_flush);
     return g_test_run();
 }

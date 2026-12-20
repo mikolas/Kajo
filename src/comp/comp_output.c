@@ -515,6 +515,7 @@ handle_frame(void *owner, void *data)
     clock_gettime(CLOCK_MONOTONIC, &now);
     double now_s = (double)now.tv_sec + (double)now.tv_nsec / 1e9;
 
+    comp_window_flush_grab(s);
     comp_window_tick_frame(s, now_s);
     bool ov_animating = comp_overview_tick_frame(s, now_s);
     uint32_t seq_before = o->wlr_output->commit_seq;

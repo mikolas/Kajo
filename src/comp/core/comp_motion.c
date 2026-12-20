@@ -23,22 +23,36 @@ typedef struct {
     size_t     win_count;          /* windows on the workspace at the last sync (O1) */
 } WsCamera;
 
+typedef struct {
+    CompWinId  id;                 /* 0 = empty slot */
+    size_t     idx;                /* index into CompMotion.wins */
+} WinHashSlot;
+
 struct CompMotion {
-    CompMotionConfig   cfg;
-    bool               view_init;
-    double             step;        /* view_h + WS7 gap, from the last sync */
-    double             view_h;
-    CompSpring         strip;       /* camera on the vertical strip (px) */
-    size_t             active_idx;
-    uint64_t           active_id;
-    uint64_t          *ws_ids;      /* workspace order at the last sync */
-    size_t             nws_ids, capws_ids;
-    WsCamera          *cams;
-    size_t             ncams, capcams;
-    WinMotion         *wins;
-    size_t             nwins, capwins;
-    CompMotionDragAxis drag;
-    double             drag_value;
+    CompMotionConfig    cfg;
+    bool                view_init;
+    double              step;        /* view_h + WS7 gap, from the last sync */
+    double              view_h;
+    CompSpring          strip;       /* camera on the vertical strip (px) */
+    size_t              active_idx;
+    uint64_t            active_id;
+    uint64_t           *ws_ids;      /* workspace order at the last sync */
+    size_t              nws_ids, capws_ids;
+    WsCamera           *cams;
+    size_t              ncams, capcams;
+    WsCamera           *cams_scratch;
+    size_t              capcams_scratch;
+    WinMotion          *wins;
+    size_t              nwins, capwins;
+    WinMotion          *wins_scratch;
+    size_t              capwins_scratch;
+    CompWindowGeometry *geom_scratch;
+    size_t              capgeom_scratch;
+    WinHashSlot        *win_ht;
+    size_t              win_ht_cap;   /* active power-of-2 size (or 0) */
+    size_t              win_ht_alloc; /* allocated slots */
+    CompMotionDragAxis  drag;
+    double              drag_value;
 };
 
 void
@@ -93,7 +107,11 @@ comp_motion_free(CompMotion *m)
         return;
     free(m->ws_ids);
     free(m->cams);
+    free(m->cams_scratch);
     free(m->wins);
+    free(m->wins_scratch);
+    free(m->geom_scratch);
+    free(m->win_ht);
     free(m);
 }
 
@@ -160,13 +178,44 @@ find_cam(const CompMotion *m, uint64_t ws_id)
     return NULL;
 }
 
-static WinMotion *
-find_win(WinMotion *wins, size_t n, CompWinId id)
+static inline size_t
+hash_win_id(CompWinId id)
 {
-    for (size_t i = 0; i < n; i++)
-        if (wins[i].id == id)
-            return &wins[i];
-    return NULL;
+    uint64_t x = id;
+    x ^= x >> 30;
+    x *= 0xbf58476d1ce4e5b9ULL;
+    x ^= x >> 27;
+    x *= 0x94d049bb133111ebULL;
+    x ^= x >> 31;
+    return (size_t)x;
+}
+
+static WinMotion *
+find_win_ht(CompMotion *m, CompWinId id)
+{
+    if (!m->win_ht || m->win_ht_cap == 0 || m->nwins == 0 || id == 0)
+        return NULL;
+    size_t mask = m->win_ht_cap - 1;
+    size_t slot = hash_win_id(id) & mask;
+    for (;;) {
+        CompWinId k = m->win_ht[slot].id;
+        if (k == 0)
+            return NULL;
+        if (k == id)
+            return &m->wins[m->win_ht[slot].idx];
+        slot = (slot + 1) & mask;
+    }
+}
+
+static size_t
+ht_cap_for_count(size_t count)
+{
+    if (count == 0)
+        return 0;
+    size_t cap = 16;
+    while (cap < count * 2)
+        cap *= 2;
+    return cap;
 }
 
 static void
@@ -231,9 +280,9 @@ sync_cameras(CompMotion *m, CompLayout *layout, double view_w, bool snap,
              const CompSpringParams *hp, double now)
 {
     size_t nws = comp_layout_workspace_count(layout);
-    WsCamera *ncams = nws ? calloc(nws, sizeof(WsCamera)) : NULL;
-    if (nws && !ncams)
+    if (nws && !grow((void **)&m->cams_scratch, &m->capcams_scratch, nws, sizeof(WsCamera)))
         return false;
+    WsCamera *ncams = m->cams_scratch;
     for (size_t i = 0; i < nws; i++) {
         uint64_t id  = comp_layout_workspace_id(layout, i);
         size_t   cnt = comp_layout_workspace_window_count(layout, i);
@@ -254,10 +303,13 @@ sync_cameras(CompMotion *m, CompLayout *layout, double view_w, bool snap,
         c.win_count = cnt;
         ncams[i] = c;
     }
-    free(m->cams);
-    m->cams    = ncams;
-    m->ncams   = nws;
-    m->capcams = nws;
+    WsCamera *prev     = m->cams;
+    size_t    prev_cap = m->capcams;
+    m->cams            = m->cams_scratch;
+    m->capcams         = m->capcams_scratch;
+    m->cams_scratch    = prev;
+    m->capcams_scratch = prev_cap;
+    m->ncams           = nws;
     return true;
 }
 
@@ -266,18 +318,25 @@ sync_windows(CompMotion *m, const CompLayout *layout, double view_w, double view
              double strip_shift, bool snap, const CompSpringParams *mp, double now)
 {
     size_t nws   = comp_layout_workspace_count(layout);
-    size_t total = 0;
-    for (size_t i = 0; i < nws; i++)
-        total += comp_layout_arrange_workspace(layout, i, view_w, view_h, NULL, 0);
+    size_t total = comp_layout_window_count(layout);
+    size_t need_ht = ht_cap_for_count(total);
 
-    CompWindowGeometry *g = total ? malloc(total * sizeof(*g)) : NULL;
-    WinMotion *nw = total ? malloc(total * sizeof(*nw)) : NULL;
-    if (total && (!g || !nw)) {
-        free(g);
-        free(nw);
-        return false;
+    if (total) {
+        if (!grow((void **)&m->geom_scratch, &m->capgeom_scratch, total, sizeof(*m->geom_scratch)))
+            return false;
+        if (!grow((void **)&m->wins_scratch, &m->capwins_scratch, total, sizeof(*m->wins_scratch)))
+            return false;
+        if (need_ht > m->win_ht_alloc) {
+            WinHashSlot *nh = realloc(m->win_ht, need_ht * sizeof(*nh));
+            if (!nh)
+                return false;
+            m->win_ht       = nh;
+            m->win_ht_alloc = need_ht;
+        }
     }
 
+    CompWindowGeometry *g  = m->geom_scratch;
+    WinMotion          *nw = m->wins_scratch;
     size_t k = 0;
     for (size_t i = 0; i < nws && k < total; i++) {
         uint64_t id = comp_layout_workspace_id(layout, i);
@@ -286,7 +345,7 @@ sync_windows(CompMotion *m, const CompLayout *layout, double view_w, double view
             n = total - k;
         for (size_t j = 0; j < n; j++) {
             const CompWindowGeometry *t = &g[k + j];
-            WinMotion *old = find_win(m->wins, m->nwins, t->id);
+            WinMotion *old = find_win_ht(m, t->id);
             WinMotion w;
             if (!old) {
                 memset(&w, 0, sizeof(w));
@@ -315,11 +374,30 @@ sync_windows(CompMotion *m, const CompLayout *layout, double view_w, double view
         k += n;
     }
 
-    free(g);
-    free(m->wins);
-    m->wins    = nw;
-    m->nwins   = k;
-    m->capwins = total;
+    WinMotion *prev     = m->wins;
+    size_t     prev_cap = m->capwins;
+    m->wins             = m->wins_scratch;
+    m->capwins          = m->capwins_scratch;
+    m->wins_scratch     = prev;
+    m->capwins_scratch  = prev_cap;
+    m->nwins            = k;
+
+    size_t ht_cap = ht_cap_for_count(k);
+    m->win_ht_cap = ht_cap;
+    if (ht_cap > 0) {
+        memset(m->win_ht, 0, ht_cap * sizeof(*m->win_ht));
+        size_t mask = ht_cap - 1;
+        for (size_t i = 0; i < k; i++) {
+            CompWinId wid = m->wins[i].id;
+            if (wid == 0)
+                continue;
+            size_t slot = hash_win_id(wid) & mask;
+            while (m->win_ht[slot].id != 0)
+                slot = (slot + 1) & mask;
+            m->win_ht[slot].id  = wid;
+            m->win_ht[slot].idx = i;
+        }
+    }
     return true;
 }
 

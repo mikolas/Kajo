@@ -7,6 +7,7 @@
 #define MIN_COL_WIDTH   0.05
 #define MIN_WIN_HEIGHT  0.10
 #define WIDTH_EPS       1e-6
+#define POS_EPS         1e-6
 
 typedef struct {
     CompWinId id;
@@ -43,12 +44,20 @@ typedef struct {
     uint64_t id;            /* stable across reordering and removal of other workspaces */
 } Workspace;
 
+typedef struct {
+    CompWinId id;            /* 0 = empty slot */
+    size_t    ws_idx;
+} WinWsSlot;
+
 struct CompLayout {
     CompLayoutConfig cfg;
     Workspace       *ws;
     size_t           nws, capws;
     size_t           active;
     uint64_t         next_ws_id;
+    WinWsSlot       *win_idx;
+    size_t           win_idx_len;
+    size_t           win_idx_cap; /* power of 2, or 0 */
 };
 
 typedef struct {
@@ -75,6 +84,8 @@ bool comp_layout_find_window(const CompLayout *L, CompWinId id, Loc *out);
 void comp_layout_remove_column(Workspace *ws, size_t at, bool free_it);
 Win  comp_layout_column_take(Column *c, size_t at);
 bool comp_layout_add_tiled_to(CompLayout *L, size_t wsi, Win win, double width);
+bool comp_layout_win_index_set(CompLayout *L, CompWinId id, size_t ws_idx);
+void comp_layout_win_index_remove(CompLayout *L, CompWinId id);
 
 /* Floating-window helpers implemented in comp_layout_float.c */
 bool comp_layout_add_floating_to(Workspace *ws, CompWinId id, CompRect rect);

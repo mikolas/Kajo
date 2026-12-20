@@ -651,6 +651,7 @@ comp_window_handle_request_move(void *owner, void *data)
     s->grab_mode       = COMP_GRAB_FLOATING_MOVE;
     s->grab_resizing   = false;
     s->grab_from_mod   = false;
+    s->grab_dirty      = false;
     s->grab_button     = 0;
     s->grab_edges      = 0;
     s->grab_start_cx   = s->cursor->x;
@@ -672,6 +673,7 @@ comp_window_handle_request_resize(void *owner, void *data)
     s->grab_mode       = COMP_GRAB_FLOATING_RESIZE;
     s->grab_resizing   = true;
     s->grab_from_mod   = false;
+    s->grab_dirty      = false;
     s->grab_button     = 0;
     s->grab_edges      = ev->edges;
     s->grab_start_cx   = s->cursor->x;
@@ -697,6 +699,7 @@ comp_window_begin_xwayland_move(struct CompWindow *w)
     s->grab_mode        = COMP_GRAB_FLOATING_MOVE;
     s->grab_resizing    = false;
     s->grab_from_mod    = false;
+    s->grab_dirty       = false;
     s->grab_button      = 0;
     s->grab_edges       = 0;
     s->grab_start_cx    = s->cursor->x;
@@ -720,6 +723,7 @@ comp_window_begin_xwayland_resize(struct CompWindow *w, uint32_t edges)
     s->grab_mode        = COMP_GRAB_FLOATING_RESIZE;
     s->grab_resizing    = true;
     s->grab_from_mod    = false;
+    s->grab_dirty       = false;
     s->grab_button      = 0;
     s->grab_edges       = edges;
     s->grab_start_cx    = s->cursor->x;
@@ -737,6 +741,7 @@ comp_window_begin_mod_grab(CompServer *s, struct CompWindow *w, bool resize, uin
 
     s->grab_win         = w->id;
     s->grab_from_mod    = true;
+    s->grab_dirty       = false;
     s->grab_button      = button;
     s->grab_start_cx    = s->cursor->x;
     s->grab_start_cy    = s->cursor->y;
@@ -796,10 +801,8 @@ update_tiled_grab(CompServer *s, CompWindow *w)
         if (target_px > max_w) target_px = max_w;
         double denom = vw - gap;
         double prop = denom > 1.0 ? (target_px + gap) / denom : 0.5;
-        if (comp_layout_set_column_width(s->layout, prop)) {
+        if (comp_layout_set_column_width(s->layout, prop))
             comp_window_relayout(s);
-            comp_ipc_emit_windows(s);
-        }
         return;
     }
 
@@ -866,6 +869,7 @@ comp_window_update_grab(CompServer *s)
 {
     if (!s || s->grab_win == 0 || s->grab_mode == COMP_GRAB_NONE)
         return;
+    s->grab_dirty = false;
     CompWindow *w = comp_win_from_id(s, s->grab_win);
     if (!w || !w->mapped) {
         comp_window_end_grab(s);
@@ -934,9 +938,22 @@ comp_window_update_grab(CompServer *s)
 }
 
 void
+comp_window_flush_grab(CompServer *s)
+{
+    if (!s || !s->grab_dirty)
+        return;
+    s->grab_dirty = false;
+    if (s->grab_win != 0 && s->grab_mode != COMP_GRAB_NONE && !s->locked && s->cursor)
+        comp_window_update_grab(s);
+}
+
+void
 comp_window_end_grab(CompServer *s)
 {
     if (!s || (s->grab_win == 0 && s->grab_mode == COMP_GRAB_NONE))
+        return;
+    comp_window_flush_grab(s);
+    if (s->grab_win == 0 && s->grab_mode == COMP_GRAB_NONE)
         return;
     CompWindow *w = comp_win_from_id(s, s->grab_win);
     if (w && w->mapped && s->grab_resizing && w->toplevel && w->toplevel->base->initialized)
@@ -947,6 +964,7 @@ comp_window_end_grab(CompServer *s)
     s->grab_mode     = COMP_GRAB_NONE;
     s->grab_resizing = false;
     s->grab_from_mod = false;
+    s->grab_dirty    = false;
     s->grab_button   = 0;
     s->grab_edges    = 0;
 }

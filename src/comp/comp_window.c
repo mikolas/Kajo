@@ -890,8 +890,10 @@ window_destructor(CompWindow *w)
                                            w->scene_tree->node.parent, close_box);
         }
         CompWinId old_id = w->id;
-        if (s->grab_win == w->id)
+        if (s->grab_win == w->id) {
+            s->grab_dirty = false;
             comp_window_end_grab(s);
+        }
         comp_layout_remove_window(s->layout, w->id);
         comp_win_free_id(s, w->id);
         wl_list_remove(&w->link);
@@ -1210,8 +1212,10 @@ handle_toplevel_unmap(void *owner, void *data)
     w->last_outer_w            = 0;
     w->last_outer_h            = 0;
 
-    if (s->grab_win == w->id)
+    if (s->grab_win == w->id) {
+        s->grab_dirty = false;
         comp_window_end_grab(s);
+    }
 
     destroy_foreign_handles(w);
     destroy_capture_source(w);

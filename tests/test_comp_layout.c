@@ -768,6 +768,65 @@ test_overview_animation_presets_and_interp(void)
     }
 }
 
+static void
+test_floating_rect_noop_and_workspace_index(void)
+{
+    CompLayout *L = new_default();
+
+    /* Floating rect returns false when unchanged within POS_EPS. */
+    CompRect r0 = { 100.0, 120.0, 400.0, 300.0 };
+    g_assert_true(comp_layout_add_floating(L, 10, r0));
+    g_assert_false(comp_layout_set_floating_rect(L, 10, r0));
+    g_assert_false(comp_layout_set_floating_rect(
+        L, 10, (CompRect){ 100.0 + 1e-7, 120.0 - 1e-7, 400.0 + 1e-7, 300.0 - 1e-7 }));
+    g_assert_true(comp_layout_set_floating_rect(L, 10, (CompRect){ 105.0, 120.0, 400.0, 300.0 }));
+    g_assert_false(comp_layout_set_floating_rect(L, 10, (CompRect){ 105.0, 120.0, 400.0, 300.0 }));
+
+    /* Workspace index consistency across tiled/floating adds, moves, swaps, and removals. */
+    g_assert_true(comp_layout_add_window(L, 1));
+    g_assert_true(comp_layout_add_window(L, 2));
+    g_assert_true(comp_layout_focus_workspace_index(L, 1));
+    g_assert_true(comp_layout_add_window(L, 3));
+    g_assert_true(comp_layout_add_floating(L, 11, r0));
+    g_assert_true(comp_layout_focus_workspace_index(L, 2));
+    g_assert_true(comp_layout_add_window(L, 4));
+    assert_ok(L);
+
+    size_t ws = 999;
+    g_assert_true(comp_layout_window_workspace(L, 1, &ws));  g_assert_cmpuint(ws, ==, 0);
+    g_assert_true(comp_layout_window_workspace(L, 10, &ws)); g_assert_cmpuint(ws, ==, 0);
+    g_assert_true(comp_layout_window_workspace(L, 3, &ws));  g_assert_cmpuint(ws, ==, 1);
+    g_assert_true(comp_layout_window_workspace(L, 11, &ws)); g_assert_cmpuint(ws, ==, 1);
+    g_assert_true(comp_layout_window_workspace(L, 4, &ws));  g_assert_cmpuint(ws, ==, 2);
+
+    /* Move column containing window 4 up from workspace 2 to workspace 1. */
+    g_assert_true(comp_layout_apply(L, COMP_ACT_MOVE_COLUMN_TO_WORKSPACE_UP));
+    assert_ok(L);
+    g_assert_true(comp_layout_window_workspace(L, 4, &ws));  g_assert_cmpuint(ws, ==, 1);
+
+    /* Swap workspace 1 up with workspace 0. */
+    g_assert_true(comp_layout_apply(L, COMP_ACT_MOVE_WORKSPACE_UP));
+    assert_ok(L);
+    g_assert_true(comp_layout_window_workspace(L, 3, &ws));  g_assert_cmpuint(ws, ==, 0);
+    g_assert_true(comp_layout_window_workspace(L, 4, &ws));  g_assert_cmpuint(ws, ==, 0);
+    g_assert_true(comp_layout_window_workspace(L, 11, &ws)); g_assert_cmpuint(ws, ==, 0);
+    g_assert_true(comp_layout_window_workspace(L, 1, &ws));  g_assert_cmpuint(ws, ==, 1);
+    g_assert_true(comp_layout_window_workspace(L, 10, &ws)); g_assert_cmpuint(ws, ==, 1);
+
+    /* Remove all windows on workspace 0 while focusing workspace 1 -> shifts ws 1 to ws 0. */
+    g_assert_true(comp_layout_focus_workspace_index(L, 1));
+    g_assert_true(comp_layout_remove_window(L, 3));
+    g_assert_true(comp_layout_remove_window(L, 4));
+    g_assert_true(comp_layout_remove_window(L, 11));
+    assert_ok(L);
+    g_assert_false(comp_layout_window_workspace(L, 3, &ws));
+    g_assert_false(comp_layout_window_workspace(L, 11, &ws));
+    g_assert_true(comp_layout_window_workspace(L, 1, &ws));  g_assert_cmpuint(ws, ==, 0);
+    g_assert_true(comp_layout_window_workspace(L, 10, &ws)); g_assert_cmpuint(ws, ==, 0);
+
+    comp_layout_free(L);
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -787,6 +846,7 @@ main(int argc, char *argv[])
     g_test_add_func("/comp/layout/column-set-width-move-bounds", test_column_set_width_move_and_bounds);
     g_test_add_func("/comp/layout/overview-layout-and-hit-test", test_overview_layout_and_hit_test);
     g_test_add_func("/comp/layout/overview-anim", test_overview_animation_presets_and_interp);
+    g_test_add_func("/comp/layout/floating-rect-noop-and-ws-index", test_floating_rect_noop_and_workspace_index);
     g_test_add_func("/comp/layout/monkey", test_monkey);
     return g_test_run();
 }
