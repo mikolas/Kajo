@@ -665,6 +665,7 @@ ide_core_lib = static_library(
     'src/ide/ide_markdown.c',
     'src/ide/ide_markdown_embeds.c',
     'src/ide/ide_mermaid.c',
+    'src/common/alive_token.c',
     'src/common/pdf_render.c',
   ),
   dependencies: [
@@ -1215,6 +1216,7 @@ test_ide_buffer_exe = executable(
     'src/ide/ide_native_exe.c',
     'src/ide/ide_fsm.c',
     'src/ide/ide_fsm_tables.c',
+    'src/common/alive_token.c',
   ),
   dependencies: [gtk4_dep, gtksourceview_dep, gio_dep, json_glib_dep, m_dep, ide_ts_dep],
   build_by_default: false,

@@ -10,6 +10,11 @@
 #include <string.h>
 
 extern gboolean ide_gutter_line_has_fold_start(IdeBuffer *ide_buf, guint line_0based);
+extern guint    ide_picker_get_item_count_for_test(const IdePicker *picker);
+extern guint    ide_picker_get_filtered_count_for_test(const IdePicker *picker);
+extern guint64  ide_picker_get_preview_read_count_for_test(const IdePicker *picker);
+extern char    *ide_picker_dup_preview_text_for_test(const IdePicker *picker);
+extern gboolean ide_picker_is_walk_in_flight_for_test(const IdePicker *picker);
 
 static void
 test_utf8_utf16_lsp_coordinates(void)
@@ -1254,6 +1259,284 @@ test_gutter_frame_lookup_benchmark(void)
   ide_buffer_free(buf);
 }
 
+static void
+picker_test_rm_rf(const char *path)
+{
+  if (path == NULL) {
+    return;
+  }
+  GDir *dir = g_dir_open(path, 0, NULL);
+  if (dir != NULL) {
+    const char *name = NULL;
+    while ((name = g_dir_read_name(dir)) != NULL) {
+      g_autofree char *child = g_build_filename(path, name, NULL);
+      if (g_file_test(child, G_FILE_TEST_IS_DIR)) {
+        picker_test_rm_rf(child);
+      } else {
+        g_unlink(child);
+      }
+    }
+    g_dir_close(dir);
+    g_rmdir(path);
+  } else {
+    g_unlink(path);
+  }
+}
+
+static gboolean
+picker_test_stop_loop_cb(gpointer user_data)
+{
+  g_main_loop_quit((GMainLoop *)user_data);
+  return G_SOURCE_REMOVE;
+}
+
+static void
+picker_test_pump_ms(guint ms)
+{
+  GMainLoop *loop = g_main_loop_new(NULL, FALSE);
+  g_timeout_add(ms, picker_test_stop_loop_cb, loop);
+  g_main_loop_run(loop);
+  g_main_loop_unref(loop);
+}
+
+static gboolean
+picker_test_wait_walk_done(IdePicker *picker, guint max_ms)
+{
+  guint waited = 0;
+  while (ide_picker_is_walk_in_flight_for_test(picker) && waited < max_ms) {
+    picker_test_pump_ms(10);
+    waited += 10;
+  }
+  /* Drain any remaining idle/task callbacks queued on the main context */
+  while (g_main_context_iteration(NULL, FALSE)) {
+  }
+  return !ide_picker_is_walk_in_flight_for_test(picker);
+}
+
+static void
+test_picker_async_walk_flat_2000_cap(void)
+{
+  if (!gtk_init_check()) {
+    g_test_skip("GTK4 display not available");
+    return;
+  }
+
+  g_autofree char *tmp_dir = g_dir_make_tmp("kajo-picker-cap-XXXXXX", NULL);
+  g_assert_nonnull(tmp_dir);
+
+  /* Create 2,500 files in a single flat directory to verify the in-loop cap */
+  for (guint i = 0; i < 2500; i++) {
+    g_autofree char *fpath = g_strdup_printf("%s/f_%04u.txt", tmp_dir, i);
+    g_assert_true(g_file_set_contents(fpath, "x\n", 2, NULL));
+  }
+
+  IdePicker *picker = ide_picker_new(tmp_dir, NULL, NULL, NULL);
+  GtkWidget *w = g_object_ref_sink(ide_picker_get_widget(picker));
+
+  ide_picker_open_files(picker, tmp_dir);
+  /* Must return asynchronously before populating the list */
+  g_assert_true(ide_picker_is_visible(picker));
+  g_assert_cmpuint(ide_picker_get_item_count_for_test(picker), ==, 0);
+
+  /* Typing while the walk is in flight must filter results once walk finishes */
+  ide_picker_append_input(picker, "f_000");
+
+  g_assert_true(picker_test_wait_walk_done(picker, 5000));
+  g_assert_cmpuint(ide_picker_get_item_count_for_test(picker), ==, 2000);
+  g_assert_cmpuint(ide_picker_get_filtered_count_for_test(picker), >, 0);
+  g_assert_cmpuint(ide_picker_get_filtered_count_for_test(picker), <, 2000);
+
+  ide_picker_detach(picker);
+  ide_picker_free(picker);
+  g_object_run_dispose(G_OBJECT(w));
+  g_object_unref(w);
+  picker_test_rm_rf(tmp_dir);
+}
+
+static void
+test_picker_async_walk_cancel_and_supersede(void)
+{
+  if (!gtk_init_check()) {
+    g_test_skip("GTK4 display not available");
+    return;
+  }
+
+  g_autofree char *dir_a = g_dir_make_tmp("kajo-picker-sup-a-XXXXXX", NULL);
+  g_autofree char *dir_b = g_dir_make_tmp("kajo-picker-sup-b-XXXXXX", NULL);
+  g_assert_nonnull(dir_a);
+  g_assert_nonnull(dir_b);
+
+  for (guint i = 0; i < 400; i++) {
+    g_autofree char *p = g_strdup_printf("%s/alpha_%03u.c", dir_a, i);
+    g_assert_true(g_file_set_contents(p, "int a;\n", -1, NULL));
+  }
+  for (guint i = 0; i < 7; i++) {
+    g_autofree char *p = g_strdup_printf("%s/beta_%02u.c", dir_b, i);
+    g_assert_true(g_file_set_contents(p, "int b;\n", -1, NULL));
+  }
+
+  IdePicker *picker = ide_picker_new(dir_a, NULL, NULL, NULL);
+  GtkWidget *w = g_object_ref_sink(ide_picker_get_widget(picker));
+
+  /* 1. Supersede first walk with second walk immediately */
+  ide_picker_open_files(picker, dir_a);
+  ide_picker_open_files(picker, dir_b);
+  g_assert_true(picker_test_wait_walk_done(picker, 5000));
+  /* Give any stale callback from dir_a time to arrive and be ignored */
+  picker_test_pump_ms(60);
+  g_assert_cmpuint(ide_picker_get_item_count_for_test(picker), ==, 7);
+
+  /* 2. Open then immediately close: cancelled walk must not populate */
+  ide_picker_open_files(picker, dir_a);
+  ide_picker_close(picker);
+  g_assert_false(ide_picker_is_visible(picker));
+  picker_test_pump_ms(100);
+  g_assert_cmpuint(ide_picker_get_item_count_for_test(picker), ==, 0);
+
+  ide_picker_detach(picker);
+  ide_picker_free(picker);
+  g_object_run_dispose(G_OBJECT(w));
+  g_object_unref(w);
+  picker_test_rm_rf(dir_a);
+  picker_test_rm_rf(dir_b);
+}
+
+static void
+test_picker_debounced_bounded_preview(void)
+{
+  if (!gtk_init_check()) {
+    g_test_skip("GTK4 display not available");
+    return;
+  }
+
+  g_autofree char *tmp_dir = g_dir_make_tmp("kajo-picker-prev-XXXXXX", NULL);
+  g_assert_nonnull(tmp_dir);
+
+  /* Create 4 files; one is 80 KiB (well above the 24,576-byte preview cap) */
+  gsize big_sz = 80 * 1024;
+  g_autofree char *big_buf = g_malloc(big_sz + 1);
+  memset(big_buf, 'A', big_sz);
+  for (gsize i = 79; i < big_sz; i += 80) {
+    big_buf[i] = '\n';
+  }
+  big_buf[big_sz] = '\0';
+
+  g_autofree char *f0 = g_build_filename(tmp_dir, "01_first.c", NULL);
+  g_autofree char *f1 = g_build_filename(tmp_dir, "02_second.c", NULL);
+  g_autofree char *f2 = g_build_filename(tmp_dir, "03_third.c", NULL);
+  g_autofree char *f3 = g_build_filename(tmp_dir, "04_big.c", NULL);
+  g_assert_true(g_file_set_contents(f0, "int first = 1;\n", -1, NULL));
+  g_assert_true(g_file_set_contents(f1, "int second = 2;\n", -1, NULL));
+  g_assert_true(g_file_set_contents(f2, "int third = 3;\n", -1, NULL));
+  g_assert_true(g_file_set_contents(f3, big_buf, (gssize)big_sz, NULL));
+
+  IdePicker *picker = ide_picker_new(tmp_dir, NULL, NULL, NULL);
+  GtkWidget *w = g_object_ref_sink(ide_picker_get_widget(picker));
+
+  /* Open via open_buffers so order is deterministic: f0, f1, f2, f3, f_missing */
+  g_autofree char *f_missing = g_build_filename(tmp_dir, "05_missing.c", NULL);
+  IdeBuffer *b0 = ide_buffer_new(f0);
+  IdeBuffer *b1 = ide_buffer_new(f1);
+  IdeBuffer *b2 = ide_buffer_new(f2);
+  IdeBuffer *b3 = ide_buffer_new(f3);
+  IdeBuffer *b4 = ide_buffer_new(f_missing);
+
+  GPtrArray *bufs = g_ptr_array_new();
+  g_ptr_array_add(bufs, b0);
+  g_ptr_array_add(bufs, b1);
+  g_ptr_array_add(bufs, b2);
+  g_ptr_array_add(bufs, b3);
+  g_ptr_array_add(bufs, b4);
+
+  ide_picker_open_buffers(picker, bufs);
+  /* Rapidly step through items within the 50 ms debounce window */
+  ide_picker_move_next(picker);
+  ide_picker_move_next(picker);
+  ide_picker_move_next(picker); /* lands on 04_big.c */
+
+  /* Before debounce fires, zero async file reads should have started */
+  g_assert_cmpuint(ide_picker_get_preview_read_count_for_test(picker), ==, 0);
+
+  /* Wait past the 50 ms debounce and async GIO read completion */
+  picker_test_pump_ms(160);
+
+  /* All 4 rapid selections must have coalesced into a single read */
+  g_assert_cmpuint(ide_picker_get_preview_read_count_for_test(picker), ==, 1);
+
+  /* Preview text must be bounded to at most 24,576 bytes */
+  g_autofree char *preview = ide_picker_dup_preview_text_for_test(picker);
+  g_assert_nonnull(preview);
+  g_assert_cmpuint(strlen(preview), ==, 24576);
+
+  /* Selecting the already-displayed file again must not trigger another read */
+  ide_picker_move_prev(picker); /* 03_third.c (debounced, not fired yet) */
+  ide_picker_move_next(picker); /* back to 04_big.c (already displayed) */
+  picker_test_pump_ms(120);
+  g_assert_cmpuint(ide_picker_get_preview_read_count_for_test(picker), ==, 1);
+
+  /* Selecting a nonexistent file must show the exact unreadable fallback text */
+  ide_picker_move_next(picker); /* 05_missing.c */
+  picker_test_pump_ms(160);
+  g_assert_cmpuint(ide_picker_get_preview_read_count_for_test(picker), ==, 2);
+  g_autofree char *err_preview = ide_picker_dup_preview_text_for_test(picker);
+  g_assert_cmpstr(err_preview, ==, "[Unable to read file preview]");
+
+  g_ptr_array_unref(bufs);
+  ide_buffer_free(b0);
+  ide_buffer_free(b1);
+  ide_buffer_free(b2);
+  ide_buffer_free(b3);
+  ide_buffer_free(b4);
+  ide_picker_detach(picker);
+  ide_picker_free(picker);
+  g_object_run_dispose(G_OBJECT(w));
+  g_object_unref(w);
+  picker_test_rm_rf(tmp_dir);
+}
+
+static void
+test_picker_detach_free_during_inflight_ops(void)
+{
+  if (!gtk_init_check()) {
+    g_test_skip("GTK4 display not available");
+    return;
+  }
+
+  g_autofree char *tmp_dir = g_dir_make_tmp("kajo-picker-life-XXXXXX", NULL);
+  g_assert_nonnull(tmp_dir);
+
+  for (guint i = 0; i < 300; i++) {
+    g_autofree char *p = g_strdup_printf("%s/file_%03u.c", tmp_dir, i);
+    g_assert_true(g_file_set_contents(p, "int main(void) { return 0; }\n", -1, NULL));
+  }
+
+  /* 1. Detach (idempotent) + free while async walk is in flight */
+  IdePicker *p1 = ide_picker_new(tmp_dir, NULL, NULL, NULL);
+  GtkWidget *w1 = g_object_ref_sink(ide_picker_get_widget(p1));
+  ide_picker_open_files(p1, tmp_dir);
+  ide_picker_detach(p1);
+  ide_picker_detach(p1);
+  ide_picker_free(p1);
+  g_object_run_dispose(G_OBJECT(w1));
+  g_object_unref(w1);
+
+  /* 2. Detach + free while debounced preview timer & async read are in flight */
+  IdePicker *p2 = ide_picker_new(tmp_dir, NULL, NULL, NULL);
+  GtkWidget *w2 = g_object_ref_sink(ide_picker_get_widget(p2));
+  ide_picker_open_files(p2, tmp_dir);
+  g_assert_true(picker_test_wait_walk_done(p2, 5000));
+  /* Let debounce fire so g_file_read_async is in flight */
+  picker_test_pump_ms(55);
+  ide_picker_detach(p2);
+  ide_picker_free(p2);
+  g_object_run_dispose(G_OBJECT(w2));
+  g_object_unref(w2);
+
+  /* Pump main loop to let all cancelled/late async callbacks drain safely */
+  picker_test_pump_ms(120);
+  picker_test_rm_rf(tmp_dir);
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -1296,6 +1579,14 @@ main(int argc, char *argv[])
                   test_gutter_frame_lifecycle_and_font_cache);
   g_test_add_func("/ide/buffer/gutter-frame-lookup-benchmark",
                   test_gutter_frame_lookup_benchmark);
+  g_test_add_func("/ide/picker/async-walk-flat-2000-cap",
+                  test_picker_async_walk_flat_2000_cap);
+  g_test_add_func("/ide/picker/async-walk-cancel-and-supersede",
+                  test_picker_async_walk_cancel_and_supersede);
+  g_test_add_func("/ide/picker/debounced-bounded-preview",
+                  test_picker_debounced_bounded_preview);
+  g_test_add_func("/ide/picker/detach-free-during-inflight-ops",
+                  test_picker_detach_free_during_inflight_ops);
 
   return g_test_run();
 }

@@ -1,9 +1,15 @@
 #include "ide_picker.h"
 #include "ide_buffer.h"
+#include "../common/alive_token.h"
 #include "../common/kajo_widget_detach.h"
 
 #include <gtksourceview/gtksource.h>
 #include <string.h>
+
+#define IDE_PICKER_MAX_WALK_DEPTH      8u
+#define IDE_PICKER_MAX_WALK_FILES      2000u
+#define IDE_PICKER_PREVIEW_MAX_BYTES   24576u
+#define IDE_PICKER_PREVIEW_DEBOUNCE_MS 50u
 
 typedef struct {
   char         *category;
@@ -18,7 +24,18 @@ typedef struct {
 } IdePickerItem;
 
 struct _IdePicker {
+  KajoAliveToken     *alive;
   char               *workspace_root;
+  GCancellable       *walk_cancel;
+  guint64             walk_gen;
+  GCancellable       *preview_cancel;
+  guint64             preview_gen;
+  guint               preview_debounce_id;
+  char               *pending_preview_path;
+  guint               pending_preview_line;
+  char               *displayed_preview_path;
+  guint               displayed_preview_line;
+  guint64             preview_read_count;
   GCancellable       *grep_cancel;     /* in-flight live grep; cancelled in _free() */
   GSubprocess        *grep_proc;
   char               *grep_done_query; /* query whose results are in all_items */
@@ -320,14 +337,271 @@ get_category_badge_class(const char *category)
   return "ide-git-untracked";
 }
 
+typedef struct {
+  KajoAliveToken *alive;
+  guint64         gen;
+  char           *abs_path;
+  guint           line_1based;
+} PickerPreviewCtx;
+
+static PickerPreviewCtx *
+picker_preview_ctx_new(KajoAliveToken *alive,
+                       guint64         gen,
+                       const char     *abs_path,
+                       guint           line_1based)
+{
+  PickerPreviewCtx *ctx = g_new0(PickerPreviewCtx, 1);
+  ctx->alive = kajo_alive_token_ref(alive);
+  ctx->gen = gen;
+  ctx->abs_path = g_strdup(abs_path);
+  ctx->line_1based = line_1based;
+  return ctx;
+}
+
+static void
+picker_preview_ctx_free(PickerPreviewCtx *ctx)
+{
+  if (ctx == NULL) {
+    return;
+  }
+  kajo_alive_token_unref(ctx->alive);
+  g_free(ctx->abs_path);
+  g_free(ctx);
+}
+
+static void
+ide_picker_cancel_walk(IdePicker *picker)
+{
+  if (picker == NULL) {
+    return;
+  }
+  picker->walk_gen++;
+  if (picker->walk_cancel != NULL) {
+    g_cancellable_cancel(picker->walk_cancel);
+    g_clear_object(&picker->walk_cancel);
+  }
+}
+
+static void
+ide_picker_cancel_preview(IdePicker *picker)
+{
+  if (picker == NULL) {
+    return;
+  }
+  picker->preview_gen++;
+  if (picker->preview_debounce_id != 0) {
+    g_source_remove(picker->preview_debounce_id);
+    picker->preview_debounce_id = 0;
+  }
+  if (picker->preview_cancel != NULL) {
+    g_cancellable_cancel(picker->preview_cancel);
+    g_clear_object(&picker->preview_cancel);
+  }
+  g_clear_pointer(&picker->pending_preview_path, g_free);
+  picker->pending_preview_line = 0;
+}
+
+static void
+ide_picker_cancel_grep(IdePicker *picker)
+{
+  if (picker == NULL) {
+    return;
+  }
+  if (picker->grep_cancel != NULL) {
+    g_cancellable_cancel(picker->grep_cancel);
+  }
+  if (picker->grep_proc != NULL) {
+    g_subprocess_force_exit(picker->grep_proc);
+  }
+  g_clear_object(&picker->grep_proc);
+  g_clear_object(&picker->grep_cancel);
+}
+
+static void
+ide_picker_cancel_async_ops(IdePicker *picker)
+{
+  if (picker == NULL) {
+    return;
+  }
+  ide_picker_cancel_walk(picker);
+  ide_picker_cancel_preview(picker);
+  ide_picker_cancel_grep(picker);
+  g_clear_pointer(&picker->displayed_preview_path, g_free);
+  picker->displayed_preview_line = 0;
+}
+
+static void
+on_preview_bytes_ready(GObject *source, GAsyncResult *res, gpointer user_data)
+{
+  PickerPreviewCtx *ctx = user_data;
+  IdePicker *picker = kajo_alive_token_get(ctx->alive);
+  g_autoptr(GError) err = NULL;
+  g_autoptr(GBytes) bytes =
+      g_input_stream_read_bytes_finish(G_INPUT_STREAM(source), res, &err);
+  g_input_stream_close_async(
+      G_INPUT_STREAM(source), G_PRIORITY_DEFAULT, NULL, NULL, NULL);
+
+  if (picker == NULL || ctx->gen != picker->preview_gen ||
+      picker->preview_buf == NULL || picker->preview_view == NULL) {
+    picker_preview_ctx_free(ctx);
+    return;
+  }
+
+  if (err != NULL && g_error_matches(err, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
+    picker_preview_ctx_free(ctx);
+    return;
+  }
+
+  g_clear_object(&picker->preview_cancel);
+  g_clear_pointer(&picker->pending_preview_path, g_free);
+  picker->pending_preview_line = 0;
+
+  if (bytes == NULL || err != NULL) {
+    g_clear_pointer(&picker->displayed_preview_path, g_free);
+    picker->displayed_preview_line = 0;
+    gtk_text_buffer_set_text(
+        GTK_TEXT_BUFFER(picker->preview_buf), "[Unable to read file preview]", -1);
+    picker_preview_ctx_free(ctx);
+    return;
+  }
+
+  gsize len = 0;
+  const char *raw = g_bytes_get_data(bytes, &len);
+  if (raw == NULL) {
+    raw = "";
+    len = 0;
+  }
+  if (len > IDE_PICKER_PREVIEW_MAX_BYTES) {
+    len = IDE_PICKER_PREVIEW_MAX_BYTES;
+  }
+
+  g_autofree char *valid = NULL;
+  const char *txt = raw;
+  gsize txt_len = len;
+  if (!g_utf8_validate(raw, (gssize)len, NULL)) {
+    valid = g_utf8_make_valid(raw, (gssize)len);
+    txt = valid;
+    txt_len = strlen(valid);
+  }
+
+  GtkSourceLanguageManager *lm = gtk_source_language_manager_get_default();
+  GtkSourceLanguage *lang =
+      gtk_source_language_manager_guess_language(lm, ctx->abs_path, NULL);
+  gtk_source_buffer_set_language(picker->preview_buf, lang);
+  gtk_text_buffer_set_text(GTK_TEXT_BUFFER(picker->preview_buf), txt, (gint)txt_len);
+  ide_highlight_source_buffer(picker->preview_buf, ctx->abs_path, "kajo-metro-dark");
+
+  GtkTextIter line_iter;
+  guint target_line = (ctx->line_1based > 0) ? (ctx->line_1based - 1) : 0;
+  gtk_text_buffer_get_iter_at_line(
+      GTK_TEXT_BUFFER(picker->preview_buf), &line_iter, (gint)target_line);
+  gtk_text_buffer_place_cursor(GTK_TEXT_BUFFER(picker->preview_buf), &line_iter);
+  gtk_text_view_scroll_to_iter(
+      GTK_TEXT_VIEW(picker->preview_view), &line_iter, 0.2, TRUE, 0.0, 0.35);
+
+  g_free(picker->displayed_preview_path);
+  picker->displayed_preview_path = g_strdup(ctx->abs_path);
+  picker->displayed_preview_line = ctx->line_1based;
+  picker_preview_ctx_free(ctx);
+}
+
+static void
+on_preview_open_ready(GObject *source, GAsyncResult *res, gpointer user_data)
+{
+  PickerPreviewCtx *ctx = user_data;
+  IdePicker *picker = kajo_alive_token_get(ctx->alive);
+  g_autoptr(GError) err = NULL;
+  g_autoptr(GFileInputStream) stream = g_file_read_finish(G_FILE(source), res, &err);
+
+  if (picker == NULL || ctx->gen != picker->preview_gen ||
+      picker->preview_buf == NULL) {
+    if (stream != NULL) {
+      g_input_stream_close_async(
+          G_INPUT_STREAM(stream), G_PRIORITY_DEFAULT, NULL, NULL, NULL);
+    }
+    picker_preview_ctx_free(ctx);
+    return;
+  }
+
+  if (err != NULL && g_error_matches(err, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
+    if (stream != NULL) {
+      g_input_stream_close_async(
+          G_INPUT_STREAM(stream), G_PRIORITY_DEFAULT, NULL, NULL, NULL);
+    }
+    picker_preview_ctx_free(ctx);
+    return;
+  }
+
+  if (stream == NULL) {
+    g_clear_object(&picker->preview_cancel);
+    g_clear_pointer(&picker->pending_preview_path, g_free);
+    picker->pending_preview_line = 0;
+    g_clear_pointer(&picker->displayed_preview_path, g_free);
+    picker->displayed_preview_line = 0;
+    gtk_text_buffer_set_text(
+        GTK_TEXT_BUFFER(picker->preview_buf), "[Unable to read file preview]", -1);
+    picker_preview_ctx_free(ctx);
+    return;
+  }
+
+  g_input_stream_read_bytes_async(
+      G_INPUT_STREAM(stream),
+      IDE_PICKER_PREVIEW_MAX_BYTES,
+      G_PRIORITY_DEFAULT,
+      picker->preview_cancel,
+      on_preview_bytes_ready,
+      ctx);
+}
+
+static gboolean
+on_preview_debounce_timeout(gpointer user_data)
+{
+  KajoAliveToken *token = user_data;
+  IdePicker *picker = kajo_alive_token_get(token);
+  if (picker == NULL) {
+    return G_SOURCE_REMOVE;
+  }
+
+  picker->preview_debounce_id = 0;
+
+  if (picker->mode == IDE_PICKER_HELP || picker->preview_pane == NULL ||
+      !gtk_widget_get_visible(picker->preview_pane) ||
+      picker->pending_preview_path == NULL) {
+    return G_SOURCE_REMOVE;
+  }
+
+  if (picker->preview_cancel != NULL) {
+    g_cancellable_cancel(picker->preview_cancel);
+    g_clear_object(&picker->preview_cancel);
+  }
+  picker->preview_cancel = g_cancellable_new();
+  picker->preview_read_count++;
+
+  g_autoptr(GFile) file = g_file_new_for_path(picker->pending_preview_path);
+  PickerPreviewCtx *ctx = picker_preview_ctx_new(
+      picker->alive, picker->preview_gen,
+      picker->pending_preview_path, picker->pending_preview_line);
+  g_file_read_async(
+      file, G_PRIORITY_DEFAULT, picker->preview_cancel, on_preview_open_ready, ctx);
+  return G_SOURCE_REMOVE;
+}
+
 static void
 ide_picker_update_preview(IdePicker *picker)
 {
-  if (picker->mode == IDE_PICKER_HELP) {
+  if (picker == NULL || picker->mode == IDE_PICKER_HELP ||
+      picker->preview_header_lbl == NULL || picker->preview_buf == NULL) {
+    return;
+  }
+  if (picker->preview_pane == NULL || !gtk_widget_get_visible(picker->preview_pane)) {
+    ide_picker_cancel_preview(picker);
     return;
   }
   if (picker->selected_idx < 0 ||
       (guint)picker->selected_idx >= picker->filtered_items->len) {
+    ide_picker_cancel_preview(picker);
+    g_clear_pointer(&picker->displayed_preview_path, g_free);
+    picker->displayed_preview_line = 0;
     gtk_label_set_text(GTK_LABEL(picker->preview_header_lbl), "PREVIEW: NONE");
     gtk_text_buffer_set_text(GTK_TEXT_BUFFER(picker->preview_buf), "", -1);
     return;
@@ -336,6 +610,9 @@ ide_picker_update_preview(IdePicker *picker)
   const IdePickerItem *it =
       g_ptr_array_index(picker->filtered_items, picker->selected_idx);
   if (it->abs_path == NULL) {
+    ide_picker_cancel_preview(picker);
+    g_clear_pointer(&picker->displayed_preview_path, g_free);
+    picker->displayed_preview_line = 0;
     gtk_label_set_text(GTK_LABEL(picker->preview_header_lbl), "PREVIEW: [UNSAVED BUFFER]");
     gtk_text_buffer_set_text(GTK_TEXT_BUFFER(picker->preview_buf), "", -1);
     return;
@@ -345,39 +622,32 @@ ide_picker_update_preview(IdePicker *picker)
       "PREVIEW: %s:%u", it->label ? it->label : it->abs_path, it->line_1based);
   gtk_label_set_text(GTK_LABEL(picker->preview_header_lbl), hdr_txt);
 
-  g_autofree char *contents = NULL;
-  gsize len = 0;
-  if (!g_file_get_contents(it->abs_path, &contents, &len, NULL)) {
-    gtk_text_buffer_set_text(
-        GTK_TEXT_BUFFER(picker->preview_buf), "[Unable to read file preview]", -1);
+  /* Skip scheduling preview I/O when the same (abs_path, line_1based) is
+   * already displayed. Cancel any superseded pending/in-flight request. */
+  if (picker->displayed_preview_path != NULL &&
+      g_strcmp0(picker->displayed_preview_path, it->abs_path) == 0 &&
+      picker->displayed_preview_line == it->line_1based) {
+    ide_picker_cancel_preview(picker);
     return;
   }
 
-  if (len > 24576) {
-    contents[24576] = '\0';
-    len = 24576;
-  }
-  g_autofree char *valid = NULL;
-  const char *txt = contents;
-  if (!g_utf8_validate(contents, (gssize)len, NULL)) {
-    valid = g_utf8_make_valid(contents, (gssize)len);
-    txt = valid;
+  /* If the exact same target is already queued or in flight, keep it running. */
+  if ((picker->preview_debounce_id != 0 || picker->preview_cancel != NULL) &&
+      picker->pending_preview_path != NULL &&
+      g_strcmp0(picker->pending_preview_path, it->abs_path) == 0 &&
+      picker->pending_preview_line == it->line_1based) {
+    return;
   }
 
-  GtkSourceLanguageManager *lm = gtk_source_language_manager_get_default();
-  GtkSourceLanguage *lang =
-      gtk_source_language_manager_guess_language(lm, it->abs_path, NULL);
-  gtk_source_buffer_set_language(picker->preview_buf, lang);
-  gtk_text_buffer_set_text(GTK_TEXT_BUFFER(picker->preview_buf), txt, -1);
-  ide_highlight_source_buffer(picker->preview_buf, it->abs_path, "kajo-metro-dark");
-
-  GtkTextIter line_iter;
-  guint target_line = (it->line_1based > 0) ? (it->line_1based - 1) : 0;
-  gtk_text_buffer_get_iter_at_line(
-      GTK_TEXT_BUFFER(picker->preview_buf), &line_iter, (gint)target_line);
-  gtk_text_buffer_place_cursor(GTK_TEXT_BUFFER(picker->preview_buf), &line_iter);
-  gtk_text_view_scroll_to_iter(
-      GTK_TEXT_VIEW(picker->preview_view), &line_iter, 0.2, TRUE, 0.0, 0.35);
+  ide_picker_cancel_preview(picker);
+  picker->pending_preview_path = g_strdup(it->abs_path);
+  picker->pending_preview_line = it->line_1based;
+  picker->preview_debounce_id = g_timeout_add_full(
+      G_PRIORITY_DEFAULT,
+      IDE_PICKER_PREVIEW_DEBOUNCE_MS,
+      on_preview_debounce_timeout,
+      kajo_alive_token_ref(picker->alive),
+      (GDestroyNotify)kajo_alive_token_unref);
 }
 
 static void
@@ -576,10 +846,19 @@ ide_picker_update_responsive_size(IdePicker *picker)
   gtk_widget_set_margin_end(picker->backdrop_box, margin_x / 2);
   gtk_widget_set_size_request(picker->card_box, target_w, target_h);
 
+  gboolean was_preview_visible =
+      picker->preview_pane != NULL && gtk_widget_get_visible(picker->preview_pane);
   gboolean is_help = (picker->mode == IDE_PICKER_HELP);
   gboolean show_preview = !is_help && (target_w >= 560);
   if (picker->preview_pane)
     gtk_widget_set_visible(picker->preview_pane, show_preview);
+  if (!show_preview) {
+    ide_picker_cancel_preview(picker);
+  } else if (!was_preview_visible && picker->backdrop_box &&
+             gtk_widget_get_visible(picker->backdrop_box) &&
+             picker->filtered_items->len > 0) {
+    ide_picker_update_preview(picker);
+  }
   if (picker->paned) {
     int paned_pos = show_preview ? (int)(target_w * 0.46) : target_w;
     gtk_paned_set_position(GTK_PANED(picker->paned), paned_pos);
@@ -929,12 +1208,47 @@ ide_picker_rebuild_list(IdePicker *picker)
   ide_picker_select_index(picker, 0);
 }
 
+typedef struct {
+  char *workspace_root;
+} PickerWalkTaskData;
+
 static void
-collect_workspace_files_recursive(IdePicker  *picker,
-                                  const char *dir_path,
-                                  guint       depth)
+picker_walk_task_data_free(gpointer data)
 {
-  if (depth > 8 || picker->all_items->len >= 2000) {
+  PickerWalkTaskData *d = data;
+  if (d == NULL) {
+    return;
+  }
+  g_free(d->workspace_root);
+  g_free(d);
+}
+
+typedef struct {
+  KajoAliveToken *alive;
+  guint64         gen;
+} PickerWalkCallbackData;
+
+static void
+picker_walk_callback_data_free(PickerWalkCallbackData *cb)
+{
+  if (cb == NULL) {
+    return;
+  }
+  kajo_alive_token_unref(cb->alive);
+  g_free(cb);
+}
+
+static void
+collect_workspace_files_recursive(GPtrArray    *items,
+                                  const char   *workspace_root,
+                                  gsize         root_len,
+                                  const char   *dir_path,
+                                  guint         depth,
+                                  GCancellable *cancellable)
+{
+  if (depth > IDE_PICKER_MAX_WALK_DEPTH ||
+      items->len >= IDE_PICKER_MAX_WALK_FILES ||
+      g_cancellable_is_cancelled(cancellable)) {
     return;
   }
   GDir *dir = g_dir_open(dir_path, 0, NULL);
@@ -942,22 +1256,26 @@ collect_workspace_files_recursive(IdePicker  *picker,
     return;
   }
 
-  gsize root_len = strlen(picker->workspace_root);
   const char *name = NULL;
   while ((name = g_dir_read_name(dir)) != NULL) {
+    if (items->len >= IDE_PICKER_MAX_WALK_FILES ||
+        g_cancellable_is_cancelled(cancellable)) {
+      break;
+    }
     if (name[0] == '.' || g_strcmp0(name, "builddir") == 0 ||
         g_strcmp0(name, "node_modules") == 0 || g_strcmp0(name, "target") == 0) {
       continue;
     }
     char *abs_p = g_build_filename(dir_path, name, NULL);
     if (g_file_test(abs_p, G_FILE_TEST_IS_DIR)) {
-      collect_workspace_files_recursive(picker, abs_p, depth + 1);
+      collect_workspace_files_recursive(items, workspace_root, root_len,
+                                        abs_p, depth + 1, cancellable);
       g_free(abs_p);
       continue;
     }
 
     const char *rel = abs_p;
-    if (g_str_has_prefix(abs_p, picker->workspace_root)) {
+    if (g_str_has_prefix(abs_p, workspace_root)) {
       rel = abs_p + root_len;
       while (*rel == '/') {
         rel++;
@@ -969,9 +1287,68 @@ collect_workspace_files_recursive(IdePicker  *picker,
     it->abs_path = abs_p;
     it->line_1based = 1;
     it->col_1based = 1;
-    g_ptr_array_add(picker->all_items, it);
+    g_ptr_array_add(items, it);
   }
   g_dir_close(dir);
+}
+
+static void
+ide_picker_walk_thread_func(GTask        *task,
+                            gpointer      source_object G_GNUC_UNUSED,
+                            gpointer      task_data,
+                            GCancellable *cancellable)
+{
+  PickerWalkTaskData *td = task_data;
+  GPtrArray *items = g_ptr_array_new_with_free_func(ide_picker_item_free);
+  if (td != NULL && td->workspace_root != NULL &&
+      !g_cancellable_is_cancelled(cancellable)) {
+    collect_workspace_files_recursive(items,
+                                      td->workspace_root,
+                                      strlen(td->workspace_root),
+                                      td->workspace_root,
+                                      0,
+                                      cancellable);
+  }
+  if (g_task_return_error_if_cancelled(task)) {
+    g_ptr_array_unref(items);
+    return;
+  }
+  g_task_return_pointer(task, items, (GDestroyNotify)g_ptr_array_unref);
+}
+
+static void
+on_workspace_walk_finished(GObject      *source G_GNUC_UNUSED,
+                           GAsyncResult *res,
+                           gpointer      user_data)
+{
+  PickerWalkCallbackData *cb = user_data;
+  IdePicker *picker = kajo_alive_token_get(cb->alive);
+  guint64 gen = cb->gen;
+  picker_walk_callback_data_free(cb);
+
+  g_autoptr(GError) err = NULL;
+  g_autoptr(GPtrArray) items = g_task_propagate_pointer(G_TASK(res), &err);
+
+  if (picker == NULL || gen != picker->walk_gen) {
+    return;
+  }
+
+  g_clear_object(&picker->walk_cancel);
+
+  if (items == NULL ||
+      (err != NULL && g_error_matches(err, G_IO_ERROR, G_IO_ERROR_CANCELLED))) {
+    return;
+  }
+
+  if (picker->mode != IDE_PICKER_FILES || picker->backdrop_box == NULL ||
+      !gtk_widget_get_visible(picker->backdrop_box)) {
+    return;
+  }
+
+  g_ptr_array_set_size(picker->filtered_items, 0);
+  g_clear_pointer(&picker->all_items, g_ptr_array_unref);
+  picker->all_items = g_steal_pointer(&items);
+  ide_picker_rebuild_list(picker);
 }
 
 static void
@@ -1039,6 +1416,7 @@ on_category_pill_clicked(GtkButton *btn, gpointer user_data)
 static void
 configure_picker_layout_for_mode(IdePicker *picker, IdePickerMode mode)
 {
+  ide_picker_cancel_async_ops(picker);
   picker->mode = mode;
   gboolean is_help = (mode == IDE_PICKER_HELP);
 
@@ -1077,6 +1455,7 @@ ide_picker_new(const char         *workspace_root,
                gpointer            user_data)
 {
   IdePicker *picker = g_new0(IdePicker, 1);
+  picker->alive = kajo_alive_token_new(picker);
   picker->workspace_root = g_strdup(workspace_root ? workspace_root : ".");
   picker->open_file_cb = open_file_cb;
   picker->command_cb = command_cb;
@@ -1317,6 +1696,8 @@ ide_picker_detach(IdePicker *picker)
   if (picker == NULL) {
     return;
   }
+  kajo_alive_token_invalidate(picker->alive);
+  ide_picker_cancel_async_ops(picker);
   if (picker->backdrop_box != NULL) {
     g_object_set_data(G_OBJECT(picker->backdrop_box), "ide-picker", NULL);
     kajo_widget_disconnect_tree_by_data(picker->backdrop_box, picker);
@@ -1324,14 +1705,6 @@ ide_picker_detach(IdePicker *picker)
                                  (gpointer *)&picker->backdrop_box);
     picker->backdrop_box = NULL;
   }
-  if (picker->grep_cancel != NULL) {
-    g_cancellable_cancel(picker->grep_cancel);
-  }
-  if (picker->grep_proc != NULL) {
-    g_subprocess_force_exit(picker->grep_proc);
-  }
-  g_clear_object(&picker->grep_proc);
-  g_clear_object(&picker->grep_cancel);
   picker->card_box = NULL;
   picker->header_title = NULL;
   picker->count_badge = NULL;
@@ -1362,6 +1735,9 @@ ide_picker_free(IdePicker *picker)
     return;
   }
   ide_picker_detach(picker);
+  g_clear_pointer(&picker->alive, kajo_alive_token_unref);
+  g_free(picker->pending_preview_path);
+  g_free(picker->displayed_preview_path);
   g_free(picker->grep_done_query);
   g_free(picker->workspace_root);
   g_free(picker->active_category);
@@ -1421,10 +1797,24 @@ ide_picker_open_files(IdePicker *picker, const char *workspace_root)
       GTK_LABEL(picker->header_title), "🔍 FUZZY FIND FILES (Space f f)");
   gtk_editable_set_text(GTK_EDITABLE(picker->search_entry), "");
 
+  g_ptr_array_set_size(picker->filtered_items, 0);
   g_ptr_array_set_size(picker->all_items, 0);
-  collect_workspace_files_recursive(picker, picker->workspace_root, 0);
   gtk_widget_set_visible(picker->backdrop_box, TRUE);
   ide_picker_rebuild_list(picker);
+
+  picker->walk_gen++;
+  picker->walk_cancel = g_cancellable_new();
+  PickerWalkCallbackData *cb = g_new0(PickerWalkCallbackData, 1);
+  cb->alive = kajo_alive_token_ref(picker->alive);
+  cb->gen = picker->walk_gen;
+
+  g_autoptr(GTask) task =
+      g_task_new(NULL, picker->walk_cancel, on_workspace_walk_finished, cb);
+  g_task_set_return_on_cancel(task, TRUE);
+  PickerWalkTaskData *td = g_new0(PickerWalkTaskData, 1);
+  td->workspace_root = g_strdup(picker->workspace_root);
+  g_task_set_task_data(task, td, picker_walk_task_data_free);
+  g_task_run_in_thread(task, ide_picker_walk_thread_func);
 }
 
 void
@@ -1511,7 +1901,25 @@ void
 ide_picker_close(IdePicker *picker)
 {
   g_return_if_fail(picker != NULL);
-  gtk_widget_set_visible(picker->backdrop_box, FALSE);
+  ide_picker_cancel_async_ops(picker);
+  if (picker->filtered_items != NULL) {
+    g_ptr_array_set_size(picker->filtered_items, 0);
+  }
+  if (picker->all_items != NULL) {
+    g_ptr_array_set_size(picker->all_items, 0);
+  }
+  picker->selected_idx = -1;
+  if (picker->list_box != NULL) {
+    GtkWidget *child = gtk_widget_get_first_child(picker->list_box);
+    while (child != NULL) {
+      GtkWidget *next = gtk_widget_get_next_sibling(child);
+      gtk_list_box_remove(GTK_LIST_BOX(picker->list_box), child);
+      child = next;
+    }
+  }
+  if (picker->backdrop_box != NULL) {
+    gtk_widget_set_visible(picker->backdrop_box, FALSE);
+  }
 }
 
 void
@@ -1609,4 +2017,46 @@ ide_picker_confirm(IdePicker *picker)
   if (abs_path != NULL && picker->open_file_cb != NULL) {
     picker->open_file_cb(abs_path, line, col, picker->cb_data);
   }
+}
+
+/* Internal test accessors (not part of public ide_picker.h API). */
+guint
+ide_picker_get_item_count_for_test(const IdePicker *picker)
+{
+  g_return_val_if_fail(picker != NULL, 0);
+  return picker->all_items ? picker->all_items->len : 0;
+}
+
+guint
+ide_picker_get_filtered_count_for_test(const IdePicker *picker)
+{
+  g_return_val_if_fail(picker != NULL, 0);
+  return picker->filtered_items ? picker->filtered_items->len : 0;
+}
+
+guint64
+ide_picker_get_preview_read_count_for_test(const IdePicker *picker)
+{
+  g_return_val_if_fail(picker != NULL, 0);
+  return picker->preview_read_count;
+}
+
+char *
+ide_picker_dup_preview_text_for_test(const IdePicker *picker)
+{
+  g_return_val_if_fail(picker != NULL, NULL);
+  if (picker->preview_buf == NULL) {
+    return NULL;
+  }
+  GtkTextIter start, end;
+  gtk_text_buffer_get_bounds(GTK_TEXT_BUFFER(picker->preview_buf), &start, &end);
+  return gtk_text_buffer_get_text(
+      GTK_TEXT_BUFFER(picker->preview_buf), &start, &end, FALSE);
+}
+
+gboolean
+ide_picker_is_walk_in_flight_for_test(const IdePicker *picker)
+{
+  g_return_val_if_fail(picker != NULL, FALSE);
+  return picker->walk_cancel != NULL;
 }
