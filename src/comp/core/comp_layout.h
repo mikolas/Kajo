@@ -116,6 +116,9 @@ typedef enum {
 } CompAction;
 
 bool        comp_layout_apply(CompLayout *layout, CompAction action);
+/* Set or query explicit column maximization for a tiled window id without toggling or moving focus. */
+bool        comp_layout_set_column_maximized(CompLayout *layout, CompWinId id, bool maximized);
+bool        comp_layout_is_column_maximized(const CompLayout *layout, CompWinId id);
 /* Change the focused column's width by `delta` (proportion, e.g. +0.1), clamped to (0.05, 1]. */
 bool        comp_layout_adjust_column_width(CompLayout *layout, double delta);
 /* Set the focused column's width proportion directly, clamped to [0.05, 1.0]. */

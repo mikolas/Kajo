@@ -82,6 +82,10 @@ comp_window_initial_floating_rect(const CompWindow *w, const CompWindowRuleResul
     } else if (w->xsurf) {
         fw = (double)w->xsurf->width;
         fh = (double)w->xsurf->height;
+        if (fw <= 1.0 && w->xsurf->surface && w->xsurf->surface->current.width > 0)
+            fw = (double)w->xsurf->surface->current.width;
+        if (fh <= 1.0 && w->xsurf->surface && w->xsurf->surface->current.height > 0)
+            fh = (double)w->xsurf->surface->current.height;
     }
     if (fw <= 0.0) fw = fmin(800.0, round(vw * 0.6));
     if (fh <= 0.0) fh = fmin(600.0, round(vh * 0.6));
@@ -355,12 +359,18 @@ comp_window_configure_toplevel(CompWindow *w, int32_t tile_x, int32_t tile_y,
 
     int32_t xw_x = tile_x + b;
     int32_t xw_y = tile_y + b;
+    bool col_max = (!floating && w->server && w->server->layout)
+                       ? comp_layout_is_column_maximized(w->server->layout, w->id)
+                       : false;
+    bool xw_max  = floating ? w->maximized_to_edges : col_max;
+    bool cfg_max = is_x11 ? xw_max : w->maximized_to_edges;
 
     bool changed = (cw != w->cfg_w) || (ch != w->cfg_h) ||
                    (is_x11 && (xw_x != w->cfg_x || xw_y != w->cfg_y)) ||
+                   (is_x11 && (w->xsurf->maximized_horz != xw_max || w->xsurf->maximized_vert != xw_max)) ||
                    (activated != w->cfg_activated) ||
                    (fullscreen != w->cfg_fullscreen) ||
-                   (w->maximized_to_edges != w->cfg_maximized) ||
+                   (cfg_max != w->cfg_maximized) ||
                    (tiled != w->cfg_tiled);
     if (!changed)
         return;
@@ -371,7 +381,7 @@ comp_window_configure_toplevel(CompWindow *w, int32_t tile_x, int32_t tile_y,
     w->cfg_y          = xw_y;
     w->cfg_activated  = activated;
     w->cfg_fullscreen = fullscreen;
-    w->cfg_maximized  = w->maximized_to_edges;
+    w->cfg_maximized  = cfg_max;
     w->cfg_tiled      = tiled;
 
     if (is_xdg) {
@@ -383,7 +393,7 @@ comp_window_configure_toplevel(CompWindow *w, int32_t tile_x, int32_t tile_y,
     } else if (is_x11 && !w->server->xwayland_shutting_down) {
         comp_xwayland_set_activated(w->server, w->xsurf, activated);
         wlr_xwayland_surface_set_fullscreen(w->xsurf, fullscreen);
-        wlr_xwayland_surface_set_maximized(w->xsurf, w->maximized_to_edges, w->maximized_to_edges);
+        wlr_xwayland_surface_set_maximized(w->xsurf, xw_max, xw_max);
         wlr_xwayland_surface_configure(w->xsurf, (int16_t)xw_x, (int16_t)xw_y,
                                        (uint16_t)cw, (uint16_t)ch);
     }
@@ -391,7 +401,7 @@ comp_window_configure_toplevel(CompWindow *w, int32_t tile_x, int32_t tile_y,
     if (w->foreign_handle) {
         wlr_foreign_toplevel_handle_v1_set_activated(w->foreign_handle, activated);
         wlr_foreign_toplevel_handle_v1_set_fullscreen(w->foreign_handle, fullscreen);
-        wlr_foreign_toplevel_handle_v1_set_maximized(w->foreign_handle, w->maximized_to_edges);
+        wlr_foreign_toplevel_handle_v1_set_maximized(w->foreign_handle, cfg_max);
     }
 }
 
@@ -421,9 +431,6 @@ comp_window_tick_frame(CompServer *s, double now_s)
     wl_list_for_each(w, &s->windows, link) {
         w->tick_seen = false;
     }
-
-    bool any_xw_restored = false;
-    CompWindow *focused_visible_xw = NULL;
 
     for (size_t i = 0; i < n; i++) {
         const CompWindowGeometry *g = &geoms[i];
@@ -492,12 +499,6 @@ comp_window_tick_frame(CompServer *s, double now_s)
                 wlr_xwayland_surface_configure(win->xsurf, (int16_t)xw_x, (int16_t)xw_y,
                                                (uint16_t)cw, (uint16_t)ch);
             }
-            if (win->xwayland_hidden) {
-                win->xwayland_hidden = false;
-                any_xw_restored = true;
-            }
-            if (g->focused)
-                focused_visible_xw = win;
         }
 
         struct wlr_box live_box = {
@@ -556,29 +557,9 @@ comp_window_tick_frame(CompServer *s, double now_s)
                 comp_fx_transition_cancel_tree(s, w->scene_tree);
                 wlr_scene_node_set_enabled(&w->scene_tree->node, false);
             }
-            if (w->xsurf && !w->xsurf->override_redirect && !w->xwayland_hidden &&
-                !s->xwayland_shutting_down) {
-                w->xwayland_hidden = true;
-                wlr_xwayland_surface_restack(w->xsurf, NULL, XCB_STACK_MODE_BELOW);
-            }
         }
     }
-    if (any_xw_restored && !s->xwayland_shutting_down) {
-        wl_list_for_each(w, &s->windows, link) {
-            if (w->mapped && w->tick_seen && !w->is_floating &&
-                w->xsurf && !w->xsurf->override_redirect && w != focused_visible_xw) {
-                wlr_xwayland_surface_restack(w->xsurf, NULL, XCB_STACK_MODE_ABOVE);
-            }
-        }
-        wl_list_for_each(w, &s->windows, link) {
-            if (w->mapped && w->tick_seen && w->is_floating &&
-                w->xsurf && !w->xsurf->override_redirect && w != focused_visible_xw) {
-                wlr_xwayland_surface_restack(w->xsurf, NULL, XCB_STACK_MODE_ABOVE);
-            }
-        }
-        if (focused_visible_xw && focused_visible_xw->xsurf)
-            wlr_xwayland_surface_restack(focused_visible_xw->xsurf, NULL, XCB_STACK_MODE_ABOVE);
-    }
+    comp_xwayland_sync_stacking(s, false);
 }
 
 bool
@@ -751,6 +732,7 @@ comp_window_begin_mod_grab(CompServer *s, struct CompWindow *w, bool resize, uin
     s->grab_edges       = 0;
 
     if (w->is_floating) {
+        w->maximized_to_edges = false;
         s->grab_mode     = resize ? COMP_GRAB_FLOATING_RESIZE : COMP_GRAB_FLOATING_MOVE;
         s->grab_resizing = resize;
         if (resize) {
@@ -933,8 +915,11 @@ comp_window_update_grab(CompServer *s)
     comp_server_working_area(s, &work);
     r = comp_window_clamp_floating_rect(r, work.w, work.h);
 
-    if (comp_layout_set_floating_rect(s->layout, w->id, r))
+    if (comp_layout_set_floating_rect(s->layout, w->id, r)) {
+        w->saved_floating_rect     = r;
+        w->has_saved_floating_rect = true;
         comp_window_relayout(s);
+    }
 }
 
 void

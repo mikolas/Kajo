@@ -703,6 +703,368 @@ if len(hdr) == 8 and hdr[0] == 1:
             [ -n \"\$X11_PID\" ] && wait \"\$X11_PID\" 2>/dev/null || true
         " || OV_XW_RC=1
     check "disabling XWayland while overview is open clears mirrors cleanly" 0 $OV_XW_RC
+
+    # Regression: Wine/Proton XWayland ICCCM Globally Active (WM_TAKE_FOCUS) + maximized tiled main
+    # window + modal/non-modal floating dialogs must keep X11 stacking in sync with wlr_scene,
+    # preserve _NET_WM_STATE_MAXIMIZED_*, avoid WM_TAKE_FOCUS/ConfigureNotify storms, and honor
+    # same-client focus redirection and modal parent-steal protection.
+    WINE_XW_CFG="$RT/wine-xw-cfg"
+    mkdir -p "$WINE_XW_CFG/kajo"
+    cat > "$WINE_XW_CFG/kajo/comp.toml" << 'EOF'
+[animations]
+enabled = false
+[xwayland]
+enabled = true
+EOF
+    cat > "$RT/wine_xw_test.py" << 'PY'
+import ctypes, json, os, socket, sys, time
+
+x11 = ctypes.CDLL("libX11.so.6")
+x11.XOpenDisplay.argtypes = [ctypes.c_char_p]
+x11.XOpenDisplay.restype = ctypes.c_void_p
+x11.XDefaultRootWindow.argtypes = [ctypes.c_void_p]
+x11.XDefaultRootWindow.restype = ctypes.c_ulong
+x11.XCreateSimpleWindow.argtypes = [
+    ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_int,
+    ctypes.c_uint, ctypes.c_uint, ctypes.c_uint, ctypes.c_ulong, ctypes.c_ulong,
+]
+x11.XCreateSimpleWindow.restype = ctypes.c_ulong
+x11.XInternAtom.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int]
+x11.XInternAtom.restype = ctypes.c_ulong
+x11.XChangeProperty.argtypes = [
+    ctypes.c_void_p, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong,
+    ctypes.c_int, ctypes.c_int, ctypes.c_void_p, ctypes.c_int,
+]
+x11.XGetWindowProperty.argtypes = [
+    ctypes.c_void_p, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_long, ctypes.c_long,
+    ctypes.c_int, ctypes.c_ulong, ctypes.POINTER(ctypes.c_ulong),
+    ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_ulong),
+    ctypes.POINTER(ctypes.c_ulong), ctypes.POINTER(ctypes.c_void_p),
+]
+x11.XFree.argtypes = [ctypes.c_void_p]
+x11.XSelectInput.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_long]
+x11.XMapWindow.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+x11.XUnmapWindow.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+x11.XDestroyWindow.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+x11.XMoveResizeWindow.argtypes = [
+    ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_int, ctypes.c_uint, ctypes.c_uint,
+]
+x11.XSetInputFocus.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_ulong]
+x11.XSync.argtypes = [ctypes.c_void_p, ctypes.c_int]
+x11.XPending.argtypes = [ctypes.c_void_p]
+x11.XPending.restype = ctypes.c_int
+x11.XNextEvent.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+x11.XSendEvent.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_long, ctypes.c_void_p]
+x11.XQueryTree.argtypes = [
+    ctypes.c_void_p, ctypes.c_ulong, ctypes.POINTER(ctypes.c_ulong),
+    ctypes.POINTER(ctypes.c_ulong), ctypes.POINTER(ctypes.POINTER(ctypes.c_ulong)),
+    ctypes.POINTER(ctypes.c_uint),
+]
+
+class XClientMessageEvent(ctypes.Structure):
+    _fields_ = [
+        ("type", ctypes.c_int),
+        ("serial", ctypes.c_ulong),
+        ("send_event", ctypes.c_int),
+        ("display", ctypes.c_void_p),
+        ("window", ctypes.c_ulong),
+        ("message_type", ctypes.c_ulong),
+        ("format", ctypes.c_int),
+        ("data_l", ctypes.c_long * 5),
+    ]
+
+class XSetWindowAttributes(ctypes.Structure):
+    _fields_ = [
+        ("background_pixmap", ctypes.c_ulong),
+        ("background_pixel", ctypes.c_ulong),
+        ("border_pixmap", ctypes.c_ulong),
+        ("border_pixel", ctypes.c_ulong),
+        ("bit_gravity", ctypes.c_int),
+        ("win_gravity", ctypes.c_int),
+        ("backing_store", ctypes.c_int),
+        ("backing_planes", ctypes.c_ulong),
+        ("backing_pixel", ctypes.c_ulong),
+        ("save_under", ctypes.c_int),
+        ("event_mask", ctypes.c_long),
+        ("do_not_propagate_mask", ctypes.c_long),
+        ("override_redirect", ctypes.c_int),
+        ("colormap", ctypes.c_ulong),
+        ("cursor", ctypes.c_ulong),
+    ]
+
+x11.XChangeWindowAttributes.argtypes = [
+    ctypes.c_void_p, ctypes.c_ulong, ctypes.c_ulong, ctypes.POINTER(XSetWindowAttributes),
+]
+
+class XEvent(ctypes.Union):
+    _fields_ = [
+        ("type", ctypes.c_int),
+        ("xclient", XClientMessageEvent),
+        ("pad", ctypes.c_long * 24),
+    ]
+
+def ipc(payload):
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.connect(os.environ["KAJO_COMP_SOCKET"])
+    s.sendall((json.dumps(payload) + "\n").encode())
+    out = b""
+    while not out.endswith(b"\n"):
+        chunk = s.recv(4096)
+        if not chunk:
+            break
+        out += chunk
+    s.close()
+    return json.loads(out.decode())
+
+dpy = x11.XOpenDisplay(None)
+assert dpy, "XOpenDisplay failed"
+root = x11.XDefaultRootWindow(dpy)
+
+def atom(name):
+    return x11.XInternAtom(dpy, name.encode(), 0)
+
+XA_ATOM = 4
+XA_WINDOW = 33
+XA_STRING = 31
+XA_WM_NAME = 39
+XA_WM_HINTS = 35
+XA_WM_TRANSIENT_FOR = 68
+PropModeReplace = 0
+StructureNotifyMask = 1 << 17
+FocusChangeMask = 1 << 21
+SubstructureRedirectMask = 1 << 20
+SubstructureNotifyMask = 1 << 19
+CWOverrideRedirect = 1 << 9
+ClientMessage = 33
+ConfigureNotify = 22
+
+WM_PROTOCOLS = atom("WM_PROTOCOLS")
+WM_TAKE_FOCUS = atom("WM_TAKE_FOCUS")
+WM_DELETE_WINDOW = atom("WM_DELETE_WINDOW")
+NET_WM_STATE = atom("_NET_WM_STATE")
+NET_WM_STATE_MAXIMIZED_VERT = atom("_NET_WM_STATE_MAXIMIZED_VERT")
+NET_WM_STATE_MAXIMIZED_HORZ = atom("_NET_WM_STATE_MAXIMIZED_HORZ")
+NET_WM_STATE_MODAL = atom("_NET_WM_STATE_MODAL")
+NET_WM_WINDOW_TYPE = atom("_NET_WM_WINDOW_TYPE")
+NET_WM_WINDOW_TYPE_DIALOG = atom("_NET_WM_WINDOW_TYPE_DIALOG")
+NET_ACTIVE_WINDOW = atom("_NET_ACTIVE_WINDOW")
+
+def set_title(w, title):
+    b = title.encode()
+    x11.XChangeProperty(dpy, w, XA_WM_NAME, XA_STRING, 8, PropModeReplace, b, len(b))
+
+def set_globally_active(w):
+    # WM_HINTS: flags = InputHint (1), input = False (0)
+    hints = (ctypes.c_ulong * 9)(1, 0, 1, 0, 0, 0, 0, 0, 0)
+    x11.XChangeProperty(dpy, w, XA_WM_HINTS, XA_WM_HINTS, 32, PropModeReplace, hints, 9)
+    protos = (ctypes.c_ulong * 2)(WM_TAKE_FOCUS, WM_DELETE_WINDOW)
+    x11.XChangeProperty(dpy, w, WM_PROTOCOLS, XA_ATOM, 32, PropModeReplace, protos, 2)
+
+def get_atom_prop(w, prop):
+    actual_type = ctypes.c_ulong()
+    actual_fmt = ctypes.c_int()
+    nitems = ctypes.c_ulong()
+    bytes_after = ctypes.c_ulong()
+    data_ptr = ctypes.c_void_p()
+    rc = x11.XGetWindowProperty(
+        dpy, w, prop, 0, 64, 0, XA_ATOM,
+        ctypes.byref(actual_type), ctypes.byref(actual_fmt),
+        ctypes.byref(nitems), ctypes.byref(bytes_after), ctypes.byref(data_ptr),
+    )
+    res = []
+    if rc == 0 and data_ptr.value and nitems.value > 0:
+        arr = ctypes.cast(data_ptr, ctypes.POINTER(ctypes.c_ulong))
+        res = [arr[i] for i in range(nitems.value)]
+    if data_ptr.value:
+        x11.XFree(data_ptr)
+    return res
+
+def drain_events(wait_s=0.08):
+    deadline = time.monotonic() + wait_s
+    take_focus_wins = []
+    cfg_count = 0
+    ev = XEvent()
+    while True:
+        x11.XSync(dpy, 0)
+        while x11.XPending(dpy) > 0:
+            x11.XNextEvent(dpy, ctypes.byref(ev))
+            if (ev.type == ClientMessage and ev.xclient.message_type == WM_PROTOCOLS and
+                    (ev.xclient.data_l[0] & 0xFFFFFFFF) == WM_TAKE_FOCUS):
+                take_focus_wins.append(ev.xclient.window)
+            elif ev.type == ConfigureNotify:
+                cfg_count += 1
+        if time.monotonic() >= deadline:
+            break
+        time.sleep(0.01)
+    return take_focus_wins, cfg_count
+
+def root_stack_order():
+    r_ret = ctypes.c_ulong()
+    p_ret = ctypes.c_ulong()
+    children_ptr = ctypes.POINTER(ctypes.c_ulong)()
+    nchildren = ctypes.c_uint()
+    x11.XQueryTree(
+        dpy, root, ctypes.byref(r_ret), ctypes.byref(p_ret),
+        ctypes.byref(children_ptr), ctypes.byref(nchildren),
+    )
+    res = [children_ptr[i] for i in range(nchildren.value)] if nchildren.value > 0 else []
+    if children_ptr:
+        x11.XFree(ctypes.cast(children_ptr, ctypes.c_void_p))
+    return res
+
+def wait_for_titles(expected_count):
+    for _ in range(150):
+        wins = ipc({"cmd": "get-windows"})["ok"]["windows"]
+        if len(wins) == expected_count and all(w.get("title") for w in wins):
+            return {w["title"]: w for w in wins}
+        time.sleep(0.02)
+    raise AssertionError(f"timed out waiting for {expected_count} mapped windows, got {wins}")
+
+# 1. Map Globally Active maximized main window (Ableton-like)
+w_main = x11.XCreateSimpleWindow(dpy, root, 0, 0, 900, 600, 0, 0, 0)
+x11.XSelectInput(dpy, w_main, StructureNotifyMask | FocusChangeMask)
+set_title(w_main, "ableton-main")
+set_globally_active(w_main)
+max_atoms = (ctypes.c_ulong * 2)(NET_WM_STATE_MAXIMIZED_VERT, NET_WM_STATE_MAXIMIZED_HORZ)
+x11.XChangeProperty(dpy, w_main, NET_WM_STATE, XA_ATOM, 32, PropModeReplace, max_atoms, 2)
+x11.XMapWindow(dpy, w_main)
+x11.XSync(dpy, 0)
+by_title = wait_for_titles(1)
+tf_wins, _ = drain_events(0.10)
+assert "ableton-main" in by_title and not by_title["ableton-main"]["is_floating"]
+assert by_title["ableton-main"]["is_focused"]
+# WM_TAKE_FOCUS must be offered once (not spammed) and _NET_WM_STATE_MAXIMIZED_* preserved!
+assert tf_wins.count(w_main) == 1, f"expected 1 WM_TAKE_FOCUS on main map, got {tf_wins}"
+st_atoms = get_atom_prop(w_main, NET_WM_STATE)
+assert NET_WM_STATE_MAXIMIZED_HORZ in st_atoms and NET_WM_STATE_MAXIMIZED_VERT in st_atoms, \
+    f"tiled maximized _NET_WM_STATE was stripped: {st_atoms}"
+
+# Client responds to WM_TAKE_FOCUS
+x11.XSetInputFocus(dpy, w_main, 1, 0)
+drain_events(0.06)
+
+# 2. Tiled ConfigureRequest must reply cleanly with 1 ConfigureNotify and 0 WM_TAKE_FOCUS spam
+x11.XMoveResizeWindow(dpy, w_main, 40, 40, 640, 480)
+tf_after_cfg, cfg_cnt = drain_events(0.10)
+assert len(tf_after_cfg) == 0, f"ConfigureRequest spammed WM_TAKE_FOCUS: {tf_after_cfg}"
+assert 1 <= cfg_cnt <= 2, f"ConfigureRequest triggered ConfigureNotify storm: {cfg_cnt}"
+
+# 3. Untyped override-redirect tooltip map + unmap must not spam WM_TAKE_FOCUS
+w_tip = x11.XCreateSimpleWindow(dpy, root, 100, 100, 120, 30, 0, 0, 0)
+swa = XSetWindowAttributes()
+swa.override_redirect = 1
+x11.XChangeWindowAttributes(dpy, w_tip, CWOverrideRedirect, ctypes.byref(swa))
+x11.XMapWindow(dpy, w_tip)
+tf_tip_map, _ = drain_events(0.06)
+x11.XUnmapWindow(dpy, w_tip)
+tf_tip_unmap, _ = drain_events(0.06)
+x11.XDestroyWindow(dpy, w_tip)
+assert len(tf_tip_map) == 0 and len(tf_tip_unmap) == 0, \
+    f"OR tooltip thrashed WM_TAKE_FOCUS: map={tf_tip_map}, unmap={tf_tip_unmap}"
+
+# 4. Map Globally Active modal confirmation dialog (Super+Q quit prompt)
+w_dlg = x11.XCreateSimpleWindow(dpy, root, 200, 200, 360, 140, 0, 0, 0)
+x11.XSelectInput(dpy, w_dlg, StructureNotifyMask | FocusChangeMask)
+set_title(w_dlg, "ableton-confirm")
+set_globally_active(w_dlg)
+parent_arr = (ctypes.c_ulong * 1)(w_main)
+x11.XChangeProperty(dpy, w_dlg, XA_WM_TRANSIENT_FOR, XA_WINDOW, 32, PropModeReplace, parent_arr, 1)
+dlg_type = (ctypes.c_ulong * 1)(NET_WM_WINDOW_TYPE_DIALOG)
+x11.XChangeProperty(dpy, w_dlg, NET_WM_WINDOW_TYPE, XA_ATOM, 32, PropModeReplace, dlg_type, 1)
+modal_arr = (ctypes.c_ulong * 1)(NET_WM_STATE_MODAL)
+x11.XChangeProperty(dpy, w_dlg, NET_WM_STATE, XA_ATOM, 32, PropModeReplace, modal_arr, 1)
+x11.XMapWindow(dpy, w_dlg)
+x11.XSync(dpy, 0)
+by_title = wait_for_titles(2)
+tf_dlg, _ = drain_events(0.10)
+x11.XSetInputFocus(dpy, w_dlg, 1, 0)
+drain_events(0.08)
+
+by_title = wait_for_titles(2)
+assert by_title["ableton-confirm"]["is_floating"], "modal dialog did not open floating"
+assert by_title["ableton-confirm"]["is_focused"], "modal dialog is not focused"
+
+# X11 server stacking order (XQueryTree) MUST have floating w_dlg ABOVE tiled w_main!
+stack = root_stack_order()
+assert w_main in stack and w_dlg in stack, f"windows missing from root tree: {stack}"
+assert stack.index(w_dlg) > stack.index(w_main), \
+    f"floating modal dialog stacked BELOW tiled main window in X11! stack={stack}"
+
+# Parent trying to steal focus via _NET_ACTIVE_WINDOW or IPC focus-window must NOT unfocus or bury modal dialog
+cm = XEvent()
+cm.xclient.type = ClientMessage
+cm.xclient.window = w_main
+cm.xclient.message_type = NET_ACTIVE_WINDOW
+cm.xclient.format = 32
+cm.xclient.data_l[0] = 1
+x11.XSendEvent(dpy, root, 0, SubstructureRedirectMask | SubstructureNotifyMask, ctypes.byref(cm))
+drain_events(0.08)
+ipc({"cmd": "action", "name": "focus-window", "id": by_title["ableton-main"]["id"]})
+drain_events(0.08)
+
+by_title = wait_for_titles(2)
+assert by_title["ableton-confirm"]["is_focused"], "parent stole focus from its active modal dialog"
+stack = root_stack_order()
+assert stack.index(w_dlg) > stack.index(w_main), \
+    f"modal dialog buried below main window after parent activate attempt! stack={stack}"
+
+# Close modal dialog -> focus returns cleanly to main window
+x11.XUnmapWindow(dpy, w_dlg)
+x11.XDestroyWindow(dpy, w_dlg)
+drain_events(0.12)
+by_title = wait_for_titles(1)
+assert by_title["ableton-main"]["is_focused"]
+
+# 5. Non-modal floating transient window (e.g. VST plugin): focusing tiled main window must keep
+# floating VST ABOVE tiled main window in X11 stacking order, and same-client XSetInputFocus to
+# VST must sync compositor layout focus to VST!
+w_vst = x11.XCreateSimpleWindow(dpy, root, 260, 180, 420, 260, 0, 0, 0)
+x11.XSelectInput(dpy, w_vst, StructureNotifyMask | FocusChangeMask)
+set_title(w_vst, "ableton-vst")
+set_globally_active(w_vst)
+x11.XChangeProperty(dpy, w_vst, XA_WM_TRANSIENT_FOR, XA_WINDOW, 32, PropModeReplace, parent_arr, 1)
+x11.XMapWindow(dpy, w_vst)
+x11.XSync(dpy, 0)
+by_title = wait_for_titles(2)
+drain_events(0.10)
+x11.XSetInputFocus(dpy, w_vst, 1, 0)
+drain_events(0.08)
+
+by_title = wait_for_titles(2)
+assert by_title["ableton-vst"]["is_floating"] and by_title["ableton-vst"]["is_focused"]
+
+# Focus tiled main window via IPC: main receives WM_TAKE_FOCUS, accepts it, and floating VST stays ABOVE main!
+ipc({"cmd": "action", "name": "focus-window", "id": by_title["ableton-main"]["id"]})
+tf_main_refocus, _ = drain_events(0.10)
+assert w_main in tf_main_refocus, f"expected WM_TAKE_FOCUS offer to w_main, got {tf_main_refocus}"
+x11.XSetInputFocus(dpy, w_main, 1, 0)
+drain_events(0.08)
+by_title = wait_for_titles(2)
+assert by_title["ableton-main"]["is_focused"], "could not focus tiled main window with non-modal child"
+stack = root_stack_order()
+assert stack.index(w_vst) > stack.index(w_main), \
+    f"focusing tiled main window restacked it ABOVE floating VST in X11! stack={stack}"
+
+# Client-side focus redirect (Wine XSetInputFocus main -> VST -> main) syncs layout focus both ways
+x11.XSetInputFocus(dpy, w_vst, 1, 0)
+drain_events(0.10)
+by_title = wait_for_titles(2)
+assert by_title["ableton-vst"]["is_focused"], \
+    "same-client FocusIn on floating child was dropped instead of syncing layout focus"
+
+x11.XSetInputFocus(dpy, w_main, 1, 0)
+drain_events(0.10)
+by_title = wait_for_titles(2)
+assert by_title["ableton-main"]["is_focused"], \
+    "same-client FocusIn back to main window from non-modal VST was blocked"
+stack = root_stack_order()
+assert stack.index(w_vst) > stack.index(w_main), \
+    f"client FocusIn on tiled main window restacked it ABOVE floating VST! stack={stack}"
+PY
+    WINE_XW_RC=0
+    env -u KAJO_COMP_NO_XWAYLAND -u DISPLAY KAJO_COMP_NO_DBUS_ENV=1 XDG_CONFIG_HOME="$WINE_XW_CFG" \
+        timeout 30 "$KC" -q --exit-with-command -- python3 "$RT/wine_xw_test.py" || WINE_XW_RC=1
+    check "XWayland Wine/Proton stacking, modal focus redirect, ConfigureRequest & maximize stability" 0 $WINE_XW_RC
 fi
 
 # Regression: holding a reload-config keybind past repeat_delay must not UAF s->binds or re-arm repeat

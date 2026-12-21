@@ -96,6 +96,8 @@ typedef struct CompWindow {
     CompFxGlassStyle                        rule_glass_style;
     double                                  scroll_factor;
     bool                                    maximized_to_edges;
+    bool                                    has_saved_floating_rect;
+    CompRect                                saved_floating_rect;
 
     int32_t                                 cfg_w;
     int32_t                                 cfg_h;

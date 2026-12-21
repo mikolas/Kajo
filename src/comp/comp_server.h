@@ -179,7 +179,9 @@ typedef struct CompServer {
     float                                         xwayland_last_cursor_scale;
     bool                                          xwayland_shutting_down;
     struct wlr_xwayland_surface                  *active_xsurf;
+    struct wlr_xwayland_surface                  *offered_xsurf;
     struct wlr_surface                           *xwayland_or_focus;
+    struct wl_event_source                       *xwayland_sync_idle;
 
     struct wlr_seat                      *seat;
     struct wlr_cursor                    *cursor;
@@ -501,13 +503,16 @@ void comp_protocols_update_preferred_image_descriptions(CompServer *server);
 void comp_protocols_update_surface_preferred_image_description(CompServer *server,
                                                                struct wlr_surface *surface);
 /* comp_xwayland.c */
-void comp_xwayland_init(CompServer *server);
-void comp_xwayland_finish(CompServer *server);
-void comp_xwayland_update_workarea(CompServer *server);
-void comp_xwayland_deactivate(CompServer *server);
-void comp_xwayland_set_activated(CompServer *server, struct wlr_xwayland_surface *xsurf, bool activated);
-bool comp_xwayland_focus_surface(CompServer *server, struct wlr_xwayland_surface *xsurf);
-bool comp_xwayland_handle_or_click(CompServer *server, struct wlr_surface *surface);
+void                comp_xwayland_init(CompServer *server);
+void                comp_xwayland_finish(CompServer *server);
+void                comp_xwayland_update_workarea(CompServer *server);
+void                comp_xwayland_deactivate(CompServer *server);
+void                comp_xwayland_set_activated(CompServer *server, struct wlr_xwayland_surface *xsurf, bool activated);
+struct wlr_surface *comp_xwayland_focus_surface(CompServer *server, struct wlr_xwayland_surface *xsurf);
+bool                comp_xwayland_handle_or_click(CompServer *server, struct wlr_surface *surface);
+void                comp_xwayland_sync_stacking(CompServer *server, bool flush_now);
+bool                comp_xwayland_is_transient_for(const struct wlr_xwayland_surface *child,
+                                                   const struct wlr_xwayland_surface *ancestor);
 /* comp_input.c */
 void   comp_input_init(CompServer *server);
 void   comp_input_apply_config(CompServer *server);

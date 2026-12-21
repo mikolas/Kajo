@@ -827,6 +827,53 @@ test_floating_rect_noop_and_workspace_index(void)
     comp_layout_free(L);
 }
 
+static void
+test_column_set_maximized_idempotent(void)
+{
+    CompLayout *L = new_default();
+    g_assert_true(comp_layout_add_window(L, 1));
+    g_assert_true(comp_layout_add_window(L, 2));
+    g_assert_true(comp_layout_add_floating(L, 10, (CompRect){ 40.0, 50.0, 320.0, 200.0 }));
+    assert_ok(L);
+
+    /* Non-existent and floating windows return false without mutating focus. */
+    g_assert_false(comp_layout_is_column_maximized(L, 999));
+    g_assert_false(comp_layout_set_column_maximized(L, 999, true));
+    g_assert_false(comp_layout_is_column_maximized(L, 10));
+    g_assert_false(comp_layout_set_column_maximized(L, 10, true));
+    g_assert_cmpuint(comp_layout_focused_window(L), ==, 10);
+
+    /* Maximize tiled window 1 directly while floating window 10 keeps focus. */
+    double cx = 0.0, cw_before = 0.0, cw_max = 0.0, cw_after = 0.0;
+    g_assert_true(comp_layout_column_bounds(L, 0, 0, VW, &cx, &cw_before));
+    g_assert_false(comp_layout_is_column_maximized(L, 1));
+    g_assert_true(comp_layout_set_column_maximized(L, 1, true));
+    g_assert_true(comp_layout_is_column_maximized(L, 1));
+    /* Second true call is an idempotent no-op (must NOT toggle back off). */
+    g_assert_false(comp_layout_set_column_maximized(L, 1, true));
+    g_assert_true(comp_layout_is_column_maximized(L, 1));
+    g_assert_cmpuint(comp_layout_focused_window(L), ==, 10);
+    g_assert_true(comp_layout_column_bounds(L, 0, 0, VW, &cx, &cw_max));
+    g_assert_cmpfloat_with_epsilon(cw_max, VW - 12.0, 1e-3);
+
+    /* Unmaximize restores saved width and is also idempotent. */
+    g_assert_true(comp_layout_set_column_maximized(L, 1, false));
+    g_assert_false(comp_layout_is_column_maximized(L, 1));
+    g_assert_false(comp_layout_set_column_maximized(L, 1, false));
+    g_assert_true(comp_layout_column_bounds(L, 0, 0, VW, &cx, &cw_after));
+    g_assert_cmpfloat_with_epsilon(cw_after, cw_before, 1e-3);
+
+    /* Manual width change clears maximized flag. */
+    g_assert_true(comp_layout_focus_window(L, 1));
+    g_assert_true(comp_layout_set_column_maximized(L, 1, true));
+    g_assert_true(comp_layout_is_column_maximized(L, 1));
+    g_assert_true(comp_layout_set_column_width(L, 0.4));
+    g_assert_false(comp_layout_is_column_maximized(L, 1));
+    assert_ok(L);
+
+    comp_layout_free(L);
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -847,6 +894,7 @@ main(int argc, char *argv[])
     g_test_add_func("/comp/layout/overview-layout-and-hit-test", test_overview_layout_and_hit_test);
     g_test_add_func("/comp/layout/overview-anim", test_overview_animation_presets_and_interp);
     g_test_add_func("/comp/layout/floating-rect-noop-and-ws-index", test_floating_rect_noop_and_workspace_index);
+    g_test_add_func("/comp/layout/column-set-maximized-idempotent", test_column_set_maximized_idempotent);
     g_test_add_func("/comp/layout/monkey", test_monkey);
     return g_test_run();
 }

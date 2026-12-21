@@ -1015,6 +1015,37 @@ comp_layout_apply(CompLayout *L, CompAction a)
 }
 
 bool
+comp_layout_set_column_maximized(CompLayout *L, CompWinId id, bool maximized)
+{
+    Loc loc;
+    if (!L || !find_window(L, id, &loc) || loc.floating)
+        return false;
+    Column *c = &L->ws[loc.ws].cols[loc.col];
+    if (c->maximized == maximized)
+        return false;
+    if (maximized) {
+        c->width_saved = c->width;
+        c->width       = 1.0;
+        c->maximized   = true;
+    } else {
+        c->width     = (c->width_saved >= MIN_COL_WIDTH && c->width_saved <= 1.0)
+                           ? c->width_saved
+                           : L->cfg.default_width;
+        c->maximized = false;
+    }
+    return true;
+}
+
+bool
+comp_layout_is_column_maximized(const CompLayout *L, CompWinId id)
+{
+    Loc loc;
+    if (!L || !find_window(L, id, &loc) || loc.floating)
+        return false;
+    return L->ws[loc.ws].cols[loc.col].maximized;
+}
+
+bool
 comp_layout_adjust_column_width(CompLayout *L, double delta)
 {
     if (!L || !isfinite(delta))
