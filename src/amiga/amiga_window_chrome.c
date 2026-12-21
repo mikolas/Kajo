@@ -332,6 +332,7 @@ amiga_window_chrome_build_sidebar(KajoAmigaWindow *self)
   self->tree_slot = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
   gtk_widget_set_vexpand(self->tree_slot, TRUE);
   self->file_tree = ide_tree_new(".", on_tree_file_open, self);
+  ide_tree_set_show_key_hints(self->file_tree, FALSE);
   gtk_box_append(GTK_BOX(self->tree_slot), ide_tree_get_widget(self->file_tree));
   gtk_box_append(GTK_BOX(files_pg), self->tree_slot);
   gtk_box_append(GTK_BOX(files_pg), amiga_window_outline_build_box(self));

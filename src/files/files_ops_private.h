@@ -21,6 +21,7 @@ typedef struct {
 
 /* Defined in files_ops.c */
 gboolean   files_ops_delete_file_recursive_sync(GFile *file, GCancellable *cancellable, GError **error);
+gboolean   files_ops_empty_trash_root_sync(GFile *trash_root, GCancellable *cancellable, char **out_message, GError **error);
 GFile     *files_ops_resolve_unique_dest_child(GFile *dest_dir, const char *requested_name);
 GPtrArray *files_ops_clone_gfile_array(GPtrArray *files);
 

@@ -1,9 +1,13 @@
 #include "ide_tree.h"
+#include "../common/alive_token.h"
 #include "../common/kajo_widget_detach.h"
 
 #include <gio/gio.h>
 #include <glib/gstdio.h>
 #include <string.h>
+
+#define IDE_TREE_FS_DEBOUNCE_MS 150u
+#define IDE_TREE_MAX_MONITORS   256u
 
 typedef struct {
   char     *abs_path;
@@ -15,12 +19,14 @@ typedef struct {
 } IdeTreeEntry;
 
 struct _IdeTree {
+  KajoAliveToken   *alive;
   char             *workspace_root;
   IdeTreeFileOpenCb open_cb;
   gpointer          open_cb_data;
 
   GtkWidget        *root_box;
   GtkWidget        *header_title;
+  GtkWidget        *header_hint;
   GtkWidget        *prompt_revealer;
   GtkWidget        *prompt_label;
   GtkWidget        *prompt_entry;
@@ -28,6 +34,8 @@ struct _IdeTree {
   GtkWidget        *scrolled;
 
   GHashTable       *expanded_dirs;
+  GHashTable       *dir_monitors;   /* abs_dir_path -> GFileMonitor* */
+  guint             fs_refresh_timer_id;
   GHashTable       *git_status_map;
   char             *git_branch;
   GCancellable     *git_cancel;
@@ -467,6 +475,9 @@ static void
 ide_tree_rebuild_rows(IdeTree *tree)
 {
   g_return_if_fail(tree != NULL);
+  if (tree->list_box == NULL) {
+    return;
+  }
 
   /* Preserve current scroll offset and selected path across refresh */
   GtkAdjustment *vadj =
@@ -583,11 +594,175 @@ ide_tree_rebuild_rows(IdeTree *tree)
   }
 }
 
+static gboolean
+should_ignore_monitor_name(const char *name)
+{
+  if (name == NULL || name[0] == '\0') {
+    return TRUE;
+  }
+  if (should_ignore_name(name)) {
+    return TRUE;
+  }
+  return g_str_has_prefix(name, ".goutputstream-");
+}
+
+static gboolean
+on_fs_refresh_timeout(gpointer user_data)
+{
+  KajoAliveToken *token = user_data;
+  IdeTree *tree = kajo_alive_token_get(token);
+  if (tree == NULL) {
+    return G_SOURCE_REMOVE;
+  }
+  tree->fs_refresh_timer_id = 0;
+  if (tree->root_box != NULL) {
+    ide_tree_refresh(tree);
+  }
+  return G_SOURCE_REMOVE;
+}
+
+static void
+ide_tree_schedule_fs_refresh(IdeTree *tree)
+{
+  if (tree == NULL || tree->root_box == NULL || tree->alive == NULL) {
+    return;
+  }
+  g_clear_handle_id(&tree->fs_refresh_timer_id, g_source_remove);
+  tree->fs_refresh_timer_id = g_timeout_add_full(
+      G_PRIORITY_DEFAULT,
+      IDE_TREE_FS_DEBOUNCE_MS,
+      on_fs_refresh_timeout,
+      kajo_alive_token_ref(tree->alive),
+      (GDestroyNotify)kajo_alive_token_unref);
+}
+
+static void
+on_dir_monitor_changed(GFileMonitor     *mon G_GNUC_UNUSED,
+                       GFile            *file,
+                       GFile            *other_file,
+                       GFileMonitorEvent ev,
+                       gpointer          user_data)
+{
+  IdeTree *tree = user_data;
+  if (tree == NULL || tree->root_box == NULL) {
+    return;
+  }
+
+  switch (ev) {
+    case G_FILE_MONITOR_EVENT_CREATED:
+    case G_FILE_MONITOR_EVENT_DELETED:
+    case G_FILE_MONITOR_EVENT_MOVED_IN:
+    case G_FILE_MONITOR_EVENT_MOVED_OUT:
+    case G_FILE_MONITOR_EVENT_RENAMED:
+      break;
+    default:
+      return;
+  }
+
+  g_autofree char *base1 = file ? g_file_get_basename(file) : NULL;
+  g_autofree char *base2 = other_file ? g_file_get_basename(other_file) : NULL;
+  if (should_ignore_monitor_name(base1) && should_ignore_monitor_name(base2)) {
+    return;
+  }
+
+  ide_tree_schedule_fs_refresh(tree);
+}
+
+static void
+ide_tree_stop_all_monitors(IdeTree *tree)
+{
+  if (tree == NULL) {
+    return;
+  }
+  g_clear_handle_id(&tree->fs_refresh_timer_id, g_source_remove);
+  if (tree->dir_monitors == NULL) {
+    return;
+  }
+  GHashTableIter it;
+  gpointer k = NULL, v = NULL;
+  g_hash_table_iter_init(&it, tree->dir_monitors);
+  while (g_hash_table_iter_next(&it, &k, &v)) {
+    GFileMonitor *mon = v;
+    if (mon != NULL) {
+      g_signal_handlers_disconnect_by_data(mon, tree);
+      g_file_monitor_cancel(mon);
+    }
+  }
+  g_hash_table_remove_all(tree->dir_monitors);
+}
+
+static void
+ide_tree_sync_monitors(IdeTree *tree)
+{
+  if (tree == NULL || tree->root_box == NULL || tree->dir_monitors == NULL) {
+    return;
+  }
+
+  g_autoptr(GHashTable) desired =
+      g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+  if (tree->workspace_root != NULL &&
+      g_file_test(tree->workspace_root, G_FILE_TEST_IS_DIR)) {
+    g_hash_table_add(desired, g_strdup(tree->workspace_root));
+  }
+
+  /* Watch currently expanded directories that still exist on disk; prune gone ones. */
+  if (tree->expanded_dirs != NULL) {
+    GHashTableIter eit;
+    gpointer ek = NULL;
+    g_hash_table_iter_init(&eit, tree->expanded_dirs);
+    while (g_hash_table_iter_next(&eit, &ek, NULL)) {
+      const char *dir_path = ek;
+      if (dir_path == NULL || !g_file_test(dir_path, G_FILE_TEST_IS_DIR)) {
+        g_hash_table_iter_remove(&eit);
+        continue;
+      }
+      if (g_hash_table_size(desired) < IDE_TREE_MAX_MONITORS) {
+        g_hash_table_add(desired, g_strdup(dir_path));
+      }
+    }
+  }
+
+  /* Drop monitors for collapsed, removed, or superseded directories. */
+  GHashTableIter mit;
+  gpointer mk = NULL, mv = NULL;
+  g_hash_table_iter_init(&mit, tree->dir_monitors);
+  while (g_hash_table_iter_next(&mit, &mk, &mv)) {
+    if (!g_hash_table_contains(desired, mk)) {
+      GFileMonitor *mon = mv;
+      if (mon != NULL) {
+        g_signal_handlers_disconnect_by_data(mon, tree);
+        g_file_monitor_cancel(mon);
+      }
+      g_hash_table_iter_remove(&mit);
+    }
+  }
+
+  /* Add monitors for newly visible directories. */
+  GHashTableIter dit;
+  gpointer dk = NULL;
+  g_hash_table_iter_init(&dit, desired);
+  while (g_hash_table_iter_next(&dit, &dk, NULL)) {
+    const char *dir_path = dk;
+    if (g_hash_table_contains(tree->dir_monitors, dir_path)) {
+      continue;
+    }
+    g_autoptr(GFile) gdir = g_file_new_for_path(dir_path);
+    GFileMonitor *mon =
+        g_file_monitor_directory(gdir, G_FILE_MONITOR_WATCH_MOVES, NULL, NULL);
+    if (mon != NULL) {
+      g_signal_connect(mon, "changed", G_CALLBACK(on_dir_monitor_changed), tree);
+      g_hash_table_insert(tree->dir_monitors, g_strdup(dir_path), mon);
+    }
+  }
+}
+
 void
 ide_tree_refresh(IdeTree *tree)
 {
   g_return_if_fail(tree != NULL);
+  g_clear_handle_id(&tree->fs_refresh_timer_id, g_source_remove);
   ide_tree_rebuild_rows(tree);
+  ide_tree_sync_monitors(tree);
   ide_tree_update_git_status(tree);
 }
 
@@ -611,9 +786,11 @@ ide_tree_new(const char       *workspace_root,
              gpointer          user_data)
 {
   IdeTree *tree = g_new0(IdeTree, 1);
+  tree->alive = kajo_alive_token_new(tree);
   tree->open_cb = open_cb;
   tree->open_cb_data = user_data;
   tree->expanded_dirs = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+  tree->dir_monitors = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_object_unref);
   tree->entries = g_ptr_array_new_with_free_func(ide_tree_entry_free);
   tree->selected_idx = 0;
 
@@ -634,10 +811,10 @@ ide_tree_new(const char       *workspace_root,
   gtk_widget_add_css_class(tree->header_title, "ide-tree-header-title");
   gtk_box_append(GTK_BOX(hdr), tree->header_title);
 
-  GtkWidget *hint = gtk_label_new("[a/A/r/d]");
-  gtk_widget_set_valign(hint, GTK_ALIGN_CENTER);
-  gtk_widget_add_css_class(hint, "ide-tree-header-hint");
-  gtk_box_append(GTK_BOX(hdr), hint);
+  tree->header_hint = gtk_label_new("[a/A/r/d]");
+  gtk_widget_set_valign(tree->header_hint, GTK_ALIGN_CENTER);
+  gtk_widget_add_css_class(tree->header_hint, "ide-tree-header-hint");
+  gtk_box_append(GTK_BOX(hdr), tree->header_hint);
   gtk_box_append(GTK_BOX(tree->root_box), hdr);
 
   /* Inline Create File / Folder Prompt Bar */
@@ -700,6 +877,8 @@ ide_tree_detach(IdeTree *tree)
   if (tree == NULL) {
     return;
   }
+  kajo_alive_token_invalidate(tree->alive);
+  ide_tree_stop_all_monitors(tree);
   if (tree->git_cancel != NULL) {
     g_cancellable_cancel(tree->git_cancel);
   }
@@ -713,6 +892,7 @@ ide_tree_detach(IdeTree *tree)
   }
   tree->root_box = NULL;
   tree->header_title = NULL;
+  tree->header_hint = NULL;
   tree->prompt_revealer = NULL;
   tree->prompt_label = NULL;
   tree->prompt_entry = NULL;
@@ -727,8 +907,10 @@ ide_tree_free(IdeTree *tree)
     return;
   }
   ide_tree_detach(tree);
+  g_clear_pointer(&tree->alive, kajo_alive_token_unref);
   g_free(tree->git_branch);
   g_free(tree->workspace_root);
+  g_clear_pointer(&tree->dir_monitors, g_hash_table_destroy);
   g_clear_pointer(&tree->expanded_dirs, g_hash_table_destroy);
   g_clear_pointer(&tree->git_status_map, g_hash_table_destroy);
   g_clear_pointer(&tree->entries, g_ptr_array_unref);
@@ -747,15 +929,30 @@ ide_tree_set_workspace_root(IdeTree *tree, const char *workspace_root)
 {
   g_return_if_fail(tree != NULL);
   char *dup = g_strdup(workspace_root ? workspace_root : ".");
+  gboolean changed = (g_strcmp0(tree->workspace_root, dup) != 0);
   g_free(tree->workspace_root);
   tree->workspace_root = dup;
+  if (changed && tree->expanded_dirs != NULL) {
+    g_hash_table_remove_all(tree->expanded_dirs);
+  }
 
   g_autofree char *base = g_path_get_basename(tree->workspace_root);
   g_autofree char *upper = g_ascii_strup(base, -1);
   g_autofree char *hdr = g_strdup_printf("WORKSPACE: %s", upper);
-  gtk_label_set_text(GTK_LABEL(tree->header_title), hdr);
+  if (tree->header_title != NULL) {
+    gtk_label_set_text(GTK_LABEL(tree->header_title), hdr);
+  }
 
   ide_tree_refresh(tree);
+}
+
+void
+ide_tree_set_show_key_hints(IdeTree *tree, gboolean show)
+{
+  g_return_if_fail(tree != NULL);
+  if (tree->header_hint != NULL) {
+    gtk_widget_set_visible(tree->header_hint, show);
+  }
 }
 
 void
@@ -999,4 +1196,35 @@ ide_tree_delete_selected(IdeTree *tree)
     g_file_delete(f, NULL, NULL);
   }
   ide_tree_refresh(tree);
+}
+
+/* Internal test accessors (not part of public ide_tree.h API). */
+guint
+ide_tree_get_entry_count_for_test(const IdeTree *tree)
+{
+  g_return_val_if_fail(tree != NULL, 0);
+  return tree->entries ? tree->entries->len : 0;
+}
+
+gboolean
+ide_tree_has_entry_named_for_test(const IdeTree *tree, const char *rel_path)
+{
+  g_return_val_if_fail(tree != NULL && rel_path != NULL, FALSE);
+  if (tree->entries == NULL) {
+    return FALSE;
+  }
+  for (guint i = 0; i < tree->entries->len; i++) {
+    const IdeTreeEntry *e = g_ptr_array_index(tree->entries, i);
+    if (e != NULL && g_strcmp0(e->rel_path, rel_path) == 0) {
+      return TRUE;
+    }
+  }
+  return FALSE;
+}
+
+guint
+ide_tree_get_monitor_count_for_test(const IdeTree *tree)
+{
+  g_return_val_if_fail(tree != NULL, 0);
+  return tree->dir_monitors ? g_hash_table_size(tree->dir_monitors) : 0;
 }

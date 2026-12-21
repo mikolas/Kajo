@@ -628,6 +628,7 @@ amiga_window_save_active_buffer_raw(KajoAmigaWindow *self)
   if (ide_buffer_save(self->active_buf, &err)) {
     amiga_window_refresh_source_gutter_and_outline(self);
     amiga_window_rebuild_center_tabs(self);
+    if (self->file_tree) ide_tree_refresh(self->file_tree);
     amiga_window_lsp_notify_save(self, self->active_buf);
     const char *saved_path = ide_buffer_get_file_path(self->active_buf);
     if (amiga_window_is_project_manifest_path(self, saved_path)) {
@@ -679,6 +680,7 @@ on_build_finished(GObject *src G_GNUC_UNUSED, GAsyncResult *res, gpointer ud)
   bool ok = (br && br->success);
   amiga_build_result_free(br);
   if (ok) {
+    if (self->file_tree) ide_tree_refresh(self->file_tree);
     amiga_window_debug_reload_symbols(self);
     if (launch_pending) amiga_window_debug_launch_after_build(self);
     else {

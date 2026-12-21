@@ -13,6 +13,7 @@
 #include "../src/files/files_network.h"
 #include "../src/files/files_dnd.h"
 #include "../src/files/files_ops.h"
+#include "../src/files/files_ops_private.h"
 #include "../src/files/files_diskimage.h"
 
 static void
@@ -1745,6 +1746,380 @@ test_audit_regression_fixes(void)
     g_ptr_array_unref(del);
 }
 
+/* ─── Mock gvfsd-trash GFile to test trash:/// deletion & Empty Trash without touching user Trash ─── */
+
+typedef struct {
+    char     *name;
+    gboolean  is_dir;
+    gboolean  fail_not_found;
+    gboolean  fail_perm_denied;
+    gboolean  deleted;
+} MockTrashEntry;
+
+typedef struct {
+    GPtrArray *entries;          /* MockTrashEntry* (top-level items) */
+    gboolean   enum_open;
+    guint      nested_delete_attempts;
+    guint      delete_while_enum_open;
+} MockTrashStore;
+
+static void
+mock_trash_entry_free(gpointer data)
+{
+    MockTrashEntry *e = data;
+    if (!e) return;
+    g_free(e->name);
+    g_free(e);
+}
+
+static MockTrashEntry *
+mock_trash_store_add(MockTrashStore *store, const char *name, gboolean is_dir)
+{
+    MockTrashEntry *e = g_new0(MockTrashEntry, 1);
+    e->name = g_strdup(name);
+    e->is_dir = is_dir;
+    g_ptr_array_add(store->entries, e);
+    return e;
+}
+
+typedef struct _MockTrashFile MockTrashFile;
+typedef struct _MockTrashFileClass MockTrashFileClass;
+struct _MockTrashFile {
+    GObject         parent_instance;
+    MockTrashStore *store;
+    char           *path; /* "/", "/foo", or "/dir/child" */
+};
+struct _MockTrashFileClass {
+    GObjectClass parent_class;
+};
+
+#define MOCK_TYPE_TRASH_FILE (mock_trash_file_get_type())
+GType mock_trash_file_get_type(void);
+static void mock_trash_file_iface_init(GFileIface *iface);
+
+G_DEFINE_TYPE_WITH_CODE(MockTrashFile, mock_trash_file, G_TYPE_OBJECT,
+                        G_IMPLEMENT_INTERFACE(G_TYPE_FILE, mock_trash_file_iface_init))
+
+static MockTrashFile *
+mock_trash_file_new(MockTrashStore *store, const char *path)
+{
+    MockTrashFile *f = g_object_new(MOCK_TYPE_TRASH_FILE, NULL);
+    f->store = store;
+    f->path = g_strdup(path);
+    return f;
+}
+
+typedef struct _MockTrashEnum MockTrashEnum;
+typedef struct _MockTrashEnumClass MockTrashEnumClass;
+struct _MockTrashEnum {
+    GFileEnumerator parent_instance;
+    MockTrashStore *store;
+    char           *dir_path;
+    guint           idx;
+    gboolean        closed;
+};
+struct _MockTrashEnumClass {
+    GFileEnumeratorClass parent_class;
+};
+
+#define MOCK_TYPE_TRASH_ENUM (mock_trash_enum_get_type())
+GType mock_trash_enum_get_type(void);
+G_DEFINE_TYPE(MockTrashEnum, mock_trash_enum, G_TYPE_FILE_ENUMERATOR)
+
+static GFileInfo *
+mock_trash_enum_next_file(GFileEnumerator *enumerator,
+                          GCancellable    *cancellable G_GNUC_UNUSED,
+                          GError         **error G_GNUC_UNUSED)
+{
+    MockTrashEnum *self = (MockTrashEnum *)enumerator;
+    if (g_strcmp0(self->dir_path, "/") == 0) {
+        while (self->idx < self->store->entries->len) {
+            MockTrashEntry *e = g_ptr_array_index(self->store->entries, self->idx++);
+            if (e->deleted)
+                continue;
+            GFileInfo *info = g_file_info_new();
+            g_file_info_set_name(info, e->name);
+            g_file_info_set_file_type(info, e->is_dir ? G_FILE_TYPE_DIRECTORY : G_FILE_TYPE_REGULAR);
+            return info;
+        }
+        return NULL;
+    }
+    /* Any trashed directory exposes a nested child to catch illegal recursion. */
+    if (self->idx == 0) {
+        self->idx = 1;
+        GFileInfo *info = g_file_info_new();
+        g_file_info_set_name(info, "nested.txt");
+        g_file_info_set_file_type(info, G_FILE_TYPE_REGULAR);
+        return info;
+    }
+    return NULL;
+}
+
+static gboolean
+mock_trash_enum_close(GFileEnumerator *enumerator,
+                      GCancellable    *cancellable G_GNUC_UNUSED,
+                      GError         **error G_GNUC_UNUSED)
+{
+    MockTrashEnum *self = (MockTrashEnum *)enumerator;
+    if (!self->closed) {
+        self->closed = TRUE;
+        if (g_strcmp0(self->dir_path, "/") == 0)
+            self->store->enum_open = FALSE;
+    }
+    return TRUE;
+}
+
+static void
+mock_trash_enum_finalize(GObject *obj)
+{
+    MockTrashEnum *self = (MockTrashEnum *)obj;
+    if (!self->closed && g_strcmp0(self->dir_path, "/") == 0)
+        self->store->enum_open = FALSE;
+    g_free(self->dir_path);
+    G_OBJECT_CLASS(mock_trash_enum_parent_class)->finalize(obj);
+}
+
+static void
+mock_trash_enum_class_init(MockTrashEnumClass *klass)
+{
+    GObjectClass *oclass = G_OBJECT_CLASS(klass);
+    GFileEnumeratorClass *eclass = G_FILE_ENUMERATOR_CLASS(klass);
+    oclass->finalize = mock_trash_enum_finalize;
+    eclass->next_file = mock_trash_enum_next_file;
+    eclass->close_fn = mock_trash_enum_close;
+}
+
+static void
+mock_trash_enum_init(MockTrashEnum *self G_GNUC_UNUSED)
+{
+}
+
+static char *
+mock_trash_get_uri_scheme(GFile *file G_GNUC_UNUSED)
+{
+    return g_strdup("trash");
+}
+
+static gboolean
+mock_trash_has_uri_scheme(GFile *file G_GNUC_UNUSED, const char *uri_scheme)
+{
+    return g_ascii_strcasecmp(uri_scheme, "trash") == 0;
+}
+
+static char *
+mock_trash_get_uri(GFile *file)
+{
+    MockTrashFile *self = (MockTrashFile *)file;
+    return g_strconcat("trash://", self->path, NULL);
+}
+
+static char *
+mock_trash_get_basename(GFile *file)
+{
+    MockTrashFile *self = (MockTrashFile *)file;
+    return g_path_get_basename(self->path);
+}
+
+static GFile *
+mock_trash_get_child_for_display_name(GFile *file, const char *display_name, GError **error G_GNUC_UNUSED)
+{
+    MockTrashFile *self = (MockTrashFile *)file;
+    g_autofree char *child_path = g_strcmp0(self->path, "/") == 0
+        ? g_strconcat("/", display_name, NULL)
+        : g_strconcat(self->path, "/", display_name, NULL);
+    return G_FILE(mock_trash_file_new(self->store, child_path));
+}
+
+static GFile *
+mock_trash_resolve_relative_path(GFile *file, const char *relative_path)
+{
+    return mock_trash_get_child_for_display_name(file, relative_path, NULL);
+}
+
+static GFileInfo *
+mock_trash_query_info(GFile               *file,
+                      const char          *attributes G_GNUC_UNUSED,
+                      GFileQueryInfoFlags  flags G_GNUC_UNUSED,
+                      GCancellable        *cancellable G_GNUC_UNUSED,
+                      GError             **error)
+{
+    MockTrashFile *self = (MockTrashFile *)file;
+    if (g_strcmp0(self->path, "/") == 0) {
+        GFileInfo *info = g_file_info_new();
+        g_file_info_set_name(info, "/");
+        g_file_info_set_file_type(info, G_FILE_TYPE_DIRECTORY);
+        return info;
+    }
+    const char *rel = self->path[0] == '/' ? self->path + 1 : self->path;
+    if (strchr(rel, '/') != NULL) {
+        g_autofree char *bn = g_path_get_basename(rel);
+        GFileInfo *info = g_file_info_new();
+        g_file_info_set_name(info, bn);
+        g_file_info_set_file_type(info, G_FILE_TYPE_REGULAR);
+        return info;
+    }
+    for (guint i = 0; i < self->store->entries->len; i++) {
+        MockTrashEntry *e = g_ptr_array_index(self->store->entries, i);
+        if (!e->deleted && g_strcmp0(e->name, rel) == 0) {
+            GFileInfo *info = g_file_info_new();
+            g_file_info_set_name(info, e->name);
+            g_file_info_set_file_type(info, e->is_dir ? G_FILE_TYPE_DIRECTORY : G_FILE_TYPE_REGULAR);
+            return info;
+        }
+    }
+    g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND, "No such trash entry");
+    return NULL;
+}
+
+static GFileEnumerator *
+mock_trash_enumerate_children(GFile               *file,
+                              const char          *attributes G_GNUC_UNUSED,
+                              GFileQueryInfoFlags  flags G_GNUC_UNUSED,
+                              GCancellable        *cancellable G_GNUC_UNUSED,
+                              GError             **error G_GNUC_UNUSED)
+{
+    MockTrashFile *self = (MockTrashFile *)file;
+    MockTrashEnum *en = g_object_new(MOCK_TYPE_TRASH_ENUM, "container", file, NULL);
+    en->store = self->store;
+    en->dir_path = g_strdup(self->path);
+    if (g_strcmp0(self->path, "/") == 0)
+        self->store->enum_open = TRUE;
+    return G_FILE_ENUMERATOR(en);
+}
+
+static gboolean
+mock_trash_delete_file(GFile         *file,
+                       GCancellable  *cancellable G_GNUC_UNUSED,
+                       GError       **error)
+{
+    MockTrashFile *self = (MockTrashFile *)file;
+    if (self->store->enum_open)
+        self->store->delete_while_enum_open++;
+
+    if (g_strcmp0(self->path, "/") == 0) {
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_PERMISSION_DENIED,
+                            "The trash folder may not be deleted");
+        return FALSE;
+    }
+
+    const char *rel = self->path[0] == '/' ? self->path + 1 : self->path;
+    if (strchr(rel, '/') != NULL) {
+        /* Exact gvfsd-trash behavior: non-top-level trash items cannot be deleted. */
+        self->store->nested_delete_attempts++;
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_PERMISSION_DENIED,
+                            "Items in the trash may not be modified");
+        return FALSE;
+    }
+
+    for (guint i = 0; i < self->store->entries->len; i++) {
+        MockTrashEntry *e = g_ptr_array_index(self->store->entries, i);
+        if (g_strcmp0(e->name, rel) == 0) {
+            if (e->deleted || e->fail_not_found) {
+                g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND, "Already gone");
+                return FALSE;
+            }
+            if (e->fail_perm_denied) {
+                g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_PERMISSION_DENIED,
+                                    "Failed to delete the item from the trash");
+                return FALSE;
+            }
+            e->deleted = TRUE;
+            return TRUE;
+        }
+    }
+
+    g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND, "No such trash entry");
+    return FALSE;
+}
+
+static void
+mock_trash_file_finalize(GObject *obj)
+{
+    MockTrashFile *self = (MockTrashFile *)obj;
+    g_free(self->path);
+    G_OBJECT_CLASS(mock_trash_file_parent_class)->finalize(obj);
+}
+
+static void
+mock_trash_file_class_init(MockTrashFileClass *klass)
+{
+    G_OBJECT_CLASS(klass)->finalize = mock_trash_file_finalize;
+}
+
+static void
+mock_trash_file_init(MockTrashFile *self G_GNUC_UNUSED)
+{
+}
+
+static void
+mock_trash_file_iface_init(GFileIface *iface)
+{
+    iface->get_uri_scheme = mock_trash_get_uri_scheme;
+    iface->has_uri_scheme = mock_trash_has_uri_scheme;
+    iface->get_uri = mock_trash_get_uri;
+    iface->get_basename = mock_trash_get_basename;
+    iface->resolve_relative_path = mock_trash_resolve_relative_path;
+    iface->get_child_for_display_name = mock_trash_get_child_for_display_name;
+    iface->query_info = mock_trash_query_info;
+    iface->enumerate_children = mock_trash_enumerate_children;
+    iface->delete_file = mock_trash_delete_file;
+}
+
+static void
+test_trash_nonrecursive_delete_and_empty(void)
+{
+    /* 1. Deleting a non-empty trashed directory directly must NOT recurse into trash:/// */
+    MockTrashStore store = { .entries = g_ptr_array_new_with_free_func(mock_trash_entry_free) };
+    MockTrashEntry *dir_entry = mock_trash_store_add(&store, "trashed_folder", TRUE);
+    g_autoptr(GFile) trashed_dir = G_FILE(mock_trash_file_new(&store, "/trashed_folder"));
+    g_autoptr(GError) err = NULL;
+
+    g_assert_true(files_ops_delete_file_recursive_sync(trashed_dir, NULL, &err));
+    g_assert_no_error(err);
+    g_assert_true(dir_entry->deleted);
+    g_assert_cmpuint(store.nested_delete_attempts, ==, 0);
+
+    /* 2. Empty Trash closes enumerator before deleting and removes files + non-empty dirs */
+    g_ptr_array_set_size(store.entries, 0);
+    MockTrashEntry *e_file = mock_trash_store_add(&store, "doc.txt", FALSE);
+    MockTrashEntry *e_dir  = mock_trash_store_add(&store, "project_dir", TRUE);
+    MockTrashEntry *e_gone = mock_trash_store_add(&store, "vanished.txt", FALSE);
+    e_gone->fail_not_found = TRUE;
+
+    g_autoptr(GFile) trash_root = G_FILE(mock_trash_file_new(&store, "/"));
+    g_autofree char *msg = NULL;
+    g_assert_true(files_ops_empty_trash_root_sync(trash_root, NULL, &msg, &err));
+    g_assert_no_error(err);
+    g_assert_true(e_file->deleted);
+    g_assert_true(e_dir->deleted);
+    g_assert_cmpuint(store.nested_delete_attempts, ==, 0);
+    g_assert_cmpuint(store.delete_while_enum_open, ==, 0);
+    g_assert_cmpstr(msg, ==, "Emptied Trash (2 item(s) removed)");
+    g_clear_pointer(&msg, g_free);
+
+    /* 3. Empty Trash when already empty returns clean message */
+    g_ptr_array_set_size(store.entries, 0);
+    g_assert_true(files_ops_empty_trash_root_sync(trash_root, NULL, &msg, &err));
+    g_assert_no_error(err);
+    g_assert_cmpstr(msg, ==, "Trash is already empty");
+    g_clear_pointer(&msg, g_free);
+
+    /* 4. Single failing item does not abort deleting subsequent trash items */
+    MockTrashEntry *e_bad   = mock_trash_store_add(&store, "locked_dir", TRUE);
+    e_bad->fail_perm_denied = TRUE;
+    MockTrashEntry *e_after = mock_trash_store_add(&store, "after_locked.txt", FALSE);
+
+    g_assert_false(files_ops_empty_trash_root_sync(trash_root, NULL, &msg, &err));
+    g_assert_nonnull(err);
+    g_assert_true(strstr(err->message, "Emptied 1 item(s), failed to delete 1 item(s)") != NULL);
+    g_assert_false(e_bad->deleted);
+    g_assert_true(e_after->deleted);
+    g_assert_cmpuint(store.nested_delete_attempts, ==, 0);
+    g_assert_cmpuint(store.delete_while_enum_open, ==, 0);
+
+    g_ptr_array_unref(store.entries);
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -1774,6 +2149,7 @@ main(int argc, char *argv[])
     g_test_add_func("/files/dnd-validation-and-actions", test_dnd_validation_and_actions);
     g_test_add_func("/files/transfer-progress-and-paste", test_transfer_progress_and_headless_paste);
     g_test_add_func("/files/audit-regression-fixes", test_audit_regression_fixes);
+    g_test_add_func("/files/trash-nonrecursive-delete-and-empty", test_trash_nonrecursive_delete_and_empty);
 
     return g_test_run();
 }

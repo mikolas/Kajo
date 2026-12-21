@@ -98,6 +98,8 @@ struct _KajoFilesWindow {
     GtkWidget *connect_entry;
     GtkWidget *trash_banner_card;
     GtkWidget *trash_summary_lbl;
+    GtkWidget *trash_empty_btn;
+    gboolean   emptying_trash;
     GtkWidget *archive_banner_card;
     GtkWidget *archive_summary_lbl;
     GtkWidget *prompt_controls_box;
