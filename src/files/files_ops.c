@@ -194,6 +194,13 @@ kajo_files_resolve_real_path(const char *path)
 gboolean
 files_ops_delete_file_recursive_sync(GFile *file, GCancellable *cancellable, GError **error)
 {
+    /* GVFS gvfsd-trash forbids deleting non-top-level items inside trash:///
+     * ("Items in the trash may not be modified") and implements recursive
+     * expunge + .trashinfo cleanup natively on g_file_delete() of a top-level
+     * trash:/// entry. */
+    if (g_file_has_uri_scheme(file, "trash"))
+        return g_file_delete(file, cancellable, error);
+
     g_autoptr(GFileInfo) info = g_file_query_info(
         file,
         G_FILE_ATTRIBUTE_STANDARD_TYPE,
@@ -730,6 +737,97 @@ batch_op_context_free(BatchOpContext *ctx)
     g_free(ctx);
 }
 
+gboolean
+files_ops_empty_trash_root_sync(GFile *trash_root,
+                                GCancellable *cancellable,
+                                char **out_message,
+                                GError **error)
+{
+    if (out_message)
+        *out_message = NULL;
+
+    g_autoptr(GFileEnumerator) enumerator = g_file_enumerate_children(
+        trash_root,
+        G_FILE_ATTRIBUTE_STANDARD_NAME,
+        G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS,
+        cancellable,
+        error
+    );
+    if (!enumerator)
+        return FALSE;
+
+    /* Snapshot all top-level trash entries before deleting so we never mutate
+     * trash:/// while an active GFileEnumerator is iterating it. */
+    g_autoptr(GPtrArray) children = g_ptr_array_new_with_free_func(g_object_unref);
+    while (TRUE) {
+        GFileInfo *info = NULL;
+        GFile *child = NULL;
+        if (!g_file_enumerator_iterate(enumerator, &info, &child, cancellable, error))
+            return FALSE;
+        if (!info)
+            break;
+        if (child)
+            g_ptr_array_add(children, g_object_ref(child));
+    }
+    g_file_enumerator_close(enumerator, cancellable, NULL);
+
+    guint removed = 0;
+    guint failed = 0;
+    g_autoptr(GError) first_err = NULL;
+
+    for (guint i = 0; i < children->len; i++) {
+        if (g_cancellable_set_error_if_cancelled(cancellable, error))
+            return FALSE;
+
+        GFile *child = g_ptr_array_index(children, i);
+        g_autoptr(GError) item_err = NULL;
+        if (files_ops_delete_file_recursive_sync(child, cancellable, &item_err)) {
+            removed++;
+            continue;
+        }
+        if (g_error_matches(item_err, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
+            g_propagate_error(error, g_steal_pointer(&item_err));
+            return FALSE;
+        }
+        if (g_error_matches(item_err, G_IO_ERROR, G_IO_ERROR_NOT_FOUND)) {
+            /* Already deleted concurrently; don't abort remaining items. */
+            continue;
+        }
+        failed++;
+        if (!first_err)
+            first_err = g_steal_pointer(&item_err);
+    }
+
+    if (failed > 0) {
+        const char *reason = first_err ? first_err->message : "unknown error";
+        if (removed > 0) {
+            g_set_error(
+                error,
+                first_err ? first_err->domain : G_IO_ERROR,
+                first_err ? first_err->code : G_IO_ERROR_FAILED,
+                "Emptied %u item(s), failed to delete %u item(s): %s",
+                removed, failed, reason
+            );
+        } else {
+            g_set_error(
+                error,
+                first_err ? first_err->domain : G_IO_ERROR,
+                first_err ? first_err->code : G_IO_ERROR_FAILED,
+                "Failed to delete %u item(s) from Trash: %s",
+                failed, reason
+            );
+        }
+        return FALSE;
+    }
+
+    if (out_message) {
+        *out_message = (removed == 0)
+            ? g_strdup("Trash is already empty")
+            : g_strdup_printf("Emptied Trash (%u item(s) removed)", removed);
+    }
+    return TRUE;
+}
+
 static void
 batch_op_worker(GTask *task,
                 gpointer source_object G_GNUC_UNUSED,
@@ -765,34 +863,13 @@ batch_op_worker(GTask *task,
 
     case BATCH_OP_EMPTY_TRASH: {
         g_autoptr(GFile) trash_root = g_file_new_for_uri("trash:///");
-        g_autoptr(GFileEnumerator) enumerator = g_file_enumerate_children(
-            trash_root,
-            G_FILE_ATTRIBUTE_STANDARD_NAME,
-            G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS,
-            cancellable,
-            &error
-        );
-        if (!enumerator) {
+        char *msg = NULL;
+        if (!files_ops_empty_trash_root_sync(trash_root, cancellable, &msg, &error)) {
+            g_free(msg);
             g_task_return_error(task, error);
             return;
         }
-        guint removed = 0;
-        while (TRUE) {
-            GFileInfo *info = NULL;
-            GFile *child = NULL;
-            if (!g_file_enumerator_iterate(enumerator, &info, &child, cancellable, &error)) {
-                g_task_return_error(task, error);
-                return;
-            }
-            if (!info)
-                break;
-            if (!files_ops_delete_file_recursive_sync(child, cancellable, &error)) {
-                g_task_return_error(task, error);
-                return;
-            }
-            removed++;
-        }
-        g_task_return_pointer(task, g_strdup_printf("Emptied Trash (%u item(s) removed)", removed), g_free);
+        g_task_return_pointer(task, msg, g_free);
         return;
     }
 

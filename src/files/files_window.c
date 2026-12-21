@@ -567,11 +567,33 @@ on_trash_restore_clicked(GtkButton *btn G_GNUC_UNUSED, gpointer user_data)
 }
 
 static void
+on_trash_empty_completed(gboolean success, const char *message, GError *error, gpointer user_data)
+{
+    GWeakRef *ref = user_data;
+    KajoFilesWindow *self = g_weak_ref_get(ref);
+    if (self) {
+        self->emptying_trash = FALSE;
+        if (self->trash_empty_btn) {
+            gboolean has_items = (self->all_items && self->all_items->len > 0);
+            gtk_widget_set_sensitive(self->trash_empty_btn, has_items);
+        }
+        g_object_unref(self);
+    }
+    files_window_on_file_op_completed(success, message, error, user_data);
+}
+
+static void
 on_trash_empty_clicked(GtkButton *btn G_GNUC_UNUSED, gpointer user_data)
 {
     KajoFilesWindow *self = user_data;
+    if (!self || self->emptying_trash)
+        return;
+    self->emptying_trash = TRUE;
+    if (self->trash_empty_btn)
+        gtk_widget_set_sensitive(self->trash_empty_btn, FALSE);
     files_window_begin_op(self, "Emptying Trash...");
-    kajo_files_op_empty_trash_async(self->ops_cancel, files_window_on_file_op_completed, files_window_op_weak_new(self));
+    self->op_last_source_dir_uri = g_strdup("trash:///");
+    kajo_files_op_empty_trash_async(self->ops_cancel, on_trash_empty_completed, files_window_op_weak_new(self));
 }
 
 static void
@@ -597,13 +619,13 @@ build_trash_banner(KajoFilesWindow *self)
     gtk_widget_add_css_class(btn_restore, "flat");
     g_signal_connect(btn_restore, "clicked", G_CALLBACK(on_trash_restore_clicked), self);
 
-    GtkWidget *btn_empty = gtk_button_new_with_label("🔥 EMPTY TRASH");
-    gtk_widget_add_css_class(btn_empty, "flat");
-    gtk_widget_add_css_class(btn_empty, "action-btn-danger");
-    g_signal_connect(btn_empty, "clicked", G_CALLBACK(on_trash_empty_clicked), self);
+    self->trash_empty_btn = gtk_button_new_with_label("🔥 EMPTY TRASH");
+    gtk_widget_add_css_class(self->trash_empty_btn, "flat");
+    gtk_widget_add_css_class(self->trash_empty_btn, "action-btn-danger");
+    g_signal_connect(self->trash_empty_btn, "clicked", G_CALLBACK(on_trash_empty_clicked), self);
 
     gtk_box_append(GTK_BOX(actions_box), btn_restore);
-    gtk_box_append(GTK_BOX(actions_box), btn_empty);
+    gtk_box_append(GTK_BOX(actions_box), self->trash_empty_btn);
 
     gtk_box_append(GTK_BOX(self->trash_banner_card), self->trash_summary_lbl);
     gtk_box_append(GTK_BOX(self->trash_banner_card), actions_box);
@@ -1317,6 +1339,8 @@ on_directory_enumerated(GPtrArray *items, GError *error, gpointer user_data)
         if (is_trash) {
             g_autofree char *t_lbl = g_strdup_printf("🗑 TRASH // %u ITEM(S)", self->all_items->len);
             gtk_label_set_text(GTK_LABEL(self->trash_summary_lbl), t_lbl);
+            if (self->trash_empty_btn)
+                gtk_widget_set_sensitive(self->trash_empty_btn, self->all_items->len > 0 && !self->emptying_trash);
         }
 
         gtk_revealer_set_reveal_child(GTK_REVEALER(self->archive_banner_revealer), is_archive);
