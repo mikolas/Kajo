@@ -86,6 +86,17 @@ comp_window_initial_floating_rect(const CompWindow *w, const CompWindowRuleResul
             fw = (double)w->xsurf->surface->current.width;
         if (fh <= 1.0 && w->xsurf->surface && w->xsurf->surface->current.height > 0)
             fh = (double)w->xsurf->surface->current.height;
+        const xcb_size_hints_t *sh = w->xsurf->size_hints;
+        if (sh) {
+            if (sh->min_width > 0 && (fw <= 1.0 || fw < (double)sh->min_width))
+                fw = (double)sh->min_width;
+            if (sh->max_width > 0 && fw > (double)sh->max_width)
+                fw = (double)sh->max_width;
+            if (sh->min_height > 0 && (fh <= 1.0 || fh < (double)sh->min_height))
+                fh = (double)sh->min_height;
+            if (sh->max_height > 0 && fh > (double)sh->max_height)
+                fh = (double)sh->max_height;
+        }
     }
     if (fw <= 0.0) fw = fmin(800.0, round(vw * 0.6));
     if (fh <= 0.0) fh = fmin(600.0, round(vh * 0.6));
@@ -365,8 +376,10 @@ comp_window_configure_toplevel(CompWindow *w, int32_t tile_x, int32_t tile_y,
     bool xw_max  = floating ? w->maximized_to_edges : col_max;
     bool cfg_max = is_x11 ? xw_max : w->maximized_to_edges;
 
+    bool xw_geom_changed = is_x11 && ((cw != w->cfg_w) || (ch != w->cfg_h) ||
+                                      (xw_x != w->cfg_x) || (xw_y != w->cfg_y));
     bool changed = (cw != w->cfg_w) || (ch != w->cfg_h) ||
-                   (is_x11 && (xw_x != w->cfg_x || xw_y != w->cfg_y)) ||
+                   xw_geom_changed ||
                    (is_x11 && (w->xsurf->maximized_horz != xw_max || w->xsurf->maximized_vert != xw_max)) ||
                    (activated != w->cfg_activated) ||
                    (fullscreen != w->cfg_fullscreen) ||
@@ -394,8 +407,12 @@ comp_window_configure_toplevel(CompWindow *w, int32_t tile_x, int32_t tile_y,
         comp_xwayland_set_activated(w->server, w->xsurf, activated);
         wlr_xwayland_surface_set_fullscreen(w->xsurf, fullscreen);
         wlr_xwayland_surface_set_maximized(w->xsurf, xw_max, xw_max);
-        wlr_xwayland_surface_configure(w->xsurf, (int16_t)xw_x, (int16_t)xw_y,
-                                       (uint16_t)cw, (uint16_t)ch);
+        if (xw_geom_changed) {
+            if (++w->xw_cfg_gen == 0)
+                w->xw_cfg_gen = 1;
+            wlr_xwayland_surface_configure(w->xsurf, (int16_t)xw_x, (int16_t)xw_y,
+                                           (uint16_t)cw, (uint16_t)ch);
+        }
     }
 
     if (w->foreign_handle) {
@@ -751,6 +768,7 @@ comp_window_begin_mod_grab(CompServer *s, struct CompWindow *w, bool resize, uin
         s->grab_start_col_w = w->last_screen_rect.w > 1.0 ? w->last_screen_rect.w : 600.0;
         if (resize) {
             w->maximized_to_edges = false;
+            w->user_sized_tiled   = true;
             if (w->toplevel && w->toplevel->base->initialized)
                 wlr_xdg_toplevel_set_resizing(w->toplevel, true);
         }
@@ -980,8 +998,11 @@ comp_window_resize_column(CompServer *s, double delta, CompDeltaMode mode)
     if (!s || !s->layout)
         return;
     CompWindow *fw = comp_win_from_id(s, comp_layout_focused_window(s->layout));
-    if (fw)
+    if (fw) {
         fw->maximized_to_edges = false;
+        if (!fw->is_floating)
+            fw->user_sized_tiled = true;
+    }
     double vw = 0.0, vh = 0.0;
     comp_server_viewport_size(s, &vw, &vh);
     resize_layout_axis(s, vw, 0.05, delta, mode, comp_layout_adjust_column_width);

@@ -749,6 +749,7 @@ x11.XDestroyWindow.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
 x11.XMoveResizeWindow.argtypes = [
     ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_int, ctypes.c_uint, ctypes.c_uint,
 ]
+x11.XResizeWindow.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_uint, ctypes.c_uint]
 x11.XSetInputFocus.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_ulong]
 x11.XSync.argtypes = [ctypes.c_void_p, ctypes.c_int]
 x11.XPending.argtypes = [ctypes.c_void_p]
@@ -796,10 +797,28 @@ x11.XChangeWindowAttributes.argtypes = [
     ctypes.c_void_p, ctypes.c_ulong, ctypes.c_ulong, ctypes.POINTER(XSetWindowAttributes),
 ]
 
+class XConfigureEvent(ctypes.Structure):
+    _fields_ = [
+        ("type", ctypes.c_int),
+        ("serial", ctypes.c_ulong),
+        ("send_event", ctypes.c_int),
+        ("display", ctypes.c_void_p),
+        ("event", ctypes.c_ulong),
+        ("window", ctypes.c_ulong),
+        ("x", ctypes.c_int),
+        ("y", ctypes.c_int),
+        ("width", ctypes.c_int),
+        ("height", ctypes.c_int),
+        ("border_width", ctypes.c_int),
+        ("above", ctypes.c_ulong),
+        ("override_redirect", ctypes.c_int),
+    ]
+
 class XEvent(ctypes.Union):
     _fields_ = [
         ("type", ctypes.c_int),
         ("xclient", XClientMessageEvent),
+        ("xconfigure", XConfigureEvent),
         ("pad", ctypes.c_long * 24),
     ]
 
@@ -824,6 +843,7 @@ def atom(name):
     return x11.XInternAtom(dpy, name.encode(), 0)
 
 XA_ATOM = 4
+XA_CARDINAL = 6
 XA_WINDOW = 33
 XA_STRING = 31
 XA_WM_NAME = 39
@@ -841,10 +861,12 @@ ConfigureNotify = 22
 WM_PROTOCOLS = atom("WM_PROTOCOLS")
 WM_TAKE_FOCUS = atom("WM_TAKE_FOCUS")
 WM_DELETE_WINDOW = atom("WM_DELETE_WINDOW")
+NET_WM_PID = atom("_NET_WM_PID")
 NET_WM_STATE = atom("_NET_WM_STATE")
 NET_WM_STATE_MAXIMIZED_VERT = atom("_NET_WM_STATE_MAXIMIZED_VERT")
 NET_WM_STATE_MAXIMIZED_HORZ = atom("_NET_WM_STATE_MAXIMIZED_HORZ")
 NET_WM_STATE_MODAL = atom("_NET_WM_STATE_MODAL")
+NET_WM_STATE_FOCUSED = atom("_NET_WM_STATE_FOCUSED")
 NET_WM_WINDOW_TYPE = atom("_NET_WM_WINDOW_TYPE")
 NET_WM_WINDOW_TYPE_DIALOG = atom("_NET_WM_WINDOW_TYPE_DIALOG")
 NET_ACTIVE_WINDOW = atom("_NET_ACTIVE_WINDOW")
@@ -854,11 +876,32 @@ def set_title(w, title):
     x11.XChangeProperty(dpy, w, XA_WM_NAME, XA_STRING, 8, PropModeReplace, b, len(b))
 
 def set_globally_active(w):
-    # WM_HINTS: flags = InputHint (1), input = False (0)
+    # WM_HINTS: flags = InputHint (1), input = False (0) + _NET_WM_PID like Wine winex11.so
     hints = (ctypes.c_ulong * 9)(1, 0, 1, 0, 0, 0, 0, 0, 0)
     x11.XChangeProperty(dpy, w, XA_WM_HINTS, XA_WM_HINTS, 32, PropModeReplace, hints, 9)
     protos = (ctypes.c_ulong * 2)(WM_TAKE_FOCUS, WM_DELETE_WINDOW)
     x11.XChangeProperty(dpy, w, WM_PROTOCOLS, XA_ATOM, 32, PropModeReplace, protos, 2)
+    pid_arr = (ctypes.c_ulong * 1)(os.getpid())
+    x11.XChangeProperty(dpy, w, NET_WM_PID, XA_CARDINAL, 32, PropModeReplace, pid_arr, 1)
+
+def get_window_prop(w, prop):
+    actual_type = ctypes.c_ulong()
+    actual_fmt = ctypes.c_int()
+    nitems = ctypes.c_ulong()
+    bytes_after = ctypes.c_ulong()
+    data_ptr = ctypes.c_void_p()
+    rc = x11.XGetWindowProperty(
+        dpy, w, prop, 0, 4, 0, XA_WINDOW,
+        ctypes.byref(actual_type), ctypes.byref(actual_fmt),
+        ctypes.byref(nitems), ctypes.byref(bytes_after), ctypes.byref(data_ptr),
+    )
+    val = 0
+    if rc == 0 and data_ptr.value and nitems.value > 0:
+        arr = ctypes.cast(data_ptr, ctypes.POINTER(ctypes.c_ulong))
+        val = arr[0]
+    if data_ptr.value:
+        x11.XFree(data_ptr)
+    return val
 
 def get_atom_prop(w, prop):
     actual_type = ctypes.c_ulong()
@@ -1060,6 +1103,80 @@ assert by_title["ableton-main"]["is_focused"], \
 stack = root_stack_order()
 assert stack.index(w_vst) > stack.index(w_main), \
     f"client FocusIn on tiled main window restacked it ABOVE floating VST! stack={stack}"
+
+# 6. Wine/Ableton same-PID Globally Active dialog WITHOUT _NET_WM_STATE_MODAL and WITHOUT client
+# XSetInputFocus (Wine ignores WM_TAKE_FOCUS(time=0) once focus_time > 0 and waits for root
+# _NET_ACTIVE_WINDOW before updating Win32 foreground): root _NET_ACTIVE_WINDOW MUST immediately
+# switch to w_wine_dlg on map and on focus transitions!
+w_wine_dlg = x11.XCreateSimpleWindow(dpy, root, 220, 220, 380, 150, 0, 0, 0)
+x11.XSelectInput(dpy, w_wine_dlg, StructureNotifyMask | FocusChangeMask)
+set_title(w_wine_dlg, "ableton-quit-box")
+set_globally_active(w_wine_dlg)
+x11.XChangeProperty(dpy, w_wine_dlg, XA_WM_TRANSIENT_FOR, XA_WINDOW, 32, PropModeReplace, parent_arr, 1)
+x11.XChangeProperty(dpy, w_wine_dlg, NET_WM_WINDOW_TYPE, XA_ATOM, 32, PropModeReplace, dlg_type, 1)
+x11.XMapWindow(dpy, w_wine_dlg)
+x11.XSync(dpy, 0)
+by_title = wait_for_titles(3)
+drain_events(0.10)
+assert get_window_prop(root, NET_ACTIVE_WINDOW) == w_wine_dlg, \
+    f"root _NET_ACTIVE_WINDOW stayed stuck on main ({hex(get_window_prop(root, NET_ACTIVE_WINDOW))}) instead of dialog ({hex(w_wine_dlg)})"
+assert NET_WM_STATE_FOCUSED in get_atom_prop(w_wine_dlg, NET_WM_STATE)
+assert NET_WM_STATE_FOCUSED not in get_atom_prop(w_main, NET_WM_STATE)
+
+# Switch focus to main and back via IPC without client calling XSetInputFocus -> _NET_ACTIVE_WINDOW tracks both
+ipc({"cmd": "action", "name": "focus-window", "id": by_title["ableton-main"]["id"]})
+drain_events(0.08)
+assert get_window_prop(root, NET_ACTIVE_WINDOW) == w_main
+ipc({"cmd": "action", "name": "focus-window", "id": by_title["ableton-quit-box"]["id"]})
+drain_events(0.08)
+assert get_window_prop(root, NET_ACTIVE_WINDOW) == w_wine_dlg
+x11.XUnmapWindow(dpy, w_wine_dlg)
+x11.XDestroyWindow(dpy, w_wine_dlg)
+x11.XUnmapWindow(dpy, w_vst)
+x11.XDestroyWindow(dpy, w_vst)
+drain_events(0.10)
+wait_for_titles(1)
+
+# 7. Wine/Ableton WM_GETMINMAXINFO tiled half-width resize loop & storm suppression:
+# Map a non-maximized resizable Globally Active window (tiled at default 0.5 width ~630px on 1280x720)
+# that clamps width to min_w=1000 via XResizeWindow whenever ConfigureNotify width < 1000 and not maximized.
+w_daw = x11.XCreateSimpleWindow(dpy, root, 0, 0, 1100, 650, 0, 0, 0)
+x11.XSelectInput(dpy, w_daw, StructureNotifyMask | FocusChangeMask)
+set_title(w_daw, "ableton-daw-tiled")
+set_globally_active(w_daw)
+x11.XMapWindow(dpy, w_daw)
+x11.XSync(dpy, 0)
+by_title = wait_for_titles(2)
+assert not by_title["ableton-daw-tiled"]["is_floating"]
+
+daw_cfgs = []
+ev = XEvent()
+deadline = time.monotonic() + 0.25
+while time.monotonic() < deadline:
+    x11.XSync(dpy, 0)
+    while x11.XPending(dpy) > 0:
+        x11.XNextEvent(dpy, ctypes.byref(ev))
+        if ev.type == ConfigureNotify and ev.xconfigure.window == w_daw:
+            daw_cfgs.append((ev.xconfigure.width, ev.xconfigure.height))
+            st = get_atom_prop(w_daw, NET_WM_STATE)
+            if ev.xconfigure.width < 1000 and NET_WM_STATE_MAXIMIZED_VERT not in st:
+                x11.XResizeWindow(dpy, w_daw, 1000, max(ev.xconfigure.height, 600))
+    time.sleep(0.01)
+
+assert len(daw_cfgs) >= 1 and daw_cfgs[-1][0] >= 1000, \
+    f"tiled column did not widen to satisfy client min width 1000: cfgs={daw_cfgs}"
+assert len(daw_cfgs) <= 8, f"WM_GETMINMAXINFO clamp caused ConfigureNotify storm: {len(daw_cfgs)} events ({daw_cfgs})"
+_, steady_cnt = drain_events(0.10)
+assert steady_cnt == 0, f"expected 0 steady-state ConfigureNotify events after widening, got {steady_cnt}"
+
+# Now user manually shrinks the column below 1000px (`user_sized_tiled = true`), and client hammers
+# 10 rejected XResizeWindow(1000, 600) requests -> compositor must cap synthetic ConfigureNotify replies!
+ipc({"cmd": "action", "name": "set-column-width", "delta": "-50%"})
+drain_events(0.08)
+for _ in range(10):
+    x11.XResizeWindow(dpy, w_daw, 1000, 600)
+_, storm_cnt = drain_events(0.12)
+assert storm_cnt <= 2, f"repeated rejected ConfigureRequests triggered synthetic ConfigureNotify storm: {storm_cnt}"
 PY
     WINE_XW_RC=0
     env -u KAJO_COMP_NO_XWAYLAND -u DISPLAY KAJO_COMP_NO_DBUS_ENV=1 XDG_CONFIG_HOME="$WINE_XW_CFG" \

@@ -742,6 +742,8 @@ comp_window_handle_bind(CompServer *s, const CompBind *bind)
                 bind->layout_action == COMP_ACT_MAXIMIZE_COLUMN ||
                 bind->layout_action == COMP_ACT_EXPAND_COLUMN_TO_AVAILABLE) {
                 fw->maximized_to_edges = false;
+                if (!fw->is_floating)
+                    fw->user_sized_tiled = true;
             }
         }
         if (comp_layout_apply(s->layout, bind->layout_action)) {
@@ -1095,6 +1097,21 @@ reapply_dynamic_rules_for_window(CompWindow *w)
         if (prev_focus != 0 && prev_focus != w->id)
             comp_layout_focus_window(s->layout, prev_focus);
         comp_window_relayout(s);
+    } else if (!w->is_floating && !w->is_fullscreen && !w->user_sized_tiled && !rr.has_width &&
+               w->xsurf && w->xsurf->size_hints && w->xsurf->size_hints->min_width > 0) {
+        CompRect work = {0};
+        comp_server_working_area(s, &work);
+        int32_t b = comp_window_server_border_px(s);
+        if (b < 0)
+            b = 0;
+        double min_tile = (double)w->xsurf->size_hints->min_width + 2.0 * (double)b;
+        if (work.w > 0.0 && comp_layout_ensure_column_min_width(s->layout, w->id, min_tile, work.w)) {
+            comp_window_relayout(s);
+        } else {
+            if (w->has_last_g)
+                comp_window_update_borders(w, w->last_rw, w->last_rh, &w->last_g);
+            comp_output_update_vrr(s);
+        }
     } else {
         if (w->has_last_g)
             comp_window_update_borders(w, w->last_rw, w->last_rh, &w->last_g);
@@ -1158,7 +1175,14 @@ handle_toplevel_map(void *owner, void *data)
     w->pending_open_transition = true;
     w->was_resizing = false;
     w->manually_floated = false;
+    w->user_sized_tiled = false;
     w->has_saved_floating_rect = false;
+    w->cfg_w = 0;
+    w->cfg_h = 0;
+    w->cfg_x = 0;
+    w->cfg_y = 0;
+    w->xw_cfg_gen = 0;
+    w->xw_cfg_replied_gen = 0;
     wl_list_insert(&s->windows, &w->link);
     create_foreign_handles(w);
 
@@ -1199,6 +1223,12 @@ handle_toplevel_map(void *owner, void *data)
         if (rr.has_width) {
             comp_layout_adjust_column_width(s->layout, -1.0);
             comp_layout_adjust_column_width(s->layout, rr.width - 0.05);
+        } else if (w->xsurf && w->xsurf->size_hints && w->xsurf->size_hints->min_width > 0 && vw > 0.0) {
+            int32_t b = comp_window_server_border_px(s);
+            if (b < 0)
+                b = 0;
+            double min_tile = (double)w->xsurf->size_hints->min_width + 2.0 * (double)b;
+            (void)comp_layout_ensure_column_min_width(s->layout, w->id, min_tile, vw);
         }
     }
 
@@ -1535,11 +1565,48 @@ comp_window_xwayland_request_configure(struct CompWindow *w,
     }
 
     /* Tiled, fullscreen, maximized, or interactively grabbed windows keep their
-     * compositor-assigned geometry; reply once per ICCCM §4.1.5 without running a
-     * full relayout (which would re-enter focus/pointer and trigger configure storms). */
+     * compositor-assigned geometry. However, Win32 apps under Wine enforce dynamic
+     * WM_GETMINMAXINFO track limits without advertising PMinSize on resizable windows,
+     * and Wine omits SWP_NOSENDCHANGING unless _NET_WM_STATE_MAXIMIZED / FULLSCREEN is
+     * set—clamping narrow HiDPI half-width tiles and firing XReconfigureWMWindow back.
+     * Widen/maximize the column once to satisfy the client's minimum size, and cap
+     * ICCCM §4.1.5 synthetic ConfigureNotify replies to at most one per compositor
+     * configure generation so rejected ConfigureRequests cannot spin a 1000+ Hz storm. */
     if (!w->is_floating || w->is_fullscreen || w->maximized_to_edges ||
         w->server->grab_win == w->id) {
-        if (w->cfg_w > 0 && w->cfg_h > 0) {
+        if (!w->is_floating && !w->is_fullscreen && !w->maximized_to_edges &&
+            w->server->grab_win != w->id && !w->user_sized_tiled && w->server->layout) {
+            int32_t req_w = ((ev->mask & XCB_CONFIG_WINDOW_WIDTH) && ev->width > 0)
+                                ? (int32_t)ev->width : w->cfg_w;
+            int32_t req_h = ((ev->mask & XCB_CONFIG_WINDOW_HEIGHT) && ev->height > 0)
+                                ? (int32_t)ev->height : w->cfg_h;
+            if (req_w > w->cfg_w || req_h > w->cfg_h) {
+                CompRect work = {0};
+                comp_server_working_area(w->server, &work);
+                int32_t b = comp_window_server_border_px(w->server);
+                if (b < 0)
+                    b = 0;
+                bool layout_changed = false;
+                if (req_w > w->cfg_w && work.w > 0.0) {
+                    layout_changed |= comp_layout_ensure_column_min_width(
+                        w->server->layout, w->id, (double)req_w + 2.0 * (double)b, work.w);
+                }
+                if (req_h > w->cfg_h &&
+                    !comp_layout_is_column_maximized(w->server->layout, w->id)) {
+                    layout_changed |= comp_layout_set_column_maximized(
+                        w->server->layout, w->id, true);
+                }
+                if (layout_changed) {
+                    uint32_t prev_gen = w->xw_cfg_gen;
+                    comp_window_relayout(w->server);
+                    comp_ipc_emit_windows(w->server);
+                    if (w->xw_cfg_gen != prev_gen)
+                        return;
+                }
+            }
+        }
+        if (w->cfg_w > 0 && w->cfg_h > 0 && w->xw_cfg_replied_gen != w->xw_cfg_gen) {
+            w->xw_cfg_replied_gen = w->xw_cfg_gen;
             wlr_xwayland_surface_configure(w->xsurf, (int16_t)w->cfg_x, (int16_t)w->cfg_y,
                                            (uint16_t)w->cfg_w, (uint16_t)w->cfg_h);
         }

@@ -262,41 +262,15 @@ comp_xwayland_set_activated(CompServer *s, struct wlr_xwayland_surface *xsurf, b
         return;
     }
 
-    enum wlr_xwayland_icccm_input_model model = wlr_xwayland_surface_icccm_input_model(xsurf);
-    if (model == WLR_ICCCM_INPUT_MODEL_NONE)
+    if (wlr_xwayland_surface_icccm_input_model(xsurf) == WLR_ICCCM_INPUT_MODEL_NONE)
         return;
 
-    bool same_client_active = (s->active_xsurf && s->active_xsurf != xsurf &&
-                               s->active_xsurf->pid > 0 &&
-                               s->active_xsurf->pid == xsurf->pid);
-
-    if (s->active_xsurf && s->active_xsurf != xsurf && !same_client_active) {
-        struct wlr_xwayland_surface *prev = s->active_xsurf;
-        s->active_xsurf = NULL;
-        wlr_xwayland_surface_activate(prev, false);
-    }
-
-    if (model == WLR_ICCCM_INPUT_MODEL_GLOBAL) {
-        if (same_client_active) {
-            if (s->offered_xsurf != xsurf) {
-                s->offered_xsurf = xsurf;
-                wlr_xwayland_surface_offer_focus(xsurf);
-            }
-        } else if (s->active_xsurf != xsurf) {
-            wlr_xwayland_surface_activate(xsurf, true);
-            s->active_xsurf  = xsurf;
-            s->offered_xsurf = xsurf;
-        } else if (s->offered_xsurf != xsurf) {
-            s->offered_xsurf = xsurf;
-            wlr_xwayland_surface_offer_focus(xsurf);
-        }
-        return;
-    }
-
-    if (s->active_xsurf != xsurf) {
-        wlr_xwayland_surface_activate(xsurf, true);
-        s->active_xsurf = xsurf;
-    }
+    /* wlr_xwayland_surface_activate() natively respects ICCCM Globally Active
+     * windows (!WM_HINTS.input -> sends WM_TAKE_FOCUS without XSetInputFocus)
+     * while atomically updating _NET_WM_STATE_FOCUSED and root _NET_ACTIVE_WINDOW,
+     * and is a zero-packet no-op when xwm->focus_surface is already xsurf. */
+    wlr_xwayland_surface_activate(xsurf, true);
+    s->active_xsurf  = xsurf;
     s->offered_xsurf = xsurf;
 }
 
@@ -675,6 +649,12 @@ handle_xsurf_focus_in(void *owner, void *data)
         comp_overview_is_active(s) || comp_switcher_is_active(s) ||
         comp_screenshot_is_active(s) ||
         !xw->xsurf || !xw->xsurf->surface || !xw->xsurf->surface->mapped) {
+        if (!s->xwayland_shutting_down && !s->locked && !s->exclusive_layer_surface &&
+            s->layout && xw->xsurf && !xw->xsurf->override_redirect) {
+            CompWindow *fw = comp_win_from_id(s, comp_layout_focused_window(s->layout));
+            if (fw && fw->mapped && fw->xsurf && fw->xsurf != xw->xsurf)
+                comp_xwayland_set_activated(s, fw->xsurf, true);
+        }
         return;
     }
     if (xw->xsurf->override_redirect) {
@@ -693,6 +673,10 @@ handle_xsurf_focus_in(void *owner, void *data)
                              comp_xwayland_is_transient_for(fw->xsurf, xw->xsurf)));
         if (!same_client ||
             (fw->xsurf->modal && comp_xwayland_is_transient_for(fw->xsurf, xw->xsurf))) {
+            /* wlr_xwm set xwm->focus_surface / _NET_ACTIVE_WINDOW to xw->xsurf before
+             * emitting focus_in; restore activation on the focused window. */
+            if (fw && fw->mapped && fw->xsurf)
+                comp_xwayland_set_activated(s, fw->xsurf, true);
             return;
         }
         s->active_xsurf  = xw->xsurf;

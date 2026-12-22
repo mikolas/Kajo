@@ -874,6 +874,48 @@ test_column_set_maximized_idempotent(void)
     comp_layout_free(L);
 }
 
+static void
+test_column_ensure_min_width(void)
+{
+    CompLayout *L = new_default();
+    g_assert_true(comp_layout_add_window(L, 1));
+    g_assert_true(comp_layout_add_window(L, 2));
+    g_assert_true(comp_layout_add_floating(L, 10, (CompRect){ 40.0, 50.0, 320.0, 200.0 }));
+    assert_ok(L);
+
+    /* Non-existent, floating, or invalid args return false without side effects. */
+    g_assert_false(comp_layout_ensure_column_min_width(L, 999, 1000.0, VW));
+    g_assert_false(comp_layout_ensure_column_min_width(L, 10, 1000.0, VW));
+    g_assert_false(comp_layout_ensure_column_min_width(L, 1, NAN, VW));
+    g_assert_false(comp_layout_ensure_column_min_width(L, 1, 0.0, VW));
+    g_assert_cmpuint(comp_layout_focused_window(L), ==, 10);
+
+    /* Already satisfies min width -> false. */
+    double cx = 0.0, cw = 0.0;
+    g_assert_true(comp_layout_column_bounds(L, 0, 0, VW, &cx, &cw));
+    g_assert_false(comp_layout_ensure_column_min_width(L, 1, cw - 10.0, VW));
+
+    /* Widens column 1 to satisfy 1000 px without stealing focus from floating window 10. */
+    g_assert_true(comp_layout_ensure_column_min_width(L, 1, 1000.0, VW));
+    g_assert_cmpuint(comp_layout_focused_window(L), ==, 10);
+    g_assert_false(comp_layout_is_column_maximized(L, 1));
+    g_assert_true(comp_layout_column_bounds(L, 0, 0, VW, &cx, &cw));
+    g_assert_cmpfloat_with_epsilon(cw, 1000.0, 1e-3);
+    /* Second call at same min width is an idempotent no-op. */
+    g_assert_false(comp_layout_ensure_column_min_width(L, 1, 1000.0, VW));
+
+    /* Min width >= full viewport inner width promotes column to maximized so
+     * clients (e.g. Wine) receive _NET_WM_STATE_MAXIMIZED_{HORZ,VERT}. */
+    g_assert_true(comp_layout_ensure_column_min_width(L, 2, VW + 200.0, VW));
+    g_assert_true(comp_layout_is_column_maximized(L, 2));
+    g_assert_false(comp_layout_ensure_column_min_width(L, 2, VW + 200.0, VW));
+    g_assert_true(comp_layout_column_bounds(L, 0, 1, VW, &cx, &cw));
+    g_assert_cmpfloat_with_epsilon(cw, VW - 12.0, 1e-3);
+    assert_ok(L);
+
+    comp_layout_free(L);
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -895,6 +937,7 @@ main(int argc, char *argv[])
     g_test_add_func("/comp/layout/overview-anim", test_overview_animation_presets_and_interp);
     g_test_add_func("/comp/layout/floating-rect-noop-and-ws-index", test_floating_rect_noop_and_workspace_index);
     g_test_add_func("/comp/layout/column-set-maximized-idempotent", test_column_set_maximized_idempotent);
+    g_test_add_func("/comp/layout/column-ensure-min-width", test_column_ensure_min_width);
     g_test_add_func("/comp/layout/monkey", test_monkey);
     return g_test_run();
 }

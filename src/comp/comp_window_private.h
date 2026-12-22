@@ -85,6 +85,7 @@ typedef struct CompWindow {
     bool                                    is_fullscreen;
     bool                                    is_urgent;
     bool                                    manually_floated;
+    bool                                    user_sized_tiled;
     bool                                    rule_vrr;
     bool                                    has_rule_shadow;
     bool                                    rule_shadow;
@@ -107,6 +108,8 @@ typedef struct CompWindow {
     bool                                    cfg_fullscreen;
     bool                                    cfg_maximized;
     uint32_t                                cfg_tiled;
+    uint32_t                                xw_cfg_gen;
+    uint32_t                                xw_cfg_replied_gen;
 
     bool                                    border_state_valid;
     CompBorderState                         last_border;
