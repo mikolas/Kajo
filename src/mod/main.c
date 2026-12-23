@@ -3,12 +3,12 @@
 #include <string.h>
 #include "mod_window.h"
 #include "mod_engine.h"
+#include "../config.h"
 #include "../theme.h"
 #include "../app_init.h"
 
 static ShellTheme *g_mod_theme     = NULL;
 static int         g_opt_col_width = 0;
-static GPtrArray  *g_initial_paths = NULL;
 
 static void
 ensure_theme_loaded(void)
@@ -18,21 +18,101 @@ ensure_theme_loaded(void)
     }
 }
 
+static KajoModWindow *
+find_or_create_mod_window(GtkApplication *app, int col_width)
+{
+    GtkWindow *active = gtk_application_get_active_window(app);
+    if (active && KAJO_IS_MOD_WINDOW(active))
+        return KAJO_MOD_WINDOW(active);
+
+    GList *wins = gtk_application_get_windows(app);
+    for (GList *l = wins; l != NULL; l = l->next) {
+        if (KAJO_IS_MOD_WINDOW(l->data))
+            return KAJO_MOD_WINDOW(l->data);
+    }
+
+    int w = (col_width >= 480) ? col_width : 814;
+    KajoModWindow *win = kajo_mod_window_new(app, w, 940);
+    if (col_width >= 480) {
+        kajo_mod_window_set_simulated_column_width(win, col_width);
+    }
+    return win;
+}
+
 static void
 on_app_activate(GtkApplication *app, gpointer user_data G_GNUC_UNUSED)
 {
     ensure_theme_loaded();
-    int w = (g_opt_col_width >= 480) ? g_opt_col_width : 814;
-    KajoModWindow *win = kajo_mod_window_new(app, w, 940);
-    if (g_opt_col_width >= 480) {
-        kajo_mod_window_set_simulated_column_width(win, g_opt_col_width);
+    KajoModWindow *win = find_or_create_mod_window(app, g_opt_col_width);
+    gtk_window_present(GTK_WINDOW(win));
+}
+
+static KajoModOpenMode
+default_external_open_mode(void)
+{
+    g_autoptr(KajoModCfgRef) cfg = kajo_config_store_acquire_mod(NULL);
+    if (cfg && cfg->external_open_mode == KAJO_MOD_EXT_OPEN_REPLACE)
+        return KAJO_MOD_OPEN_REPLACE;
+    return KAJO_MOD_OPEN_APPEND_PLAY;
+}
+
+static gint
+on_app_command_line(GtkApplication          *app,
+                    GApplicationCommandLine *cmdline,
+                    gpointer                 user_data G_GNUC_UNUSED)
+{
+    ensure_theme_loaded();
+
+    gint n_args = 0;
+    gchar **args = g_application_command_line_get_arguments(cmdline, &n_args);
+    g_autoptr(GPtrArray) paths = g_ptr_array_new_with_free_func(g_free);
+
+    int col_width = g_opt_col_width;
+    gboolean has_explicit_mode = FALSE;
+    KajoModOpenMode open_mode = KAJO_MOD_OPEN_APPEND_PLAY;
+
+    for (gint i = 1; i < n_args; i++) {
+        const gchar *arg = args[i];
+        if (!arg || *arg == '\0')
+            continue;
+        if ((g_strcmp0(arg, "--column-width") == 0 ||
+             g_strcmp0(arg, "--col-width") == 0) && i + 1 < n_args) {
+            col_width = atoi(args[++i]);
+        } else if (g_strcmp0(arg, "--new-instance") == 0) {
+            continue;
+        } else if (g_strcmp0(arg, "--replace") == 0) {
+            has_explicit_mode = TRUE;
+            open_mode = KAJO_MOD_OPEN_REPLACE;
+        } else if (g_strcmp0(arg, "--append-play") == 0) {
+            has_explicit_mode = TRUE;
+            open_mode = KAJO_MOD_OPEN_APPEND_PLAY;
+        } else if (g_strcmp0(arg, "--enqueue") == 0) {
+            has_explicit_mode = TRUE;
+            open_mode = KAJO_MOD_OPEN_ENQUEUE;
+        } else if (arg[0] != '-') {
+            g_autoptr(GFile) f = g_application_command_line_create_file_for_arg(cmdline, arg);
+            gchar *p = f ? g_file_get_path(f) : NULL;
+            if (p && *p)
+                g_ptr_array_add(paths, p);
+            else {
+                g_free(p);
+                g_ptr_array_add(paths, g_strdup(arg));
+            }
+        }
     }
-    if (g_initial_paths && g_initial_paths->len > 0) {
-        kajo_mod_window_open_paths(win,
-                                   (const char * const *)g_initial_paths->pdata,
-                                   (int)g_initial_paths->len);
+    g_strfreev(args);
+
+    KajoModWindow *win = find_or_create_mod_window(app, col_width);
+    if (paths->len > 0) {
+        if (!has_explicit_mode)
+            open_mode = default_external_open_mode();
+        kajo_mod_window_open_paths_mode(win,
+                                        (const char * const *)paths->pdata,
+                                        (int)paths->len,
+                                        open_mode);
     }
     gtk_window_present(GTK_WINDOW(win));
+    return 0;
 }
 
 static void
@@ -46,36 +126,29 @@ on_app_shutdown(GtkApplication *app G_GNUC_UNUSED, gpointer user_data G_GNUC_UNU
 int
 main(int argc, char *argv[])
 {
-    int filtered_argc = 1;
-    char **filtered_argv = g_new0(char *, argc + 1);
-    filtered_argv[0] = argv[0];
-    g_initial_paths = g_ptr_array_new_with_free_func(g_free);
-
+    gboolean non_unique = FALSE;
     for (int i = 1; i < argc; i++) {
         if ((g_strcmp0(argv[i], "--column-width") == 0 ||
              g_strcmp0(argv[i], "--col-width") == 0) && i + 1 < argc) {
             g_opt_col_width = atoi(argv[++i]);
-        } else if (argv[i][0] != '-') {
-            g_ptr_array_add(g_initial_paths, g_strdup(argv[i]));
-        } else {
-            filtered_argv[filtered_argc++] = argv[i];
+            non_unique = TRUE;
+        } else if (g_strcmp0(argv[i], "--new-instance") == 0) {
+            non_unique = TRUE;
         }
     }
 
     g_set_prgname("org.kajo.Mod");
     g_set_application_name("Kajo Mod");
 
-    g_autoptr(GtkApplication) app = gtk_application_new(
-        "org.kajo.Mod",
-        G_APPLICATION_NON_UNIQUE
-    );
+    GApplicationFlags app_flags = G_APPLICATION_HANDLES_COMMAND_LINE;
+    if (non_unique)
+        app_flags |= G_APPLICATION_NON_UNIQUE;
 
-    g_signal_connect(app, "activate", G_CALLBACK(on_app_activate), NULL);
-    g_signal_connect(app, "shutdown", G_CALLBACK(on_app_shutdown), NULL);
+    g_autoptr(GtkApplication) app = gtk_application_new("org.kajo.Mod", app_flags);
 
-    int status = g_application_run(G_APPLICATION(app), filtered_argc, filtered_argv);
-    g_ptr_array_unref(g_initial_paths);
-    g_initial_paths = NULL;
-    g_free(filtered_argv);
-    return status;
+    g_signal_connect(app, "activate",     G_CALLBACK(on_app_activate),     NULL);
+    g_signal_connect(app, "command-line", G_CALLBACK(on_app_command_line), NULL);
+    g_signal_connect(app, "shutdown",     G_CALLBACK(on_app_shutdown),     NULL);
+
+    return g_application_run(G_APPLICATION(app), argc, argv);
 }

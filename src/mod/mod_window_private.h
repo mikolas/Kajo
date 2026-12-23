@@ -33,6 +33,7 @@ struct _KajoModWindow {
     guint             active_scans;
     GCancellable     *activate_cancellable;
     guint64           activate_generation;
+    gchar            *last_browse_dir;
 
     /* Header & Telemetry */
     GtkWidget *btn_float;
@@ -142,6 +143,7 @@ void       mod_window_reset_ui_to_idle(KajoModWindow *self);
 void       mod_window_activate_playlist_index(KajoModWindow *self, int idx);
 void       mod_window_cancel_pending_scans(KajoModWindow *self);
 void       mod_window_cancel_pending_activation(KajoModWindow *self);
+void       mod_window_remember_browse_dir(KajoModWindow *self, const char *path);
 
 /* Inspector, SID $D400 / sample / STIL & playlist pane (defined in mod_inspector.c) */
 void       mod_inspector_populate_rows(KajoModWindow *self, const KajoModSampleRow *rows, int n_rows);

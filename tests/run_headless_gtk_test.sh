@@ -15,7 +15,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-mkdir -p "$TMP_DIR/cfg/kajo"
+mkdir -p "$TMP_DIR/cfg/kajo" "$TMP_DIR/state"
 cat >"$TMP_DIR/cfg/kajo/comp.toml" <<'EOF'
 [animations]
 enabled = false
@@ -32,6 +32,7 @@ env \
     -u DBUS_SESSION_BUS_ADDRESS \
     XDG_RUNTIME_DIR="$TMP_DIR" \
     XDG_CONFIG_HOME="$TMP_DIR/cfg" \
+    XDG_STATE_HOME="$TMP_DIR/state" \
     GSK_RENDERER=cairo \
     GTK_A11Y=none \
     GDK_DEBUG=no-portals \

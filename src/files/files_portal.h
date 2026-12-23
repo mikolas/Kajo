@@ -83,13 +83,18 @@ void                      kajo_portal_chooser_request_free(KajoPortalChooserRequ
 KajoPortalChooserResult  *kajo_portal_chooser_result_new(void);
 void                      kajo_portal_chooser_result_free(KajoPortalChooserResult *res);
 
-/* Pure protocol helpers (unit-tested) */
+/* Pure protocol & state helpers (unit-tested) */
 char     *kajo_portal_strip_mnemonic(const char *label);
 gboolean  kajo_portal_filter_matches_item(const KajoPortalFilter *filter,
                                           const KajoFileItem     *item);
 char     *kajo_portal_normalize_file_uri(GFile *file);
 GPtrArray *kajo_portal_build_save_files_uris(GFile           *folder,
                                              const GPtrArray *filenames);
+
+char     *kajo_portal_state_load_dir (const char *app_id);
+void      kajo_portal_state_save_dir (const char *app_id, const char *dir_path);
+gboolean  kajo_portal_state_load_size(const char *app_id, int *out_w, int *out_h);
+void      kajo_portal_state_save_size(const char *app_id, int width, int height);
 
 /* Active request accessor & completion (response: 0=OK, 1=cancelled by user, 2=other/closed) */
 const KajoPortalChooserRequest *kajo_portal_active_request_get_spec(const KajoPortalActiveRequest *req);

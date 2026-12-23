@@ -17,6 +17,7 @@
 #include "core/comp_rules.h"
 #include "core/comp_touch.h"
 #include "core/comp_gesture.h"
+#include "core/comp_chooser_state.h"
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -233,6 +234,7 @@ typedef struct CompServer {
     CompMotion                           *motion;
     CompBinds                            *binds;
     CompRules                            *rules;
+    CompChooserState                      chooser_state;
     struct CompIpcState                  *ipc;
     struct CompSwitcher                  *switcher;
     struct CompOverview                  *overview;

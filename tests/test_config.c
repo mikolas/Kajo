@@ -224,13 +224,16 @@ test_domain_ide_files_mod(void)
 
     /* Mod */
     KajoModCfg *mod = kajo_mod_cfg_new_default();
+    g_assert_cmpint(mod->external_open_mode, ==, KAJO_MOD_EXT_OPEN_APPEND_PLAY);
     mod->filter_mode = KAJO_MOD_FILTER_A1200;
     mod->sid_model = KAJO_MOD_SID_8580;
     mod->stereo_sep_pct = 50;
+    mod->external_open_mode = KAJO_MOD_EXT_OPEN_REPLACE;
     g_autofree gchar *mod_str = kajo_cfg_domain_serialize_toml(s_mod, mod);
     KajoModCfg *mod2 = kajo_mod_cfg_new_default();
     g_assert_true(kajo_cfg_domain_parse_toml_str(s_mod, mod2, mod_str, -1, FALSE, "mod.toml"));
     g_assert_true(kajo_cfg_domain_equal(s_mod, mod, mod2));
+    g_assert_cmpint(mod2->external_open_mode, ==, KAJO_MOD_EXT_OPEN_REPLACE);
     kajo_mod_cfg_free(mod2);
     kajo_mod_cfg_free(mod);
 

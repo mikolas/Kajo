@@ -97,6 +97,9 @@ struct _KajoFilesChooser {
     gint               active_filter_idx; /* -1 = All Files */
     GPtrArray         *choice_bindings;   /* ChooserChoiceBinding* */
     char              *pending_overwrite_path;
+    int                last_width;
+    int                last_height;
+    gboolean           transient_bound;
 };
 
 G_DEFINE_TYPE(KajoFilesChooser, kajo_files_chooser, GTK_TYPE_WINDOW)
@@ -118,6 +121,25 @@ chooser_set_status(KajoFilesChooser *self, const char *msg, gboolean is_err)
 }
 
 static void
+chooser_save_current_size(KajoFilesChooser *self)
+{
+    if (!self || self->owned_preview)
+        return;
+
+    int w = self->last_width;
+    int h = self->last_height;
+    GdkSurface *surface = gtk_native_get_surface(GTK_NATIVE(self));
+    if (surface) {
+        int sw = gdk_surface_get_width(surface);
+        int sh = gdk_surface_get_height(surface);
+        if (sw >= 480) w = sw;
+        if (sh >= 360) h = sh;
+    }
+    const char *app_id = self->spec ? self->spec->app_id : NULL;
+    kajo_portal_state_save_size(app_id, w, h);
+}
+
+static void
 chooser_complete(KajoFilesChooser *self, guint32 response, KajoPortalChooserResult *result)
 {
     if (!self || self->responded) {
@@ -125,6 +147,7 @@ chooser_complete(KajoFilesChooser *self, guint32 response, KajoPortalChooserResu
         return;
     }
     self->responded = TRUE;
+    chooser_save_current_size(self);
 
     KajoPortalActiveRequest *req = self->active_req;
     self->active_req = NULL;
@@ -237,6 +260,8 @@ chooser_try_accept(KajoFilesChooser *self, gboolean confirmed_overwrite)
         g_ptr_array_add(res->uris, g_steal_pointer(&uri));
         res->selected_filter_index = self->active_filter_idx;
         chooser_collect_choices(self, res);
+        if (!self->owned_preview)
+            kajo_portal_state_save_dir(spec->app_id, dir_path);
         chooser_complete(self, 0, res);
         return;
     }
@@ -260,6 +285,11 @@ chooser_try_accept(KajoFilesChooser *self, gboolean confirmed_overwrite)
         for (guint i = 0; i < uris->len; i++)
             g_ptr_array_add(res->uris, g_strdup(g_ptr_array_index(uris, i)));
         chooser_collect_choices(self, res);
+        if (!self->owned_preview) {
+            g_autofree char *tp = g_file_get_path(target_dir);
+            if (tp)
+                kajo_portal_state_save_dir(spec->app_id, tp);
+        }
         chooser_complete(self, 0, res);
         return;
     }
@@ -287,6 +317,11 @@ chooser_try_accept(KajoFilesChooser *self, gboolean confirmed_overwrite)
             return;
         }
         chooser_collect_choices(self, res);
+        if (!self->owned_preview && res->uris->len > 0) {
+            g_autofree char *chosen_dir = g_filename_from_uri(g_ptr_array_index(res->uris, 0), NULL, NULL);
+            if (chosen_dir)
+                kajo_portal_state_save_dir(spec->app_id, chosen_dir);
+        }
         chooser_complete(self, 0, res);
         return;
     }
@@ -318,6 +353,13 @@ chooser_try_accept(KajoFilesChooser *self, gboolean confirmed_overwrite)
     }
     res->selected_filter_index = self->active_filter_idx;
     chooser_collect_choices(self, res);
+    if (!self->owned_preview && res->uris->len > 0) {
+        g_autofree char *first_path = g_filename_from_uri(g_ptr_array_index(res->uris, 0), NULL, NULL);
+        g_autofree char *save_dir = first_path ? g_path_get_dirname(first_path)
+                                               : (self->current_dir ? g_file_get_path(self->current_dir) : NULL);
+        if (save_dir)
+            kajo_portal_state_save_dir(spec->app_id, save_dir);
+    }
     chooser_complete(self, 0, res);
 }
 
@@ -933,20 +975,57 @@ chooser_update_responsive_width(KajoFilesChooser *self, int width)
 }
 
 static void
+chooser_bind_transient_parent(KajoFilesChooser *self)
+{
+    if (!self || self->transient_bound || self->responded ||
+        !self->spec || !self->spec->parent_window)
+        return;
+
+    const char *pw = self->spec->parent_window;
+    if (g_str_has_prefix(pw, "wayland:") && pw[8] != '\0') {
+        GdkSurface *surf = gtk_native_get_surface(GTK_NATIVE(self));
+        if (surf && GDK_IS_WAYLAND_TOPLEVEL(surf)) {
+            gdk_wayland_toplevel_set_transient_for_exported(GDK_TOPLEVEL(surf), pw + 8);
+            self->transient_bound = TRUE;
+        }
+    }
+}
+
+static void
 on_chooser_surface_width_changed(GdkSurface *surface, GParamSpec *pspec G_GNUC_UNUSED, gpointer ud)
 {
-    chooser_update_responsive_width(KAJO_FILES_CHOOSER(ud), gdk_surface_get_width(surface));
+    KajoFilesChooser *self = KAJO_FILES_CHOOSER(ud);
+    int w = gdk_surface_get_width(surface);
+    if (w > 0)
+        self->last_width = w;
+    chooser_update_responsive_width(self, w);
+}
+
+static void
+on_chooser_surface_height_changed(GdkSurface *surface, GParamSpec *pspec G_GNUC_UNUSED, gpointer ud)
+{
+    KajoFilesChooser *self = KAJO_FILES_CHOOSER(ud);
+    int h = gdk_surface_get_height(surface);
+    if (h > 0)
+        self->last_height = h;
 }
 
 static void
 on_chooser_realize(GtkWidget *widget, gpointer ud G_GNUC_UNUSED)
 {
     KajoFilesChooser *self = KAJO_FILES_CHOOSER(widget);
+    chooser_bind_transient_parent(self);
     GdkSurface *surface = gtk_native_get_surface(GTK_NATIVE(widget));
     if (surface) {
         g_signal_connect_object(surface, "notify::width",
                                 G_CALLBACK(on_chooser_surface_width_changed), self, 0);
-        chooser_update_responsive_width(self, gdk_surface_get_width(surface));
+        g_signal_connect_object(surface, "notify::height",
+                                G_CALLBACK(on_chooser_surface_height_changed), self, 0);
+        int w = gdk_surface_get_width(surface);
+        int h = gdk_surface_get_height(surface);
+        if (w > 0) self->last_width = w;
+        if (h > 0) self->last_height = h;
+        chooser_update_responsive_width(self, w);
     }
 }
 
@@ -1060,16 +1139,7 @@ on_chooser_key_pressed(GtkEventControllerKey *ctrl G_GNUC_UNUSED,
 static void
 on_chooser_map(GtkWidget *widget, gpointer ud G_GNUC_UNUSED)
 {
-    KajoFilesChooser *self = KAJO_FILES_CHOOSER(widget);
-    if (self->responded || !self->spec || !self->spec->parent_window)
-        return;
-
-    const char *pw = self->spec->parent_window;
-    if (g_str_has_prefix(pw, "wayland:") && pw[8] != '\0') {
-        GdkSurface *surf = gtk_native_get_surface(GTK_NATIVE(widget));
-        if (surf && GDK_IS_WAYLAND_TOPLEVEL(surf))
-            gdk_wayland_toplevel_set_transient_for_exported(GDK_TOPLEVEL(surf), pw + 8);
-    }
+    chooser_bind_transient_parent(KAJO_FILES_CHOOSER(widget));
 }
 
 static gboolean
@@ -1078,6 +1148,7 @@ on_chooser_close_request(GtkWindow *win, gpointer ud G_GNUC_UNUSED)
     KajoFilesChooser *self = KAJO_FILES_CHOOSER(win);
     if (!self->responded) {
         self->responded = TRUE;
+        chooser_save_current_size(self);
         KajoPortalActiveRequest *req = self->active_req;
         self->active_req = NULL;
         self->spec = NULL;
@@ -1439,11 +1510,66 @@ build_chooser_footer(KajoFilesChooser *self, GtkWidget *root_vbox)
     gtk_box_append(GTK_BOX(root_vbox), foot);
 }
 
+static gboolean
+chooser_query_monitor_geometry(int *out_w, int *out_h)
+{
+    GdkDisplay *disp = gdk_display_get_default();
+    GListModel *mons = disp ? gdk_display_get_monitors(disp) : NULL;
+    if (!mons || g_list_model_get_n_items(mons) == 0)
+        return FALSE;
+
+    g_autoptr(GdkMonitor) mon = g_list_model_get_item(mons, 0);
+    if (!mon)
+        return FALSE;
+
+    GdkRectangle geom = {0};
+    gdk_monitor_get_geometry(mon, &geom);
+    if (geom.width <= 0 || geom.height <= 0)
+        return FALSE;
+
+    if (out_w) *out_w = geom.width;
+    if (out_h) *out_h = geom.height;
+    return TRUE;
+}
+
+static void
+chooser_compute_initial_size(KajoFilesChooser *self, int *out_w, int *out_h)
+{
+    int mon_w = 1920, mon_h = 1080;
+    (void)chooser_query_monitor_geometry(&mon_w, &mon_h);
+
+    int min_w = MIN(760, mon_w);
+    int max_w = MAX(min_w, (int)lround((double)mon_w * 0.92));
+    int min_h = MIN(560, mon_h);
+    int max_h = MAX(min_h, (int)lround((double)mon_h * 0.92));
+
+    int init_w = CLAMP((int)lround((double)mon_w * 0.40), min_w, max_w);
+    int init_h = CLAMP((int)lround((double)mon_h * 0.70), min_h, max_h);
+
+    if (self && !self->owned_preview) {
+        int saved_w = 0, saved_h = 0;
+        const char *app_id = self->spec ? self->spec->app_id : NULL;
+        if (kajo_portal_state_load_size(app_id, &saved_w, &saved_h)) {
+            int smax_w = MAX(480, (int)lround((double)mon_w * 0.95));
+            int smax_h = MAX(360, (int)lround((double)mon_h * 0.95));
+            init_w = CLAMP(saved_w, 480, smax_w);
+            init_h = CLAMP(saved_h, 360, smax_h);
+        }
+    }
+
+    if (out_w) *out_w = init_w;
+    if (out_h) *out_h = init_h;
+}
+
 static void
 chooser_populate_ui(KajoFilesChooser *self)
 {
     gtk_window_set_decorated(GTK_WINDOW(self), FALSE);
-    gtk_window_set_default_size(GTK_WINDOW(self), 880, 580);
+    int init_w = 768, init_h = 756;
+    chooser_compute_initial_size(self, &init_w, &init_h);
+    self->last_width = init_w;
+    self->last_height = init_h;
+    gtk_window_set_default_size(GTK_WINDOW(self), init_w, init_h);
     gtk_window_set_title(GTK_WINDOW(self), self->spec ? self->spec->title : "Kajo File Chooser");
     gtk_window_set_modal(GTK_WINDOW(self), self->spec ? self->spec->modal : TRUE);
 
@@ -1549,9 +1675,17 @@ chooser_populate_ui(KajoFilesChooser *self)
     g_signal_connect(self, "map", G_CALLBACK(on_chooser_map), NULL);
     g_signal_connect(self, "close-request", G_CALLBACK(on_chooser_close_request), NULL);
 
-    const char *start_dir = (self->spec && self->spec->current_folder &&
-                             g_file_test(self->spec->current_folder, G_FILE_TEST_IS_DIR))
-        ? self->spec->current_folder : g_get_home_dir();
+    g_autofree char *remembered_dir = NULL;
+    const char *start_dir = NULL;
+    if (self->spec && self->spec->current_folder &&
+        g_file_test(self->spec->current_folder, G_FILE_TEST_IS_DIR)) {
+        start_dir = self->spec->current_folder;
+    } else if (!self->owned_preview) {
+        remembered_dir = kajo_portal_state_load_dir(self->spec ? self->spec->app_id : NULL);
+        start_dir = remembered_dir;
+    }
+    if (!start_dir)
+        start_dir = g_get_home_dir();
     chooser_navigate_uri(self, start_dir);
 }
 

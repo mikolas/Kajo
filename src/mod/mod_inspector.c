@@ -240,8 +240,11 @@ on_add_files_finish(GObject *source, GAsyncResult *res, gpointer user_data)
         gchar *p = g_file_get_path(f);
         if (p) g_ptr_array_add(paths, p);
     }
-    if (paths->len > 0)
-        kajo_mod_window_open_paths(self, (const char * const *)paths->pdata, (int)paths->len);
+    if (paths->len > 0) {
+        mod_window_remember_browse_dir(self, (const char *)g_ptr_array_index(paths, 0));
+        kajo_mod_window_open_paths_mode(self, (const char * const *)paths->pdata, (int)paths->len,
+                                        KAJO_MOD_OPEN_ENQUEUE);
+    }
 }
 
 static void
@@ -250,6 +253,10 @@ on_add_clicked(GtkButton *btn G_GNUC_UNUSED, gpointer d)
     KajoModWindow *self = KAJO_MOD_WINDOW(d);
     g_autoptr(GtkFileDialog) dlg = gtk_file_dialog_new();
     gtk_file_dialog_set_title(dlg, "Add Modules or Archives (.lha, .zip, .sid, .mod, ...)");
+    if (self->last_browse_dir && g_file_test(self->last_browse_dir, G_FILE_TEST_IS_DIR)) {
+        g_autoptr(GFile) init_dir = g_file_new_for_path(self->last_browse_dir);
+        gtk_file_dialog_set_initial_folder(dlg, init_dir);
+    }
     gtk_file_dialog_open_multiple(dlg, GTK_WINDOW(self), NULL, on_add_files_finish,
                                   mod_window_weak_ref_new(self));
 }
@@ -266,8 +273,9 @@ on_add_dir_finish(GObject *source, GAsyncResult *res, gpointer user_data)
 
     g_autofree gchar *p = g_file_get_path(folder);
     if (p) {
+        mod_window_remember_browse_dir(self, p);
         const char *paths[1] = { p };
-        kajo_mod_window_open_paths(self, paths, 1);
+        kajo_mod_window_open_paths_mode(self, paths, 1, KAJO_MOD_OPEN_ENQUEUE);
     }
 }
 
@@ -277,6 +285,10 @@ on_dir_clicked(GtkButton *btn G_GNUC_UNUSED, gpointer d)
     KajoModWindow *self = KAJO_MOD_WINDOW(d);
     g_autoptr(GtkFileDialog) dlg = gtk_file_dialog_new();
     gtk_file_dialog_set_title(dlg, "Add Folder of Modules / HVSC / Archives");
+    if (self->last_browse_dir && g_file_test(self->last_browse_dir, G_FILE_TEST_IS_DIR)) {
+        g_autoptr(GFile) init_dir = g_file_new_for_path(self->last_browse_dir);
+        gtk_file_dialog_set_initial_folder(dlg, init_dir);
+    }
     gtk_file_dialog_select_folder(dlg, GTK_WINDOW(self), NULL, on_add_dir_finish,
                                   mod_window_weak_ref_new(self));
 }

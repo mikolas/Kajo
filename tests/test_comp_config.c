@@ -3,6 +3,7 @@
 #include "../src/comp/core/comp_config.h"
 #include "../src/comp/core/comp_rules.h"
 #include "../src/comp/core/comp_touch.h"
+#include "../src/comp/core/comp_chooser_state.h"
 
 #include <glib.h>
 #include <glib/gstdio.h>
@@ -1209,6 +1210,67 @@ test_session_portals_conf(void)
     g_assert_nonnull(strstr(sd_env, "GIO_USE_PORTALS=0"));
 }
 
+static void
+test_chooser_geom_state_roundtrip_and_lru(void)
+{
+    g_autofree gchar *tmp = g_dir_make_tmp("kajo-comp-chooser-XXXXXX", NULL);
+    g_assert_nonnull(tmp);
+    g_autofree gchar *tsv = g_build_filename(tmp, "nested", "geom.tsv", NULL);
+
+    CompChooserState st;
+    comp_chooser_state_init(&st, tsv);
+    g_assert_false(comp_chooser_state_load(&st));
+
+    /* Per-app isolation & reload roundtrip */
+    comp_chooser_state_set(&st, "org.kajo.Mod", (CompRect){ 120, 80, 900, 720 });
+    comp_chooser_state_set(&st, "org.kajo.Web", (CompRect){ 300, 140, 1100, 840 });
+    comp_chooser_state_set(&st, "bad\tapp\nname", (CompRect){ 40, 50, 760, 620 });
+    comp_chooser_state_set(&st, "org.kajo.TooSmall", (CompRect){ 0, 0, 100, 100 }); /* rejected */
+    comp_chooser_state_finish(&st);
+
+    CompChooserState st2;
+    comp_chooser_state_init(&st2, tsv);
+    g_assert_true(comp_chooser_state_load(&st2));
+
+    CompRect r = {0};
+    g_assert_true(comp_chooser_state_get(&st2, "org.kajo.Mod", &r));
+    g_assert_cmpfloat_with_epsilon(r.x, 120.0, 1e-6);
+    g_assert_cmpfloat_with_epsilon(r.y, 80.0, 1e-6);
+    g_assert_cmpfloat_with_epsilon(r.w, 900.0, 1e-6);
+    g_assert_cmpfloat_with_epsilon(r.h, 720.0, 1e-6);
+
+    g_assert_true(comp_chooser_state_get(&st2, "org.kajo.Web", &r));
+    g_assert_cmpfloat_with_epsilon(r.w, 1100.0, 1e-6);
+    g_assert_true(comp_chooser_state_get(&st2, "badappname", &r));
+    g_assert_false(comp_chooser_state_get(&st2, "org.kajo.TooSmall", &r));
+    g_assert_false(comp_chooser_state_get(&st2, "org.example.Missing", &r));
+
+    /* Malformed lines in TSV must be skipped gracefully */
+    g_autofree gchar *orig = NULL;
+    g_assert_true(g_file_get_contents(tsv, &orig, NULL, NULL));
+    g_autofree gchar *dirty = g_strconcat("corrupt line without tabs\n",
+                                          orig,
+                                          "tiny\t10\t20\t50\t50\n", NULL);
+    g_assert_true(g_file_set_contents(tsv, dirty, -1, NULL));
+    g_assert_true(comp_chooser_state_load(&st2));
+    g_assert_cmpuint(st2.count, ==, 3);
+
+    /* Eviction when exceeding COMP_CHOOSER_STATE_MAX */
+    for (int i = 0; i < COMP_CHOOSER_STATE_MAX + 5; i++) {
+        g_autofree gchar *aid = g_strdup_printf("org.test.App%d", i);
+        comp_chooser_state_set(&st2, aid, (CompRect){ i * 2.0, 10.0, 760.0, 620.0 });
+    }
+    g_assert_cmpuint(st2.count, ==, COMP_CHOOSER_STATE_MAX);
+    g_assert_false(comp_chooser_state_get(&st2, "org.kajo.Mod", &r));
+    g_assert_true(comp_chooser_state_get(&st2, "org.test.App68", &r));
+    comp_chooser_state_finish(&st2);
+
+    g_unlink(tsv);
+    g_autofree gchar *nested = g_path_get_dirname(tsv);
+    g_rmdir(nested);
+    g_rmdir(tmp);
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -1227,6 +1289,7 @@ main(int argc, char *argv[])
     g_test_add_func("/comp/config/effects-and-shadow-rules", test_effects_and_shadow_rules);
     g_test_add_func("/comp/config/overview-anim", test_overview_anim_config);
     g_test_add_func("/comp/session/portals-conf", test_session_portals_conf);
+    g_test_add_func("/comp/chooser/geom-state", test_chooser_geom_state_roundtrip_and_lru);
     g_test_add_func("/comp/touch/gestures-and-transforms", test_touch_gestures_and_transforms);
     g_test_add_func("/comp/touch/horizontal-drag-routing", test_horizontal_drag_routing);
     return g_test_run();
