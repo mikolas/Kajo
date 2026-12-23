@@ -10,19 +10,39 @@
        ========================================================================== */
     :root {
       --metro-accent: #0078d4;
-      --metro-accent-hover: #1084df;
+      --metro-accent-hover: #1084d8;
       --metro-accent-rgb: 0, 120, 212;
 
       --metro-urgent: #e81123;
+      --metro-urgent-text: #ff6b6b;
+      --metro-urgent-bg: #1f1214;
+      --metro-urgent-border: #4a1c20;
       --metro-warning: #ff8c00;
       --metro-success: #10893e;
+      --metro-success-text: #73c991;
       --metro-telemetry: #00d8f0;
+      --metro-magenta: #b4009e;
+
+      --metro-surface-0: #101010;
+      --metro-surface-1: #121212;
+      --metro-surface-bg: #141414;
+      --metro-surface-2: #161616;
+      --metro-surface-3: #181818;
+      --metro-surface-4: #1a1a1a;
+      --metro-surface-hover: #222222;
+      --metro-surface-active: #282828;
 
       --surface-tier-0: #101010; /* Canvas / Scrolled viewport */
       --surface-tier-1: #141414; /* Window base / Sidebar */
       --surface-tier-2: #161616; /* Action ribbon / Group box */
       --surface-tier-3: #181818; /* Section card / Header bar */
       --surface-tier-4: #1a1a1a; /* Interactive control / Tile / Button */
+      --surface-0: var(--metro-surface-0);
+      --surface-1: var(--metro-surface-1);
+      --surface-bg: var(--metro-surface-bg);
+      --surface-2: var(--metro-surface-2);
+      --surface-3: var(--metro-surface-3);
+      --surface-4: var(--metro-surface-4);
       --metro-panel-bg: rgba(18, 18, 18, 0.58); /* Translucent panel surface (Aero glass) */
       --metro-panel-chip: rgba(255, 255, 255, 0.0); /* Optional panel widget chip backing (widget_chip_opacity) */
       --metro-glass-bg: rgba(18, 18, 18, 0.62); /* Translucent popover / OSD / notification / launcher */
@@ -34,11 +54,22 @@
       --surface-hover:  #222222; /* Control hover surface */
       --surface-active: #282828; /* Pressed / active neutral surface */
 
-      --border-subtle:  #222222;
+      --metro-border-subtle: #242424;
+      --metro-border: #2b2b2b;
+      --metro-border-strong: #333333;
+      --border-subtle:  #242424;
       --border-struct:  #2b2b2b;
       --border-input:   #333333;
       --border-strong:  #383838;
 
+      --metro-fg-primary: #ffffff;
+      --metro-fg-bright: #f0f0f0;
+      --metro-fg-soft: #e0e0e0;
+      --metro-fg-body: #cccccc;
+      --metro-fg-secondary: #a0a0a0;
+      --metro-fg-muted: #999999;
+      --metro-fg-dim: #888888;
+      --metro-fg-disabled: #666666;
       --text-primary:   #ffffff;
       --text-secondary: #dddddd;
       --text-muted:     #888888;
@@ -2509,6 +2540,7 @@
 
     <nav class="gallery-nav">
       <div class="gallery-nav-inner">
+        <a class="gallery-nav-link" href="#sec-canonical-chrome"><span>00</span>CHROME &amp; KEYS</a>
         <a class="gallery-nav-link" href="#sec-colors"><span>01</span>COLORS &amp; SURFACES</a>
         <a class="gallery-nav-link" href="#sec-typography"><span>02</span>TYPOGRAPHY &amp; BADGES</a>
         <a class="gallery-nav-link" href="#sec-chrome"><span>03</span>WINDOW CHROME &amp; NAV</a>
@@ -2529,6 +2561,104 @@
   </header>
 
   <main class="gallery-container">
+
+    <!-- ======================================================================
+         SECTION 00: CANONICAL CHROME, SEARCH / FILTER & GLOBAL SHORTCUT CONTRACT
+         ====================================================================== -->
+    <section id="sec-canonical-chrome" class="gallery-section">
+      <div class="gallery-section-header">
+        <div class="gallery-section-title">
+          <span class="gallery-section-num">00</span>
+          CANONICAL CHROME, SEARCH / FILTER &amp; SHORTCUT CONTRACT
+        </div>
+        <div class="gallery-section-desc">
+          Authoritative 05-chrome.css layout: symmetric 1px @metro-accent frame, 36px Header, 32px Ribbon / Find Bar, 24px Status Bar, and standardized shortcuts.
+        </div>
+      </div>
+
+      <div class="gallery-section-body">
+        <div class="specimen-box">
+          <div class="specimen-box-header">
+            <span class="specimen-box-title">UNIFIED WINDOW STACK (.kajo-window) &amp; CANONICAL BUTTON / ENTRY METRICS</span>
+            <div class="tag-cluster">
+              <span class="gtk-class-tag" data-copy="window.kajo-window">window.kajo-window</span>
+              <span class="gtk-class-tag" data-copy=".kajo-header-bar">.kajo-header-bar (36px)</span>
+              <span class="gtk-class-tag" data-copy=".kajo-ribbon">.kajo-ribbon (32px)</span>
+              <span class="gtk-class-tag" data-copy=".kajo-find-bar">.kajo-find-bar (32px)</span>
+              <span class="gtk-class-tag" data-copy=".kajo-status-bar">.kajo-status-bar (24px)</span>
+            </div>
+          </div>
+
+          <div style="border:1px solid var(--metro-accent); background:var(--metro-surface-bg); display:flex; flex-direction:column;">
+            <!-- Header Bar (36px) -->
+            <div style="min-height:36px; padding:4px 10px; background:var(--metro-surface-3); border-bottom:1px solid var(--metro-border); display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;">
+              <div style="display:flex; align-items:center; gap:6px;">
+                <button class="kajo-btn files-nav-btn active" style="min-width:26px; min-height:26px; padding:2px 8px;" title="Toggle Sidebar (Ctrl+B)">☰</button>
+                <span style="font-family:var(--font-mono); font-size:13px; font-weight:700; letter-spacing:1.2px; color:var(--metro-fg-primary);">KAJO APP</span>
+                <span class="shell-popover-badge accent">WORKSPACE</span>
+                <button class="kajo-btn files-nav-btn" style="min-width:26px; min-height:26px; padding:2px 8px;" title="Back (Alt+Left)">←</button>
+                <button class="kajo-btn files-nav-btn" style="min-width:26px; min-height:26px; padding:2px 8px;" title="Forward (Alt+Right)">→</button>
+              </div>
+              <div style="display:flex; align-items:center; gap:6px; flex:1; max-width:340px;">
+                <input type="text" readonly value="" placeholder="Filter or Search (Ctrl+F)…" style="width:100%; min-height:26px; padding:2px 8px; background:var(--metro-surface-1); border:1px solid var(--metro-border-strong); color:var(--metro-fg-primary); font-family:var(--font-mono); font-size:12px;" />
+              </div>
+              <div style="display:flex; align-items:center; gap:6px;">
+                <button class="kajo-btn action-btn-primary" style="min-height:26px; padding:2px 12px;">PRIMARY CTA</button>
+                <button class="kajo-btn files-nav-btn" style="min-width:26px; min-height:26px; padding:2px 8px;" title="Float / Tile">🗗 FLOAT / TILE</button>
+                <button class="kajo-btn settings-close-btn" style="min-width:26px; min-height:26px; padding:0 6px;" title="Close (Ctrl+Q)">✕</button>
+              </div>
+            </div>
+
+            <!-- Action Ribbon (32px) -->
+            <div style="min-height:32px; padding:4px 10px; background:var(--metro-surface-2); border-bottom:1px solid var(--metro-border); display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;">
+              <div style="display:flex; align-items:center; gap:6px;">
+                <span style="font-family:var(--font-mono); font-size:10px; color:var(--metro-fg-dim);">RIBBON (32px):</span>
+                <div class="segmented-group" style="margin:0;">
+                  <button class="kajo-btn active" style="min-height:22px; padding:2px 8px; font-size:11px;">THIS FOLDER</button>
+                  <button class="kajo-btn" style="min-height:22px; padding:2px 8px; font-size:11px;">SUBFOLDERS (Ctrl+Shift+F)</button>
+                </div>
+              </div>
+              <div style="display:flex; align-items:center; gap:6px;">
+                <button class="kajo-btn action-btn-danger" style="min-height:26px; padding:2px 10px;">DANGER</button>
+              </div>
+            </div>
+
+            <!-- Contextual Find Bar (32px) -->
+            <div style="min-height:32px; padding:4px 10px; background:var(--metro-surface-2); border-bottom:1px solid var(--metro-border); display:flex; align-items:center; gap:6px;">
+              <span style="font-family:var(--font-mono); font-size:11px; font-weight:700; color:var(--metro-telemetry);">FIND (Ctrl+F):</span>
+              <input type="text" readonly value="query" style="flex:1; min-height:26px; padding:2px 8px; background:var(--metro-surface-1); border:1px solid var(--metro-accent); color:var(--metro-fg-primary); font-family:var(--font-mono); font-size:12px;" />
+              <button class="kajo-btn files-nav-btn active" style="min-height:22px; padding:1px 6px; font-size:11px;">Aa</button>
+              <span class="shell-popover-badge">3 / 14</span>
+              <button class="kajo-btn files-nav-btn" style="min-height:22px; padding:1px 6px; font-size:11px;">▲</button>
+              <button class="kajo-btn files-nav-btn" style="min-height:22px; padding:1px 6px; font-size:11px;">▼</button>
+              <button class="kajo-btn files-nav-btn" style="min-height:22px; padding:1px 6px; font-size:11px;" title="Esc closes Find">✕</button>
+            </div>
+
+            <!-- Canvas (Tier 0) -->
+            <div style="padding:14px 16px; background:var(--metro-surface-0); display:grid; grid-template-columns:repeat(auto-fit, minmax(220px, 1fr)); gap:12px;">
+              <div style="background:var(--metro-surface-3); border:1px solid var(--metro-border); border-left:3px solid var(--metro-accent); padding:8px 12px; font-size:11px;">
+                <strong style="font-family:var(--font-mono);">3 BREAKPOINTS (min-width &lt;= 460px)</strong><br/>
+                <span style="color:var(--metro-fg-secondary);">&ge;960px Wide · 640–959px .compact-hdr · &lt;640px .narrow-col</span>
+              </div>
+              <div style="background:var(--metro-urgent-bg); border:1px solid var(--metro-urgent-border); border-left:3px solid var(--metro-urgent); padding:8px 12px; font-size:11px;">
+                <strong style="font-family:var(--font-mono); color:var(--metro-urgent-text);">GLOBAL KEYS</strong><br/>
+                <span style="color:var(--metro-fg-secondary);">Ctrl+Q Close · Ctrl+F Find/Filter · Ctrl+B Sidebar · Esc Dismiss</span>
+              </div>
+            </div>
+
+            <!-- Status Bar (24px) -->
+            <div style="min-height:24px; padding:2px 10px; background:var(--metro-surface-2); border-top:1px solid var(--metro-border); display:flex; align-items:center; justify-content:space-between; font-family:var(--font-mono); font-size:11px; color:var(--metro-fg-secondary);">
+              <span><span class="shell-popover-badge accent" style="margin-right:8px;">READY</span>24 items · 0 selected</span>
+              <span>Ctrl+Q Quit · Ctrl+B Sidebar · F1 Shortcuts</span>
+            </div>
+          </div>
+
+          <div class="specimen-note">
+            Reference rules: <code>docs/design_system.md §2.2, §4–§8</code> and <code>data/defaults/styles/05-chrome.css</code>. Verify manifest/GResource/radius parity with <code>./scripts/audit.sh design</code>.
+          </div>
+        </div>
+      </div>
+    </section>
 
     <!-- ======================================================================
          SECTION 01: COLOR PALETTE & 5-TIER SURFACE ELEVATION
@@ -5236,10 +5366,10 @@
          SECTION 15: KAJO VIEWER (PDF, MARKDOWN + MERMAID, IMAGES)
          ====================================================================== -->
     <section id="sec-viewer" class="gallery-section">
-      <div class="section-header">
-        <div>
-          <div class="section-eyebrow">15 // DOCUMENT &amp; IMAGE VIEWER</div>
-          <h2 class="section-title">Kajo Viewer Read-Only Chrome</h2>
+      <div class="gallery-section-header">
+        <div class="gallery-section-title">
+          <span class="gallery-section-num">15</span>
+          KAJO VIEWER READ-ONLY CHROME
         </div>
         <div class="tag-cluster">
           <span class="gtk-class-tag" data-copy="window.shell-viewer-window">window.shell-viewer-window</span>
@@ -5248,6 +5378,7 @@
           <span class="gtk-class-tag" data-copy=".viewer-status-strip">.viewer-status-strip</span>
         </div>
       </div>
+      <div class="gallery-section-body">
 
       <div class="specimen-box">
         <div class="specimen-box-header">
@@ -5296,16 +5427,17 @@
           Full interactive prototype: <code>docs/kajo-viewer-mockup.html</code>. Strictly read-only across PDF (<code>poppler-glib</code>), Markdown + Mermaid (shared <code>src/ide/ide_markdown.c</code>), and Images (<code>glycin-gtk4-2</code> / <code>librsvg-2.0</code> / <code>libexif</code>).
         </div>
       </div>
+      </div>
     </section>
 
     <!-- ======================================================================
          SECTION 16: KAJO AMIGA (68000 / C / OCS-AGA STUDIO)
          ====================================================================== -->
     <section id="sec-amiga" class="gallery-section">
-      <div class="section-header">
-        <div>
-          <div class="section-eyebrow">16 // 68000 / C + ASM STUDIO</div>
-          <h2 class="section-title">Kajo Amiga Studio &amp; Hardware Inspector</h2>
+      <div class="gallery-section-header">
+        <div class="gallery-section-title">
+          <span class="gallery-section-num">16</span>
+          KAJO AMIGA STUDIO &amp; HARDWARE INSPECTOR
         </div>
         <div class="tag-cluster">
           <span class="gtk-class-tag" data-copy="window.shell-amiga-window">window.shell-amiga-window</span>
@@ -5314,6 +5446,7 @@
           <span class="gtk-class-tag" data-copy=".amiga-badge-watched">.amiga-badge-watched</span>
         </div>
       </div>
+      <div class="gallery-section-body">
 
       <div class="specimen-box">
         <div class="specimen-box-header">
@@ -5363,6 +5496,7 @@
         <div class="specimen-note">
           Full interactive prototype: <code>docs/kajo-amiga-mockup.html</code> · Specification: <code>docs/spec_kajo_amiga.md</code>. All 5 Inspector tabs (Bitplanes, Copper, Chips/Blitter, 227-CC DMA, HRM) refresh strictly on stop or explicit snapshot with zero background polling.
         </div>
+      </div>
       </div>
     </section>
 

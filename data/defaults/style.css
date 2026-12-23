@@ -4,6 +4,7 @@
  */
 
 @import url("styles/00-tokens.css");
+@import url("styles/05-chrome.css");
 @import url("styles/10-panel.css");
 @import url("styles/20-popovers-controls.css");
 @import url("styles/30-settings.css");

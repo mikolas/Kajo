@@ -20,6 +20,7 @@
 @define-color metro-surface-3     #181818;  /* popover body, list row, table header */
 @define-color metro-surface-4     #1a1a1a;  /* interactive button, tile / section card */
 @define-color metro-surface-hover #222222;  /* hover fill */
+@define-color metro-surface-active #282828; /* pressed / active neutral fill */
 
 /* Border hierarchy */
 @define-color metro-border-subtle #242424;  /* inner divider / low-contrast hairline */
@@ -34,14 +35,18 @@
 @define-color metro-fg-secondary  #a0a0a0;  /* secondary metadata */
 @define-color metro-fg-muted      #999999;  /* muted metadata */
 @define-color metro-fg-dim        #888888;  /* dim captions & line locations */
+@define-color metro-fg-disabled   #666666;  /* disabled labels & controls */
 
 /* Accent & semantic status colors */
 @define-color metro-accent        #0078d4;  /* Windows Cobalt Blue */
 @define-color metro-accent-hover  #1084d8;
 @define-color metro-urgent        #e81123;  /* Metro Crimson */
 @define-color metro-urgent-text   #ff6b6b;  /* error / danger TEXT on dark surfaces */
+@define-color metro-urgent-bg     #1f1214;  /* destructive banner background */
+@define-color metro-urgent-border #4a1c20;  /* destructive banner border */
 @define-color metro-warning       #ff8c00;
 @define-color metro-success       #10893e;
+@define-color metro-success-text  #73c991;  /* success / diff added TEXT on dark surfaces */
 @define-color metro-telemetry     #00d8f0;
 @define-color metro-magenta       #b4009e;  /* SELECT mode / AI agent / DIFF lens */
 

@@ -1,146 +1,238 @@
 # Kajo "Aero + Metro" Unified UI Design System & Style Guide (`docs/design_system.md`)
 
-**Status:** Active Specification  
-**Applies To:** `kajo` (`org.kajo.shell`), `kajo-settings` (`org.kajo.Settings`), `kajo-files` (`org.kajo.Files`), `kajo-player` (`org.kajo.Player`), `kajo-mod` (`org.kajo.Mod`), `kajo-web` (`org.kajo.Web`), `kajo-viewer` (`org.kajo.Viewer`), `kajo-ide` (`org.kajo.IDE`), `kajo-amiga` (`org.kajo.Amiga`), `kajo-greeter` (`org.kajo.greeter`), and future Kajo applications (`kajo-monitor`, `kajo-capture`)  
+**Status:** Authoritative Single Source of Truth (v2)  
+**Applies To:** `kajo` (`org.kajo.shell`), `kajo-settings` (`org.kajo.Settings`), `kajo-files` (`org.kajo.Files`), `kajo-player` (`org.kajo.Player`), `kajo-mod` (`org.kajo.Mod`), `kajo-web` (`org.kajo.Web`), `kajo-viewer` (`org.kajo.Viewer`), `kajo-ide` (`org.kajo.IDE`), `kajo-amiga` (`org.kajo.Amiga`), `kajo-greeter` (`org.kajo.greeter`), and future Kajo applications  
 **Interactive Reference:** [`docs/ui-gallery.html`](file:///home/mikolas/src/Kajo/docs/ui-gallery.html)  
-**Master Stylesheet:** [`data/defaults/style.css`](file:///home/mikolas/src/Kajo/data/defaults/style.css)
+**Master Stylesheet:** [`data/defaults/style.css`](file:///home/mikolas/src/Kajo/data/defaults/style.css) ([`00-tokens.css`](file:///home/mikolas/src/Kajo/data/defaults/styles/00-tokens.css), [`05-chrome.css`](file:///home/mikolas/src/Kajo/data/defaults/styles/05-chrome.css))
 
 ---
 
-## 1. Design Philosophy
+## 1. Design Philosophy & Non-Negotiable Invariants
 
-The Kajo Desktop Suite blends **Windows 8/10 Metro** (sharp `0px` geometry, high-contrast typographic hierarchy, live accent borders, technical badges) with **Windows Aero Glass / OLED Dark Discipline** (deep `#101010`–`#1a1a1a` layered surfaces, translucent panel/OSD surfaces, sub-0.05% idle resource usage):
+The Kajo Desktop Suite blends **Windows 8/10 Metro** (sharp `0px` geometry, high-contrast typographic hierarchy, live accent framing, technical badges) with **Windows Aero Glass / OLED Dark Discipline** (deep `#101010`–`#1a1a1a` layered surfaces, translucent panel/OSD surfaces, sub-0.05% idle resource usage). Every application in the suite **MUST** obey these invariants:
 
-1. **Zero Corner Radius (`0px`):** All windows, cards, popovers, buttons, inputs, dropdowns, sliders, and levelbars use `border-radius: 0px` (sole exception: `3px` keycap radius on `window.osk-window button.osk-key` for touch ergonomics).
-2. **1px Structural Borders + Active Accent Framing:**
-   - Top-level windows and popovers are framed by `1px solid @metro-accent`.
-   - Internal cards, rows, and inputs use `1px solid #2b2b2b` (`@metro-border`), lighting up to `1px solid @metro-accent` on `:hover`, `:focus-within`, or `.active` / `:selected`.
-3. **Monospace Technical Typography (`Fira Code`):**
-   - Uppercase headers with `1px` letter-spacing, bracketed telemetry badges (`[ HEVC•VAAPI | 1920×1080 ]`), and right-aligned keyboard shortcut hints (`Ctrl+Shift+C`).
-4. **3-Zone Container Architecture:**
-   - Every popover, modal overlay, and standalone window divides cleanly into **Zone 1: Header Bar** (`#141414`, bottom border), **Zone 2: Body / Content Canvas** (`#141414` / `#181818`), and **Zone 3: Footer / Status Bar** (`#141414`, top border).
+1. **Zero Corner Radius (`0px`):** All windows, cards, popovers, buttons, inputs, dropdowns, sliders, and levelbars use `border-radius: 0px` (sole exception: `3px` keycap radius on `window.osk-window button.osk-key`).
+2. **Uniform `1px solid @metro-accent` Window Framing:** All top-level windows and popovers are framed by a symmetric `1px solid @metro-accent` border (never asymmetric `border-top: 3px`; previous 3px top accents on IDE/Amiga are deprecated). Internal cards, rows, and inputs use `1px solid @metro-border`, lighting up to `@metro-accent` on `:hover`, `:focus-within`, `.active`, or `:selected`.
+3. **Token-Only Colors:** Every background, border, text color, and semantic highlight comes from the `@metro-*` tokens in [`00-tokens.css`](file:///home/mikolas/src/Kajo/data/defaults/styles/00-tokens.css). Raw hex literals outside `00-tokens.css` are forbidden in new or touched rules.
+4. **Cross-Engine Token & Metric Parity:** GTK4 (`00-tokens.css` + `src/theme.c`), Chromium/CEF HTML chrome (`src/web_cef/cef_chrome_state.cc`), and `docs/ui-gallery.html` MUST expose identical default color values and surface steps.
+5. **Same Controls, Same Pixels, Same Position, Same Keys:** Shared chrome primitives live in [`05-chrome.css`](file:///home/mikolas/src/Kajo/data/defaults/styles/05-chrome.css) (`window.kajo-window`, `.kajo-header-bar`, `.kajo-ribbon`, `.kajo-find-bar`, `.kajo-status-bar`, `button.kajo-tool-btn`, `button.kajo-btn-primary`, `button.kajo-btn-danger`, `button.kajo-close-btn`, `.kajo-seg-group`, `searchentry.kajo-search-entry`). Apps must not invent per-app header button sizes, status bar heights, or conflicting shortcuts for shared actions.
 
 ---
 
-## 2. Color & Surface Elevation Tokens
+## 2. Color, Surface & Geometry Tokens
 
-| GTK4 `@define-color` Token | CSS Variable (`ui-gallery.html`) | Default Value | Role |
+### 2.1 Color & Surface Elevation Ladder (`00-tokens.css`)
+
+| GTK4 `@define-color` Token | CSS Variable (`kajo-web` / `ui-gallery.html`) | Default Value | Role |
 | :--- | :--- | :--- | :--- |
-| `@metro-surface-0` | `--surface-0-canvas` | `#101010` | Recessed media/thumbnail well, code viewer canvas |
-| `@metro-surface-bg` | `--surface-1-base` | `#141414` | Primary standalone window and sidebar background |
+| `@metro-surface-0` | `--metro-surface-0` / `--surface-tier-0` | `#101010` | Recessed canvas: code editor canvas, media/document well, file grid well |
+| `@metro-surface-1` | `--metro-surface-1` | `#121212` | Recessed secondary surface: opaque search inputs, header entries, icon wells |
+| `@metro-surface-bg` | `--metro-surface-bg` / `--surface-tier-1` | `#141414` | Primary standalone window and sidebar background |
+| `@metro-surface-2` | `--metro-surface-2` / `--surface-tier-2` | `#161616` | Secondary action ribbon, find bar, status bar, and group box |
+| `@metro-surface-3` | `--metro-surface-3` / `--surface-tier-3` | `#181818` | Top window header bar, popover body, list row, inline banner, table header |
+| `@metro-surface-4` | `--metro-surface-4` / `--surface-tier-4` | `#1a1a1a` | Interactive button, tile card, form entry, and section card surface |
+| `@metro-surface-hover` | `--metro-surface-hover` / `--surface-hover` | `#222222` | Hovered button, row, or card surface |
+| `@metro-surface-active` | `--metro-surface-active` / `--surface-active` | `#282828` | Pressed / active neutral surface |
 | `@metro-panel-bg` | `--metro-panel-bg` | `rgba(18, 18, 18, 0.58)` | Top/bottom panel surface over compositor backdrop glass |
+| `@metro-panel-chip` | `--metro-panel-chip` | `rgba(255, 255, 255, 0.0)` | Optional subtle panel widget chip backing (`widget_chip_opacity`) |
 | `@metro-glass-bg` | `--metro-glass-bg` | `rgba(18, 18, 18, 0.62)` | Popover, launcher, OSD, notification, and OSK glass surface |
 | `@metro-glass-well` | `--metro-glass-well` | `rgba(0, 0, 0, 0.24)` | Recessed code preview, media well, and special key inside glass |
 | `@metro-glass-header` | `--metro-glass-header` | `rgba(255, 255, 255, 0.035)` | Translucent popover Zone 1 header and Zone 3 footer band |
 | `@metro-glass-control` | `--metro-glass-control` | `rgba(255, 255, 255, 0.065)` | Translucent button, quick tile, row, input, and badge on glass |
 | `@metro-glass-hover` | `--metro-glass-hover` | `rgba(255, 255, 255, 0.13)` | Translucent hover glaze on glass controls and panel chips |
 | `@metro-glass-border` | `--metro-glass-border` | `rgba(255, 255, 255, 0.10)` | Specular `1px` inner border on glass controls, panel edge, and dividers |
-| `@metro-panel-chip` | `--metro-panel-chip` | `rgba(255, 255, 255, 0.0)` | Optional subtle panel widget chip backing (`widget_chip_opacity`, preserves `:hover`/`:checked`) |
-| `@metro-surface-1` | `--surface-1-recessed` | `#121212` | Recessed secondary surface (search inputs, icon wells, IDE sidebars) |
-| `@metro-surface-2` | `--surface-2-ribbon` | `#161616` | Secondary action ribbon and sub-toolbar background |
-| `@metro-surface-3` | `--surface-3-card` | `#181818` | Popover body, list row, and table column header surface |
-| `@metro-surface-4` | `--surface-4-control` | `#1a1a1a` | Interactive button, tile card, and section card surface |
-| `@metro-surface-hover` | `--surface-5-hover` | `#222222` | Hovered button, row, or card surface |
-| `@metro-border-subtle` | `--metro-border-subtle` | `#242424` | Inner divider / low-contrast hairline (settings rows, counter strips) |
-| `@metro-border` | `--metro-border` | `#2b2b2b` | Structural `1px` divider and inactive control border |
-| `@metro-border-strong` | `--metro-border-strong` | `#333333` | Elevated input and search-bar border |
-| `@metro-accent` | `--metro-accent` | `#0078d4` | Primary active accent (overridden live from `00-accent.css`) |
-| `@metro-accent-hover` | `--metro-accent-hover` | `#1084d8` | Hovered primary accent fill |
-| `@metro-fg-primary` | `--metro-fg-primary` | `#ffffff` | Primary text and active icon foreground |
+| `@metro-border-subtle` | `--metro-border-subtle` / `--border-subtle` | `#242424` | Inner divider / low-contrast hairline (settings rows, counter strips, splitters) |
+| `@metro-border` | `--metro-border` / `--border-struct` | `#2b2b2b` | Structural `1px` divider and inactive control border |
+| `@metro-border-strong` | `--metro-border-strong` / `--border-input` | `#333333` | Elevated input and search-bar border |
+| `@metro-fg-primary` | `--metro-fg-primary` / `--text-primary` | `#ffffff` | Primary text and active icon foreground |
+| `@metro-fg-bright` | `--metro-fg-bright` | `#f0f0f0` | High-contrast body text |
+| `@metro-fg-soft` | `--metro-fg-soft` | `#e0e0e0` | Card headings & button labels |
+| `@metro-fg-body` | `--metro-fg-body` | `#cccccc` | Standard body/code label |
 | `@metro-fg-secondary` | `--metro-fg-secondary` | `#a0a0a0` | Secondary subtitles, metadata, and inactive icons |
 | `@metro-fg-muted` | `--metro-fg-muted` | `#999999` | Muted metadata labels |
-| `@metro-fg-dim` | `--metro-fg-dim` | `#888888` | Dim captions, counter keys, and line locations |
-| `@metro-urgent` | `--metro-urgent` | `#e81123` | Destructive fills/borders, critical battery, window close hover |
+| `@metro-fg-dim` | `--metro-fg-dim` / `--text-muted` | `#888888` | Dim captions, counter keys, and line locations |
+| `@metro-fg-disabled` | `--metro-fg-disabled` / `--text-disabled` | `#666666` | Disabled text & inert labels |
+| `@metro-accent` | `--metro-accent` | `#0078d4` | Primary active accent (overridden live from `00-accent.css`) |
+| `@metro-accent-hover` | `--metro-accent-hover` | `#1084d8` | Hovered primary accent fill |
+| `@metro-urgent` | `--metro-urgent` | `#e81123` | Destructive fills/borders, critical indicators, window close hover |
 | `@metro-urgent-text` | `--metro-urgent-text` | `#ff6b6b` | Error / danger **text** on dark surfaces (readable red) |
-| `@metro-warning` | `--metro-warning` | `#ff8c00` | Warning banners, VU meter high zone, center accent stripe |
-| `@metro-success` | `--metro-success` | `#10893e` | Connected/mounted indicators, right accent stripe |
-| `@metro-telemetry` | `--metro-telemetry` | `#00d8f0` | FFT spectrum bars, PAM verifying state, live OSD metrics |
+| `@metro-urgent-bg` | `--metro-urgent-bg` | `#1f1214` | Destructive inline banner surface |
+| `@metro-urgent-border` | `--metro-urgent-border` | `#4a1c20` | Destructive inline banner hairline |
+| `@metro-warning` | `--metro-warning` | `#ff8c00` | Warning banners, VU meter high zone, modified indicators |
+| `@metro-success` | `--metro-success` | `#10893e` | Connected/mounted/running accent fill & border |
+| `@metro-success-text` | `--metro-success-text` | `#73c991` | Success / diff-added **text** on dark surfaces |
+| `@metro-telemetry` | `--metro-telemetry` | `#00d8f0` | FFT spectrum bars, PAM verifying state, live telemetry metrics |
+| `@metro-magenta` | `--metro-magenta` | `#b4009e` | Private mode, AI agent, DIFF lens, select-mode state |
 
-Use the tokens in `style.css`; do not add new raw hex literals for these roles. Remaining one-off grays (diff tints, syntax colors, the `#202020`/`#1c1c1c` family) are intentionally literal for now and should be folded into this ladder when touched.
+**Live Surface & Glass Token Generation (`theme.toml` → `~/.config/kajo/style.d/00-accent.css`):** `kajo-settings → Theme` exposes 4 curated surface presets (**Aero Charcoal**, **OLED Pitch**, **Frosted Clear**, **Nord Slate**) and live sliders (`glass_tint`, `panel_opacity`, `glass_opacity`, `glass_control_contrast`, `widget_chip_opacity`, `accent_glass_tint`, `surface_base`, `surface_contrast`, `border_opacity`, `secondary_fg_contrast`, `ui_font_family`, and the 4 font size tiers). On startup and save, `shell_theme_sync_from_theme_cfg()` regenerates `00-accent.css` to override `@metro-surface-*` (`0`/`1`/`bg`/`2`/`3`/`4`/`hover`/`active`), `@metro-panel-*`, `@metro-glass-*`, `@metro-border*`, and `@metro-fg-{secondary,muted,dim,disabled}` across all GTK4 apps, while `kajo-web` generates its matching CSS variables in `cef_chrome_state.cc`.
 
-**Live Surface & Glass Token Generation (`theme.toml` → `~/.config/kajo/style.d/00-accent.css`):** `kajo-settings → Theme` exposes 4 curated surface presets (**Aero Charcoal**, **OLED Pitch**, **Frosted Clear**, **Nord Slate**), a live **Glass & Panel Preview** strip, and individual controls (`glass_tint`, `panel_opacity`, `glass_opacity`, `glass_control_contrast`, `widget_chip_opacity`, `accent_glass_tint`, `surface_base`, `surface_contrast`, `border_opacity`, `secondary_fg_contrast`, and `ui_font_family`). On startup (if out of sync) and on save, `shell_theme_sync_from_theme_cfg()` regenerates `~/.config/kajo/style.d/00-accent.css` to override all `@metro-surface-*` (`0`/`1`/`bg`/`2`/`3`/`4`/`hover`), `@metro-panel-bg`, `@metro-panel-chip`, `@metro-glass-*`, `@metro-border{-subtle,,-strong}`, and `@metro-fg-{secondary,muted,dim}` tokens live across all running Kajo applications, and syncs `comp.toml` `[layout].inactive_border_color` (blended with `border_opacity`) and `[effects.glass].tint` (blended with `accent_glass_tint`).
+### 2.2 Canonical Geometry & Spacing Metrics (`05-chrome.css`)
+
+| Element | Canonical Class | Height / Size | Padding | Surface / Border |
+| :--- | :--- | :--- | :--- | :--- |
+| **Window Frame** | `window.kajo-window` | `border-radius: 0px` | `0` | `@metro-surface-bg` / `1px solid @metro-accent` (symmetric) |
+| **Header Bar** | `.kajo-header-bar` | `min-height: 36px` | `4px 10px` (`4px 6px` compact) | `@metro-surface-3` / `border-bottom: 1px solid @metro-border` |
+| **Action Ribbon / Find Bar** | `.kajo-ribbon`, `.kajo-find-bar` | `min-height: 32px` | `4px 10px` | `@metro-surface-2` / `border-bottom: 1px solid @metro-border` |
+| **Footer Status Bar** | `.kajo-status-bar` | `min-height: 24px` | `2px 10px` | `@metro-surface-2` / `border-top: 1px solid @metro-border` |
+| **Toolbar Button** | `button.kajo-tool-btn` | `min-width: 26px; min-height: 26px` | `2px 8px` | `@metro-surface-4` / `1px solid @metro-border` |
+| **Dense Toolbar Button** | `button.kajo-tool-btn.compact` | `min-width: 22px; min-height: 22px` | `1px 6px` | `@metro-surface-4` / `1px solid @metro-border` |
+| **Primary CTA Button** | `button.kajo-btn-primary` | `min-height: 26px` | `2px 12px` | `@metro-accent` / `1px solid @metro-accent` |
+| **Danger Button** | `button.kajo-btn-danger` | `min-height: 26px` | `2px 10px` | `@metro-surface-4` / `1px solid @metro-urgent` (`@metro-urgent` fill on `:hover`) |
+| **Window Close Button** | `button.kajo-close-btn` | `min-width: 26px; min-height: 26px` | `0 6px` | Transparent / borderless (`@metro-urgent` bg + `#ffffff` on `:hover`) |
+| **Segmented Toggle** | `.kajo-seg-group` + `button.kajo-seg-btn` | `min-height: 22px` | `2px 8px` | `@metro-surface-0` / `1px solid @metro-border-strong` (`@metro-accent` active) |
+| **Mode Tab** | `.kajo-mode-tabs` + `button.kajo-mode-tab` | `min-height: 32px` | `0 10px` (`0 6px` compact) | `@metro-surface-3` + `2px solid @metro-accent` bottom bar when active |
+| **Header / Ribbon Search Entry** | `searchentry.kajo-search-entry` | `min-height: 26px` | `2px 8px` | `@metro-surface-1` / `1px solid @metro-border-strong` (`@metro-accent` focus) |
+| **Form Entry** | `window.kajo-window entry` | `min-height: 30px` | `5px 10px` | `@metro-surface-4` / `1px solid @metro-border-strong` |
+| **Sidebar** | `.kajo-sidebar` | `220px` full / `46px` rail | `0` | `@metro-surface-bg` / `border-right: 1px solid @metro-border` |
+| **Split Paned Separator** | `.kajo-paned > separator` | `2px` | `0` | `@metro-border-subtle` (`@metro-accent` on `:hover` / `:active`) |
+| **Inline Banner** | `.kajo-inline-banner` | auto | `8px 12px` | `@metro-surface-3` / `border-left: 3px solid @metro-accent` (`.warn` / `.urgent`) |
 
 ---
 
 ## 3. Typography & Configurable Font Category Sizes
 
-Kajo exposes **4 independent Font Category Size sliders** in `kajo-settings → Theme` (`theme.toml` & `~/.config/kajo/theme-override.css` via `shell_theme_write_override_css()`):
+Kajo enforces `"Fira Code", "FiraCode Nerd Font", monospace` globally (`00-tokens.css`, overridden dynamically if `ui_font_family` is set in `theme.toml`) and exposes **4 independent Font Category Size sliders** in `kajo-settings → Theme` emitted by `shell_theme_write_override_css()` in [`src/theme.c`](file:///home/mikolas/src/Kajo/src/theme.c):
 
-| Category Key (`theme.toml`) | Default (`px`) | Range (`px`) | Target Classes & Selectors |
+| Category Key (`theme.toml`) | Default (`px`) | Range (`px`) | Canonical Classes & Suite Selectors |
 | :--- | :--- | :--- | :--- |
-| `ui_font_size_px` (**Primary Body & Row Titles**) | `14px` | `11–20px` | `.row-title`, `.sidebar-label`, `.navigation-sidebar row`, `.files-list-name`, `.files-tile-title`, `.tile-title`, `entry`, `passwordentry`, `searchentry`, `.shell-launcher-input`, `dropdown > button`, `dropdown listview row`, `button.files-menu-row`, `.shell-launcher-row label`, `.shell-widget`, `.shell-osd-label` |
-| `font_heading_size_px` (**Section & Window Headers**) | `13px` | `10–18px` | `.settings-header-title`, `.shell-popover-title`, `.heading`, `.shell-popover-section-title`, `.settings-section-title`, `.sidebar-category-header` |
-| `font_subtitle_size_px` (**Subtitles, Buttons & Metadata**) | `12px` | `10–18px` | `.row-subtitle`, `.dim-label`, `.shell-popover-subtitle`, `.empty-state-label`, `.shell-device-placeholder`, `popover button`, `window.shell-settings-window button`, `button.files-nav-btn`, `button.player-transport-btn`, `.files-breadcrumb-btn`, `.files-list-meta`, `.files-meta-key`, `.files-meta-val`, `.files-status-text`, `.files-quicklook-textview`, `checkbutton` |
-| `font_badge_size_px` (**Technical Badges & Micro Labels**) | `11px` | `9–16px` | `.shell-popover-badge`, `.files-ctx-shortcut`, `button.files-col-header-btn`, `.tile-subtitle`, `.files-tile-sub`, `.player-timecode`, `.player-stats-text`, `.code-preview-box`, `.process-row`, `.greeter-field-label` |
+| `ui_font_size_px` (**Primary Body & Row Titles**) | `14px` | `11–20px` | `window.kajo-window`, `.kajo-text-body`, `searchentry.kajo-search-entry`, `entry.kajo-entry`, `.row-title`, `.sidebar-label`, `.navigation-sidebar row`, `.files-list-name`, `.files-tile-title`, `entry`, `dropdown > button`, `.shell-widget`, `.shell-osd-label` |
+| `font_heading_size_px` (**Section & Window Headers**) | `13px` | `10–18px` | `.kajo-header-title`, `.kajo-text-heading`, `.settings-header-title`, `.shell-popover-title`, `.heading`, `.settings-section-title`, `.sidebar-category-header`, `.mod-track-title`, `.web-brand-mark` |
+| `font_subtitle_size_px` (**Subtitles, Buttons & Metadata**) | `12px` | `10–18px` | `.kajo-text-sub`, `button.kajo-tool-btn`, `button.kajo-btn-primary`, `button.kajo-btn-danger`, `button.kajo-mode-tab`, `.row-subtitle`, `.dim-label`, `.shell-popover-subtitle`, `window.shell-settings-window button`, `button.files-nav-btn`, `button.viewer-tool-btn`, `button.ide-toolbar-btn`, `button.mod-mode-tab`, `.files-breadcrumb-btn` |
+| `font_badge_size_px` (**Technical Badges, Status Bars & Micro Labels**) | `11px` | `9–16px` | `.kajo-badge`, `.kajo-text-badge`, `.kajo-status-bar`, `button.kajo-seg-btn`, `.shell-popover-badge`, `button.viewer-seg-btn`, `.viewer-status-strip`, `.ide-status-bar`, `.mod-status-bar`, `.amiga-status-bar`, `.files-ctx-shortcut`, `button.files-col-header-btn` |
+
+Note: Font sizes defined inside base stylesheets act as defaults before `00-accent.css` loads or in standalone tests; **every interactive chrome/text class MUST appear in `src/theme.c`** so the user's `theme.toml` sliders scale the entire suite uniformly.
 
 ---
 
-## 4. Canonical Component Inventory
+## 4. Canonical Window Chrome & Component Primitives
 
-### 4.1 Window Chrome & Navigation Bars
-- **Window Root:** `window.shell-settings-window` (`1px solid @metro-accent`, `#141414` background, `0 8px 32px rgba(0,0,0,0.7)` shadow).
-- **Header Bar (`.settings-header-bar`):** Wrapped in `GtkWindowHandle`, `padding: 6px 12px`, `border-bottom: 1px solid #2b2b2b`. Always contains:
-  - Left: App icon + `.settings-header-title` (plus optional compact nav buttons `.files-nav-btn`).
-  - Center: Location breadcrumb bar (`.files-breadcrumb-btn`) or status badge (`.shell-popover-badge`).
-  - Right: View/drawer toggles, `"🗗 FLOAT / TILE"` button, and `.settings-close-btn` (`✕`, `#e81123` on `:hover`).
-- **Secondary Action Ribbon (`.files-action-ribbon`):** `#161616` background, `border-bottom: 1px solid #2b2b2b`, `padding: 5px 12px`, housing context actions (`+ NEW FOLDER`, `+ NEW FILE`, `📋 PASTE`, `👁 HIDDEN`, `⇅ SORT`, `>_ TERMINAL`).
-- **Navigation Sidebar (`.navigation-sidebar`):** `250px` width, `#141414` background, `border-right: 1px solid #2b2b2b`. Selected row uses `background-color: alpha(@metro-accent, 0.80); border-left: 3px solid #ffffff; color: #ffffff;`.
+### 4.1 Window Chrome, Header Slot Order & Responsive Tiers
+Every standalone Kajo window (`window.kajo-window`) uses the exact 3-zone vertical stack (`root_vbox`, `spacing = 0`):
+
+1. **Zone 1 — Header Bar (`.kajo-header-bar` wrapped in `GtkWindowHandle`):**
+   - **Left Slot (Navigation & Identity):** Optional sidebar toggle (`☰`), uppercase `.kajo-header-title`, optional compact nav cluster (`← → ↑ ↻`), and optional live context `.kajo-badge`.
+   - **Center Slot (Context / Mode / Search — `hexpand: TRUE`):** Active path breadcrumb / document filename / mode tabs (`.kajo-mode-tabs`) / centered `GtkSearchEntry` (for filter-driven browsers like Settings & Files).
+   - **Right Slot (Actions & Window Controls — fixed order right-aligned):** Domain primary CTA (`.kajo-btn-primary`), secondary pane/drawer toggles (`.kajo-tool-btn`), **`[🗗 FLOAT / TILE]`** (`.kajo-tool-btn`, calling `niri_toggle_window_floating()`), and **`[✕]`** (`.kajo-close-btn`, **ALWAYS** rightmost).
+2. **Zone 2 — Optional Action Ribbon (`.kajo-ribbon`), Find Bar (`.kajo-find-bar`), & Workspace Canvas:**
+   - Optional secondary contextual bar (`32px`, `@metro-surface-2`) and main workspace container (`hexpand/vexpand: TRUE`).
+3. **Zone 3 — Footer Status Bar (`.kajo-status-bar`):**
+   - Docked `24px` bottom telemetry bar (`@metro-surface-2`, `border-top: 1px solid @metro-border`) holding left state/mode badge, center transient status / active operation progress, and right cursor/selection/time metrics.
+
+#### Standard 3-Tier Column Responsive Breakpoints
+Every desktop app MUST guarantee **`min-width <= 460px`** so Niri `1/3` (`480px`), `1/2` (`710px`), and `2/3` (`1070px`) laptop columns **never clip or add horizontal scrollbars to the window header bar**:
+
+| Tier | Condition | Window Class | Mandatory Header & Layout Adaptation |
+| :--- | :--- | :--- | :--- |
+| **Wide** | `width >= 960px` | *(default)* | Full `.kajo-header-title` (`KAJO <APP>`), full button labels including `🗗 FLOAT / TILE`, full sidebar (`220px`), multi-column inspectors/split enabled. |
+| **Compact** | `640px <= width < 960px` | `.compact-hdr` | Compact padding (`4px 6px`), `btn_float` collapses to `🗗`, non-critical status hints hide, mode tab / ribbon padding tightens while keeping all primary actions single-row. |
+| **Narrow** | `width < 640px` | `.narrow-col` | Short title (`<APP>` without `KAJO` prefix when space requires), left sidebar collapses to icon rail (`46px`) or toggle drawer (`☰`), secondary inspector columns switch to tabs, multi-pane splits degrade to single view unless width `>= 600px`. |
+
+*Deprecated:* Wrapping `.kajo-header-bar` in a horizontal `GtkScrolledWindow` (`kajo-amiga`) or having zero narrow adaptation (`kajo-ide`).
 
 ### 4.2 Buttons
-1. **Standard Button (`button` inside Kajo windows/popovers):**
-   - `#1a1a1a` background, `1px solid #2b2b2b`, `#ffffff` text, `padding: 6px 12px`, `font-size: 11px`, `font-weight: 600`.
-   - `:hover`: `#222222` background, `1px solid @metro-accent`.
-   - `:active` / `.active`: `@metro-accent` background, `#ffffff` text.
-2. **Primary Accent Button (`.action-btn-primary`, `.files-accent-btn`, `.player-transport-btn-primary`):**
-   - `@metro-accent` background, `1px solid @metro-accent`, `#ffffff` bold text (`font-weight: 700`).
-   - `:hover`: `@metro-accent-hover` background.
-3. **Compact Toolbar / Icon Button (`.files-nav-btn`, `.player-transport-btn`):**
-   - `min-width: 28px`, `min-height: 26px`, `padding: 2px 8px`, `#1a1a1a` background, `1px solid #2b2b2b`.
-   - `.active` / `:hover`: `@metro-accent` background and border.
-4. **Destructive / Danger Button (`.action-btn-danger`, `.destructive-action`):**
-   - Default: `#1a1a1a` background (or transparent), `#e81123` text/border.
-   - `:hover`: `#e81123` background, `#e81123` border, `#ffffff` text.
+1. **Standard Action / Nav Button (`button.kajo-tool-btn`):** `#1a1a1a` (`@metro-surface-4`), `1px solid @metro-border`, `min-height: 26px`, `padding: 2px 8px`. `:hover` -> `@metro-surface-hover` + `@metro-accent` border; `.active` / `:checked` -> `@metro-accent` fill. Use `.compact` (`22px`) inside dense telemetry strips.
+2. **Primary Accent CTA (`button.kajo-btn-primary`):** `@metro-accent` fill, `#ffffff` bold (`font-weight: 700`), `:hover` -> `@metro-accent-hover` + `@metro-fg-primary` border.
+3. **Destructive Button (`button.kajo-btn-danger`):** `@metro-surface-4` background, `1px solid @metro-urgent`, `@metro-urgent-text` label; `:hover` -> solid `@metro-urgent` fill + `#ffffff` text.
+4. **Window Close Button (`button.kajo-close-btn`):** Transparent, borderless `26×26px` `✕`; `:hover` -> solid `@metro-urgent` background + `#ffffff` text.
+5. **Segmented Control (`.kajo-seg-group` + `button.kajo-seg-btn`):** Joined toggle group inside `1px solid @metro-border-strong` frame (`@metro-surface-0`, `min-height: 22px`, `@metro-accent` fill when `:checked` / `.active`).
 
 ### 4.3 Form Controls, Sliders & Meters
-- **Text / Search / Password Entries (`.shell-launcher-input`, `.lock-password-entry`, `entry`):**
-  - `#141414` background, `1px solid #2b2b2b`, `0px` radius, `padding: 6px 10px`, `13px` `Fira Code`.
-  - `:focus` / `:focus-within`: `#1a1a1a` background, `1px solid @metro-accent`.
-- **DropDown (`dropdown > button`):**
-  - `#141414` background, `1px solid #2b2b2b`, `0px` radius; popover menu framed by `1px solid @metro-accent`.
-- **Sliders (`scale`, `.player-seek-scale`):**
-  - `trough`: `#262626`, `0px` radius, `min-height: 6px`.
-  - `highlight`: `@metro-accent`, `0px` radius.
-  - `slider`: `#ffffff` with `2px solid @metro-accent` border, `0px` radius (`10×14px` on seek bars, `14×14px` on settings sliders).
-- **Level Bars (`levelbar`, `.files-drive-bar`):**
-  - `trough`: `#262626`, `min-height: 6px`, `0px` radius.
-  - `block.filled`: `@metro-accent` (or 3-zone VU colors: `.low` `#0078d4`, `.high` `#ff8c00`, `.full` `#e81123`).
+- **Opaque Window Search Input (`searchentry.kajo-search-entry`):** `#121212` (`@metro-surface-1`), `1px solid @metro-border-strong`, `min-height: 26px`, `padding: 2px 8px`, `:focus-within` -> `@metro-surface-4` + `@metro-accent` border. **Never** apply glass `.shell-launcher-input` inside opaque app windows.
+- **Standard Form Entry (`window.kajo-window entry`, `passwordentry`):** `#1a1a1a` (`@metro-surface-4`), `1px solid @metro-border-strong`, `min-height: 30px`, `padding: 5px 10px`, `14px` `Fira Code`.
+- **DropDown (`dropdown > button`):** `0px` radius, `@metro-surface-4`, `1px solid @metro-border`; popover framed by `1px solid @metro-accent`.
+- **Sliders (`scale`) & Level Bars (`levelbar`):** `0px` radius throughout (`6px` trough height, `@metro-accent` highlight/fill, semantic 3-zone VU `.low` `@metro-accent`, `.high` `@metro-warning`, `.full` `@metro-urgent`).
 
 #### Switch row vs Toggle card vs Segmented group (choose by what is being set)
 | Control | Use for | Notes |
 | :--- | :--- | :--- |
 | **Switch row** (`kajo-switch` / `GtkSwitch` in a `.widget-row-card`) | A plain on/off preference whose title and subtitle say everything: mute, word wrap, lock on suspend, Wi-Fi power. | `create_action_row(icon, title, subtitle, GtkSwitch)`. |
-| **Toggle card** (`.toggle-card`, a `GtkToggleButton`) | A *feature* with a status line (VRR, Autohide), a possible *unsupported* state, or its own sub-settings. | `create_toggle_card()`. State is `:checked`. A 4px left indicator bar lights with `@metro-accent` when on (dim `@metro-border` when off); the body only gets `alpha(@metro-accent, 0.12)` so title/subtitle keep contrast. Disabled: 45% opacity, bar dim, subtitle states the reason. The panel Control Center quick tiles share this component. |
-| **Segmented group** (`.segmented-group` of `GtkToggleButton`s) | 2–4 short, mutually exclusive choices (Top/Bottom, ICON-ONLY/TEXT-ONLY/FULL, 2/4/8). | `create_segmented_group()`. Longer lists stay `GtkDropDown`. |
+| **Toggle card** (`.toggle-card`, a `GtkToggleButton`) | A *feature* with a status line (VRR, Autohide), a possible *unsupported* state, or its own sub-settings. | `create_toggle_card()`. State is `:checked`. A 4px left indicator bar lights with `@metro-accent` when on (dim `@metro-border` when off); disabled uses 45% opacity + explanation. |
+| **Segmented group** (`.kajo-seg-group` / `.segmented-group`) | 2–4 short, mutually exclusive choices (`PAPER`/`SEPIA`/`DARK`, `TOP`/`BOTTOM`, `ICON-ONLY`/`FULL`). | `create_segmented_group()`. Longer lists stay `GtkDropDown`. |
 
 Never fake an on/off setting with a dropdown, and never ship a toggle that is not backed by real state.
 
 ### 4.4 Cards, Rows, Tables & Context Menus
 - **Section Cards (`.section-card`, `.section-card-left`, `.section-card-center`, `.section-card-right`):**
-  - `#1a1a1a` background, `1px solid #2d2d2d`, optional `4px` left accent border (`@metro-accent`, `#ff8c00`, or `#107c41`).
+  - `@metro-surface-4` (`#1a1a1a`) background, `1px solid @metro-border`, optional `4px` left accent border (`@metro-accent`, `@metro-warning`, or `@metro-success`).
 - **Interactive Control / List Rows (`.widget-row-card`, `.files-list-row`, `.files-menu-row`, `.player-queue-row`):**
-  - `#181818` / `#1a1a1a` background, `1px solid #262626`, `border-left: 3px solid transparent`, `padding: 6px 10px`.
+  - `@metro-surface-3` / `@metro-surface-4` background, `1px solid @metro-border-subtle`, `border-left: 3px solid transparent`, `padding: 6px 10px`.
   - All horizontal children (`icon`, `vbox`, `label`, `button`, `switch`) **MUST** set `valign: GTK_ALIGN_CENTER`.
-  - `:hover`: `#242424` background, `border-color: @metro-accent`.
-  - `:selected` / `.active`: `alpha(@metro-accent, 0.25)` background, `border-color: @metro-accent`, `border-left: 3px solid #ffffff` (or `@metro-accent` in menus).
-- **Files Context & Sort Popovers (`.files-context-popover`, `.files-sort-popover`, `.files-ctx-item`, `.files-ctx-danger`, `.files-ctx-icon`, `.files-ctx-title`):**
-  - Opaque `@metro-surface-bg` (`#141414`) background with `1px solid @metro-accent` border (never translucent glass over dense file grids), `@metro-surface-3` header (`padding: 7px 10px`) using `.files-ctx-title` (`12px` bold, un-uppercased, `GTK_ALIGN_FILL` + `xalign: 0.0`), and compact `.shell-popover-body` (`padding: 4px 6px`).
-  - Action rows use flat `button.files-ctx-item` (`12px`, `min-height: 20px`, `padding: 3px 10px`, transparent background, `@metro-accent` fill on `:hover`) with `14px` monochrome symbolic `.files-ctx-icon` and right-aligned `.files-ctx-shortcut`; destructive actions add `.files-ctx-danger` (`@metro-urgent-text`, `@metro-urgent` fill on `:hover`).
-- **Sortable Table Column Headers (`.files-list-header`, `button.files-col-header-btn`):**
-  - `#181818` header bar with clickable `11px` uppercase column buttons (`NAME ▲`, `SIZE`, `TYPE`, `MODIFIED`). Active sort column has `color: @metro-accent; border-bottom: 2px solid @metro-accent;`.
-- **Metro Tile Grid Cards (`.files-tile-card`, `.files-tile-folder`):**
-  - `136×114px` tile in `#1a1a1a` with `1px solid #2b2b2b`; folders carry `border-top: 2px solid @metro-accent`. Selected tile uses `alpha(@metro-accent, 0.26)` and `1px solid @metro-accent`.
+  - `:hover`: `@metro-surface-hover`, `border-color: @metro-accent`.
+  - `:selected` / `.active`: `alpha(@metro-accent, 0.25)` background, `border-color: @metro-accent`, `border-left: 3px solid @metro-fg-primary`.
+- **Inline Reveal Banners (`.kajo-inline-banner`):** Used for confirmations, prompts, unlock bars, and archive notices (`@metro-surface-3`, `border-left: 3px solid @metro-accent`; add `.warn` for passphrase/warning or `.urgent` for delete/trash).
+- **Files Context & Sort Popovers (`.files-context-popover`, `.files-sort-popover`, `.files-ctx-item`, `.files-ctx-danger`):**
+  - Opaque `@metro-surface-bg` (`#141414`) background with `1px solid @metro-accent` border (never translucent glass over dense file grids), `@metro-surface-3` header (`padding: 7px 10px`), and flat `button.files-ctx-item` rows (`@metro-accent` hover fill; `.files-ctx-danger` `@metro-urgent-text` / `@metro-urgent` hover).
 
-### 4.5 File Explorer (`kajo-files`) Places Sidebar, Volumes & Inline Prompts
+---
+
+## 5. Canonical Search & Filter Interaction Contract
+
+Search and filtering across Kajo apps must follow **exactly one of three clearly distinguished UI patterns** so the user always knows whether typing narrows the current list, searches inside a document, or recursively searches disk trees:
+
+| Pattern | Trigger & Escape Behavior | Visual Widget & Placeholder | Exact Semantics |
+| :--- | :--- | :--- | :--- |
+| **1. In-View Filter** | `Ctrl+F` focuses the filter `GtkSearchEntry`; `Esc` clears non-empty query or blurs back to content (`GtkListView` / `GtkGridView`). | Persistent `searchentry.kajo-search-entry` in header or pane toolbar. Placeholder: `"Filter…"` (never label a single-dir filter `"Search"`). | Instant client-side substring/glob match on currently loaded items (`kajo-settings`, `kajo-files` quick filter, `kajo-mod` playlist & folder view). |
+| **2. Recursive Directory / Workspace Search (`kajo-files`, `kajo-ide`, `kajo-amiga`)** | `Ctrl+Shift+F` (or scope toggle `[ THIS FOLDER | SUBFOLDERS ]` beside `kajo-files` `search_entry`). `Esc` cancels active async traversal and returns to filter/directory view. | Async cancellable walk (skipping `.git`/excluded dirs when configured) showing relative subpath matches + match count badge; `Enter` opens/jumps to match. | Mandatory for `kajo-files`: **`kajo-files` MUST provide real recursive subfolder search** alongside single-folder filter, toggled cleanly via scope pills. |
+| **3. In-Document Find (`kajo-viewer`, `kajo-web`, non-modal code Find)** | `Ctrl+F` opens and focuses `.kajo-find-bar`; `Enter` / `F3` next match; `Shift+Enter` / `Shift+F3` prev match; `Esc` closes `.kajo-find-bar` and returns focus to document. | Hidden `.kajo-find-bar` directly above document canvas: `FIND:` tag + `.kajo-entry` + `[Aa]` case toggle + `N / M` counter badge + `[▲] [▼]` + `[✕]`. | Preserves clean canvas until invoked; highlights all matches and scrolls current match into view. |
+
+*Domain Note (`kajo-ide`):* In modal Vim-like editing (`NORMAL` mode), `/` activates interactive incremental buffer search (`IDE_ACTION_SEARCH_OPEN`); `Ctrl+F` / `Ctrl+B` keep half/full-page scroll inside editor views unless unified cleanly, while `Ctrl+Shift+F` ALWAYS opens project search.
+
+---
+
+## 6. Canonical Global Keyboard Shortcut Contract
+
+Every standalone desktop application must bind this core table cleanly. Single-character hotkeys (`Space`, `1`–`4`, `r`, `j`/`k`) **MUST NEVER** steal keystrokes while a `GtkEditable` / `GtkEntry` / `GtkSearchEntry` / text input has focus.
+
+| Shortcut | Canonical Suite Action | Required Behavior / Modal Domain Exception |
+| :--- | :--- | :--- |
+| **`Ctrl+Q`** | Quit / Close Window | MUST close the active window cleanly in **every** standalone app (`settings`, `files`, `viewer`, `player`, `mod`, `ide`, `amiga`, `web`). |
+| **`Ctrl+W`** | Close Current Document / Tab (or Window if single-view) | Closes buffer/tab (`kajo-ide`, `kajo-amiga`, `kajo-web`); closes single-document window (`kajo-viewer`, `kajo-player`). In `kajo-ide` NORMAL mode pane cycling moves to `Space w w` (conflict removal target). |
+| **`Ctrl+F`** | Filter / Find in Current View | Focuses filter (`settings`, `files`, `files_chooser`, `mod` active pane filter) or opens `.kajo-find-bar` (`viewer`, `web`). (`kajo-ide` modal pager/search documented explicitly). |
+| **`Ctrl+Shift+F`** | Global / Recursive Search | Recursive folder search (`kajo-files`), workspace search (`kajo-ide`, `kajo-amiga`). |
+| **`Esc`** | Layered Dismiss / Cancel | Dismisses in strict priority order: 1) popup/Quick Look/completion overlay, 2) active inline prompt/auth/find bar, 3) clears active search/filter text & returns focus to canvas, 4) cancels active background operation. |
+| **`Ctrl+B`** | Toggle Left Sidebar / Rail | Toggles left navigation/places/tree/tab rail in **all** apps with a left sidebar (`settings`, `files`, `viewer`, `mod` Explorer tree, `web`, `ide`, `amiga`). (`kajo-amiga` Build moves exclusively to `Ctrl+Shift+B` or `F7`, freeing `Ctrl+B` for sidebar consistency). |
+| **`Ctrl+I`** | Toggle Right Inspector Drawer | Toggles right inspector/telemetry pane (`files`, `viewer`, `player` stats, `amiga` hardware inspector). |
+| **`Ctrl+O`** | Open File / Folder / Project | Opens portal chooser (`files_chooser`) in `player`, `viewer`, `mod`, `ide`, `amiga`. |
+| **`Ctrl+L`** | Focus Location / URI / Address Bar | Focuses path/URI entry in `files`, `files_chooser`, `web`. |
+| **`Ctrl+,`** | Open App Settings | Opens `kajo-settings --page <app>` or in-app settings dialog across `files`, `player`, `mod`, `web`, `ide`, `amiga`, `viewer`. |
+| **`Alt+Left` / `Alt+Right`** | Navigation History Back / Forward | Consistent across `files`, `viewer`, `web`, `ide`, `amiga` (`kajo-mod` uses `Alt+Up/Down` or `[/]` for subsongs so Explorer folder history can use `Alt+Left/Right`). |
+| **`Alt+Up` / `Backspace`** | Parent Folder Up | Navigates up one directory in `files`, `files_chooser`, `mod` Explorer. |
+| **`Ctrl+R` / `F5`** | Reload / Refresh View | Reloads directory/document/tab (`files`, `viewer`, `web`); in IDEs (`kajo-ide`, `kajo-amiga`) `F5` is **Debug Run** and `Ctrl+R` is reload. |
+| **`Ctrl+1`..`Ctrl+4`** | Switch Primary View / Mode | Standard chord (`files` Grid/List, `mod` Deck/Playlist/Library/Split, `viewer` subviews). Single-digit `1`..`4` may stay as bare-key convenience ONLY when `!is_text_input_focused()`. |
+| **`Ctrl++` / `Ctrl+-` / `Ctrl+0`** | Zoom In / Out / Reset | Font/page/canvas zoom across `ide`, `amiga`, `viewer`, `web`. |
+| **`F1`** | Shortcuts & Help Overlay | Opens unified keybinding cheat-sheet / Help Palette across every standalone app. |
+| **`Space`** | Quick Look / Play-Pause Toggle | `Space` toggles Quick Look (`files`, `files_chooser`) or Play/Pause (`player`, `mod`) **strictly when `!is_text_input_focused()`**. |
+
+---
+
+## 7. Canonical Iconography Standard
+
+1. **Vector / Symbolic First:** Interactive toolbar buttons, header actions, and menu rows **MUST** use crisp `16×16px` monochrome stroke SVGs or GTK symbolic icons that inherit `currentColor` (`@metro-fg-*`), ensuring crisp rendering across DPI scales and color accents.
+2. **Ad-hoc Color Emoji Deprecation:** Do **not** add new multi-color system Emoji (`📁`, `🎹`, `🎬`, `🌲`, `🐞`, `🔍`) inside buttons or titles; replace existing mixed Emoji/Unicode icons during app conformance migrations with symbolic icons or clean monochrome geometric glyphs.
+3. **Standard Glyph Mapping (until all apps share symbolic SVG assets):**
+
+| Action | Symbolic Icon / Glyph | Action | Symbolic Icon / Glyph |
+| :--- | :--- | :--- | :--- |
+| Back / Forward / Up | `←` / `→` / `↑` (`go-previous/next/up-symbolic`) | Reload / Refresh | `↻` (`view-refresh-symbolic`) |
+| Sidebar / Menu Toggle | `☰` (`sidebar-show-symbolic`) | Search / Find | `⌕` / `edit-find-symbolic` |
+| Float / Tile | `🗗` (monochrome window-swap glyph) | Close | `✕` (`window-close-symbolic`) |
+| Settings | `⚙` (`emblem-system-symbolic`) | Inspector | `ⓘ` (`dialog-information-symbolic`) |
+
+---
+
+## 8. Conformance Enforcement (`scripts/audit.sh design`) & Migration Scope
+
+- Run `./scripts/audit.sh design` to validate:
+  1. **Manifest vs GResource Parity (Hard Gate — Exit 1 on fail):** Every `@import url("styles/<file>")` in [`data/defaults/style.css`](file:///home/mikolas/src/Kajo/data/defaults/style.css) MUST be embedded in [`data/resources.gresource.xml`](file:///home/mikolas/src/Kajo/data/resources.gresource.xml).
+  2. **Zero-Radius Invariant (Hard Gate — Exit 1 on fail):** Any `border-radius` other than `0px` outside `window.osk-window` / `.osk-key` (`3px`) fails the check.
+  3. **Token, Cross-Engine, Chrome & Shortcut Drift Baseline Report:** Reports remaining raw hex literals outside `00-tokens.css`, `kajo-web` token parity against `00-tokens.css`, deprecated `border-top: 3px` overrides, `.settings-close-btn` overrides, and missing global shortcuts (`Ctrl+Q`, `Ctrl+F`, `Ctrl+B`) per app.
+- **Current Migration Status:** `00-tokens.css`, `05-chrome.css`, `src/theme.c`, `docs/design_system.md`, and `docs/ui-gallery.html` define the authoritative v2 contract. Existing apps (`kajo-files`, `kajo-viewer`, `kajo-mod`, `kajo-ide`, `kajo-amiga`, `kajo-player`, `kajo-web`, `kajo-settings`) still carry legacy classes and per-app deviations until migrated in follow-up conformance branches.
+
+---
+
+## 9. Suite Application & Component Specifications
+
+### 9.1 File Explorer (`kajo-files`) Places Sidebar, Volumes & Inline Prompts
 - **Places & Volumes Sidebar (`.files-sidebar`, `230px` width):**
   - Grouped by uppercase `.sidebar-category-header` (`PLACES`, `PINNED FOLDERS`, `DEVICES & DRIVES`, `NETWORK`).
   - **Pinned Folders (`PINNED FOLDERS`):** Shown conditionally **only when at least one folder is pinned** (persisted in `files.toml` under `[pinned] folders = [...]`). Folders can be pinned/unpinned from their context menu (only exposed for folders, never regular files); each pinned sidebar row accepts Drag-and-Drop and provides a compact `✕` unpin button (`.files-eject-btn`).
@@ -166,7 +258,7 @@ Never fake an on/off setting with a dropdown, and never ship a toggle that is no
 - **Drag-and-Drop Feedback (`.files-drop-target-hover`, `.files-dnd-badge`):**
   - Drop targets (Grid/List canvas, folder tiles/rows, breadcrumb segments, Places/Drives/Trash sidebar rows) highlight with `alpha(@metro-accent, 0.22)` background and `1px solid @metro-accent` border; outbound drags display a monospace `.files-dnd-badge` (`@metro-surface-3`, `1px solid @metro-accent`).
 
-### 4.6 Kajo IDE (`kajo-ide`) Code Canvas, Tree Explorer, Diff & Debugger Components
+### 9.2 Kajo IDE (`kajo-ide`) Code Canvas, Tree Explorer, Diff & Debugger Components
 - **Buffer Tab Ribbon (`.ide-tab-ribbon`, `.ide-tab-pill`):**
   - `#161616` strip with `1px solid #2b2b2b` bottom border. Each `.ide-tab-pill` displays `[1..9]` index, file icon, filename, state badge (`●` dirty in `@metro-accent`, `⚡` reloaded in `#00d8f0`, `⚠` collision in `#e81123`), and `×` close button. Active tab uses `#101010` background and `border-top: 2px solid @metro-accent`.
 - **Disk Conflict Resolution Banner (`.ide-conflict-bar`) & Conditional Breakpoint Bar (`.ide-cond-bp-bar`):**
@@ -191,7 +283,7 @@ Never fake an on/off setting with a dropdown, and never ship a toggle that is no
 - **Call-Depth Code Strip (`.ide-strip-toolbar`, `.ide-strip-spine`, `.ide-strip-col-d0/d1/d2`, `.ide-strip-peek-code`):**
   - Opt-in `60% | 25% | 15%` spatial workspace (`Space t s`): far-left `28px` Ancestor Spine (`.ide-strip-spine-pill`), `60%` leftmost live `GtkSourceView` (`D0`, optional top `30%` `.ide-strip-pin-pane` & soft `#0a0a0a` out-of-scope veil), `25%` vertically scrollable Peekish `D+1` target list (`.in-band` `2px` accent rail, `.active-peek` 5-line syntax preview, amber `.ide-strip-resync-btn` on manual scroll), `15%` compact `D+2` Micro-Tiles, live Cairo Bezier dependency bridges, and 4 color-coded Lens buttons (`.lens-calls` `#0078d4`, `.lens-types` `#00d8f0`, `.lens-impact` `#ffb900`, `.lens-diff` `#b4009e`). Full interactive specimens in `docs/kajo-ide-strip-mockup.html` and `docs/kajo-ide-strip-storyboard.html`.
 
-### 4.7 Full Graphical Markdown & Cairo Vector Mermaid Components (`.ide-md-document`)
+### 9.3 Full Graphical Markdown & Cairo Vector Mermaid Components (`.ide-md-document`)
 - **Document Typography & Inline Code:**
   - Rendered as native GTK4 widgets (never terminal ASCII art). Headings `.ide-md-h1` (`22px` bold, `1px solid #2b2b2b` bottom border), `.ide-md-h2` (`18px`), `.ide-md-h3` (`15px`), proportional body text (`14px`, `#dddddd`), and `.ide-md-code-inline` (`Fira Code` `12px`, `#00d8f0` on `#1e1e1e`, `1px solid #333333`, `padding: 1px 5px`).
 - **GitHub-Flavored Callout Alert Cards (`.ide-md-alert`):**
@@ -203,7 +295,7 @@ Never fake an on/off setting with a dropdown, and never ship a toggle that is no
 - **Cairo Vector Mermaid Diagram Card (`.ide-mermaid-card`, `.ide-mermaid-canvas`):**
   - Anti-aliased vector graph canvas (`#101010` background, `1px solid #2b2b2b`) with a top `.ide-mermaid-toolbar` (`[ 🔍− ] [ 100% ] [ 🔍+ ] [ ⛶ FIT ] [ 💾 EXPORT SVG ] [ 📷 EXPORT PNG ]`). Nodes render as crisp Metro boxes (`#181818` fill, `1.5px` `@metro-accent` or semantic stroke) connected by Cubic Bézier vector paths; clicking any node jumps the editor cursor to its source line.
 
-### 4.8 Retro Amiga, C64 SID & Tracker Music Player (`kajo-mod`) Components (v3 Explorer + Vertical Split)
+### 9.4 Retro Amiga, C64 SID & Tracker Music Player (`kajo-mod`) Components (v3 Explorer + Vertical Split)
 - **Zero-Overlay Persistent Transport + Multi-View Architecture:**
   - **Window & Column Breakpoints:** Default `1070×856` (`75%` column on `1440×900` displays). Vertical **`⬒ SPLIT 4`** (Explorer Library top ~`58%` + Full-Width Playlist bottom ~`42%`) works down to `600px` (`50%` `710px` and `75%` `1070px`), falling back below `600px` (`33%` `480px`) to the last selected single-pane view (`LIBRARY` or `PLAYLIST`). Below `760px`, the `DECK` inspector collapses from 2 columns to segmented tabs; below `650px`, the playlist `SUB` column hides; below `560px`, the Explorer shows a compact `📁 TREE` toggle in `.mod-crumb-bar` to hide/show `.mod-exp-tree-pane`.
   - **Header Mode Tabs (`.mod-mode-tabs`, `.mod-mode-tab`):** Frameless `34px` title bar hosting `📊 DECK 1`, `📋 PLAYLIST [N] 2`, `🗂 LIBRARY 3`, and `⬒ SPLIT 4` (active bottom border `2px solid @metro-accent`), switching cleanly via clicks or keys `1`–`4`.
@@ -211,7 +303,7 @@ Never fake an on/off setting with a dropdown, and never ship a toggle that is no
   - **Full-Height `DECK` View (`.mod-deck-view`):** 6-column telemetry grid (`.mod-counter-strip`), gated 60 FPS Oscilloscope + 16-Band FFT (`.mod-scope-deck`, `.mod-channel-pill` `[M]`/`[S]` pills), `.mod-dsp-strip` (`FLT`, `LED`, `SID`, `SEP%`, `TEMPO×`), and `.mod-pane-card` Samples/`$D400` + STIL/`.NFO` inspector.
   - **2-Pane Windows-Explorer `LIBRARY` (`.mod-roots-strip`, `.mod-explorer-paned`, `listview.mod-exp-tree-list`, `listview.mod-exp-content-list`) & Full-Width `PLAYLIST` (`.mod-pl-listbox`):** Left pane navigates folders & `.lha`/`.zip` containers only (`kajo_mod_library_list_containers()`); right pane shows clickable breadcrumbs + `[▶ PLAY ALL]` / `[+ ALL]` batch bar + flat zero-indentation subfolders/tracks (`▶` Append & Play, `+` Enqueue). Single-click in Playlist selects rows without interrupting playback; double-click/`Enter` activates or **Append & Play**s. Pinned library roots persist in `mod.toml` `[library] roots = [...]`, and `.cus`/`.cust`/`.custom` + all 179 UADE `eagleplayer.conf` formats resolve lazily (`⚡ LAZY FS`).
 
-### 4.9 System & Suite Settings (`kajo-settings`) Scalable Niri Column Architecture
+### 9.5 System & Suite Settings (`kajo-settings`) Scalable Niri Column Architecture
 - **Interactive Reference:** [`docs/kajo-settings-mockup.html`](file:///home/mikolas/src/Kajo/docs/kajo-settings-mockup.html)
 - **3-Tier Niri Column Reflow (`540px` / `814px` / `1088px` / `1634px`, strict `min-width <= 480px`):**
   - **Narrow Column ($< 720\text{px}$ — Niri `1/3` `0.33333` column at `~540px`):** Left navigation compacts to a **`46px` Icon Rail** (`.navigation-sidebar`, toggleable via `[☰]` in `.settings-header-bar`) so all **14 pages** remain 1-click accessible without a mobile "Back" drill-down, leaving `~494px` for the 1-column card canvas.
@@ -224,7 +316,7 @@ Never fake an on/off setting with a dropdown, and never ship a toggle that is no
   4. **Zone 4 (`vexpand: FALSE`, `36px`):** Docked **Action & Persistence Footer Bar** (`.settings-footer-bar`) pinned at the bottom of the viewport with live dirty/saved status indicator, page secondary action, `[ ↺ REVERT ]`, and `[ ✓ SAVE & APPLY ]`.
 - **14 Modular Pages:** `displays`, `network`, `bluetooth`, `audio`, `theme`, `panel`, `widgets`, `notifications`, `niri`, `ide`, `mod`, `web`, **`amiga` (`Kajo Amiga`)**, and `about`.
 
-### 4.10 Wayland Panel Bar, Widget Chips, 3-Zone Popovers & OSD (`kajo`)
+### 9.6 Wayland Panel Bar, Widget Chips, 3-Zone Popovers & OSD (`kajo`)
 - **Panel Container (`window.shell-panel`, `#panel-container`, `.shell-panel-left`, `.shell-panel-center`, `.shell-panel-right`):**
   - `@metro-panel-bg` (`rgba(18, 18, 18, 0.58)`) surface with `1px` subtle edge hairlines and `0px` corner radius.
   - When hidden in OLED smart autohide mode (`#panel-container.autohide-hidden`), background uses `rgba(0, 0, 0, 0.01)` (never `transparent` or `opacity: 0`) so Wayland pointer/touch enter events fire reliably on the `2px` trigger strip.
@@ -247,7 +339,7 @@ Never fake an on/off setting with a dropdown, and never ship a toggle that is no
   - `.shell-osd-card` (`240×48px`) centers icon, `0px`-radius `@metro-accent` `levelbar`, and tabular `.shell-osd-label` (`GTK_ALIGN_CENTER`).
   - `.shell-notification-card` uses `1px solid @metro-accent` + `4px` left bar (`@metro-urgent` when `urgency == 2` via `.critical` in both live overlay toasts and notification history) and compact `.popover-dismiss-btn` (`✕`, `@metro-urgent` hover).
 
-### 4.11 Kajo Web (`kajo-web`) Standalone Browser & Zero-Jump Tab Rail
+### 9.7 Kajo Web (`kajo-web`) Standalone Browser & Zero-Jump Tab Rail
 - **Alloy Views + Aero + Metro Chrome (`kajo-chrome://ui/*`, `src/web_cef/`):**
   - `kajo-web` runs as a frameless Chromium/CEF Alloy Views host window whose chrome views (`topbar.html`, `rail.html`, `overlay.html`) synchronize dynamically with live `theme.toml` `@metro-*` CSS variables (`--metro-accent`, `--metro-surface-*`, `ui_font_family`, all 4 typography sizes `ui_font_size_px`, `font_heading_size_px`, `font_subtitle_size_px`, `font_badge_size_px`, dynamic `--metro-topbar-h`/`--metro-ctrl-h`/`--metro-icon-size`, `0px` corner radius, `1px` borders).
   - Private windows display a magenta `[ 🕶 PRIVATE ]` chip and border highlight; standard profile windows tint the `1px` frame and profile dot when `profile_border_accent = true`.
@@ -261,7 +353,7 @@ Never fake an on/off setting with a dropdown, and never ship a toggle that is no
   - Shield (per-site allowlist + `kajo://adblock`), **Downloads** (active progress bars, speed/MB, Pause/Resume/Cancel, Open File/Folder, plus `kajo://downloads`), and **Profile Switcher** popovers follow Kajo's 3-zone Aero + Metro geometry inside `overlay.html`, alongside inline `Ctrl+F` Find Bar, `Ctrl+K` Command & Tab Palette, Startup Profile Picker, and themed internal pages (`kajo://newtab`, `kajo://history`, `kajo://bookmarks`, `kajo://adblock`, `kajo://permissions`, `kajo://downloads`, `kajo://gpu`, `kajo://crashed`, `kajo://about`).
   - Specification: [`docs/spec_kajo_web.md`](file:///home/mikolas/src/Kajo/docs/spec_kajo_web.md).
 
-### 4.12 Kajo Viewer (`kajo-viewer`) Document & Image Chrome
+### 9.8 Kajo Viewer (`kajo-viewer`) Document & Image Chrome
 - **Frameless Aero + Metro Read-Only Window (`.shell-viewer-window`, `data/defaults/styles/55-viewer.css`):**
   - 34px `GtkWindowHandle` top bar (`▤ KAJO VIEWER`, active filename, format/size `.shell-popover-badge`, `📂 OPEN`, `🗗 FLOAT / TILE`, close button).
   - 36px **Contextual Mode Ribbon** (`.viewer-mode-ribbon`) switching controls between PDF (`1P`/`2P SPREAD`, `FIT W`/`FIT P`/`100%`, `90°`, `PAPER`/`SEPIA`/`DARK`), Markdown (`NARROW`/`COMFORT`/`FULL`, `A-`/`A+`, `RAW SOURCE`, `🔒 READ-ONLY`, `✎ OPEN IN IDE`), and Image (`PREV`/`NEXT`, `FIT`/`1:1`/`FILL`, `90°`, `FLIP`, `ALPHA`, `STRIP`, `COPY`) using `.viewer-seg-group` / `.viewer-seg-btn` and `.viewer-tool-btn` (`0px` corners).
@@ -269,7 +361,7 @@ Never fake an on/off setting with a dropdown, and never ship a toggle that is no
   - Opt-in inline `Ctrl+F` Find bar & Encrypted PDF unlock bar (`.viewer-inline-bar`, `.warn`), recessed `#101010` document canvas (`.viewer-canvas-scroll`), optional bottom filmstrip (`.viewer-filmstrip`), and 26px telemetry strip (`.viewer-status-strip`).
   - Specification: [`docs/spec_kajo_viewer.md`](file:///home/mikolas/src/Kajo/docs/spec_kajo_viewer.md) & interactive mockup [`docs/kajo-viewer-mockup.html`](file:///home/mikolas/src/Kajo/docs/kajo-viewer-mockup.html).
 
-### 4.13 Kajo Amiga (`kajo-amiga`) 68000 IDE & Hardware Inspector Chrome
+### 9.9 Kajo Amiga (`kajo-amiga`) 68000 IDE & Hardware Inspector Chrome
 - **Frameless Aero + Metro Window (`.shell-amiga-window`, `data/defaults/styles/85-amiga.css`):**
   - Top bar with `📁 PROJ` workspace menu, `🌲 TREE`, target/profile dropdowns + mismatch badge (`.amiga-compat-warn`), `BUILD`/`DEBUG`/`STOP`/`ATTACH`/`↻ SNAP`, `FLOAT / TILE`, and close button.
   - 2-row scrollable 68000 CPU register & beam strip (`.amiga-cpu-strip`, `.amiga-reg-chip`, `.amiga-sr-pill`, `.amiga-beam-meta`) with amber `.amiga-reg-changed` highlights and checkpoint triggers.

@@ -442,6 +442,9 @@ append_override_css_tokens_from_cfg(GString *css, const KajoThemeCfg *cfg,
     int sh_r  = clamp_u8(sr + (int)lround(14.0 * surf_c));
     int sh_g  = clamp_u8(sg + (int)lround(14.0 * surf_c));
     int sh_b  = clamp_u8(sb + (int)lround(14.0 * surf_c));
+    int sa_r  = clamp_u8(sr + (int)lround(20.0 * surf_c));
+    int sa_g  = clamp_u8(sg + (int)lround(20.0 * surf_c));
+    int sa_b  = clamp_u8(sb + (int)lround(20.0 * surf_c));
     int bds_r = clamp_u8(sr + (int)lround(16.0 * surf_c));
     int bds_g = clamp_u8(sg + (int)lround(16.0 * surf_c));
     int bds_b = clamp_u8(sb + (int)lround(16.0 * surf_c));
@@ -457,6 +460,7 @@ append_override_css_tokens_from_cfg(GString *css, const KajoThemeCfg *cfg,
     int sec_v = CLAMP((int)lround(160.0 * fg_sec_c + sheer_boost), 96, 238);
     int mut_v = CLAMP((int)lround(153.0 * fg_sec_c + sheer_boost), 90, 230);
     int dim_v = CLAMP((int)lround(136.0 * fg_sec_c + sheer_boost), 76, 214);
+    int dis_v = CLAMP((int)lround(102.0 * fg_sec_c + sheer_boost * 0.5), 60, 176);
 
     char f_panel[32], f_chip[32], f_glass[32], f_well[32], f_hdr[32], f_ctrl[32], f_hov[32], f_gbdr[32], f_bdr[32];
     g_ascii_formatd(f_panel, sizeof(f_panel), "%.3f", panel_op);
@@ -486,12 +490,14 @@ append_override_css_tokens_from_cfg(GString *css, const KajoThemeCfg *cfg,
     g_string_append_printf(css, "@define-color metro-surface-3 #%02x%02x%02x;\n", s3_r, s3_g, s3_b);
     g_string_append_printf(css, "@define-color metro-surface-4 #%02x%02x%02x;\n", s4_r, s4_g, s4_b);
     g_string_append_printf(css, "@define-color metro-surface-hover #%02x%02x%02x;\n", sh_r, sh_g, sh_b);
+    g_string_append_printf(css, "@define-color metro-surface-active #%02x%02x%02x;\n", sa_r, sa_g, sa_b);
     append_border_token(css, "metro-border-subtle", bds_r, bds_g, bds_b, border_op, f_bdr);
     append_border_token(css, "metro-border",        bd_r,  bd_g,  bd_b,  border_op, f_bdr);
     append_border_token(css, "metro-border-strong", bdh_r, bdh_g, bdh_b, border_op, f_bdr);
     g_string_append_printf(css, "@define-color metro-fg-secondary #%02x%02x%02x;\n", sec_v, sec_v, sec_v);
     g_string_append_printf(css, "@define-color metro-fg-muted #%02x%02x%02x;\n", mut_v, mut_v, mut_v);
-    g_string_append_printf(css, "@define-color metro-fg-dim #%02x%02x%02x;\n\n", dim_v, dim_v, dim_v);
+    g_string_append_printf(css, "@define-color metro-fg-dim #%02x%02x%02x;\n", dim_v, dim_v, dim_v);
+    g_string_append_printf(css, "@define-color metro-fg-disabled #%02x%02x%02x;\n\n", dis_v, dis_v, dis_v);
 
     g_autofree gchar *safe_font = cfg ? sanitize_css_font_family(cfg->ui_font_family) : NULL;
     if (safe_font && g_ascii_strcasecmp(safe_font, "Fira Code") != 0) {
@@ -577,6 +583,8 @@ shell_theme_write_override_css_internal(const KajoThemeCfg *cfg,
     /* 1. Primary Body, Controls & Row Titles */
     g_string_append_printf(css,
         "window.shell-settings-window,\n"
+        "window.kajo-window,\n"
+        ".kajo-text-body,\n"
         "window.shell-panel,\n"
         ".shell-popover,\n"
         ".row-title,\n"
@@ -589,6 +597,8 @@ shell_theme_write_override_css_internal(const KajoThemeCfg *cfg,
         "window.shell-settings-window entry,\n"
         "window.shell-settings-window passwordentry,\n"
         "window.shell-settings-window searchentry,\n"
+        "window.shell-settings-window searchentry.kajo-search-entry,\n"
+        "window.shell-settings-window entry.kajo-entry,\n"
         "popover entry,\n"
         "popover passwordentry,\n"
         "popover searchentry,\n"
@@ -621,11 +631,14 @@ shell_theme_write_override_css_internal(const KajoThemeCfg *cfg,
     /* 2. Section & Window Headers */
     g_string_append_printf(css,
         "window.shell-settings-window .settings-header-title,\n"
+        "window.shell-settings-window .kajo-header-title,\n"
+        ".kajo-text-heading,\n"
         ".shell-popover-title,\n"
         ".heading,\n"
         ".shell-popover-section-title,\n"
         ".settings-section-title,\n"
         "window.shell-settings-window .sidebar-category-header,\n"
+        "window.shell-mod-window .mod-track-title,\n"
         "window.shell-lock-window .lock-date-label,\n"
         "window.shell-screensaver-window .screensaver-date-label,\n"
         "window.shell-web-window .web-brand-mark,\n"
@@ -638,6 +651,7 @@ shell_theme_write_override_css_internal(const KajoThemeCfg *cfg,
     g_string_append_printf(css,
         ".row-subtitle,\n"
         ".dim-label,\n"
+        ".kajo-text-sub,\n"
         ".shell-popover-subtitle,\n"
         ".empty-state-label,\n"
         ".shell-device-placeholder,\n"
@@ -646,8 +660,18 @@ shell_theme_write_override_css_internal(const KajoThemeCfg *cfg,
         "popover button.files-nav-btn,\n"
         "popover button.player-transport-btn,\n"
         "window.shell-settings-window button.files-nav-btn,\n"
+        "window.shell-settings-window button.kajo-tool-btn,\n"
+        "window.shell-settings-window button.kajo-btn-primary,\n"
+        "window.shell-settings-window button.kajo-btn-danger,\n"
+        "window.shell-settings-window button.kajo-mode-tab,\n"
         "window.shell-settings-window button.player-transport-btn,\n"
         "window.shell-settings-window menubutton.files-nav-btn > button,\n"
+        "window.shell-viewer-window button.viewer-tool-btn,\n"
+        "window.shell-viewer-window .viewer-hdr-filename,\n"
+        "window.shell-ide-window button.ide-toolbar-btn,\n"
+        "window.shell-ide-window .ide-header-breadcrumb,\n"
+        "window.shell-mod-window button.mod-mode-tab,\n"
+        "window.shell-mod-window .mod-track-sub,\n"
         "window.shell-files-window .files-breadcrumb-btn,\n"
         "window.shell-files-window .files-list-meta,\n"
         "window.shell-files-window .files-meta-key,\n"
@@ -676,6 +700,15 @@ shell_theme_write_override_css_internal(const KajoThemeCfg *cfg,
     gint web_badge_px = MAX(badge_px, 11);
     g_string_append_printf(css,
         ".shell-popover-badge,\n"
+        ".kajo-badge,\n"
+        ".kajo-text-badge,\n"
+        "window.shell-settings-window .kajo-status-bar,\n"
+        "window.shell-settings-window button.kajo-seg-btn,\n"
+        "window.shell-viewer-window button.viewer-seg-btn,\n"
+        "window.shell-viewer-window .viewer-status-strip,\n"
+        "window.shell-ide-window .ide-status-bar,\n"
+        "window.shell-mod-window .mod-status-bar,\n"
+        "window.shell-amiga-window .amiga-status-bar,\n"
         "window.shell-files-window .files-ctx-shortcut,\n"
         "window.shell-files-window .files-col-header,\n"
         "window.shell-files-window button.files-col-header-btn,\n"

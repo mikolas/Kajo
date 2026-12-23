@@ -1,0 +1,347 @@
+/* ============================================================================
+ * KAJO UNIFIED WINDOW CHROME & PRIMITIVES (Single Source of Truth)
+ * Implements docs/design_system.md §2.2, §4.1–§4.3, and §5.
+ * Strictly zero corner radius and strict @metro-* token colors from 00-tokens.css.
+ * ============================================================================ */
+
+/* ─── 1. Canonical Window Root & Chrome Bars ─── */
+window.kajo-window {
+    background-color: @metro-surface-bg;
+    color: @metro-fg-primary;
+    border: 1px solid @metro-accent;
+    border-radius: 0px;
+    box-shadow: 0 8px 32px rgba(0, 0, 0, 0.7);
+}
+
+window.kajo-window .kajo-header-bar {
+    background-color: @metro-surface-3;
+    border-bottom: 1px solid @metro-border;
+    padding: 4px 10px;
+    min-height: 36px;
+}
+
+window.kajo-window.compact-hdr .kajo-header-bar,
+window.kajo-window.narrow-col .kajo-header-bar {
+    padding: 4px 6px;
+}
+
+window.kajo-window .kajo-header-title {
+    font-family: "Fira Code", "FiraCode Nerd Font", monospace;
+    font-weight: 700;
+    font-size: 13px;
+    letter-spacing: 1.2px;
+    color: @metro-fg-primary;
+}
+
+window.kajo-window .kajo-ribbon {
+    background-color: @metro-surface-2;
+    border-bottom: 1px solid @metro-border;
+    padding: 4px 10px;
+    min-height: 32px;
+}
+
+window.kajo-window .kajo-status-bar {
+    background-color: @metro-surface-2;
+    border-top: 1px solid @metro-border;
+    padding: 2px 10px;
+    min-height: 24px;
+    font-size: 11px;
+    color: @metro-fg-secondary;
+}
+
+/* ─── 2. Canonical Chrome & Toolbar Buttons ─── */
+window.kajo-window button.kajo-tool-btn,
+window.kajo-window togglebutton.kajo-tool-btn,
+window.kajo-window menubutton.kajo-tool-btn > button {
+    background: none;
+    background-image: none;
+    background-color: @metro-surface-4;
+    border: 1px solid @metro-border;
+    border-radius: 0px;
+    box-shadow: none;
+    outline: none;
+    min-width: 26px;
+    min-height: 26px;
+    padding: 2px 8px;
+    font-size: 12px;
+    font-weight: 600;
+    color: @metro-fg-soft;
+}
+
+window.kajo-window button.kajo-tool-btn:hover,
+window.kajo-window togglebutton.kajo-tool-btn:hover,
+window.kajo-window menubutton.kajo-tool-btn > button:hover {
+    background-color: @metro-surface-hover;
+    border-color: @metro-accent;
+    color: @metro-fg-primary;
+}
+
+window.kajo-window button.kajo-tool-btn.active,
+window.kajo-window togglebutton.kajo-tool-btn:checked,
+window.kajo-window menubutton.kajo-tool-btn > button:checked {
+    background-color: @metro-accent;
+    border-color: @metro-accent;
+    color: @metro-fg-primary;
+}
+
+window.kajo-window button.kajo-tool-btn.compact,
+window.kajo-window togglebutton.kajo-tool-btn.compact {
+    min-width: 22px;
+    min-height: 22px;
+    padding: 1px 6px;
+    font-size: 11px;
+}
+
+window.kajo-window button.kajo-btn-primary {
+    background: none;
+    background-image: none;
+    background-color: @metro-accent;
+    border: 1px solid @metro-accent;
+    border-radius: 0px;
+    box-shadow: none;
+    min-height: 26px;
+    padding: 2px 12px;
+    font-size: 12px;
+    font-weight: 700;
+    color: @metro-fg-primary;
+}
+
+window.kajo-window button.kajo-btn-primary:hover {
+    background-color: @metro-accent-hover;
+    border-color: @metro-fg-primary;
+    color: @metro-fg-primary;
+}
+
+window.kajo-window button.kajo-btn-danger {
+    background: none;
+    background-image: none;
+    background-color: @metro-surface-4;
+    border: 1px solid @metro-urgent;
+    border-radius: 0px;
+    box-shadow: none;
+    min-height: 26px;
+    padding: 2px 10px;
+    font-size: 12px;
+    font-weight: 600;
+    color: @metro-urgent-text;
+}
+
+window.kajo-window button.kajo-btn-danger:hover {
+    background-color: @metro-urgent;
+    border-color: @metro-urgent;
+    color: @metro-fg-primary;
+}
+
+window.kajo-window button.kajo-close-btn {
+    background: none;
+    background-image: none;
+    background-color: transparent;
+    border: none;
+    border-radius: 0px;
+    box-shadow: none;
+    outline: none;
+    min-width: 26px;
+    min-height: 26px;
+    padding: 0 6px;
+    font-size: 13px;
+    color: @metro-fg-secondary;
+}
+
+window.kajo-window button.kajo-close-btn:hover {
+    background-color: @metro-urgent;
+    color: @metro-fg-primary;
+}
+
+/* ─── 3. Canonical Segmented Control & Mode Tabs ─── */
+window.kajo-window .kajo-seg-group {
+    background-color: @metro-surface-0;
+    border: 1px solid @metro-border-strong;
+    border-radius: 0px;
+}
+
+window.kajo-window button.kajo-seg-btn,
+window.kajo-window togglebutton.kajo-seg-btn {
+    background: none;
+    background-image: none;
+    background-color: transparent;
+    border: none;
+    border-right: 1px solid @metro-border;
+    border-radius: 0px;
+    box-shadow: none;
+    min-width: 0;
+    min-height: 22px;
+    padding: 2px 8px;
+    font-size: 11px;
+    font-weight: 700;
+    color: @metro-fg-secondary;
+}
+
+window.kajo-window .kajo-seg-group > button:last-child,
+window.kajo-window .kajo-seg-group > togglebutton:last-child {
+    border-right: none;
+}
+
+window.kajo-window button.kajo-seg-btn:hover,
+window.kajo-window togglebutton.kajo-seg-btn:hover {
+    background-color: @metro-surface-hover;
+    color: @metro-fg-primary;
+}
+
+window.kajo-window button.kajo-seg-btn.active,
+window.kajo-window togglebutton.kajo-seg-btn:checked {
+    background-color: @metro-accent;
+    color: @metro-fg-primary;
+}
+
+window.kajo-window .kajo-mode-tabs {
+    margin: 0;
+    padding: 0;
+}
+
+window.kajo-window button.kajo-mode-tab {
+    background: none;
+    background-image: none;
+    background-color: transparent;
+    border: none;
+    border-left: 1px solid @metro-border-subtle;
+    border-bottom: 2px solid transparent;
+    border-radius: 0px;
+    box-shadow: none;
+    padding: 0 10px;
+    min-height: 32px;
+    min-width: 0;
+    font-size: 12px;
+    font-weight: 600;
+    color: @metro-fg-secondary;
+}
+
+window.kajo-window button.kajo-mode-tab:hover {
+    background-color: @metro-surface-3;
+    color: @metro-fg-primary;
+}
+
+window.kajo-window button.kajo-mode-tab.active {
+    background-color: @metro-surface-3;
+    border-bottom: 2px solid @metro-accent;
+    color: @metro-fg-primary;
+}
+
+window.kajo-window.compact-hdr button.kajo-mode-tab,
+window.kajo-window.narrow-col button.kajo-mode-tab {
+    padding: 0 6px;
+}
+
+/* ─── 4. Canonical Opaque Search / Find Entries & Inline Banners ─── */
+window.kajo-window searchentry.kajo-search-entry,
+window.kajo-window entry.kajo-entry {
+    background: none;
+    background-image: none;
+    background-color: @metro-surface-1;
+    color: @metro-fg-primary;
+    border: 1px solid @metro-border-strong;
+    border-radius: 0px;
+    box-shadow: none;
+    outline: none;
+    min-height: 26px;
+    padding: 2px 8px;
+    font-size: 14px;
+}
+
+window.kajo-window searchentry.kajo-search-entry > text,
+window.kajo-window entry.kajo-entry > text {
+    background: transparent;
+    color: @metro-fg-primary;
+}
+
+window.kajo-window searchentry.kajo-search-entry:focus-within,
+window.kajo-window entry.kajo-entry:focus,
+window.kajo-window entry.kajo-entry:focus-within {
+    border-color: @metro-accent;
+    background-color: @metro-surface-4;
+}
+
+window.kajo-window .kajo-find-bar {
+    background-color: @metro-surface-2;
+    border-bottom: 1px solid @metro-border;
+    padding: 4px 10px;
+    min-height: 32px;
+}
+
+window.kajo-window .kajo-inline-banner {
+    background-color: @metro-surface-3;
+    border: 1px solid @metro-border;
+    border-left: 3px solid @metro-accent;
+    border-radius: 0px;
+    padding: 8px 12px;
+}
+
+window.kajo-window .kajo-inline-banner.warn {
+    border-left-color: @metro-warning;
+}
+
+window.kajo-window .kajo-inline-banner.urgent {
+    background-color: @metro-urgent-bg;
+    border-color: @metro-urgent-border;
+    border-left: 3px solid @metro-urgent;
+}
+
+/* ─── 5. Shared Sidebar, Paned Separator & Semantic Badges ─── */
+window.kajo-window .kajo-sidebar {
+    background-color: @metro-surface-bg;
+    border-right: 1px solid @metro-border;
+}
+
+window.kajo-window .kajo-paned > separator {
+    background: none;
+    background-image: none;
+    background-color: @metro-border-subtle;
+    min-width: 2px;
+    min-height: 2px;
+    border: none;
+    box-shadow: none;
+}
+
+window.kajo-window .kajo-paned > separator:hover,
+window.kajo-window .kajo-paned > separator:active {
+    background-color: @metro-accent;
+}
+
+.kajo-badge {
+    background-color: @metro-surface-3;
+    border: 1px solid @metro-border;
+    border-radius: 0px;
+    padding: 1px 6px;
+    font-size: 11px;
+    font-weight: 700;
+    color: @metro-fg-secondary;
+}
+
+.kajo-badge.accent {
+    border-color: @metro-accent;
+    color: @metro-accent;
+    background-color: alpha(@metro-accent, 0.14);
+}
+
+.kajo-badge.success {
+    border-color: @metro-success;
+    color: @metro-success-text;
+    background-color: alpha(@metro-success, 0.16);
+}
+
+.kajo-badge.warning {
+    border-color: @metro-warning;
+    color: @metro-warning;
+    background-color: alpha(@metro-warning, 0.16);
+}
+
+.kajo-badge.urgent {
+    border-color: @metro-urgent;
+    color: @metro-urgent-text;
+    background-color: alpha(@metro-urgent, 0.16);
+}
+
+.kajo-badge.telemetry {
+    border-color: @metro-telemetry;
+    color: @metro-telemetry;
+    background-color: alpha(@metro-telemetry, 0.14);
+}
