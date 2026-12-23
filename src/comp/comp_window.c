@@ -957,11 +957,32 @@ window_destructor(CompWindow *w)
     return 0;
 }
 
+bool
+comp_window_is_file_chooser(const CompWindow *w)
+{
+    return w && w->app_id && strcmp(w->app_id, "org.kajo.Files.Chooser") == 0;
+}
+
+void
+comp_window_save_chooser_rect(CompWindow *w)
+{
+    if (!w || !w->server || !comp_window_is_file_chooser(w))
+        return;
+    if (!w->is_floating || !w->has_saved_floating_rect ||
+        w->saved_floating_rect.w < 200.0 || w->saved_floating_rect.h < 200.0)
+        return;
+    comp_chooser_state_set(&w->server->chooser_state,
+                           w->chooser_owner_app_id ? w->chooser_owner_app_id : "_default",
+                           w->saved_floating_rect);
+}
+
 static bool
 should_open_floating(const CompWindow *w, const CompWindowRuleResult *rr)
 {
     if (rr && rr->has_floating)
         return rr->floating;
+    if (comp_window_is_file_chooser(w))
+        return true;
     if (w->toplevel) {
         const struct wlr_xdg_dialog_v1 *dlg =
             wlr_xdg_dialog_v1_try_from_wlr_xdg_toplevel(w->toplevel);
@@ -1206,6 +1227,24 @@ handle_toplevel_map(void *owner, void *data)
     double vw = work.w, vh = work.h;
 
     CompWinId prev_focus = comp_layout_focused_window(s->layout);
+    if (comp_window_is_file_chooser(w)) {
+        const char *owner_id = NULL;
+        if (w->toplevel && w->toplevel->parent && w->toplevel->parent->base &&
+            w->toplevel->parent->base->data) {
+            const CompWindow *pw = w->toplevel->parent->base->data;
+            if (pw->app_id && *pw->app_id != '\0')
+                owner_id = pw->app_id;
+        }
+        if (!owner_id && prev_focus != 0) {
+            const CompWindow *prev_w = comp_win_from_id(s, prev_focus);
+            if (prev_w && prev_w->app_id && *prev_w->app_id != '\0' &&
+                strcmp(prev_w->app_id, "org.kajo.Files.Chooser") != 0) {
+                owner_id = prev_w->app_id;
+            }
+        }
+        talloc_free(w->chooser_owner_app_id);
+        w->chooser_owner_app_id = talloc_strdup(w, owner_id ? owner_id : "_default");
+    }
     bool floating = should_open_floating(w, &rr);
     w->is_floating = floating;
 
@@ -1268,6 +1307,8 @@ handle_toplevel_unmap(void *owner, void *data)
 
     if (!w->mapped)
         return;
+
+    comp_window_save_chooser_rect(w);
 
     bool xw_teardown = (s->xwayland_shutting_down && w->xsurf != NULL);
 

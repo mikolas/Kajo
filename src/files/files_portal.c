@@ -816,3 +816,138 @@ kajo_files_portal_destroy(KajoFilesPortal *self)
     g_clear_pointer(&self->req_introspection, g_dbus_node_info_unref);
     g_free(self);
 }
+
+/* ─── Per-App Portal Chooser State (Last Directory & Size) ─── */
+
+static char *
+portal_chooser_state_path(void)
+{
+    const char *env_state = g_getenv("XDG_STATE_HOME");
+    const char *base = (env_state && *env_state) ? env_state : g_get_user_state_dir();
+    if (!base || *base == '\0')
+        return NULL;
+    return g_build_filename(base, "kajo", "portal_chooser.ini", NULL);
+}
+
+static char *
+portal_state_group_for_app(const char *app_id)
+{
+    if (!app_id || *app_id == '\0')
+        return g_strdup("global");
+
+    GString *s = g_string_new("app:");
+    for (const char *p = app_id; *p != '\0' && s->len < 100; p++) {
+        char c = *p;
+        gboolean ok = (c >= 'A' && c <= 'Z') ||
+                      (c >= 'a' && c <= 'z') ||
+                      (c >= '0' && c <= '9') ||
+                      c == '.' || c == '_' || c == '-';
+        g_string_append_c(s, ok ? c : '_');
+    }
+    if (s->len <= 4) {
+        g_string_free(s, TRUE);
+        return g_strdup("global");
+    }
+    return g_string_free(s, FALSE);
+}
+
+static GKeyFile *
+portal_state_load_keyfile(const char *path)
+{
+    GKeyFile *kf = g_key_file_new();
+    if (path && g_file_test(path, G_FILE_TEST_IS_REGULAR))
+        (void)g_key_file_load_from_file(kf, path, G_KEY_FILE_KEEP_COMMENTS, NULL);
+    return kf;
+}
+
+static void
+portal_state_save_keyfile(const char *path, GKeyFile *kf)
+{
+    if (!path || !kf)
+        return;
+    g_autofree char *dir = g_path_get_dirname(path);
+    if (dir && g_mkdir_with_parents(dir, 0700) != 0)
+        return;
+    gsize len = 0;
+    g_autofree char *data = g_key_file_to_data(kf, &len, NULL);
+    if (data)
+        (void)g_file_set_contents(path, data, (gssize)len, NULL);
+}
+
+char *
+kajo_portal_state_load_dir(const char *app_id)
+{
+    g_autofree char *path = portal_chooser_state_path();
+    if (!path)
+        return NULL;
+
+    g_autoptr(GKeyFile) kf = portal_state_load_keyfile(path);
+    if (app_id && *app_id != '\0') {
+        g_autofree char *grp = portal_state_group_for_app(app_id);
+        g_autofree char *dir = g_key_file_get_string(kf, grp, "last_dir", NULL);
+        if (dir && *dir && g_file_test(dir, G_FILE_TEST_IS_DIR))
+            return g_steal_pointer(&dir);
+    }
+
+    g_autofree char *global_dir = g_key_file_get_string(kf, "global", "last_dir", NULL);
+    if (global_dir && *global_dir && g_file_test(global_dir, G_FILE_TEST_IS_DIR))
+        return g_steal_pointer(&global_dir);
+
+    return NULL;
+}
+
+void
+kajo_portal_state_save_dir(const char *app_id, const char *dir_path)
+{
+    if (!dir_path || *dir_path == '\0' || !g_file_test(dir_path, G_FILE_TEST_IS_DIR))
+        return;
+    g_autofree char *path = portal_chooser_state_path();
+    if (!path)
+        return;
+
+    g_autoptr(GKeyFile) kf = portal_state_load_keyfile(path);
+    if (app_id && *app_id != '\0') {
+        g_autofree char *grp = portal_state_group_for_app(app_id);
+        g_key_file_set_string(kf, grp, "last_dir", dir_path);
+    }
+    g_key_file_set_string(kf, "global", "last_dir", dir_path);
+    portal_state_save_keyfile(path, kf);
+}
+
+gboolean
+kajo_portal_state_load_size(const char *app_id, int *out_w, int *out_h)
+{
+    g_autofree char *path = portal_chooser_state_path();
+    if (!path)
+        return FALSE;
+
+    g_autoptr(GKeyFile) kf = portal_state_load_keyfile(path);
+    g_autofree char *grp = portal_state_group_for_app(app_id);
+
+    g_autoptr(GError) ew = NULL;
+    g_autoptr(GError) eh = NULL;
+    int w = g_key_file_get_integer(kf, grp, "width", &ew);
+    int h = g_key_file_get_integer(kf, grp, "height", &eh);
+    if (ew || eh || w < 480 || h < 360)
+        return FALSE;
+
+    if (out_w) *out_w = w;
+    if (out_h) *out_h = h;
+    return TRUE;
+}
+
+void
+kajo_portal_state_save_size(const char *app_id, int width, int height)
+{
+    if (width < 480 || height < 360)
+        return;
+    g_autofree char *path = portal_chooser_state_path();
+    if (!path)
+        return;
+
+    g_autoptr(GKeyFile) kf = portal_state_load_keyfile(path);
+    g_autofree char *grp = portal_state_group_for_app(app_id);
+    g_key_file_set_integer(kf, grp, "width", width);
+    g_key_file_set_integer(kf, grp, "height", height);
+    portal_state_save_keyfile(path, kf);
+}

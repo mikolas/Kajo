@@ -387,6 +387,7 @@ server_destructor(CompServer *s)
         wlr_renderer_destroy(s->renderer);
     comp_binds_free(s->binds);
     comp_rules_free(s->rules);
+    comp_chooser_state_finish(&s->chooser_state);
     comp_config_free(s->config);
     comp_motion_free(s->motion);
     comp_layout_free(s->layout);
@@ -452,6 +453,9 @@ comp_server_create(const CompServerOptions *opts)
     wl_list_init(&s->input_devs);
     wl_list_init(&s->windows);
     comp_touch_tracker_init(&s->touch_tracker, 300.0, 188.0);
+    comp_chooser_state_init(&s->chooser_state, s->opts.greeter_mode ? "" : NULL);
+    if (!s->opts.greeter_mode)
+        (void)comp_chooser_state_load(&s->chooser_state);
     s->listeners = talloc_named_const(s, 0, "CompServer listeners");
     if (!s->listeners)
         goto fail;

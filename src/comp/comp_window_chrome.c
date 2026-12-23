@@ -98,6 +98,41 @@ comp_window_initial_floating_rect(const CompWindow *w, const CompWindowRuleResul
                 fh = (double)sh->max_height;
         }
     }
+    if (comp_window_is_file_chooser(w)) {
+        if (w->server) {
+            CompRect saved = {0};
+            const char *owner_id = w->chooser_owner_app_id ? w->chooser_owner_app_id : "_default";
+            if (comp_chooser_state_get(&w->server->chooser_state, owner_id, &saved)) {
+                double min_w = fmin(480.0, vw);
+                double min_h = fmin(360.0, vh);
+                if (saved.w < min_w) saved.w = min_w;
+                if (saved.h < min_h) saved.h = min_h;
+                if (saved.w > vw) saved.w = vw;
+                if (saved.h > vh) saved.h = vh;
+                saved.x = fmax(0.0, fmin(vw - saved.w, saved.x));
+                saved.y = fmax(0.0, fmin(vh - saved.h, saved.y));
+                return comp_window_clamp_floating_rect(saved, vw, vh);
+            }
+        }
+        if (fw <= 0.0) fw = fmax(fmin(760.0, vw), round(vw * 0.40));
+        if (fh <= 0.0) fh = fmax(fmin(560.0, vh), round(vh * 0.70));
+        double b = (double)comp_window_server_border_px(w->server);
+        fw = fmin(vw, fw + 2.0 * b);
+        fh = fmin(vh, fh + 2.0 * b);
+        double fx = round((vw - fw) * 0.5);
+        double fy = round((vh - fh) * 0.5);
+        if (rr && rr->has_anchor) {
+            switch (rr->corner) {
+            case COMP_CORNER_TOP_LEFT:     fx = rr->anchor_x; fy = rr->anchor_y; break;
+            case COMP_CORNER_TOP_RIGHT:    fx = vw - fw - rr->anchor_x; fy = rr->anchor_y; break;
+            case COMP_CORNER_BOTTOM_LEFT:  fx = rr->anchor_x; fy = vh - fh - rr->anchor_y; break;
+            case COMP_CORNER_BOTTOM_RIGHT: fx = vw - fw - rr->anchor_x; fy = vh - fh - rr->anchor_y; break;
+            }
+        }
+        CompRect r = { .x = fx, .y = fy, .w = fw, .h = fh };
+        return comp_window_clamp_floating_rect(r, vw, vh);
+    }
+
     if (fw <= 0.0) fw = fmin(800.0, round(vw * 0.6));
     if (fh <= 0.0) fh = fmin(600.0, round(vh * 0.6));
     double b = (double)comp_window_server_border_px(w->server);
@@ -978,7 +1013,11 @@ comp_window_end_grab(CompServer *s)
     if (s->grab_win == 0 && s->grab_mode == COMP_GRAB_NONE)
         return;
     bool was_floating_move = (s->grab_mode == COMP_GRAB_FLOATING_MOVE);
+    bool was_chooser_grab  = (s->grab_mode == COMP_GRAB_FLOATING_MOVE ||
+                              s->grab_mode == COMP_GRAB_FLOATING_RESIZE);
     CompWindow *w = comp_win_from_id(s, s->grab_win);
+    if (w && w->mapped && was_chooser_grab && comp_window_is_file_chooser(w))
+        comp_window_save_chooser_rect(w);
     if (w && w->mapped && s->grab_resizing && w->toplevel && w->toplevel->base->initialized)
         wlr_xdg_toplevel_set_resizing(w->toplevel, false);
     if (s->grab_from_mod && s->cursor && s->cursor_mgr)

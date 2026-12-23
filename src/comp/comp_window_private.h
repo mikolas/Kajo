@@ -66,6 +66,7 @@ typedef struct CompWindow {
 
     char                                   *title;
     char                                   *app_id;
+    char                                   *chooser_owner_app_id;
     uint64_t                                focus_timestamp;
 
     bool                                    mapped;
@@ -137,8 +138,10 @@ comp_window_clamp_i32(double v, int32_t lo, int32_t hi)
     return (int32_t)r;
 }
 
-/* Shared helper implemented in comp_window.c */
+/* Shared helpers implemented in comp_window.c */
 CompWindowGeometry *comp_window_ensure_geom_scratch(CompServer *s, size_t need);
+bool                comp_window_is_file_chooser(const CompWindow *w);
+void                comp_window_save_chooser_rect(CompWindow *w);
 
 /* Chrome, borders, tab strip, toplevel configure & interactive move/resize
  * implemented in comp_window_chrome.c */

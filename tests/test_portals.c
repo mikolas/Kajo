@@ -754,6 +754,59 @@ test_disable_portal_client_env(void)
     else g_unsetenv("GTK_USE_PORTAL");
 }
 
+static void
+test_chooser_state_per_app_dir_and_size(void)
+{
+    g_autofree char *orig_state = g_strdup(g_getenv("XDG_STATE_HOME"));
+    g_autofree char *tmp = g_dir_make_tmp("kajo-portal-state-XXXXXX", NULL);
+    g_assert_nonnull(tmp);
+    g_autofree char *state_dir = g_build_filename(tmp, "state", NULL);
+    g_autofree char *dir_mod = g_build_filename(tmp, "mods", NULL);
+    g_autofree char *dir_web = g_build_filename(tmp, "downloads", NULL);
+    g_assert_cmpint(g_mkdir_with_parents(dir_mod, 0700), ==, 0);
+    g_assert_cmpint(g_mkdir_with_parents(dir_web, 0700), ==, 0);
+
+    g_setenv("XDG_STATE_HOME", state_dir, TRUE);
+
+    /* Initially empty */
+    g_assert_null(kajo_portal_state_load_dir("org.kajo.Mod"));
+    int w = 0, h = 0;
+    g_assert_false(kajo_portal_state_load_size("org.kajo.Mod", &w, &h));
+
+    /* Per-app last_dir isolation + global fallback for unknown app */
+    kajo_portal_state_save_dir("org.kajo.Mod", dir_mod);
+    kajo_portal_state_save_dir("org.kajo.Web", dir_web);
+
+    g_autofree char *got_mod = kajo_portal_state_load_dir("org.kajo.Mod");
+    g_autofree char *got_web = kajo_portal_state_load_dir("org.kajo.Web");
+    g_autofree char *got_other = kajo_portal_state_load_dir("org.example.Other");
+    g_assert_cmpstr(got_mod, ==, dir_mod);
+    g_assert_cmpstr(got_web, ==, dir_web);
+    g_assert_cmpstr(got_other, ==, dir_web);
+
+    /* Deleting app dir falls back to existing global dir instead of broken path */
+    g_assert_cmpint(g_rmdir(dir_mod), ==, 0);
+    g_autofree char *got_mod_fallback = kajo_portal_state_load_dir("org.kajo.Mod");
+    g_assert_cmpstr(got_mod_fallback, ==, dir_web);
+
+    /* Per-app size persistence + tiny size rejection */
+    kajo_portal_state_save_size("org.kajo.Mod", 1020, 740);
+    kajo_portal_state_save_size("org.kajo.Web", 1180, 820);
+    kajo_portal_state_save_size("org.kajo.Mod", 200, 120); /* ignored as too small */
+
+    g_assert_true(kajo_portal_state_load_size("org.kajo.Mod", &w, &h));
+    g_assert_cmpint(w, ==, 1020);
+    g_assert_cmpint(h, ==, 740);
+    g_assert_true(kajo_portal_state_load_size("org.kajo.Web", &w, &h));
+    g_assert_cmpint(w, ==, 1180);
+    g_assert_cmpint(h, ==, 820);
+    g_assert_false(kajo_portal_state_load_size("org.example.Other", &w, &h));
+
+    if (orig_state) g_setenv("XDG_STATE_HOME", orig_state, TRUE);
+    else g_unsetenv("XDG_STATE_HOME");
+    rm_rf_temp(tmp);
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -762,6 +815,7 @@ main(int argc, char *argv[])
     g_test_add_func("/portals/settings/dbus", test_settings_portal_dbus);
     g_test_add_func("/portals/filechooser/pure-helpers", test_filechooser_pure_helpers);
     g_test_add_func("/portals/filechooser/dbus", test_filechooser_portal_dbus);
+    g_test_add_func("/portals/chooser-state-per-app-dir-and-size", test_chooser_state_per_app_dir_and_size);
     g_test_add_func("/portals/disable-portal-client-env", test_disable_portal_client_env);
     g_test_add_func("/theme/export/backup-and-revert", test_theme_export_backup_and_revert);
     return g_test_run();

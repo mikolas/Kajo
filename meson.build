@@ -1612,6 +1612,7 @@ comp_core_lib = static_library(
     'src/comp/core/comp_config.c',
     'src/comp/core/comp_config_effects.c',
     'src/comp/core/comp_fx_core.c',
+    'src/comp/core/comp_chooser_state.c',
     'src/comp/core/comp_touch.c',
     'src/comp/core/comp_gesture.c',
   ),
