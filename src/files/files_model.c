@@ -33,6 +33,7 @@ struct _KajoFileItem {
     char *symlink_target;
     char *trash_orig_path;
     char *trash_deletion_date;
+    char *rel_path;
 };
 
 G_DEFINE_TYPE(KajoFileItem, kajo_file_item, G_TYPE_OBJECT)
@@ -57,6 +58,7 @@ kajo_file_item_finalize(GObject *object)
     g_clear_pointer(&self->symlink_target, g_free);
     g_clear_pointer(&self->trash_orig_path, g_free);
     g_clear_pointer(&self->trash_deletion_date, g_free);
+    g_clear_pointer(&self->rel_path, g_free);
 
     G_OBJECT_CLASS(kajo_file_item_parent_class)->finalize(object);
 }
@@ -326,6 +328,15 @@ gboolean    kajo_file_item_is_mountable(const KajoFileItem *self) { return self 
 const char *kajo_file_item_get_symlink_target(const KajoFileItem *self) { return self ? self->symlink_target : NULL; }
 const char *kajo_file_item_get_trash_orig_path(const KajoFileItem *self) { return self ? self->trash_orig_path : NULL; }
 const char *kajo_file_item_get_trash_deletion_date(const KajoFileItem *self) { return self ? self->trash_deletion_date : NULL; }
+const char *kajo_file_item_get_rel_path(const KajoFileItem *self) { return self ? self->rel_path : NULL; }
+void
+kajo_file_item_set_rel_path(KajoFileItem *self, const char *rel_path)
+{
+    if (!self || self->rel_path == rel_path)
+        return;
+    g_free(self->rel_path);
+    self->rel_path = g_strdup(rel_path);
+}
 
 char *
 kajo_files_format_size(guint64 bytes, gboolean is_dir)
@@ -1363,4 +1374,328 @@ kajo_files_enumerate_async(GFile *dir,
     g_autoptr(GTask) task = g_task_new(NULL, cancellable, on_enumerate_task_completed, d);
     g_task_set_task_data(task, d, NULL);
     g_task_run_in_thread(task, enumerate_thread_cb);
+}
+
+/* ─── Async Recursive Subfolder Search ─── */
+
+typedef struct {
+    GFile                      *root_dir;
+    char                       *query;
+    gboolean                    show_hidden;
+    guint                       max_results;
+    KajoRecursiveSearchCallback callback;
+    gpointer                    user_data;
+    gboolean                    truncated;
+} RecursiveSearchTaskData;
+
+static void
+recursive_search_task_data_free(RecursiveSearchTaskData *d)
+{
+    if (!d) return;
+    g_clear_object(&d->root_dir);
+    g_free(d->query);
+    g_free(d);
+}
+
+typedef struct {
+    GFile *dir;
+    char  *rel_prefix; /* "" for root_dir, "sub/dir" for nested dirs */
+} SearchQueueNode;
+
+static void
+search_queue_node_free(gpointer data)
+{
+    SearchQueueNode *n = data;
+    if (!n) return;
+    g_clear_object(&n->dir);
+    g_free(n->rel_prefix);
+    g_free(n);
+}
+
+static gboolean
+archive_rel_should_skip(const char *rel_parent, gboolean show_hidden)
+{
+    if (!rel_parent || rel_parent[0] == '\0')
+        return FALSE;
+    g_auto(GStrv) parts = g_strsplit(rel_parent, "/", -1);
+    for (int i = 0; parts && parts[i]; i++) {
+        if (g_strcmp0(parts[i], ".git") == 0)
+            return TRUE;
+        if (!show_hidden && parts[i][0] == '.')
+            return TRUE;
+    }
+    return FALSE;
+}
+
+static GPtrArray *
+search_archive_recursive_sync(const char *archive_path,
+                              const char *inner_path,
+                              const char *query,
+                              gboolean show_hidden,
+                              guint max_results,
+                              gboolean *out_truncated,
+                              GCancellable *cancellable,
+                              GError **error)
+{
+    ArchiveIndex *idx = archive_index_get(archive_path, cancellable, error);
+    if (!idx)
+        return NULL;
+
+    GPtrArray *items = g_ptr_array_new_with_free_func(g_object_unref);
+    g_autoptr(GHashTable) seen = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+    gsize inner_len = inner_path ? strlen(inner_path) : 0;
+
+    for (guint i = 0; i < idx->entries->len; i++) {
+        if (g_cancellable_set_error_if_cancelled(cancellable, error)) {
+            g_ptr_array_unref(items);
+            archive_index_unref(idx);
+            return NULL;
+        }
+        const ArchiveIndexEntry *e = g_ptr_array_index(idx->entries, i);
+        const char *rel = e->norm;
+        if (inner_len > 0) {
+            if (strncmp(e->norm, inner_path, inner_len) != 0 || e->norm[inner_len] != '/')
+                continue;
+            rel = e->norm + inner_len + 1;
+            if (rel[0] == '\0')
+                continue;
+        }
+
+        const char *last_slash = strrchr(rel, '/');
+        g_autofree char *rel_parent = last_slash ? g_strndup(rel, (gsize)(last_slash - rel)) : g_strdup("");
+        const char *base = last_slash ? (last_slash + 1) : rel;
+        if (base[0] == '\0' || archive_rel_should_skip(rel_parent, show_hidden))
+            continue;
+        if (g_strcmp0(base, ".git") == 0)
+            continue;
+
+        g_autofree char *key = g_strdup(rel);
+        if (g_hash_table_contains(seen, key))
+            continue;
+        g_hash_table_add(seen, g_steal_pointer(&key));
+
+        g_autofree char *full_inner = (inner_len > 0)
+            ? g_strdup_printf("%s/%s", inner_path, rel)
+            : g_strdup(rel);
+        g_autofree char *uri = kajo_files_build_archive_uri(archive_path, full_inner);
+        g_autoptr(GFile) child_file = g_file_new_for_uri(uri ? uri : "archive:///!/");
+        g_autofree char *disp = g_utf8_make_valid(base, -1);
+        g_autofree char *guessed_ct = e->is_dir ? NULL : g_content_type_guess(base, NULL, 0, NULL);
+        const char *ctype = e->is_dir
+            ? "inode/directory"
+            : ((guessed_ct && guessed_ct[0] != '\0') ? guessed_ct : "application/octet-stream");
+
+        g_autoptr(KajoFileItem) item = kajo_file_item_new_manual(
+            child_file, base, disp, ctype,
+            e->is_dir ? 0 : e->size,
+            e->mtime, e->mode, e->is_dir, base[0] == '.'
+        );
+        if (e->is_symlink) {
+            item->is_symlink = TRUE;
+            if (e->symlink_target)
+                item->symlink_target = g_strdup(e->symlink_target);
+        }
+        if (kajo_file_item_matches_filter(item, show_hidden, query)) {
+            kajo_file_item_set_rel_path(item, rel_parent);
+            g_ptr_array_add(items, g_object_ref(item));
+            if (max_results > 0 && items->len >= max_results) {
+                if (out_truncated)
+                    *out_truncated = TRUE;
+                break;
+            }
+        }
+    }
+
+    archive_index_unref(idx);
+    return items;
+}
+
+static void
+search_recursive_thread_cb(GTask *task,
+                           gpointer source_object G_GNUC_UNUSED,
+                           gpointer task_data,
+                           GCancellable *cancellable)
+{
+    RecursiveSearchTaskData *d = task_data;
+    GError *error = NULL;
+
+    g_autofree char *root_uri = d->root_dir ? g_file_get_uri(d->root_dir) : NULL;
+    g_autofree char *arch_path = NULL;
+    g_autofree char *inner_path = NULL;
+    if (root_uri && kajo_files_parse_archive_uri(root_uri, &arch_path, &inner_path)) {
+        GPtrArray *arch_items = search_archive_recursive_sync(
+            arch_path, inner_path, d->query, d->show_hidden, d->max_results,
+            &d->truncated, cancellable, &error
+        );
+        if (!arch_items) {
+            g_task_return_error(task, error);
+            return;
+        }
+        g_task_return_pointer(task, arch_items, (GDestroyNotify)g_ptr_array_unref);
+        return;
+    }
+
+    GPtrArray *results = g_ptr_array_new_with_free_func(g_object_unref);
+    GQueue queue = G_QUEUE_INIT;
+
+    SearchQueueNode *root_node = g_new0(SearchQueueNode, 1);
+    root_node->dir = g_object_ref(d->root_dir);
+    root_node->rel_prefix = g_strdup("");
+    g_queue_push_tail(&queue, root_node);
+
+    gboolean root_failed = FALSE;
+
+    while (!g_queue_is_empty(&queue)) {
+        if (g_cancellable_set_error_if_cancelled(cancellable, &error)) {
+            g_queue_clear_full(&queue, search_queue_node_free);
+            g_ptr_array_unref(results);
+            g_task_return_error(task, error);
+            return;
+        }
+        if (d->max_results > 0 && results->len >= d->max_results) {
+            d->truncated = TRUE;
+            break;
+        }
+
+        SearchQueueNode *node = g_queue_pop_head(&queue);
+        gboolean is_root_node = (node->rel_prefix[0] == '\0');
+        g_autoptr(GError) dir_err = NULL;
+        g_autoptr(GFileEnumerator) enumerator = g_file_enumerate_children(
+            node->dir,
+            KAJO_ENUM_ATTRIBUTES,
+            G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS,
+            cancellable,
+            &dir_err
+        );
+
+        if (!enumerator) {
+            if (g_cancellable_is_cancelled(cancellable) ||
+                g_error_matches(dir_err, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
+                search_queue_node_free(node);
+                g_queue_clear_full(&queue, search_queue_node_free);
+                g_ptr_array_unref(results);
+                g_task_return_error(task, g_steal_pointer(&dir_err));
+                return;
+            }
+            if (is_root_node) {
+                error = g_steal_pointer(&dir_err);
+                root_failed = TRUE;
+                search_queue_node_free(node);
+                break;
+            }
+            /* Skip unreadable nested subdirectories cleanly instead of aborting search */
+            search_queue_node_free(node);
+            continue;
+        }
+
+        while (!g_cancellable_set_error_if_cancelled(cancellable, &error)) {
+            GFileInfo *info = g_file_enumerator_next_file(enumerator, cancellable, &error);
+            if (error) {
+                g_file_enumerator_close(enumerator, NULL, NULL);
+                search_queue_node_free(node);
+                g_queue_clear_full(&queue, search_queue_node_free);
+                g_ptr_array_unref(results);
+                g_task_return_error(task, error);
+                return;
+            }
+            if (!info)
+                break;
+
+            g_autoptr(KajoFileItem) item = kajo_file_item_new_from_info(node->dir, info);
+            g_object_unref(info);
+            if (!item)
+                continue;
+
+            const char *nm = kajo_file_item_get_name(item);
+            if (g_strcmp0(nm, ".git") == 0)
+                continue;
+
+            if (kajo_file_item_is_dir(item) && !kajo_file_item_is_symlink(item) &&
+                (d->show_hidden || !kajo_file_item_is_hidden(item))) {
+                GFile *child_dir = kajo_file_item_get_file(item);
+                if (child_dir) {
+                    SearchQueueNode *sub = g_new0(SearchQueueNode, 1);
+                    sub->dir = g_object_ref(child_dir);
+                    sub->rel_prefix = (node->rel_prefix[0] != '\0')
+                        ? g_strdup_printf("%s/%s", node->rel_prefix, nm)
+                        : g_strdup(nm);
+                    g_queue_push_tail(&queue, sub);
+                }
+            }
+
+            if (kajo_file_item_matches_filter(item, d->show_hidden, d->query)) {
+                kajo_file_item_set_rel_path(item, node->rel_prefix);
+                g_ptr_array_add(results, g_object_ref(item));
+                if (d->max_results > 0 && results->len >= d->max_results) {
+                    d->truncated = TRUE;
+                    break;
+                }
+            }
+        }
+
+        g_file_enumerator_close(enumerator, NULL, NULL);
+        search_queue_node_free(node);
+
+        if (error) {
+            g_queue_clear_full(&queue, search_queue_node_free);
+            g_ptr_array_unref(results);
+            g_task_return_error(task, error);
+            return;
+        }
+        if (d->truncated)
+            break;
+    }
+
+    g_queue_clear_full(&queue, search_queue_node_free);
+
+    if (root_failed) {
+        g_ptr_array_unref(results);
+        g_task_return_error(task, error);
+        return;
+    }
+
+    g_task_return_pointer(task, results, (GDestroyNotify)g_ptr_array_unref);
+}
+
+static void
+on_recursive_search_completed(GObject *source G_GNUC_UNUSED,
+                              GAsyncResult *res,
+                              gpointer user_data)
+{
+    RecursiveSearchTaskData *d = user_data;
+    GError *error = NULL;
+    GPtrArray *items = g_task_propagate_pointer(G_TASK(res), &error);
+
+    if (d->callback) {
+        d->callback(items, d->truncated, error, d->user_data);
+    } else if (items) {
+        g_ptr_array_unref(items);
+    }
+
+    g_clear_error(&error);
+    recursive_search_task_data_free(d);
+}
+
+void
+kajo_files_search_recursive_async(GFile *root_dir,
+                                  const char *query,
+                                  gboolean show_hidden,
+                                  guint max_results,
+                                  GCancellable *cancellable,
+                                  KajoRecursiveSearchCallback callback,
+                                  gpointer user_data)
+{
+    g_return_if_fail(G_IS_FILE(root_dir));
+
+    RecursiveSearchTaskData *d = g_new0(RecursiveSearchTaskData, 1);
+    d->root_dir = g_object_ref(root_dir);
+    d->query = g_strdup(query ? query : "");
+    d->show_hidden = show_hidden;
+    d->max_results = (max_results > 0) ? max_results : 2000;
+    d->callback = callback;
+    d->user_data = user_data;
+
+    g_autoptr(GTask) task = g_task_new(NULL, cancellable, on_recursive_search_completed, d);
+    g_task_set_task_data(task, d, NULL);
+    g_task_run_in_thread(task, search_recursive_thread_cb);
 }

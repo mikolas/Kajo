@@ -1,4 +1,6 @@
+#define _GNU_SOURCE
 #include "files_portal.h"
+#include <fnmatch.h>
 #include <string.h>
 
 static const gchar k_filechooser_introspection_xml[] =
@@ -380,6 +382,80 @@ kajo_portal_chooser_result_free(KajoPortalChooserResult *res)
     g_free(res);
 }
 
+static gboolean
+portal_glob_matches(const char *pattern, const char *name, const char *name_lo)
+{
+    if (!pattern || pattern[0] == '\0' || !name || name[0] == '\0')
+        return FALSE;
+    if (g_strcmp0(pattern, "*") == 0)
+        return TRUE;
+
+    /* Standard POSIX globs such as *.[mM][pP]4 (used by Chromium/Firefox/Qt). */
+    if (fnmatch(pattern, name, 0) == 0)
+        return TRUE;
+#ifdef FNM_CASEFOLD
+    if (fnmatch(pattern, name, FNM_CASEFOLD) == 0)
+        return TRUE;
+#endif
+    if (name_lo) {
+        g_autofree char *pat_valid = g_utf8_make_valid(pattern, -1);
+        g_autofree char *pat_lo = pat_valid ? g_utf8_casefold(pat_valid, -1) : NULL;
+        if (pat_lo && fnmatch(pat_lo, name_lo, 0) == 0)
+            return TRUE;
+    }
+    return FALSE;
+}
+
+static gboolean
+mime_matches_candidate(const char *candidate, const char *norm_pat)
+{
+    if (!candidate || candidate[0] == '\0' || !norm_pat || norm_pat[0] == '\0')
+        return FALSE;
+    if (g_content_type_is_a(candidate, norm_pat) ||
+        g_ascii_strcasecmp(candidate, norm_pat) == 0) {
+        return TRUE;
+    }
+    if (g_str_has_suffix(norm_pat, "/*")) {
+        gsize pfx_len = strlen(norm_pat) - 1; /* keep '/' */
+        if (g_ascii_strncasecmp(candidate, norm_pat, pfx_len) == 0)
+            return TRUE;
+    }
+    return FALSE;
+}
+
+static gboolean
+portal_mime_matches(const char *pattern, const char *ctype, const char *name)
+{
+    if (!pattern)
+        return FALSE;
+    g_autofree char *trimmed = g_strstrip(g_strdup(pattern));
+    if (trimmed[0] == '\0')
+        return FALSE;
+
+    g_autofree char *pat_lo = g_ascii_strdown(trimmed, -1);
+    if (g_strcmp0(pat_lo, "*/*") == 0)
+        return TRUE;
+
+    const char *norm_pat = pat_lo;
+    if (g_strcmp0(pat_lo, "image/jpg") == 0)
+        norm_pat = "image/jpeg";
+    else if (g_strcmp0(pat_lo, "video/x-mp4") == 0)
+        norm_pat = "video/mp4";
+
+    if (mime_matches_candidate(ctype, norm_pat))
+        return TRUE;
+
+    gboolean generic_ctype = (!ctype || ctype[0] == '\0' ||
+                              g_strcmp0(ctype, "application/x-zerosize") == 0 ||
+                              g_strcmp0(ctype, "application/octet-stream") == 0);
+    if (generic_ctype && name && name[0] != '\0') {
+        g_autofree char *guessed = g_content_type_guess(name, NULL, 0, NULL);
+        if (mime_matches_candidate(guessed, norm_pat))
+            return TRUE;
+    }
+    return FALSE;
+}
+
 gboolean
 kajo_portal_filter_matches_item(const KajoPortalFilter *filter,
                                 const KajoFileItem     *item)
@@ -393,9 +469,15 @@ kajo_portal_filter_matches_item(const KajoPortalFilter *filter,
         return TRUE;
 
     const char *name = kajo_file_item_get_name(item);
+    const char *display_name = kajo_file_item_get_display_name(item);
     const char *ctype = kajo_file_item_get_content_type(item);
+
     g_autofree char *name_valid = name ? g_utf8_make_valid(name, -1) : NULL;
     g_autofree char *name_lo = name_valid ? g_utf8_casefold(name_valid, -1) : NULL;
+
+    g_autofree char *disp_valid = (display_name && g_strcmp0(display_name, name) != 0)
+        ? g_utf8_make_valid(display_name, -1) : NULL;
+    g_autofree char *disp_lo = disp_valid ? g_utf8_casefold(disp_valid, -1) : NULL;
 
     for (guint i = 0; i < filter->rules->len; i++) {
         const KajoPortalFilterRule *rule = g_ptr_array_index(filter->rules, i);
@@ -403,28 +485,13 @@ kajo_portal_filter_matches_item(const KajoPortalFilter *filter,
             continue;
 
         if (rule->type == 0) {
-            /* Glob pattern (case-insensitive) */
-            if (g_strcmp0(rule->pattern, "*") == 0)
+            if (portal_glob_matches(rule->pattern, name, name_lo))
                 return TRUE;
-            if (name_lo) {
-                g_autofree char *pat_valid = g_utf8_make_valid(rule->pattern, -1);
-                g_autofree char *pat_lo = pat_valid ? g_utf8_casefold(pat_valid, -1) : NULL;
-                if (pat_lo && g_pattern_match_simple(pat_lo, name_lo))
-                    return TRUE;
-            }
+            if (disp_valid && portal_glob_matches(rule->pattern, display_name, disp_lo))
+                return TRUE;
         } else if (rule->type == 1) {
-            /* MIME type */
-            if (g_strcmp0(rule->pattern, "*/*") == 0)
+            if (portal_mime_matches(rule->pattern, ctype, name))
                 return TRUE;
-            if (ctype && ctype[0] != '\0') {
-                if (g_content_type_is_a(ctype, rule->pattern))
-                    return TRUE;
-                if (g_str_has_suffix(rule->pattern, "/*")) {
-                    gsize pfx_len = strlen(rule->pattern) - 1; /* keep '/' */
-                    if (g_ascii_strncasecmp(ctype, rule->pattern, pfx_len) == 0)
-                        return TRUE;
-                }
-            }
         }
     }
     return FALSE;

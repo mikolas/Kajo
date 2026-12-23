@@ -305,19 +305,109 @@ test_filechooser_pure_helpers(void)
     g_variant_builder_add(&filters, "(us)", (guint32)1, "image/*");
     g_variant_builder_close(&filters);
     g_variant_builder_close(&filters);
+
+    /* Chromium / WhatsApp Web style case-class glob video filter */
+    g_variant_builder_open(&filters, G_VARIANT_TYPE("(sa(us))"));
+    g_variant_builder_add(&filters, "s", "Videos");
+    g_variant_builder_open(&filters, G_VARIANT_TYPE("a(us)"));
+    g_variant_builder_add(&filters, "(us)", (guint32)0, "*.[mM][pP]4");
+    g_variant_builder_add(&filters, "(us)", (guint32)0, "*.[wW][eE][bB][mM]");
+    g_variant_builder_add(&filters, "(us)", (guint32)0, "*.[mM][oO][vV]");
+    g_variant_builder_add(&filters, "(us)", (guint32)0, "*.[mM][kK][vV]");
+    g_variant_builder_close(&filters);
+    g_variant_builder_close(&filters);
+
+    g_variant_builder_open(&filters, G_VARIANT_TYPE("(sa(us))"));
+    g_variant_builder_add(&filters, "s", "Video MIME");
+    g_variant_builder_open(&filters, G_VARIANT_TYPE("a(us)"));
+    g_variant_builder_add(&filters, "(us)", (guint32)1, "video/*");
+    g_variant_builder_close(&filters);
+    g_variant_builder_close(&filters);
+
+    g_variant_builder_open(&filters, G_VARIANT_TYPE("(sa(us))"));
+    g_variant_builder_add(&filters, "s", "Upper MP4");
+    g_variant_builder_open(&filters, G_VARIANT_TYPE("a(us)"));
+    g_variant_builder_add(&filters, "(us)", (guint32)1, "VIDEO/MP4");
+    g_variant_builder_close(&filters);
+    g_variant_builder_close(&filters);
+
+    g_variant_builder_open(&filters, G_VARIANT_TYPE("(sa(us))"));
+    g_variant_builder_add(&filters, "s", "JPG Alias");
+    g_variant_builder_open(&filters, G_VARIANT_TYPE("a(us)"));
+    g_variant_builder_add(&filters, "(us)", (guint32)1, "image/jpg");
+    g_variant_builder_close(&filters);
+    g_variant_builder_close(&filters);
+
+    g_variant_builder_open(&filters, G_VARIANT_TYPE("(sa(us))"));
+    g_variant_builder_add(&filters, "s", "Numeric");
+    g_variant_builder_open(&filters, G_VARIANT_TYPE("a(us)"));
+    g_variant_builder_add(&filters, "(us)", (guint32)0, "*.[0-9]");
+    g_variant_builder_close(&filters);
+    g_variant_builder_close(&filters);
+
     g_variant_builder_add(&opts, "{sv}", "filters", g_variant_builder_end(&filters));
 
     g_autoptr(GVariant) vopts = g_variant_ref_sink(g_variant_builder_end(&opts));
     KajoPortalChooserRequest *req = kajo_portal_parse_options(
         KAJO_PORTAL_MODE_OPEN_FILE, "org.example.App", "", "Pick", vopts);
     g_assert_nonnull(req);
-    g_assert_cmpuint(req->filters->len, ==, 2);
+    g_assert_cmpuint(req->filters->len, ==, 7);
 
-    const KajoPortalFilter *f_md = g_ptr_array_index(req->filters, 0);
-    const KajoPortalFilter *f_img = g_ptr_array_index(req->filters, 1);
+    const KajoPortalFilter *f_md      = g_ptr_array_index(req->filters, 0);
+    const KajoPortalFilter *f_img     = g_ptr_array_index(req->filters, 1);
+    const KajoPortalFilter *f_vid     = g_ptr_array_index(req->filters, 2);
+    const KajoPortalFilter *f_vidmime = g_ptr_array_index(req->filters, 3);
+    const KajoPortalFilter *f_upmp4   = g_ptr_array_index(req->filters, 4);
+    const KajoPortalFilter *f_jpgal   = g_ptr_array_index(req->filters, 5);
+    const KajoPortalFilter *f_num     = g_ptr_array_index(req->filters, 6);
+
     g_assert_true(kajo_portal_filter_matches_item(f_md, md_item));
     g_assert_false(kajo_portal_filter_matches_item(f_img, md_item));
     g_assert_true(kajo_portal_filter_matches_item(f_img, dir_item));
+
+    g_autoptr(GFile) mp4_f = g_file_new_for_path("/tmp/clip.mp4");
+    g_autoptr(KajoFileItem) mp4_item = kajo_file_item_new_manual(
+        mp4_f, "clip.mp4", "clip.mp4", "video/mp4", 1024, 0, 0644, FALSE, FALSE);
+    g_autoptr(GFile) up_mp4_f = g_file_new_for_path("/tmp/MOVIE.MP4");
+    g_autoptr(KajoFileItem) up_mp4_item = kajo_file_item_new_manual(
+        up_mp4_f, "MOVIE.MP4", "MOVIE.MP4", "video/mp4", 2048, 0, 0644, FALSE, FALSE);
+    g_autoptr(GFile) webm_f = g_file_new_for_path("/tmp/demo.WebM");
+    g_autoptr(KajoFileItem) webm_item = kajo_file_item_new_manual(
+        webm_f, "demo.WebM", "demo.WebM", "video/webm", 512, 0, 0644, FALSE, FALSE);
+    g_autoptr(GFile) mov_f = g_file_new_for_path("/tmp/shot.mov");
+    g_autoptr(KajoFileItem) mov_item = kajo_file_item_new_manual(
+        mov_f, "shot.mov", "shot.mov", "video/quicktime", 512, 0, 0644, FALSE, FALSE);
+    g_autoptr(GFile) mkv_f = g_file_new_for_path("/tmp/clip.mkv");
+    g_autoptr(KajoFileItem) mkv_item = kajo_file_item_new_manual(
+        mkv_f, "clip.mkv", "clip.mkv", "video/matroska", 512, 0, 0644, FALSE, FALSE);
+    g_autoptr(GFile) empty_mp4_f = g_file_new_for_path("/tmp/empty.mp4");
+    g_autoptr(KajoFileItem) empty_mp4_item = kajo_file_item_new_manual(
+        empty_mp4_f, "empty.mp4", "empty.mp4", "application/x-zerosize", 0, 0, 0644, FALSE, FALSE);
+    g_autoptr(GFile) jpg_f = g_file_new_for_path("/tmp/photo.jpg");
+    g_autoptr(KajoFileItem) jpg_item = kajo_file_item_new_manual(
+        jpg_f, "photo.jpg", "photo.jpg", "image/jpeg", 100, 0, 0644, FALSE, FALSE);
+    g_autoptr(GFile) log3_f = g_file_new_for_path("/tmp/log.3");
+    g_autoptr(KajoFileItem) log3_item = kajo_file_item_new_manual(
+        log3_f, "log.3", "log.3", "text/plain", 10, 0, 0644, FALSE, FALSE);
+    g_autoptr(GFile) loga_f = g_file_new_for_path("/tmp/log.a");
+    g_autoptr(KajoFileItem) loga_item = kajo_file_item_new_manual(
+        loga_f, "log.a", "log.a", "text/plain", 10, 0, 0644, FALSE, FALSE);
+
+    g_assert_true(kajo_portal_filter_matches_item(f_vid, mp4_item));
+    g_assert_true(kajo_portal_filter_matches_item(f_vid, up_mp4_item));
+    g_assert_true(kajo_portal_filter_matches_item(f_vid, webm_item));
+    g_assert_true(kajo_portal_filter_matches_item(f_vid, mov_item));
+    g_assert_false(kajo_portal_filter_matches_item(f_vid, md_item));
+    g_assert_false(kajo_portal_filter_matches_item(f_vid, jpg_item));
+
+    g_assert_true(kajo_portal_filter_matches_item(f_vidmime, mp4_item));
+    g_assert_true(kajo_portal_filter_matches_item(f_vidmime, mkv_item));
+    g_assert_true(kajo_portal_filter_matches_item(f_vidmime, empty_mp4_item));
+    g_assert_true(kajo_portal_filter_matches_item(f_upmp4, mp4_item));
+    g_assert_true(kajo_portal_filter_matches_item(f_jpgal, jpg_item));
+    g_assert_true(kajo_portal_filter_matches_item(f_num, log3_item));
+    g_assert_false(kajo_portal_filter_matches_item(f_num, loga_item));
+
     kajo_portal_chooser_request_free(req);
 
     /* SaveFiles non-clobbering collision handling */

@@ -622,7 +622,7 @@ build_greeter_surface(GreeterApp *app, GdkMonitor *monitor, gboolean is_primary)
 
     const gchar *hostname = g_get_host_name();
     GtkWidget *host_lbl = gtk_label_new(hostname ? hostname : "localhost");
-    gtk_widget_add_css_class(host_lbl, "greeter-Top-meta");
+    gtk_widget_add_css_class(host_lbl, "greeter-top-meta");
     gtk_widget_add_css_class(host_lbl, "lock-badge-label");
     gtk_widget_set_halign(host_lbl, GTK_ALIGN_START);
     gtk_widget_set_hexpand(host_lbl, TRUE);

@@ -253,7 +253,8 @@ files_window_views_init_breadcrumbs(KajoFilesWindow *self)
     gtk_popover_set_has_arrow(GTK_POPOVER(self->breadcrumb_popover), FALSE);
     gtk_widget_add_css_class(self->breadcrumb_popover, "shell-popover");
     gtk_widget_add_css_class(self->breadcrumb_popover, "files-context-popover");
-    gtk_widget_set_parent(self->breadcrumb_popover, GTK_WIDGET(self->location_stack));
+    gtk_widget_set_parent(self->breadcrumb_popover,
+                          self->header_bar ? self->header_bar : GTK_WIDGET(self->root_overlay));
 
     GtkWidget *vbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
     gtk_widget_set_size_request(vbox, 260, -1);
@@ -362,8 +363,10 @@ open_breadcrumb_popover_for_segment(KajoFilesWindow *self,
     ctx->gen = gen;
     kajo_files_enumerate_async(dir, self->bc_pop_cancel, on_breadcrumb_subdirs_ready, ctx);
 
+    GtkWidget *pop_parent = gtk_widget_get_parent(self->breadcrumb_popover);
     graphene_point_t pt = { 0, 0 };
-    if (gtk_widget_compute_point(btn, GTK_WIDGET(self->location_stack), &GRAPHENE_POINT_INIT(0, 0), &pt)) {
+    if (pop_parent &&
+        gtk_widget_compute_point(btn, pop_parent, &GRAPHENE_POINT_INIT(0, 0), &pt)) {
         GdkRectangle rect = {
             (int)pt.x,
             (int)pt.y,
@@ -712,7 +715,15 @@ on_grid_item_bind(GtkSignalListItemFactory *factory G_GNUC_UNUSED,
     gtk_label_set_text(GTK_LABEL(w->name_lbl), kajo_file_item_get_display_name(item));
 
     g_autofree char *sz_str = kajo_file_item_format_subtitle(item);
-    gtk_label_set_text(GTK_LABEL(w->sub_lbl), sz_str);
+    const char *rel = self->search_recursive ? kajo_file_item_get_rel_path(item) : NULL;
+    if (rel && rel[0] != '\0') {
+        g_autofree char *sub = g_strdup_printf("%s · %s", rel, sz_str);
+        gtk_label_set_text(GTK_LABEL(w->sub_lbl), sub);
+        gtk_widget_set_tooltip_text(w->card, rel);
+    } else {
+        gtk_label_set_text(GTK_LABEL(w->sub_lbl), sz_str);
+        gtk_widget_set_tooltip_text(w->card, NULL);
+    }
 
     g_object_set_data_full(G_OBJECT(w->card), "file-item", g_object_ref(item), g_object_unref);
 
@@ -773,22 +784,33 @@ on_list_item_setup(GtkSignalListItemFactory *factory G_GNUC_UNUSED,
 
     w->sz_lbl = gtk_label_new("");
     gtk_widget_add_css_class(w->sz_lbl, "files-list-meta");
+    gtk_widget_add_css_class(w->sz_lbl, "files-col-size");
     gtk_widget_set_size_request(w->sz_lbl, 100, -1);
     gtk_widget_set_halign(w->sz_lbl, GTK_ALIGN_END);
     gtk_widget_set_valign(w->sz_lbl, GTK_ALIGN_CENTER);
 
     w->type_lbl = gtk_label_new("");
     gtk_widget_add_css_class(w->type_lbl, "files-list-meta");
+    gtk_widget_add_css_class(w->type_lbl, "files-col-type");
     gtk_widget_set_size_request(w->type_lbl, 160, -1);
     gtk_widget_set_halign(w->type_lbl, GTK_ALIGN_START);
     gtk_widget_set_valign(w->type_lbl, GTK_ALIGN_CENTER);
-    gtk_label_set_ellipsize(GTK_LABEL(w->type_lbl), PANGO_ELLIPSIZE_END);
+    gtk_label_set_ellipsize(GTK_LABEL(w->type_lbl), PANGO_ELLIPSIZE_MIDDLE);
+    if (self->col_btn_type) {
+        g_object_bind_property(self->col_btn_type, "visible",
+                               w->type_lbl, "visible", G_BINDING_SYNC_CREATE);
+    }
 
     w->mtime_lbl = gtk_label_new("");
     gtk_widget_add_css_class(w->mtime_lbl, "files-list-meta");
+    gtk_widget_add_css_class(w->mtime_lbl, "files-col-modified");
     gtk_widget_set_size_request(w->mtime_lbl, 140, -1);
     gtk_widget_set_halign(w->mtime_lbl, GTK_ALIGN_END);
     gtk_widget_set_valign(w->mtime_lbl, GTK_ALIGN_CENTER);
+    if (self->col_btn_modified) {
+        g_object_bind_property(self->col_btn_modified, "visible",
+                               w->mtime_lbl, "visible", G_BINDING_SYNC_CREATE);
+    }
 
     gtk_box_append(GTK_BOX(w->hbox), w->icon);
     gtk_box_append(GTK_BOX(w->hbox), w->name_lbl);
@@ -810,8 +832,9 @@ on_list_item_setup(GtkSignalListItemFactory *factory G_GNUC_UNUSED,
 static void
 on_list_item_bind(GtkSignalListItemFactory *factory G_GNUC_UNUSED,
                   GtkListItem *list_item,
-                  gpointer user_data G_GNUC_UNUSED)
+                  gpointer user_data)
 {
+    KajoFilesWindow *self = KAJO_FILES_WINDOW(user_data);
     ListRowWidgets *w = g_object_get_data(G_OBJECT(list_item), "row-widgets");
     KajoFileItem *item = gtk_list_item_get_item(list_item);
     if (!w || !item) return;
@@ -821,7 +844,14 @@ on_list_item_bind(GtkSignalListItemFactory *factory G_GNUC_UNUSED,
 
     g_autofree char *sz_str = kajo_file_item_format_subtitle(item);
     gtk_label_set_text(GTK_LABEL(w->sz_lbl), sz_str);
-    gtk_label_set_text(GTK_LABEL(w->type_lbl), kajo_file_item_get_type_description(item));
+    const char *rel = (self && self->search_recursive) ? kajo_file_item_get_rel_path(item) : NULL;
+    if (rel) {
+        gtk_label_set_text(GTK_LABEL(w->type_lbl), (rel[0] != '\0') ? rel : ".");
+        gtk_widget_set_tooltip_text(w->type_lbl, (rel[0] != '\0') ? rel : ".");
+    } else {
+        gtk_label_set_text(GTK_LABEL(w->type_lbl), kajo_file_item_get_type_description(item));
+        gtk_widget_set_tooltip_text(w->type_lbl, NULL);
+    }
 
     g_autofree char *mtime_str = kajo_files_format_mtime(kajo_file_item_get_mtime(item));
     gtk_label_set_text(GTK_LABEL(w->mtime_lbl), mtime_str);
@@ -854,6 +884,30 @@ ptr_array_sort_cb(gconstpointer a, gconstpointer b, gpointer user_data)
     return kajo_file_item_compare_full(item_a, item_b, ctx->field, ctx->ascending, ctx->folders_first);
 }
 
+static void
+update_search_badge(KajoFilesWindow *self, const char *query)
+{
+    if (!self || !self->search_count_badge)
+        return;
+
+    if (self->search_in_flight) {
+        gtk_label_set_text(GTK_LABEL(self->search_count_badge), "SEARCHING...");
+        gtk_widget_set_visible(self->search_count_badge, TRUE);
+        return;
+    }
+
+    if (query && query[0] != '\0') {
+        guint n = self->visible_items ? self->visible_items->len : 0;
+        g_autofree char *txt = (self->search_recursive && self->search_truncated)
+            ? g_strdup_printf("%u+ MATCHES", n)
+            : g_strdup_printf("%u %s", n, n == 1 ? "MATCH" : "MATCHES");
+        gtk_label_set_text(GTK_LABEL(self->search_count_badge), txt);
+        gtk_widget_set_visible(self->search_count_badge, TRUE);
+    } else {
+        gtk_widget_set_visible(self->search_count_badge, FALSE);
+    }
+}
+
 void
 files_window_rebuild_filtered_view(KajoFilesWindow *self)
 {
@@ -875,11 +929,15 @@ files_window_rebuild_filtered_view(KajoFilesWindow *self)
     else
         self->visible_items = g_ptr_array_new_with_free_func(g_object_unref);
 
-    const char *query = gtk_editable_get_text(GTK_EDITABLE(self->search_entry));
+    const char *query = self->search_entry
+        ? gtk_editable_get_text(GTK_EDITABLE(self->search_entry))
+        : "";
+    gboolean use_recursive = (self->search_recursive && query && query[0] != '\0');
+    GPtrArray *source_items = use_recursive ? self->search_results : self->all_items;
 
-    if (self->all_items) {
-        for (guint i = 0; i < self->all_items->len; i++) {
-            KajoFileItem *it = g_ptr_array_index(self->all_items, i);
+    if (source_items) {
+        for (guint i = 0; i < source_items->len; i++) {
+            KajoFileItem *it = g_ptr_array_index(source_items, i);
             if (kajo_file_item_matches_filter(it, self->show_hidden, query)) {
                 g_ptr_array_add(self->visible_items, g_object_ref(it));
             }
@@ -901,8 +959,17 @@ files_window_rebuild_filtered_view(KajoFilesWindow *self)
         );
     }
     self->suppress_selection_sync = FALSE;
+    update_search_badge(self, query);
 
     if (self->visible_items->len == 0) {
+        if (self->empty_label) {
+            gtk_label_set_text(
+                GTK_LABEL(self->empty_label),
+                use_recursive
+                    ? (self->search_in_flight ? "SEARCHING SUBFOLDERS..." : "NO MATCHING SUBFOLDER ITEMS")
+                    : (query && query[0] != '\0' ? "NO MATCHING ITEMS IN THIS FOLDER" : "DIRECTORY IS EMPTY")
+            );
+        }
         gtk_stack_set_visible_child_name(self->view_stack, "empty");
         g_clear_object(&self->selected_item);
         kajo_quicklook_set_item(self->quicklook, NULL, self->current_dir);
@@ -1168,11 +1235,295 @@ on_uri_entry_activated(GtkEntry *entry, gpointer user_data)
         kajo_files_window_navigate_uri(self, text);
 }
 
+typedef struct {
+    GWeakRef ref;
+    guint64  gen;
+} SearchGenCtx;
+
+static void
+on_recursive_search_finished(GPtrArray *items,
+                             gboolean truncated,
+                             GError *error,
+                             gpointer user_data)
+{
+    SearchGenCtx *ctx = user_data;
+    g_autoptr(KajoFilesWindow) self = g_weak_ref_get(&ctx->ref);
+    guint64 gen = ctx->gen;
+    g_weak_ref_clear(&ctx->ref);
+    g_free(ctx);
+
+    if (!self || self->disposing || gen != self->search_gen) {
+        if (items)
+            g_ptr_array_unref(items);
+        return;
+    }
+
+    self->search_in_flight = FALSE;
+
+    if (error) {
+        if (items)
+            g_ptr_array_unref(items);
+        if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+            return;
+        files_window_set_status_message(self, error->message, TRUE);
+        files_window_rebuild_filtered_view(self);
+        return;
+    }
+
+    if (self->search_results)
+        g_ptr_array_unref(self->search_results);
+    self->search_results = items ? items : g_ptr_array_new_with_free_func(g_object_unref);
+    self->search_truncated = truncated;
+    files_window_rebuild_filtered_view(self);
+}
+
+static gboolean
+on_recursive_search_debounce_timeout(gpointer user_data)
+{
+    KajoFilesWindow *self = user_data;
+    self->search_debounce_id = 0;
+    if (!self || self->disposing || !self->search_recursive || !self->current_dir)
+        return G_SOURCE_REMOVE;
+
+    const char *query = self->search_entry
+        ? gtk_editable_get_text(GTK_EDITABLE(self->search_entry))
+        : "";
+    if (!query || query[0] == '\0') {
+        self->search_in_flight = FALSE;
+        g_clear_pointer(&self->search_results, g_ptr_array_unref);
+        files_window_rebuild_filtered_view(self);
+        return G_SOURCE_REMOVE;
+    }
+
+    if (self->search_cancel) {
+        g_cancellable_cancel(self->search_cancel);
+        g_clear_object(&self->search_cancel);
+    }
+    self->search_cancel = g_cancellable_new();
+    guint64 gen = ++self->search_gen;
+    self->search_in_flight = TRUE;
+    update_search_badge(self, query);
+
+    SearchGenCtx *ctx = g_new0(SearchGenCtx, 1);
+    g_weak_ref_init(&ctx->ref, self);
+    ctx->gen = gen;
+    kajo_files_search_recursive_async(
+        self->current_dir,
+        query,
+        self->show_hidden,
+        2000,
+        self->search_cancel,
+        on_recursive_search_finished,
+        ctx
+    );
+    return G_SOURCE_REMOVE;
+}
+
+static void
+trigger_recursive_search(KajoFilesWindow *self)
+{
+    if (!self || self->disposing)
+        return;
+
+    if (self->search_debounce_id > 0) {
+        g_source_remove(self->search_debounce_id);
+        self->search_debounce_id = 0;
+    }
+    if (self->search_cancel) {
+        g_cancellable_cancel(self->search_cancel);
+        g_clear_object(&self->search_cancel);
+    }
+    self->search_gen++;
+
+    const char *query = self->search_entry
+        ? gtk_editable_get_text(GTK_EDITABLE(self->search_entry))
+        : "";
+    if (!self->search_recursive || !self->current_dir || !query || query[0] == '\0') {
+        self->search_in_flight = FALSE;
+        self->search_truncated = FALSE;
+        g_clear_pointer(&self->search_results, g_ptr_array_unref);
+        files_window_rebuild_filtered_view(self);
+        return;
+    }
+
+    self->search_in_flight = TRUE;
+    update_search_badge(self, query);
+    self->search_debounce_id = g_timeout_add(180, on_recursive_search_debounce_timeout, self);
+}
+
+void
+files_window_focus_active_view(KajoFilesWindow *self)
+{
+    if (!self)
+        return;
+    if (self->view_mode == KAJO_VIEW_GRID && self->grid_view)
+        gtk_widget_grab_focus(GTK_WIDGET(self->grid_view));
+    else if (self->details_listview)
+        gtk_widget_grab_focus(GTK_WIDGET(self->details_listview));
+}
+
+static void
+sync_search_scope_ui(KajoFilesWindow *self)
+{
+    if (!self) return;
+    files_window_set_widget_active_class(self->btn_scope_folder, !self->search_recursive);
+    files_window_set_widget_active_class(self->btn_scope_recursive, self->search_recursive);
+    if (self->search_entry) {
+        gtk_search_entry_set_placeholder_text(
+            GTK_SEARCH_ENTRY(self->search_entry),
+            self->search_recursive
+                ? "Search subfolders recursively (Ctrl+Shift+F)..."
+                : "Filter current folder (Ctrl+F)..."
+        );
+    }
+    files_window_sync_type_column_header(self);
+}
+
+void
+files_window_set_search_scope(KajoFilesWindow *self, gboolean recursive)
+{
+    if (!self || self->disposing)
+        return;
+    if (self->search_recursive == recursive) {
+        sync_search_scope_ui(self);
+        return;
+    }
+    self->search_recursive = recursive;
+    sync_search_scope_ui(self);
+
+    const char *query = self->search_entry
+        ? gtk_editable_get_text(GTK_EDITABLE(self->search_entry))
+        : "";
+    if (recursive && query && query[0] != '\0') {
+        trigger_recursive_search(self);
+    } else {
+        if (self->search_debounce_id > 0) {
+            g_source_remove(self->search_debounce_id);
+            self->search_debounce_id = 0;
+        }
+        if (self->search_cancel) {
+            g_cancellable_cancel(self->search_cancel);
+            g_clear_object(&self->search_cancel);
+        }
+        self->search_gen++;
+        self->search_in_flight = FALSE;
+        self->search_truncated = FALSE;
+        g_clear_pointer(&self->search_results, g_ptr_array_unref);
+        files_window_rebuild_filtered_view(self);
+    }
+}
+
+void
+files_window_open_search(KajoFilesWindow *self, gboolean recursive)
+{
+    if (!self || self->disposing)
+        return;
+
+    files_window_set_search_scope(self, recursive);
+    if (self->search_bar_revealer)
+        gtk_revealer_set_reveal_child(GTK_REVEALER(self->search_bar_revealer), TRUE);
+    if (self->btn_search_toggle) {
+        self->suppress_search_toggle = TRUE;
+        gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(self->btn_search_toggle), TRUE);
+        self->suppress_search_toggle = FALSE;
+    }
+    if (self->search_entry) {
+        gtk_widget_grab_focus(self->search_entry);
+        gtk_editable_select_region(GTK_EDITABLE(self->search_entry), 0, -1);
+    }
+}
+
+static void
+reset_search_internal(KajoFilesWindow *self, gboolean focus_view)
+{
+    if (!self) return;
+
+    if (self->search_debounce_id > 0) {
+        g_source_remove(self->search_debounce_id);
+        self->search_debounce_id = 0;
+    }
+    if (self->search_cancel) {
+        g_cancellable_cancel(self->search_cancel);
+        g_clear_object(&self->search_cancel);
+    }
+    self->search_gen++;
+    self->search_in_flight = FALSE;
+    self->search_truncated = FALSE;
+    self->search_recursive = FALSE;
+    g_clear_pointer(&self->search_results, g_ptr_array_unref);
+    sync_search_scope_ui(self);
+
+    if (self->search_entry) {
+        const char *q = gtk_editable_get_text(GTK_EDITABLE(self->search_entry));
+        if (q && q[0] != '\0')
+            gtk_editable_set_text(GTK_EDITABLE(self->search_entry), "");
+    }
+    if (self->search_count_badge)
+        gtk_widget_set_visible(self->search_count_badge, FALSE);
+    if (self->search_bar_revealer)
+        gtk_revealer_set_reveal_child(GTK_REVEALER(self->search_bar_revealer), FALSE);
+    if (self->btn_search_toggle) {
+        self->suppress_search_toggle = TRUE;
+        gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(self->btn_search_toggle), FALSE);
+        self->suppress_search_toggle = FALSE;
+    }
+    files_window_rebuild_filtered_view(self);
+    if (focus_view)
+        files_window_focus_active_view(self);
+}
+
+void
+files_window_close_search(KajoFilesWindow *self)
+{
+    reset_search_internal(self, TRUE);
+}
+
+void
+files_window_reset_search_for_nav(KajoFilesWindow *self)
+{
+    reset_search_internal(self, FALSE);
+}
+
 static void
 on_search_changed(GtkSearchEntry *entry G_GNUC_UNUSED, gpointer user_data)
 {
     KajoFilesWindow *self = user_data;
-    files_window_rebuild_filtered_view(self);
+    if (!self || self->disposing)
+        return;
+    if (self->search_recursive)
+        trigger_recursive_search(self);
+    else
+        files_window_rebuild_filtered_view(self);
+}
+
+static void
+on_btn_search_toggle_toggled(GtkToggleButton *btn, gpointer user_data)
+{
+    KajoFilesWindow *self = user_data;
+    if (!self || self->suppress_search_toggle)
+        return;
+    if (gtk_toggle_button_get_active(btn))
+        files_window_open_search(self, self->search_recursive);
+    else
+        files_window_close_search(self);
+}
+
+static void
+on_btn_scope_folder_clicked(GtkButton *btn G_GNUC_UNUSED, gpointer user_data)
+{
+    files_window_set_search_scope(KAJO_FILES_WINDOW(user_data), FALSE);
+}
+
+static void
+on_btn_scope_recursive_clicked(GtkButton *btn G_GNUC_UNUSED, gpointer user_data)
+{
+    files_window_set_search_scope(KAJO_FILES_WINDOW(user_data), TRUE);
+}
+
+static void
+on_btn_search_close_clicked(GtkButton *btn G_GNUC_UNUSED, gpointer user_data)
+{
+    files_window_close_search(KAJO_FILES_WINDOW(user_data));
 }
 
 void
@@ -1213,12 +1564,13 @@ void
 on_btn_inspector_clicked(GtkButton *btn G_GNUC_UNUSED, gpointer user_data)
 {
     KajoFilesWindow *self = user_data;
-    self->inspector_visible = !self->inspector_visible;
-    gtk_widget_set_visible(self->inspector_vbox, self->inspector_visible && !self->is_narrow);
-    if (self->inspector_visible)
-        gtk_widget_add_css_class(self->btn_inspector, "active");
-    else
-        gtk_widget_remove_css_class(self->btn_inspector, "active");
+    if (!self)
+        return;
+    gboolean next_vis = kajo_responsive_pane_toggle(
+        &self->inspector_pane, self->inspector_vbox, self->col_tier <= KAJO_COL_M
+    );
+    self->inspector_visible = next_vis;
+    files_window_set_widget_active_class(self->btn_inspector, next_vis);
     files_window_save_prefs(self);
 }
 
@@ -1278,7 +1630,10 @@ on_btn_hidden_clicked(GtkButton *btn G_GNUC_UNUSED, gpointer user_data)
     else
         gtk_widget_remove_css_class(self->btn_hidden, "active");
     files_window_save_prefs(self);
-    files_window_rebuild_filtered_view(self);
+    if (self->search_recursive)
+        trigger_recursive_search(self);
+    else
+        files_window_rebuild_filtered_view(self);
 }
 
 /* ─── Sorting System (Sort Popover & Clickable Column Headers) ─── */
@@ -1293,20 +1648,38 @@ files_window_set_widget_active_class(GtkWidget *w, gboolean active)
         gtk_widget_remove_css_class(w, "active");
 }
 
+void
+files_window_update_sort_button_label(KajoFilesWindow *self)
+{
+    if (!self || !self->btn_sort)
+        return;
+    const char *names[] = { "NAME", "SIZE", "MODIFIED", "TYPE" };
+    const char *arrow = self->sort_ascending ? "▲" : "▼";
+    g_autofree char *btn_lbl = (self->col_tier <= KAJO_COL_M)
+        ? g_strdup_printf("⇅ SORT %s", arrow)
+        : g_strdup_printf("⇅ SORT: %s %s", names[self->sort_field], arrow);
+    gtk_menu_button_set_label(GTK_MENU_BUTTON(self->btn_sort), btn_lbl);
+}
+
+void
+files_window_sync_type_column_header(KajoFilesWindow *self)
+{
+    if (!self || !self->col_btn_type)
+        return;
+    const char *arrow = self->sort_ascending ? "▲" : "▼";
+    const char *base = self->search_recursive ? "LOCATION" : "TYPE";
+    g_autofree char *col_type = (self->sort_field == KAJO_SORT_TYPE)
+        ? g_strdup_printf("%s %s", base, arrow) : g_strdup(base);
+    gtk_button_set_label(GTK_BUTTON(self->col_btn_type), col_type);
+}
+
 static void
 sync_sort_ui(KajoFilesWindow *self)
 {
     if (!self) return;
 
-    const char *names[] = { "NAME", "SIZE", "MODIFIED", "TYPE" };
     const char *arrow = self->sort_ascending ? "▲" : "▼";
-
-    g_autofree char *btn_lbl = g_strdup_printf(
-        "⇅ SORT: %s %s",
-        names[self->sort_field],
-        arrow
-    );
-    gtk_menu_button_set_label(GTK_MENU_BUTTON(self->btn_sort), btn_lbl);
+    files_window_update_sort_button_label(self);
 
     /* Sort Popover Field Rows */
     gtk_button_set_label(
@@ -1346,14 +1719,12 @@ sync_sort_ui(KajoFilesWindow *self)
         ? g_strdup_printf("NAME %s", arrow) : g_strdup("NAME");
     g_autofree char *col_size = (self->sort_field == KAJO_SORT_SIZE)
         ? g_strdup_printf("SIZE %s", arrow) : g_strdup("SIZE");
-    g_autofree char *col_type = (self->sort_field == KAJO_SORT_TYPE)
-        ? g_strdup_printf("TYPE %s", arrow) : g_strdup("TYPE");
     g_autofree char *col_mod = (self->sort_field == KAJO_SORT_MODIFIED)
         ? g_strdup_printf("MODIFIED %s", arrow) : g_strdup("MODIFIED");
 
     gtk_button_set_label(GTK_BUTTON(self->col_btn_name), col_name);
     gtk_button_set_label(GTK_BUTTON(self->col_btn_size), col_size);
-    gtk_button_set_label(GTK_BUTTON(self->col_btn_type), col_type);
+    files_window_sync_type_column_header(self);
     gtk_button_set_label(GTK_BUTTON(self->col_btn_modified), col_mod);
 
     files_window_set_widget_active_class(self->col_btn_name, self->sort_field == KAJO_SORT_NAME);
@@ -1466,12 +1837,21 @@ on_btn_terminal_clicked(GtkButton *btn G_GNUC_UNUSED, gpointer user_data)
         kajo_files_open_terminal_at(self->current_dir);
 }
 
+void
+files_window_toggle_sidebar(KajoFilesWindow *self)
+{
+    if (!self || !self->sidebar_vbox)
+        return;
+    gboolean vis = kajo_responsive_pane_toggle(
+        &self->sidebar_pane, self->sidebar_vbox, self->col_tier == KAJO_COL_S
+    );
+    files_window_set_widget_active_class(self->btn_sidebar_toggle, vis);
+}
+
 static void
 on_btn_sidebar_toggle_clicked(GtkButton *btn G_GNUC_UNUSED, gpointer user_data)
 {
-    KajoFilesWindow *self = user_data;
-    gboolean vis = gtk_widget_get_visible(self->sidebar_vbox);
-    gtk_widget_set_visible(self->sidebar_vbox, !vis);
+    files_window_toggle_sidebar(KAJO_FILES_WINDOW(user_data));
 }
 
 void
@@ -1487,7 +1867,11 @@ files_window_views_connect_toolbar_signals(KajoFilesWindow *self)
     g_signal_connect(self->btn_reload, "clicked", G_CALLBACK(on_btn_reload_clicked), self);
     g_signal_connect(self->btn_edit_uri, "clicked", G_CALLBACK(on_btn_edit_uri_clicked), self);
     g_signal_connect(self->uri_entry, "activate", G_CALLBACK(on_uri_entry_activated), self);
+    g_signal_connect(self->btn_search_toggle, "toggled", G_CALLBACK(on_btn_search_toggle_toggled), self);
     g_signal_connect(self->search_entry, "search-changed", G_CALLBACK(on_search_changed), self);
+    g_signal_connect(self->btn_scope_folder, "clicked", G_CALLBACK(on_btn_scope_folder_clicked), self);
+    g_signal_connect(self->btn_scope_recursive, "clicked", G_CALLBACK(on_btn_scope_recursive_clicked), self);
+    g_signal_connect(self->btn_search_close, "clicked", G_CALLBACK(on_btn_search_close_clicked), self);
     g_signal_connect(self->btn_view_grid, "clicked", G_CALLBACK(on_btn_view_grid_clicked), self);
     g_signal_connect(self->btn_view_list, "clicked", G_CALLBACK(on_btn_view_list_clicked), self);
     g_signal_connect(self->btn_inspector, "clicked", G_CALLBACK(on_btn_inspector_clicked), self);

@@ -709,11 +709,12 @@ build_inspector_ui(KajoQuickLook *self)
 
     self->insp_btn_rename = gtk_button_new_with_label("✏ RENAME (F2)");
     gtk_widget_add_css_class(self->insp_btn_rename, "flat");
+    gtk_widget_add_css_class(self->insp_btn_rename, "kajo-tool-btn");
     g_signal_connect(self->insp_btn_rename, "clicked", G_CALLBACK(on_btn_rename_clicked), self);
 
-    self->insp_btn_trash = gtk_button_new_with_label("🗑 MOVE TO TRASH");
+    self->insp_btn_trash = gtk_button_new_with_label("MOVE TO TRASH");
     gtk_widget_add_css_class(self->insp_btn_trash, "flat");
-    gtk_widget_add_css_class(self->insp_btn_trash, "action-btn-danger");
+    gtk_widget_add_css_class(self->insp_btn_trash, "kajo-btn-danger");
     g_signal_connect(self->insp_btn_trash, "clicked", G_CALLBACK(on_btn_trash_clicked), self);
 
     gtk_box_append(GTK_BOX(actions_vbox), self->insp_btn_quicklook);
@@ -858,7 +859,7 @@ build_quicklook_overlay_ui(KajoQuickLook *self)
     gtk_label_set_ellipsize(GTK_LABEL(self->ql_badge_lbl), PANGO_ELLIPSIZE_END);
 
     GtkWidget *btn_close = gtk_button_new_with_label("✕");
-    gtk_widget_add_css_class(btn_close, "settings-close-btn");
+    gtk_widget_add_css_class(btn_close, "kajo-close-btn");
     g_signal_connect(btn_close, "clicked", G_CALLBACK(on_ql_close_clicked), self);
 
     gtk_box_append(GTK_BOX(hdr), self->ql_title_lbl);
@@ -927,7 +928,7 @@ build_quicklook_overlay_ui(KajoQuickLook *self)
 
     self->ql_media_play_btn = gtk_button_new_with_label("▶");
     gtk_widget_add_css_class(self->ql_media_play_btn, "flat");
-    gtk_widget_add_css_class(self->ql_media_play_btn, "files-nav-btn");
+    gtk_widget_add_css_class(self->ql_media_play_btn, "kajo-tool-btn");
     gtk_widget_set_valign(self->ql_media_play_btn, GTK_ALIGN_CENTER);
     g_signal_connect(self->ql_media_play_btn, "clicked", G_CALLBACK(on_ql_media_play_clicked), self);
 

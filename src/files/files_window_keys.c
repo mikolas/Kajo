@@ -1,19 +1,42 @@
 #include "files_window_private.h"
 
-/* ─── Keyboard Shortcuts Controller (Space Quick Look, Navigation, Clipboard) ─── */
+/* ─── Keyboard Shortcuts Controller (Global Chrome, Search, Quick Look, File Ops) ─── */
 
-static gboolean
-is_text_input_focused(GtkWindow *win)
+static const KajoShortcutEntry k_files_shortcuts[] = {
+    { "WINDOW & PANES", "Ctrl+Q", "Close Window" },
+    { "WINDOW & PANES", "Ctrl+W", "Close Window" },
+    { "WINDOW & PANES", "Ctrl+B", "Toggle Places Sidebar" },
+    { "WINDOW & PANES", "Ctrl+I", "Toggle Right Inspector Pane" },
+    { "WINDOW & PANES", "Ctrl+1 / Ctrl+2", "Grid View / Details List View" },
+    { "WINDOW & PANES", "Ctrl+,", "Open Kajo Settings" },
+    { "WINDOW & PANES", "F1", "Show Keyboard Shortcuts" },
+    { "NAVIGATION", "Alt+Left / Alt+Right", "Back / Forward History" },
+    { "NAVIGATION", "Alt+Up / Backspace", "Parent Folder" },
+    { "NAVIGATION", "Ctrl+L", "Edit Path / Location URI" },
+    { "NAVIGATION", "Ctrl+R / F5", "Reload Directory" },
+    { "NAVIGATION", "Ctrl+N", "New Window" },
+    { "NAVIGATION", "Ctrl+H", "Toggle Hidden Files" },
+    { "SEARCH & FILTER", "Ctrl+F", "Filter Current Folder" },
+    { "SEARCH & FILTER", "Ctrl+Shift+F", "Recursive Subfolder Search" },
+    { "SEARCH & FILTER", "Esc", "Dismiss Overlay / Clear Filter / Close Bar" },
+    { "FILE ACTIONS", "Space", "Toggle Quick Look Preview" },
+    { "FILE ACTIONS", "F2", "Rename Selected Item" },
+    { "FILE ACTIONS", "Delete / Shift+Delete", "Move to Trash / Delete Permanently" },
+    { "FILE ACTIONS", "Ctrl+C / Ctrl+X / Ctrl+V", "Copy / Cut / Paste" },
+    { "FILE ACTIONS", "Ctrl+A / Ctrl+Shift+C", "Select All / Copy Item Path" },
+    { "FILE ACTIONS", "Ctrl+Shift+N / Ctrl+Alt+N", "New Folder / New File" },
+    { "FILE ACTIONS", "Ctrl+Shift+A", "Compress Selection to Archive" },
+    { "FILE ACTIONS", "Ctrl+Shift+T", "Open Terminal Here" },
+};
+
+void
+files_window_show_shortcuts_dialog(KajoFilesWindow *self)
 {
-    GtkWidget *focus = gtk_window_get_focus(win);
-    if (!focus) return FALSE;
-    return (GTK_IS_EDITABLE(focus) ||
-            GTK_IS_ENTRY(focus) ||
-            GTK_IS_SEARCH_ENTRY(focus) ||
-            GTK_IS_PASSWORD_ENTRY(focus) ||
-            gtk_widget_get_ancestor(focus, GTK_TYPE_ENTRY) != NULL ||
-            gtk_widget_get_ancestor(focus, GTK_TYPE_SEARCH_ENTRY) != NULL ||
-            gtk_widget_get_ancestor(focus, GTK_TYPE_PASSWORD_ENTRY) != NULL);
+    if (!self)
+        return;
+    kajo_chrome_show_shortcuts_dialog(
+        GTK_WINDOW(self), "KAJO FILES", k_files_shortcuts, G_N_ELEMENTS(k_files_shortcuts)
+    );
 }
 
 gboolean
@@ -29,7 +52,7 @@ files_window_on_key_pressed(GtkEventControllerKey *controller G_GNUC_UNUSED,
     gboolean alt = (state & GDK_ALT_MASK) != 0;
     gboolean ql_open = kajo_quicklook_is_visible(self->quicklook);
 
-    /* 1. Escape closes Quick Look, inline banners, URI entry, or cancels active file ops */
+    /* 1. Layered Escape dismiss */
     if (keyval == GDK_KEY_Escape) {
         if (ql_open) {
             kajo_quicklook_hide(self->quicklook);
@@ -45,6 +68,21 @@ files_window_on_key_pressed(GtkEventControllerKey *controller G_GNUC_UNUSED,
         }
         if (g_strcmp0(gtk_stack_get_visible_child_name(self->location_stack), "entry") == 0) {
             gtk_stack_set_visible_child_name(self->location_stack, "breadcrumbs");
+            files_window_focus_active_view(self);
+            return TRUE;
+        }
+        if (self->search_bar_revealer &&
+            gtk_revealer_get_reveal_child(GTK_REVEALER(self->search_bar_revealer))) {
+            const char *q = self->search_entry
+                ? gtk_editable_get_text(GTK_EDITABLE(self->search_entry))
+                : "";
+            if (self->search_in_flight || (q && q[0] != '\0')) {
+                if (self->search_entry)
+                    gtk_editable_set_text(GTK_EDITABLE(self->search_entry), "");
+                files_window_focus_active_view(self);
+            } else {
+                files_window_close_search(self);
+            }
             return TRUE;
         }
         if (self->active_ops_count > 0) {
@@ -53,7 +91,13 @@ files_window_on_key_pressed(GtkEventControllerKey *controller G_GNUC_UNUSED,
         }
     }
 
-    /* 2. When Quick Look is open, Space / Enter / Arrow keys control Quick Look directly */
+    /* 2. F1 opens/toggles Shortcuts Sheet cleanly */
+    if (!ctrl && !alt && !shift && keyval == GDK_KEY_F1) {
+        files_window_show_shortcuts_dialog(self);
+        return TRUE;
+    }
+
+    /* 3. When Quick Look is open, Space / Enter / Arrow keys control Quick Look directly */
     if (ql_open) {
         if (keyval == GDK_KEY_space) {
             kajo_quicklook_hide(self->quicklook);
@@ -79,13 +123,30 @@ files_window_on_key_pressed(GtkEventControllerKey *controller G_GNUC_UNUSED,
         return FALSE;
     }
 
-    /* 3. Global Ctrl / Alt / Function Shortcuts */
+    /* 4. Global Ctrl / Alt / Function Shortcuts */
+    if (ctrl && !shift && !alt && (keyval == GDK_KEY_q || keyval == GDK_KEY_Q ||
+                                   keyval == GDK_KEY_w || keyval == GDK_KEY_W)) {
+        gtk_window_close(GTK_WINDOW(self));
+        return TRUE;
+    }
+    if (ctrl && !shift && !alt && (keyval == GDK_KEY_b || keyval == GDK_KEY_B)) {
+        files_window_toggle_sidebar(self);
+        return TRUE;
+    }
+    if (ctrl && !shift && !alt && keyval == GDK_KEY_comma) {
+        kajo_chrome_open_settings(NULL);
+        return TRUE;
+    }
     if (ctrl && !shift && !alt && (keyval == GDK_KEY_l || keyval == GDK_KEY_L)) {
         on_btn_edit_uri_clicked(NULL, self);
         return TRUE;
     }
     if (ctrl && !shift && !alt && (keyval == GDK_KEY_f || keyval == GDK_KEY_F)) {
-        gtk_widget_grab_focus(self->search_entry);
+        files_window_open_search(self, FALSE);
+        return TRUE;
+    }
+    if (ctrl && shift && !alt && (keyval == GDK_KEY_f || keyval == GDK_KEY_F)) {
+        files_window_open_search(self, TRUE);
         return TRUE;
     }
     if (ctrl && !shift && !alt && (keyval == GDK_KEY_h || keyval == GDK_KEY_H)) {
@@ -160,8 +221,8 @@ files_window_on_key_pressed(GtkEventControllerKey *controller G_GNUC_UNUSED,
         return TRUE;
     }
 
-    /* 4. Shortcuts that only fire when a text entry is NOT focused */
-    if (!is_text_input_focused(GTK_WINDOW(self))) {
+    /* 5. Shortcuts that only fire when a text entry is NOT focused */
+    if (!kajo_chrome_is_text_input_focused(GTK_WINDOW(self))) {
         if (keyval == GDK_KEY_period && !ctrl && !alt) {
             files_window_open_context_menu_for_selection(self);
             return TRUE;

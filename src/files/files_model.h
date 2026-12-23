@@ -58,6 +58,8 @@ gboolean    kajo_file_item_is_mountable(const KajoFileItem *self);
 const char *kajo_file_item_get_symlink_target(const KajoFileItem *self);
 const char *kajo_file_item_get_trash_orig_path(const KajoFileItem *self);
 const char *kajo_file_item_get_trash_deletion_date(const KajoFileItem *self);
+const char *kajo_file_item_get_rel_path(const KajoFileItem *self);
+void        kajo_file_item_set_rel_path(KajoFileItem *self, const char *rel_path);
 
 /* Formatting & Comparison Utilities */
 char    *kajo_files_format_size(guint64 bytes, gboolean is_dir);
@@ -128,6 +130,20 @@ void kajo_files_enumerate_async(GFile *dir,
                                 GCancellable *cancellable,
                                 KajoDirEnumCallback callback,
                                 gpointer user_data);
+
+/* Async Cancellable Recursive Subfolder Search (Local, GVFS, Archive) */
+typedef void (*KajoRecursiveSearchCallback)(GPtrArray *items,
+                                            gboolean truncated,
+                                            GError *error,
+                                            gpointer user_data);
+
+void kajo_files_search_recursive_async(GFile *root_dir,
+                                       const char *query,
+                                       gboolean show_hidden,
+                                       guint max_results,
+                                       GCancellable *cancellable,
+                                       KajoRecursiveSearchCallback callback,
+                                       gpointer user_data);
 
 G_END_DECLS
 

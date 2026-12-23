@@ -12,6 +12,7 @@
 
 static ShellTheme      *g_files_theme  = NULL;
 static KajoFilesPortal *g_files_portal = NULL;
+static int              g_sim_col_width = 0;
 
 static void
 ensure_theme_loaded(void)
@@ -26,6 +27,8 @@ on_app_activate(GtkApplication *app, gpointer user_data G_GNUC_UNUSED)
 {
     ensure_theme_loaded();
     GtkWidget *win = kajo_files_window_new(app, NULL);
+    if (g_sim_col_width >= 460)
+        kajo_files_window_set_simulated_column_width(win, g_sim_col_width);
     gtk_window_present(GTK_WINDOW(win));
 }
 
@@ -40,6 +43,8 @@ on_app_open(GtkApplication *app,
     for (int i = 0; i < n_files; i++) {
         g_autofree char *uri = g_file_get_uri(files[i]);
         GtkWidget *win = kajo_files_window_new(app, uri);
+        if (g_sim_col_width >= 460)
+            kajo_files_window_set_simulated_column_width(win, g_sim_col_width);
         gtk_window_present(GTK_WINDOW(win));
     }
 }
@@ -82,6 +87,8 @@ on_preview_activate(GtkApplication *app, gpointer user_data)
     const char *dir = user_data;
     ensure_theme_loaded();
     GtkWidget *win = kajo_files_chooser_new_preview(app, dir);
+    if (g_sim_col_width >= 460)
+        kajo_files_chooser_set_simulated_column_width(win, g_sim_col_width);
     gtk_window_present(GTK_WINDOW(win));
 }
 
@@ -99,16 +106,24 @@ main(int argc, char *argv[])
     gboolean portal_mode = FALSE;
     gboolean preview_mode = FALSE;
     const char *preview_dir = NULL;
+    int app_argc = 0;
 
-    for (int i = 1; i < argc; i++) {
+    for (int i = 0; i < argc; i++) {
         if (g_strcmp0(argv[i], "--portal") == 0) {
             portal_mode = TRUE;
         } else if (g_strcmp0(argv[i], "--chooser-preview") == 0) {
             preview_mode = TRUE;
             if (i + 1 < argc && argv[i + 1][0] != '-')
                 preview_dir = argv[++i];
+        } else if (g_strcmp0(argv[i], "--column-width") == 0 && i + 1 < argc) {
+            g_sim_col_width = (int)g_ascii_strtoll(argv[++i], NULL, 10);
+        } else if (g_str_has_prefix(argv[i], "--column-width=")) {
+            g_sim_col_width = (int)g_ascii_strtoll(argv[i] + strlen("--column-width="), NULL, 10);
+        } else {
+            argv[app_argc++] = argv[i];
         }
     }
+    argv[app_argc] = NULL;
 
     if (portal_mode) {
         kajo_app_disable_portal_client();
@@ -158,5 +173,5 @@ main(int argc, char *argv[])
     g_signal_connect(app, "open", G_CALLBACK(on_app_open), NULL);
     g_signal_connect(app, "shutdown", G_CALLBACK(on_app_shutdown), NULL);
 
-    return g_application_run(G_APPLICATION(app), argc, argv);
+    return g_application_run(G_APPLICATION(app), app_argc, argv);
 }

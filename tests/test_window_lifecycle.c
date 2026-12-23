@@ -22,6 +22,7 @@
 #include "../src/player/player_mpv.h"
 
 #include "../src/files/files_window.h"
+#include "../src/files/files_window_private.h"
 #include "../src/files/files_chooser.h"
 #include "../src/files/files_sidebar.h"
 #include "../src/files/files_quicklook.h"
@@ -326,8 +327,100 @@ test_files_window_lifecycle(void)
 {
     for (int cycle = 0; cycle < 2; cycle++) {
         GtkWidget *win = kajo_files_window_new(NULL, "/tmp");
+        kajo_files_window_set_simulated_column_width(win, 710);
+        drain_main_context();
+        kajo_files_window_set_simulated_column_width(win, 480);
+        drain_main_context();
         dispose_twice_and_unref(win);
     }
+}
+
+static int
+count_widgets_of_type(GtkWidget *root, GType type)
+{
+    if (!root)
+        return 0;
+    int total = g_type_is_a(G_OBJECT_TYPE(root), type) ? 1 : 0;
+    for (GtkWidget *c = gtk_widget_get_first_child(root); c != NULL; c = gtk_widget_get_next_sibling(c)) {
+        total += count_widgets_of_type(c, type);
+    }
+    return total;
+}
+
+static void
+test_files_open_with_popover(void)
+{
+    g_autofree char *tmp_dir = g_dir_make_tmp("kajo-files-ow-XXXXXX", NULL);
+    g_assert_nonnull(tmp_dir);
+
+    const char *names[] = { "cust.turrican", "song.med", "song.fc14" };
+    for (size_t i = 0; i < G_N_ELEMENTS(names); i++) {
+        g_autofree char *p = g_build_filename(tmp_dir, names[i], NULL);
+        g_assert_true(g_file_set_contents(p, "TESTMOD", 7, NULL));
+    }
+
+    GtkWidget *win_w = kajo_files_window_new(NULL, tmp_dir);
+    KajoFilesWindow *win = KAJO_FILES_WINDOW(win_w);
+    gtk_window_set_default_size(GTK_WINDOW(win), 1000, 680);
+    gtk_window_present(GTK_WINDOW(win));
+
+    gint64 deadline = g_get_monotonic_time() + 2000 * 1000;
+    while (g_get_monotonic_time() < deadline) {
+        drain_main_context();
+        if (win->visible_items && win->visible_items->len >= 3 && win->selected_item != NULL)
+            break;
+        g_usleep(5000);
+    }
+    g_assert_nonnull(win->visible_items);
+    g_assert_cmpuint(win->visible_items->len, ==, 3);
+    g_assert_nonnull(win->selected_item);
+
+    files_window_open_context_menu_for_selection(win);
+    pump_main_loop_ms(150);
+    g_assert_true(gtk_widget_get_visible(win->context_popover));
+    g_assert_true(gtk_widget_get_visible(win->ctx_btn_open_with));
+
+    g_signal_emit_by_name(win->ctx_btn_open_with, "clicked");
+    pump_main_loop_ms(350);
+
+    g_assert_true(gtk_widget_get_visible(win->context_popover));
+    g_assert_cmpstr(gtk_stack_get_visible_child_name(GTK_STACK(win->ctx_stack)), ==, "open_with");
+
+    /* If any desktop applications are installed on the host, the list must offer buttons
+     * even for generic Modland types such as cust.* / *.med / *.fc14. */
+    GList *installed = g_app_info_get_all();
+    gboolean has_showable = FALSE;
+    for (GList *l = installed; l != NULL; l = l->next) {
+        if (g_app_info_should_show(G_APP_INFO(l->data))) {
+            has_showable = TRUE;
+            break;
+        }
+    }
+    g_list_free_full(installed, g_object_unref);
+
+    if (has_showable) {
+        g_assert_cmpint(count_widgets_of_type(win->ctx_ow_list_box, GTK_TYPE_BUTTON), >=, 1);
+    }
+
+    gtk_editable_set_text(GTK_EDITABLE(win->ctx_ow_search_entry), "zzz_no_such_app_xyz");
+    pump_main_loop_ms(260);
+    g_assert_true(gtk_widget_get_visible(win->context_popover));
+    g_assert_cmpint(count_widgets_of_type(win->ctx_ow_list_box, GTK_TYPE_BUTTON), ==, 0);
+
+    gtk_editable_set_text(GTK_EDITABLE(win->ctx_ow_search_entry), "");
+    pump_main_loop_ms(260);
+    g_assert_true(gtk_widget_get_visible(win->context_popover));
+    if (has_showable) {
+        g_assert_cmpint(count_widgets_of_type(win->ctx_ow_list_box, GTK_TYPE_BUTTON), >=, 1);
+    }
+
+    dispose_twice_and_unref(win_w);
+
+    for (size_t i = 0; i < G_N_ELEMENTS(names); i++) {
+        g_autofree char *p = g_build_filename(tmp_dir, names[i], NULL);
+        g_unlink(p);
+    }
+    g_rmdir(tmp_dir);
 }
 
 static void
@@ -335,6 +428,8 @@ test_files_chooser_lifecycle(void)
 {
     for (int cycle = 0; cycle < 2; cycle++) {
         GtkWidget *win = kajo_files_chooser_new_preview(NULL, "/tmp");
+        kajo_files_chooser_set_simulated_column_width(win, 480);
+        drain_main_context();
         dispose_twice_and_unref(win);
     }
 }
@@ -531,6 +626,7 @@ main(int argc, char **argv)
     g_test_add_func("/lifecycle/window/ide", test_ide_window_lifecycle);
     g_test_add_func("/lifecycle/window/player", test_player_window_lifecycle);
     g_test_add_func("/lifecycle/window/files", test_files_window_lifecycle);
+    g_test_add_func("/lifecycle/window/files-open-with-popover", test_files_open_with_popover);
     g_test_add_func("/lifecycle/window/files-chooser", test_files_chooser_lifecycle);
 
     g_test_add_func("/lifecycle/subview/viewer", test_viewer_subviews_detach);

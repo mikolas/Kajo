@@ -7,6 +7,7 @@ template $KajoFilesWindow : ApplicationWindow {
   decorated: false;
 
   styles [
+    "kajo-window",
     "shell-settings-window",
     "shell-files-window",
   ]
@@ -21,205 +22,245 @@ template $KajoFilesWindow : ApplicationWindow {
       hexpand: true;
       vexpand: true;
 
-      /* Zone 1: Frameless Metro Header Bar */
+      /* Zone 1: Single-Row Canonical Header Bar */
       WindowHandle {
-        Box header_outer {
-          orientation: vertical;
-          spacing: 0;
+        Box header_bar {
+          orientation: horizontal;
+          spacing: 8;
 
-          Box header_bar {
-            orientation: horizontal;
-            spacing: 8;
+          styles [
+            "kajo-header-bar",
+          ]
+
+          Button btn_sidebar_toggle {
+            label: "☰";
+            tooltip-text: "Toggle Places Sidebar (Ctrl+B)";
+            visible: true;
+            valign: center;
 
             styles [
-              "settings-header-bar",
+              "flat",
+              "kajo-tool-btn",
             ]
+          }
 
-            Button btn_sidebar_toggle {
-              label: "☰";
-              tooltip-text: "Toggle Places Sidebar";
-              visible: false;
+          Label title_label {
+            label: "KAJO FILES";
+            halign: start;
+            valign: center;
+
+            styles [
+              "kajo-header-title",
+            ]
+          }
+
+          Box nav_btn_box {
+            orientation: horizontal;
+            spacing: 2;
+            valign: center;
+
+            Button btn_back {
+              label: "←";
+              tooltip-text: "Back (Alt+Left)";
+              valign: center;
 
               styles [
                 "flat",
-                "files-nav-btn",
+                "kajo-tool-btn",
               ]
             }
 
-            Label title_label {
-              label: "📁 KAJO FILES";
-              halign: start;
+            Button btn_forward {
+              label: "→";
+              tooltip-text: "Forward (Alt+Right)";
+              valign: center;
 
               styles [
-                "settings-header-title",
+                "flat",
+                "kajo-tool-btn",
               ]
             }
 
-            Box nav_btn_box {
-              orientation: horizontal;
-              spacing: 2;
+            Button btn_up {
+              label: "↑";
+              tooltip-text: "Parent Directory (Backspace)";
+              valign: center;
 
-              Button btn_back {
-                label: "←";
-                tooltip-text: "Back (Alt+Left)";
-
-                styles [
-                  "flat",
-                  "files-nav-btn",
-                ]
-              }
-
-              Button btn_forward {
-                label: "→";
-                tooltip-text: "Forward (Alt+Right)";
-
-                styles [
-                  "flat",
-                  "files-nav-btn",
-                ]
-              }
-
-              Button btn_up {
-                label: "↑";
-                tooltip-text: "Parent Directory (Backspace)";
-
-                styles [
-                  "flat",
-                  "files-nav-btn",
-                ]
-              }
-
-              Button btn_reload {
-                label: "↻";
-                tooltip-text: "Reload Directory (F5)";
-
-                styles [
-                  "flat",
-                  "files-nav-btn",
-                ]
-              }
+              styles [
+                "flat",
+                "kajo-tool-btn",
+              ]
             }
 
-            Stack location_stack {
-              hexpand: true;
-              hhomogeneous: false;
-              transition-type: crossfade;
+            Button btn_reload {
+              label: "↻";
+              tooltip-text: "Reload Directory (F5)";
+              valign: center;
 
-              StackPage {
-                name: "breadcrumbs";
-                child: Box {
-                  orientation: horizontal;
-                  spacing: 4;
+              styles [
+                "flat",
+                "kajo-tool-btn",
+              ]
+            }
+          }
 
-                  ScrolledWindow breadcrumb_scroll {
-                    hexpand: true;
-                    hscrollbar-policy: external;
-                    vscrollbar-policy: never;
-                    propagate-natural-width: false;
+          Stack location_stack {
+            hexpand: true;
+            hhomogeneous: false;
+            valign: center;
+            transition-type: crossfade;
 
-                    Box breadcrumb_box {
-                      orientation: horizontal;
-                      spacing: 2;
-                      valign: center;
-                    }
-                  }
+            StackPage {
+              name: "breadcrumbs";
+              child: Box {
+                orientation: horizontal;
+                spacing: 4;
+                valign: center;
 
-                  Button btn_edit_uri {
-                    label: "✎";
-                    tooltip-text: "Edit Location URI (Ctrl+L)";
-
-                    styles [
-                      "flat",
-                      "files-nav-btn",
-                    ]
-                  }
-                };
-              }
-
-              StackPage {
-                name: "entry";
-                child: Entry uri_entry {
+                ScrolledWindow breadcrumb_scroll {
                   hexpand: true;
-                  width-chars: 6;
-                  placeholder-text: "Enter path or URI (file://, archive://, smb://, sftp://, trash:///)...";
+                  hscrollbar-policy: external;
+                  vscrollbar-policy: never;
+                  propagate-natural-width: false;
+
+                  Box breadcrumb_box {
+                    orientation: horizontal;
+                    spacing: 2;
+                    valign: center;
+                  }
+                }
+
+                Button btn_edit_uri {
+                  label: "✎";
+                  tooltip-text: "Edit Location URI (Ctrl+L)";
+                  valign: center;
 
                   styles [
-                    "shell-launcher-input",
+                    "flat",
+                    "kajo-tool-btn",
                   ]
-                };
-              }
+                }
+              };
             }
 
-            SearchEntry search_entry {
-              placeholder-text: "Filter (Ctrl+F)...";
+            StackPage {
+              name: "entry";
+              child: Entry uri_entry {
+                hexpand: true;
+                width-chars: 6;
+                valign: center;
+                placeholder-text: "Enter path or URI (file://, archive://, smb://, sftp://, trash:///)...";
 
-              styles [
-                "shell-launcher-input",
-              ]
+                styles [
+                  "kajo-entry",
+                ]
+              };
             }
+          }
+
+          ToggleButton btn_search_toggle {
+            label: "⌕";
+            tooltip-text: "Filter / Recursive Search (Ctrl+F / Ctrl+Shift+F)";
+            valign: center;
+
+            styles [
+              "flat",
+              "kajo-tool-btn",
+            ]
+          }
+
+          Box view_seg_box {
+            orientation: horizontal;
+            spacing: 0;
+            valign: center;
+
+            styles [
+              "kajo-seg-group",
+            ]
 
             Button btn_view_grid {
               label: "⊞";
               tooltip-text: "Metro Tile Grid View (Ctrl+1)";
+              valign: center;
 
               styles [
                 "flat",
-                "files-nav-btn",
+                "kajo-seg-btn",
               ]
             }
 
             Button btn_view_list {
               label: "☰";
               tooltip-text: "Details List View (Ctrl+2)";
+              valign: center;
 
               styles [
                 "flat",
-                "files-nav-btn",
-              ]
-            }
-
-            Button btn_inspector {
-              label: "ⓘ";
-              tooltip-text: "Toggle Inspector Pane (Ctrl+I)";
-
-              styles [
-                "flat",
-                "files-nav-btn",
-              ]
-            }
-
-            Button btn_float {
-              label: "🗗 FLOAT / TILE";
-              tooltip-text: "Float / Tile Window";
-
-              styles [
-                "flat",
-                "files-nav-btn",
-              ]
-            }
-
-            Button btn_close {
-              label: "✕";
-
-              styles [
-                "settings-close-btn",
+                "kajo-seg-btn",
               ]
             }
           }
 
-          Box header_sub_bar {
-            orientation: horizontal;
-            spacing: 4;
-            visible: false;
+          Button btn_inspector {
+            label: "ⓘ";
+            tooltip-text: "Toggle Inspector Pane (Ctrl+I)";
+            valign: center;
 
             styles [
-              "settings-header-bar",
+              "flat",
+              "kajo-tool-btn",
+            ]
+          }
+
+          MenuButton btn_overflow {
+            label: "⋯";
+            tooltip-text: "More Actions";
+            visible: false;
+            valign: center;
+
+            styles [
+              "kajo-overflow-btn",
+            ]
+
+            popover: Popover overflow_popover {
+              has-arrow: false;
+
+              styles [
+                "kajo-overflow-popover",
+              ]
+
+              Box overflow_menu_box {
+                orientation: vertical;
+                spacing: 2;
+                width-request: 220;
+              }
+            };
+          }
+
+          Button btn_float {
+            label: "🗗 FLOAT / TILE";
+            tooltip-text: "Float / Tile Window";
+            valign: center;
+
+            styles [
+              "flat",
+              "kajo-tool-btn",
+            ]
+          }
+
+          Button btn_close {
+            label: "✕";
+            tooltip-text: "Close Window (Ctrl+Q)";
+            valign: center;
+
+            styles [
+              "kajo-close-btn",
             ]
           }
         }
       }
 
-      /* Zone 2: Command & Sort Ribbon */
+      /* Zone 2A: Command & Sort Ribbon */
       ScrolledWindow {
         hexpand: true;
         hscrollbar-policy: external;
@@ -231,6 +272,7 @@ template $KajoFilesWindow : ApplicationWindow {
           spacing: 8;
 
           styles [
+            "kajo-ribbon",
             "files-action-ribbon",
           ]
 
@@ -239,59 +281,64 @@ template $KajoFilesWindow : ApplicationWindow {
           hexpand: true;
           xalign: 0;
           ellipsize: middle;
+          valign: center;
 
           styles [
-            "shell-popover-subtitle",
+            "kajo-badge",
           ]
         }
 
         Button btn_new_folder {
           label: "+ NEW FOLDER";
           tooltip-text: "Create New Folder (Ctrl+Shift+N)";
+          valign: center;
 
           styles [
-            "action-btn-primary",
-            "files-nav-btn",
+            "kajo-btn-primary",
           ]
         }
 
         Button btn_new_file {
           label: "+ NEW FILE";
           tooltip-text: "Create New Empty File (Ctrl+Alt+N)";
+          valign: center;
 
           styles [
             "flat",
-            "files-nav-btn",
+            "kajo-tool-btn",
           ]
         }
 
         Button btn_paste {
-          label: "📋 PASTE";
+          label: "PASTE";
           tooltip-text: "Paste Clipboard Files (Ctrl+V)";
+          valign: center;
 
           styles [
             "flat",
-            "files-nav-btn",
+            "kajo-tool-btn",
           ]
         }
 
         Button btn_hidden {
-          label: "👁 HIDDEN";
+          label: "HIDDEN";
           tooltip-text: "Toggle Dotfiles (Ctrl+H)";
+          valign: center;
 
           styles [
             "flat",
-            "files-nav-btn",
+            "kajo-tool-btn",
           ]
         }
 
         MenuButton btn_sort {
           label: "⇅ SORT: NAME ▲";
           tooltip-text: "Sort Field, Direction & Folders First";
+          valign: center;
 
           styles [
             "flat",
-            "files-nav-btn",
+            "kajo-tool-btn",
           ]
 
           popover: Popover sort_popover {
@@ -440,12 +487,98 @@ template $KajoFilesWindow : ApplicationWindow {
         Button btn_terminal {
           label: ">_ TERMINAL";
           tooltip-text: "Open Terminal Here (Ctrl+Shift+T)";
+          valign: center;
 
           styles [
             "flat",
-            "files-nav-btn",
+            "kajo-tool-btn",
           ]
         }
+        }
+      }
+
+      /* Zone 2B: Collapsible Filter & Recursive Search Bar (Ctrl+F / Ctrl+Shift+F) */
+      Revealer search_bar_revealer {
+        transition-type: slide_down;
+        reveal-child: false;
+
+        Box search_bar_box {
+          orientation: horizontal;
+          spacing: 8;
+
+          styles [
+            "kajo-find-bar",
+          ]
+
+          SearchEntry search_entry {
+            hexpand: true;
+            width-chars: 8;
+            valign: center;
+            placeholder-text: "Filter current folder (Ctrl+F)...";
+
+            styles [
+              "kajo-search-entry",
+            ]
+          }
+
+          Box {
+            orientation: horizontal;
+            spacing: 6;
+            valign: center;
+
+            Box search_scope_group {
+              orientation: horizontal;
+              spacing: 0;
+              valign: center;
+
+              styles [
+                "kajo-seg-group",
+              ]
+
+              Button btn_scope_folder {
+                label: "THIS FOLDER";
+                tooltip-text: "Filter loaded folder (Ctrl+F)";
+                valign: center;
+
+                styles [
+                  "flat",
+                  "kajo-seg-btn",
+                  "active",
+                ]
+              }
+
+              Button btn_scope_recursive {
+                label: "SUBFOLDERS";
+                tooltip-text: "Recursive subfolder search (Ctrl+Shift+F)";
+                valign: center;
+
+                styles [
+                  "flat",
+                  "kajo-seg-btn",
+                ]
+              }
+            }
+
+            Label search_count_badge {
+              label: "";
+              visible: false;
+              valign: center;
+
+              styles [
+                "kajo-badge",
+              ]
+            }
+
+            Button btn_search_close {
+              label: "✕";
+              tooltip-text: "Close Search Bar (Esc)";
+              valign: center;
+
+              styles [
+                "kajo-close-btn",
+              ]
+            }
+          }
         }
       }
 
@@ -460,9 +593,10 @@ template $KajoFilesWindow : ApplicationWindow {
         Box sidebar_vbox {
           orientation: vertical;
           spacing: 0;
-          width-request: 250;
+          width-request: 220;
 
           styles [
+            "kajo-sidebar",
             "settings-sidebar-vbox",
           ]
 
@@ -587,6 +721,7 @@ template $KajoFilesWindow : ApplicationWindow {
                     styles [
                       "flat",
                       "files-col-header-btn",
+                      "files-col-size",
                     ]
                   }
 
@@ -598,6 +733,7 @@ template $KajoFilesWindow : ApplicationWindow {
                     styles [
                       "flat",
                       "files-col-header-btn",
+                      "files-col-type",
                     ]
                   }
 
@@ -609,6 +745,7 @@ template $KajoFilesWindow : ApplicationWindow {
                     styles [
                       "flat",
                       "files-col-header-btn",
+                      "files-col-modified",
                     ]
                   }
                 }
@@ -686,6 +823,7 @@ template $KajoFilesWindow : ApplicationWindow {
           spacing: 10;
 
           styles [
+            "kajo-status-bar",
             "files-status-bar",
           ]
 
@@ -722,8 +860,7 @@ template $KajoFilesWindow : ApplicationWindow {
 
             styles [
               "flat",
-              "files-nav-btn",
-              "action-btn-danger",
+              "kajo-btn-danger",
             ]
           }
 

@@ -97,7 +97,7 @@ files_window_sync_status_bar_layout(KajoFilesWindow *self)
         gtk_widget_set_visible(self->btn_cancel_op, has_ops);
     }
     if (self->fs_usage_bar)
-        gtk_widget_set_visible(self->fs_usage_bar, self->has_fs_usage && !self->is_narrow && !has_ops);
+        gtk_widget_set_visible(self->fs_usage_bar, self->has_fs_usage && self->col_tier >= KAJO_COL_L && !has_ops);
     if (self->status_right_label)
         gtk_widget_set_visible(self->status_right_label, !has_ops);
 }
@@ -515,7 +515,7 @@ build_connect_banner(KajoFilesWindow *self)
     gtk_widget_add_css_class(card, "files-prompt-bar");
     gtk_widget_add_css_class(card, "files-context-banner");
 
-    GtkWidget *lbl = gtk_label_new("🌐 CONNECT TO SERVER (smb://, sftp://, ftp://, davs://, mtp://, onedrive://)");
+    GtkWidget *lbl = gtk_label_new("CONNECT TO SERVER (smb://, sftp://, ftp://, davs://, mtp://, onedrive://)");
     gtk_widget_add_css_class(lbl, "heading");
     gtk_widget_set_halign(lbl, GTK_ALIGN_START);
     gtk_label_set_xalign(GTK_LABEL(lbl), 0.0f);
@@ -536,7 +536,7 @@ build_connect_banner(KajoFilesWindow *self)
     gtk_widget_set_valign(actions_box, GTK_ALIGN_CENTER);
 
     GtkWidget *btn_ok = gtk_button_new_with_label("CONNECT");
-    gtk_widget_add_css_class(btn_ok, "action-btn-primary");
+    gtk_widget_add_css_class(btn_ok, "kajo-btn-primary");
     g_signal_connect(btn_ok, "clicked", G_CALLBACK(on_connect_submit_clicked), self);
 
     GtkWidget *btn_cancel = gtk_button_new_with_label("CANCEL");
@@ -603,7 +603,7 @@ build_trash_banner(KajoFilesWindow *self)
     gtk_widget_add_css_class(self->trash_banner_card, "files-trash-bar");
     gtk_widget_add_css_class(self->trash_banner_card, "files-context-banner");
 
-    self->trash_summary_lbl = gtk_label_new("🗑 TRASH // RECYCLE BIN");
+    self->trash_summary_lbl = gtk_label_new("TRASH // RECYCLE BIN");
     gtk_widget_add_css_class(self->trash_summary_lbl, "heading");
     gtk_widget_set_hexpand(self->trash_summary_lbl, TRUE);
     gtk_widget_set_halign(self->trash_summary_lbl, GTK_ALIGN_FILL);
@@ -617,11 +617,12 @@ build_trash_banner(KajoFilesWindow *self)
 
     GtkWidget *btn_restore = gtk_button_new_with_label("↺ RESTORE SELECTED");
     gtk_widget_add_css_class(btn_restore, "flat");
+    gtk_widget_add_css_class(btn_restore, "kajo-tool-btn");
     g_signal_connect(btn_restore, "clicked", G_CALLBACK(on_trash_restore_clicked), self);
 
-    self->trash_empty_btn = gtk_button_new_with_label("🔥 EMPTY TRASH");
+    self->trash_empty_btn = gtk_button_new_with_label("EMPTY TRASH");
     gtk_widget_add_css_class(self->trash_empty_btn, "flat");
-    gtk_widget_add_css_class(self->trash_empty_btn, "action-btn-danger");
+    gtk_widget_add_css_class(self->trash_empty_btn, "kajo-btn-danger");
     g_signal_connect(self->trash_empty_btn, "clicked", G_CALLBACK(on_trash_empty_clicked), self);
 
     gtk_box_append(GTK_BOX(actions_box), btn_restore);
@@ -773,7 +774,7 @@ build_archive_banner(KajoFilesWindow *self)
     gtk_widget_add_css_class(self->archive_banner_card, "files-context-banner");
     gtk_widget_set_valign(self->archive_banner_card, GTK_ALIGN_CENTER);
 
-    self->archive_summary_lbl = gtk_label_new("📦 ARCHIVE VIEW (READ-ONLY)");
+    self->archive_summary_lbl = gtk_label_new("ARCHIVE VIEW (READ-ONLY)");
     gtk_widget_add_css_class(self->archive_summary_lbl, "heading");
     gtk_widget_set_hexpand(self->archive_summary_lbl, TRUE);
     gtk_label_set_xalign(GTK_LABEL(self->archive_summary_lbl), 0.0f);
@@ -784,13 +785,14 @@ build_archive_banner(KajoFilesWindow *self)
     gtk_widget_set_halign(actions_box, GTK_ALIGN_END);
     gtk_widget_set_valign(actions_box, GTK_ALIGN_CENTER);
 
-    GtkWidget *btn_extract_all = gtk_button_new_with_label("📦 EXTRACT ALL");
-    gtk_widget_add_css_class(btn_extract_all, "action-btn-primary");
+    GtkWidget *btn_extract_all = gtk_button_new_with_label("EXTRACT ALL");
+    gtk_widget_add_css_class(btn_extract_all, "kajo-btn-primary");
     gtk_widget_set_valign(btn_extract_all, GTK_ALIGN_CENTER);
     g_signal_connect(btn_extract_all, "clicked", G_CALLBACK(on_archive_extract_all_clicked), self);
 
     GtkWidget *btn_exit = gtk_button_new_with_label("↩ EXIT");
     gtk_widget_add_css_class(btn_exit, "flat");
+    gtk_widget_add_css_class(btn_exit, "kajo-tool-btn");
     gtk_widget_set_valign(btn_exit, GTK_ALIGN_CENTER);
     g_signal_connect(btn_exit, "clicked", G_CALLBACK(on_archive_exit_clicked), self);
 
@@ -872,11 +874,12 @@ build_prompt_banner(KajoFilesWindow *self)
     gtk_widget_set_valign(actions_box, GTK_ALIGN_CENTER);
 
     self->prompt_submit_btn = gtk_button_new_with_label("CONFIRM");
-    gtk_widget_add_css_class(self->prompt_submit_btn, "action-btn-primary");
+    gtk_widget_add_css_class(self->prompt_submit_btn, "kajo-btn-primary");
     g_signal_connect(self->prompt_submit_btn, "clicked", G_CALLBACK(on_prompt_submit_clicked), self);
 
     GtkWidget *btn_cancel = gtk_button_new_with_label("CANCEL");
     gtk_widget_add_css_class(btn_cancel, "flat");
+    gtk_widget_add_css_class(btn_cancel, "kajo-tool-btn");
     g_signal_connect(btn_cancel, "clicked", G_CALLBACK(on_prompt_cancel_clicked), self);
 
     gtk_box_append(GTK_BOX(actions_box), self->prompt_submit_btn);
@@ -919,7 +922,7 @@ files_window_show_inline_prompt(KajoFilesWindow *self, InlinePromptKind kind)
     self->active_prompt = kind;
 
     if (kind == PROMPT_MKDIR) {
-        gtk_label_set_text(GTK_LABEL(self->prompt_title_lbl), "📁 NEW FOLDER NAME:");
+        gtk_label_set_text(GTK_LABEL(self->prompt_title_lbl), "NEW FOLDER NAME:");
         gtk_widget_set_visible(self->prompt_entry, TRUE);
         gtk_editable_set_text(GTK_EDITABLE(self->prompt_entry), "New Folder");
         gtk_button_set_label(GTK_BUTTON(self->prompt_submit_btn), "CREATE");
@@ -927,7 +930,7 @@ files_window_show_inline_prompt(KajoFilesWindow *self, InlinePromptKind kind)
         gtk_widget_grab_focus(self->prompt_entry);
         gtk_editable_select_region(GTK_EDITABLE(self->prompt_entry), 0, -1);
     } else if (kind == PROMPT_NEW_FILE) {
-        gtk_label_set_text(GTK_LABEL(self->prompt_title_lbl), "📄 NEW FILE NAME:");
+        gtk_label_set_text(GTK_LABEL(self->prompt_title_lbl), "NEW FILE NAME:");
         gtk_widget_set_visible(self->prompt_entry, TRUE);
         gtk_editable_set_text(GTK_EDITABLE(self->prompt_entry), "untitled.txt");
         gtk_button_set_label(GTK_BUTTON(self->prompt_submit_btn), "CREATE");
@@ -941,7 +944,7 @@ files_window_show_inline_prompt(KajoFilesWindow *self, InlinePromptKind kind)
             files_window_set_status_message(self, "Select a single item to rename", TRUE);
             return;
         }
-        gtk_label_set_text(GTK_LABEL(self->prompt_title_lbl), "✏ RENAME TO:");
+        gtk_label_set_text(GTK_LABEL(self->prompt_title_lbl), "RENAME TO:");
         gtk_widget_set_visible(self->prompt_entry, TRUE);
         gtk_editable_set_text(GTK_EDITABLE(self->prompt_entry), kajo_file_item_get_display_name(self->selected_item));
         gtk_button_set_label(GTK_BUTTON(self->prompt_submit_btn), "RENAME");
@@ -955,13 +958,13 @@ files_window_show_inline_prompt(KajoFilesWindow *self, InlinePromptKind kind)
         g_autofree char *msg = NULL;
         if (sel_items->len > 1) {
             msg = g_strdup_printf(
-                "🔥 PERMANENTLY DELETE %u SELECTED ITEMS? (CANNOT BE UNDONE)",
+                "PERMANENTLY DELETE %u SELECTED ITEMS? (CANNOT BE UNDONE)",
                 sel_items->len
             );
         } else {
             KajoFileItem *first = g_ptr_array_index(sel_items, 0);
             msg = g_strdup_printf(
-                "🔥 PERMANENTLY DELETE '%s'? (CANNOT BE UNDONE)",
+                "PERMANENTLY DELETE '%s'? (CANNOT BE UNDONE)",
                 kajo_file_item_get_display_name(first)
             );
         }
@@ -995,7 +998,7 @@ files_window_show_inline_prompt(KajoFilesWindow *self, InlinePromptKind kind)
         }
 
         g_autofree char *default_arch = g_strdup_printf("%s.zip", stem);
-        gtk_label_set_text(GTK_LABEL(self->prompt_title_lbl), "📦 COMPRESS TO ARCHIVE (.zip, .tar.zst, .tar.gz, .tar.xz):");
+        gtk_label_set_text(GTK_LABEL(self->prompt_title_lbl), "COMPRESS TO ARCHIVE (.zip, .tar.zst, .tar.gz, .tar.xz):");
         gtk_widget_set_visible(self->prompt_entry, TRUE);
         gtk_editable_set_text(GTK_EDITABLE(self->prompt_entry), default_arch);
         gtk_button_set_label(GTK_BUTTON(self->prompt_submit_btn), "COMPRESS");
@@ -1337,7 +1340,7 @@ on_directory_enumerated(GPtrArray *items, GError *error, gpointer user_data)
 
         gtk_revealer_set_reveal_child(GTK_REVEALER(self->trash_banner_revealer), is_trash);
         if (is_trash) {
-            g_autofree char *t_lbl = g_strdup_printf("🗑 TRASH // %u ITEM(S)", self->all_items->len);
+            g_autofree char *t_lbl = g_strdup_printf("TRASH // %u ITEM(S)", self->all_items->len);
             gtk_label_set_text(GTK_LABEL(self->trash_summary_lbl), t_lbl);
             if (self->trash_empty_btn)
                 gtk_widget_set_sensitive(self->trash_empty_btn, self->all_items->len > 0 && !self->emptying_trash);
@@ -1347,8 +1350,8 @@ on_directory_enumerated(GPtrArray *items, GError *error, gpointer user_data)
         if (is_archive) {
             g_autofree char *arch_base = g_path_get_basename(arch_path);
             g_autofree char *a_lbl = (inner_path && inner_path[0] != '\0')
-                ? g_strdup_printf("📦 ARCHIVE VIEW (READ-ONLY) — %s / %s", arch_base ? arch_base : arch_path, inner_path)
-                : g_strdup_printf("📦 ARCHIVE VIEW (READ-ONLY) — %s", arch_base ? arch_base : arch_path);
+                ? g_strdup_printf("ARCHIVE VIEW (READ-ONLY) — %s / %s", arch_base ? arch_base : arch_path, inner_path)
+                : g_strdup_printf("ARCHIVE VIEW (READ-ONLY) — %s", arch_base ? arch_base : arch_path);
             gtk_label_set_text(GTK_LABEL(self->archive_summary_lbl), a_lbl);
         }
     }
@@ -1479,6 +1482,7 @@ kajo_files_window_navigate_uri(KajoFilesWindow *self, const char *uri_or_path)
             gtk_selection_model_unselect_all(GTK_SELECTION_MODEL(self->selection_model));
             self->suppress_selection_sync = FALSE;
         }
+        files_window_reset_search_for_nav(self);
     }
 
     g_set_object(&self->current_dir, target);
@@ -1513,8 +1517,11 @@ static void
 on_sidebar_navigate(const char *uri, gpointer user_data)
 {
     KajoFilesWindow *self = user_data;
-    if (self->is_narrow)
+    if (self->col_tier == KAJO_COL_S && self->sidebar_vbox) {
         gtk_widget_set_visible(self->sidebar_vbox, FALSE);
+        self->sidebar_pane.auto_collapsed = TRUE;
+        files_window_set_widget_active_class(self->btn_sidebar_toggle, FALSE);
+    }
     kajo_files_window_navigate_uri(self, uri);
 }
 
@@ -1612,120 +1619,125 @@ on_quicklook_action(KajoQuickLookAction action, KajoFileItem *item, gpointer use
     }
 }
 
-/* ─── Responsive Width Adaptation (< 768px) ─── */
+/* ─── Canonical 4-Tier Responsive Adaptation & Overflow Menu ─── */
 
 static void
-reparent_header_child(GtkWidget *child,
-                      GtkWidget *from_box,
-                      GtkWidget *to_box,
-                      GtkWidget *insert_after)
+on_files_responsive_tier(KajoColTier tier, int width G_GNUC_UNUSED, gpointer user_data)
 {
-    if (!child || !from_box || !to_box || gtk_widget_get_parent(child) != from_box)
+    KajoFilesWindow *self = user_data;
+    if (!self || self->disposing)
         return;
-    g_object_ref(child);
-    gtk_box_remove(GTK_BOX(from_box), child);
-    if (insert_after && gtk_widget_get_parent(insert_after) == to_box)
-        gtk_box_insert_child_after(GTK_BOX(to_box), child, insert_after);
-    else
-        gtk_box_append(GTK_BOX(to_box), child);
-    g_object_unref(child);
-}
 
-static void
-update_responsive_width(KajoFilesWindow *self, int width)
-{
-    if (!self || width <= 0) return;
+    self->col_tier = tier;
+    gboolean is_s = (tier == KAJO_COL_S);
+    gboolean is_m_or_s = (tier <= KAJO_COL_M);
+    self->header_compact = is_m_or_s;
+    self->is_narrow = is_s;
 
-    /* Compact the header bar before the wide-mode minimum width (~860px) is reached,
-     * otherwise Wayland compositors obeying xdg_toplevel.set_min_size cannot shrink
-     * the surface past the 768px narrow breakpoint. */
-    gboolean compact_hdr = (width < 980);
-    gboolean narrow = (width < 768);
-
-    if (compact_hdr != self->header_compact) {
-        self->header_compact = compact_hdr;
-        if (self->header_bar)
-            gtk_box_set_spacing(GTK_BOX(self->header_bar), compact_hdr ? 4 : 8);
-        if (self->btn_float)
-            gtk_button_set_label(GTK_BUTTON(self->btn_float),
-                                 compact_hdr ? "🗗" : "🗗 FLOAT / TILE");
-        if (self->header_bar && self->header_sub_bar) {
-            if (compact_hdr) {
-                reparent_header_child(self->search_entry, self->header_bar, self->header_sub_bar, NULL);
-                reparent_header_child(self->btn_view_grid, self->header_bar, self->header_sub_bar, NULL);
-                reparent_header_child(self->btn_view_list, self->header_bar, self->header_sub_bar, NULL);
-                if (self->search_entry)
-                    gtk_widget_set_hexpand(self->search_entry, TRUE);
-                gtk_widget_set_visible(self->header_sub_bar, TRUE);
-            } else {
-                reparent_header_child(self->search_entry, self->header_sub_bar, self->header_bar,
-                                      GTK_WIDGET(self->location_stack));
-                reparent_header_child(self->btn_view_grid, self->header_sub_bar, self->header_bar,
-                                      self->search_entry);
-                reparent_header_child(self->btn_view_list, self->header_sub_bar, self->header_bar,
-                                      self->btn_view_grid);
-                if (self->search_entry)
-                    gtk_widget_set_hexpand(self->search_entry, FALSE);
-                gtk_widget_set_visible(self->header_sub_bar, FALSE);
-            }
-        }
-        if (self->search_entry) {
-            gtk_editable_set_width_chars(GTK_EDITABLE(self->search_entry), compact_hdr ? 5 : 12);
-            gtk_search_entry_set_placeholder_text(
-                GTK_SEARCH_ENTRY(self->search_entry),
-                compact_hdr ? "Filter..." : "Filter (Ctrl+F)..."
-            );
-        }
-
-        /* Stack inline banners at the same < 980px threshold so hidden/open
-         * slide-down revealers never pin body_hbox min-width above 768px. */
-        GtkOrientation banner_orient = compact_hdr ? GTK_ORIENTATION_VERTICAL : GTK_ORIENTATION_HORIZONTAL;
-        if (self->connect_controls_box)
-            gtk_orientable_set_orientation(GTK_ORIENTABLE(self->connect_controls_box), banner_orient);
-        if (self->prompt_controls_box)
-            gtk_orientable_set_orientation(GTK_ORIENTABLE(self->prompt_controls_box), banner_orient);
-        if (self->trash_banner_card) {
-            gtk_orientable_set_orientation(GTK_ORIENTABLE(self->trash_banner_card), banner_orient);
-            gtk_box_set_spacing(GTK_BOX(self->trash_banner_card), compact_hdr ? 8 : 12);
-        }
-        if (self->archive_banner_card) {
-            gtk_orientable_set_orientation(GTK_ORIENTABLE(self->archive_banner_card), banner_orient);
-            gtk_box_set_spacing(GTK_BOX(self->archive_banner_card), compact_hdr ? 8 : 12);
-        }
-        if (self->sidebar)
-            kajo_files_sidebar_set_narrow(self->sidebar, compact_hdr);
-    }
-
-    if (narrow == self->is_narrow) return;
-
-    self->is_narrow = narrow;
-    gtk_widget_set_visible(self->btn_sidebar_toggle, narrow);
-    if (self->title_label)
-        gtk_widget_set_visible(self->title_label, !narrow);
-    gtk_widget_set_visible(self->sidebar_vbox, !narrow);
-    gtk_widget_set_visible(self->inspector_vbox, self->inspector_visible && !narrow);
+    /* 1. Header bar (P0/P1 stay on single row; P3 folds into overflow menu on S) */
+    if (self->header_bar)
+        gtk_box_set_spacing(GTK_BOX(self->header_bar), is_m_or_s ? 4 : 8);
+    if (self->btn_reload)
+        gtk_widget_set_visible(self->btn_reload, !is_s);
+    if (self->view_seg_box)
+        gtk_widget_set_visible(self->view_seg_box, !is_s);
     if (self->btn_inspector)
-        gtk_widget_set_visible(self->btn_inspector, !narrow);
+        gtk_widget_set_visible(self->btn_inspector, !is_m_or_s);
+    if (self->btn_overflow)
+        gtk_widget_set_visible(self->btn_overflow, is_s);
+
+    /* 2. Action ribbon (P4 hides at M/S; P3 folds into overflow menu at S) */
+    if (self->current_uri_badge)
+        gtk_widget_set_visible(self->current_uri_badge, !is_m_or_s);
+    if (self->btn_new_folder)
+        gtk_button_set_label(GTK_BUTTON(self->btn_new_folder), is_m_or_s ? "+ FOLDER" : "+ NEW FOLDER");
+    if (self->btn_new_file)
+        gtk_widget_set_visible(self->btn_new_file, !is_s);
+    if (self->btn_paste)
+        gtk_widget_set_visible(self->btn_paste, !is_s);
+    if (self->btn_hidden)
+        gtk_widget_set_visible(self->btn_hidden, !is_s);
+    if (self->btn_terminal)
+        gtk_widget_set_visible(self->btn_terminal, !is_s);
+    files_window_update_sort_button_label(self);
+
+    /* 3. Collapsible search bar */
+    if (self->search_bar_box) {
+        gtk_orientable_set_orientation(
+            GTK_ORIENTABLE(self->search_bar_box),
+            is_s ? GTK_ORIENTATION_VERTICAL : GTK_ORIENTATION_HORIZONTAL
+        );
+    }
+    if (self->btn_scope_folder)
+        gtk_button_set_label(GTK_BUTTON(self->btn_scope_folder), is_s ? "FOLDER" : "THIS FOLDER");
+    if (self->btn_scope_recursive)
+        gtk_button_set_label(GTK_BUTTON(self->btn_scope_recursive), is_s ? "SUBS" : "SUBFOLDERS");
+
+    /* 4. Inline banners */
+    GtkOrientation banner_orient = is_m_or_s ? GTK_ORIENTATION_VERTICAL : GTK_ORIENTATION_HORIZONTAL;
+    if (self->connect_controls_box)
+        gtk_orientable_set_orientation(GTK_ORIENTABLE(self->connect_controls_box), banner_orient);
+    if (self->prompt_controls_box)
+        gtk_orientable_set_orientation(GTK_ORIENTABLE(self->prompt_controls_box), banner_orient);
+    if (self->trash_banner_card) {
+        gtk_orientable_set_orientation(GTK_ORIENTABLE(self->trash_banner_card), banner_orient);
+        gtk_box_set_spacing(GTK_BOX(self->trash_banner_card), is_m_or_s ? 8 : 12);
+    }
+    if (self->archive_banner_card) {
+        gtk_orientable_set_orientation(GTK_ORIENTABLE(self->archive_banner_card), banner_orient);
+        gtk_box_set_spacing(GTK_BOX(self->archive_banner_card), is_m_or_s ? 8 : 12);
+    }
+    if (self->sidebar)
+        kajo_files_sidebar_set_narrow(self->sidebar, is_m_or_s);
+
+    /* 5. List columns P3 shed (TYPE/LOCATION hidden at S, MODIFIED hidden at M & S) */
+    if (self->col_btn_type)
+        gtk_widget_set_visible(self->col_btn_type, !is_s);
+    if (self->col_btn_modified)
+        gtk_widget_set_visible(self->col_btn_modified, !is_m_or_s);
+
+    /* 6. Auto-collapsed P2 panes (Sidebar at S, Inspector at M/S) with user-toggle memory */
+    gboolean sb_vis = kajo_responsive_pane_sync(&self->sidebar_pane, self->sidebar_vbox, is_s);
+    files_window_set_widget_active_class(self->btn_sidebar_toggle, sb_vis);
+
+    gboolean insp_vis = kajo_responsive_pane_sync(&self->inspector_pane, self->inspector_vbox, is_m_or_s);
+    self->inspector_visible = insp_vis;
+    files_window_set_widget_active_class(self->btn_inspector, insp_vis);
 
     files_window_sync_status_bar_layout(self);
 }
 
-static void
-on_surface_width_changed(GdkSurface *surface, GParamSpec *pspec G_GNUC_UNUSED, gpointer user_data)
-{
-    KajoFilesWindow *self = user_data;
-    update_responsive_width(self, gdk_surface_get_width(surface));
-}
+static void on_ov_reload(GtkButton *b G_GNUC_UNUSED, gpointer ud) { files_window_reload_directory(ud); }
+static void on_ov_grid(GtkButton *b G_GNUC_UNUSED, gpointer ud)   { files_window_set_view_mode(ud, KAJO_VIEW_GRID); }
+static void on_ov_list(GtkButton *b G_GNUC_UNUSED, gpointer ud)   { files_window_set_view_mode(ud, KAJO_VIEW_LIST); }
+static void on_ov_insp(GtkButton *b G_GNUC_UNUSED, gpointer ud)   { on_btn_inspector_clicked(NULL, ud); }
+static void on_ov_newfile(GtkButton *b G_GNUC_UNUSED, gpointer ud){ files_window_show_inline_prompt(ud, PROMPT_NEW_FILE); }
+static void on_ov_paste(GtkButton *b G_GNUC_UNUSED, gpointer ud)  { on_btn_paste_clicked(NULL, ud); }
+static void on_ov_hidden(GtkButton *b G_GNUC_UNUSED, gpointer ud) { on_btn_hidden_clicked(NULL, ud); }
+static void on_ov_term(GtkButton *b G_GNUC_UNUSED, gpointer ud)   { on_btn_terminal_clicked(NULL, ud); }
+static void on_ov_settings(GtkButton *b G_GNUC_UNUSED, gpointer ud G_GNUC_UNUSED) { kajo_chrome_open_settings(NULL); }
+static void on_ov_shortcuts(GtkButton *b G_GNUC_UNUSED, gpointer ud) { files_window_show_shortcuts_dialog(ud); }
 
 static void
-on_window_realize(GtkWidget *widget, gpointer user_data G_GNUC_UNUSED)
+build_overflow_menu(KajoFilesWindow *self)
 {
-    KajoFilesWindow *self = KAJO_FILES_WINDOW(widget);
-    GdkSurface *surface = gtk_native_get_surface(GTK_NATIVE(widget));
-    if (surface) {
-        g_signal_connect_object(surface, "notify::width", G_CALLBACK(on_surface_width_changed), self, 0);
-        update_responsive_width(self, gdk_surface_get_width(surface));
-    }
+    if (!self->overflow_menu_box || !self->overflow_popover)
+        return;
+
+    GtkWidget *box = self->overflow_menu_box;
+    GtkPopover *pop = self->overflow_popover;
+    kajo_chrome_overflow_add_item(box, pop, "Reload Directory", "F5", G_CALLBACK(on_ov_reload), self);
+    kajo_chrome_overflow_add_item(box, pop, "Grid View", "Ctrl+1", G_CALLBACK(on_ov_grid), self);
+    kajo_chrome_overflow_add_item(box, pop, "List View", "Ctrl+2", G_CALLBACK(on_ov_list), self);
+    kajo_chrome_overflow_add_item(box, pop, "Toggle Inspector", "Ctrl+I", G_CALLBACK(on_ov_insp), self);
+    gtk_box_append(GTK_BOX(box), gtk_separator_new(GTK_ORIENTATION_HORIZONTAL));
+    kajo_chrome_overflow_add_item(box, pop, "New File", "Ctrl+Alt+N", G_CALLBACK(on_ov_newfile), self);
+    kajo_chrome_overflow_add_item(box, pop, "Paste", "Ctrl+V", G_CALLBACK(on_ov_paste), self);
+    kajo_chrome_overflow_add_item(box, pop, "Toggle Hidden Files", "Ctrl+H", G_CALLBACK(on_ov_hidden), self);
+    kajo_chrome_overflow_add_item(box, pop, "Open Terminal", "Ctrl+Shift+T", G_CALLBACK(on_ov_term), self);
+    gtk_box_append(GTK_BOX(box), gtk_separator_new(GTK_ORIENTATION_HORIZONTAL));
+    kajo_chrome_overflow_add_item(box, pop, "Settings", "Ctrl+,", G_CALLBACK(on_ov_settings), self);
+    kajo_chrome_overflow_add_item(box, pop, "Keyboard Shortcuts", "F1", G_CALLBACK(on_ov_shortcuts), self);
 }
 
 /* ─── GObject Lifecycle ─── */
@@ -1740,8 +1752,19 @@ kajo_files_window_dispose(GObject *object)
     self->disposing = TRUE;
     self->pending_breadcrumb_scroll_end = FALSE;
     self->enum_gen++;
+    self->search_gen++;
     self->bc_pop_gen++;
     self->fs_info_gen++;
+    if (self->search_debounce_id > 0) {
+        g_source_remove(self->search_debounce_id);
+        self->search_debounce_id = 0;
+    }
+    if (self->search_cancel) {
+        g_cancellable_cancel(self->search_cancel);
+        g_clear_object(&self->search_cancel);
+    }
+    kajo_responsive_detach(self->responsive_ctrl);
+    self->responsive_ctrl = NULL;
     if (self->breadcrumb_scroll) {
         GtkAdjustment *hadj = gtk_scrolled_window_get_hadjustment(self->breadcrumb_scroll);
         if (hadj)
@@ -1785,6 +1808,7 @@ kajo_files_window_dispose(GObject *object)
 
     g_clear_pointer(&self->breadcrumb_popover, gtk_widget_unparent);
     g_clear_pointer(&self->context_popover, gtk_widget_unparent);
+    g_clear_object(&self->ctx_ow_item);
     kajo_files_sidebar_detach(self->sidebar);
     kajo_quicklook_detach(self->quicklook);
     g_clear_pointer(&self->thumb_cache, kajo_files_thumb_cache_free);
@@ -1839,6 +1863,10 @@ kajo_files_window_finalize(GObject *object)
         g_ptr_array_unref(self->all_items);
         self->all_items = NULL;
     }
+    if (self->search_results) {
+        g_ptr_array_unref(self->search_results);
+        self->search_results = NULL;
+    }
     if (self->visible_items) {
         g_ptr_array_unref(self->visible_items);
         self->visible_items = NULL;
@@ -1864,7 +1892,6 @@ kajo_files_window_class_init(KajoFilesWindowClass *klass)
 
     gtk_widget_class_bind_template_child(widget_class, KajoFilesWindow, root_overlay);
     gtk_widget_class_bind_template_child(widget_class, KajoFilesWindow, header_bar);
-    gtk_widget_class_bind_template_child(widget_class, KajoFilesWindow, header_sub_bar);
     gtk_widget_class_bind_template_child(widget_class, KajoFilesWindow, btn_sidebar_toggle);
     gtk_widget_class_bind_template_child(widget_class, KajoFilesWindow, title_label);
     gtk_widget_class_bind_template_child(widget_class, KajoFilesWindow, btn_back);
@@ -1876,10 +1903,14 @@ kajo_files_window_class_init(KajoFilesWindowClass *klass)
     gtk_widget_class_bind_template_child(widget_class, KajoFilesWindow, breadcrumb_box);
     gtk_widget_class_bind_template_child(widget_class, KajoFilesWindow, btn_edit_uri);
     gtk_widget_class_bind_template_child(widget_class, KajoFilesWindow, uri_entry);
-    gtk_widget_class_bind_template_child(widget_class, KajoFilesWindow, search_entry);
+    gtk_widget_class_bind_template_child(widget_class, KajoFilesWindow, btn_search_toggle);
+    gtk_widget_class_bind_template_child(widget_class, KajoFilesWindow, view_seg_box);
     gtk_widget_class_bind_template_child(widget_class, KajoFilesWindow, btn_view_grid);
     gtk_widget_class_bind_template_child(widget_class, KajoFilesWindow, btn_view_list);
     gtk_widget_class_bind_template_child(widget_class, KajoFilesWindow, btn_inspector);
+    gtk_widget_class_bind_template_child(widget_class, KajoFilesWindow, btn_overflow);
+    gtk_widget_class_bind_template_child(widget_class, KajoFilesWindow, overflow_popover);
+    gtk_widget_class_bind_template_child(widget_class, KajoFilesWindow, overflow_menu_box);
     gtk_widget_class_bind_template_child(widget_class, KajoFilesWindow, btn_float);
     gtk_widget_class_bind_template_child(widget_class, KajoFilesWindow, btn_close);
 
@@ -1899,8 +1930,17 @@ kajo_files_window_class_init(KajoFilesWindowClass *klass)
     gtk_widget_class_bind_template_child(widget_class, KajoFilesWindow, btn_sort_folders_first);
     gtk_widget_class_bind_template_child(widget_class, KajoFilesWindow, btn_terminal);
 
+    gtk_widget_class_bind_template_child(widget_class, KajoFilesWindow, search_bar_revealer);
+    gtk_widget_class_bind_template_child(widget_class, KajoFilesWindow, search_bar_box);
+    gtk_widget_class_bind_template_child(widget_class, KajoFilesWindow, search_entry);
+    gtk_widget_class_bind_template_child(widget_class, KajoFilesWindow, btn_scope_folder);
+    gtk_widget_class_bind_template_child(widget_class, KajoFilesWindow, btn_scope_recursive);
+    gtk_widget_class_bind_template_child(widget_class, KajoFilesWindow, search_count_badge);
+    gtk_widget_class_bind_template_child(widget_class, KajoFilesWindow, btn_search_close);
+
     gtk_widget_class_bind_template_child(widget_class, KajoFilesWindow, sidebar_vbox);
     gtk_widget_class_bind_template_child(widget_class, KajoFilesWindow, sidebar_list);
+    gtk_widget_class_bind_template_child(widget_class, KajoFilesWindow, content_vbox);
     gtk_widget_class_bind_template_child(widget_class, KajoFilesWindow, auth_banner_revealer);
     gtk_widget_class_bind_template_child(widget_class, KajoFilesWindow, connect_banner_revealer);
     gtk_widget_class_bind_template_child(widget_class, KajoFilesWindow, trash_banner_revealer);
@@ -1948,14 +1988,14 @@ kajo_files_window_init(KajoFilesWindow *self)
 
     files_window_views_setup_models(self);
 
-    if (self->search_entry)
-        gtk_editable_set_width_chars(GTK_EDITABLE(self->search_entry), 12);
-
     files_window_set_widget_active_class(self->btn_view_grid, self->view_mode == KAJO_VIEW_GRID);
     files_window_set_widget_active_class(self->btn_view_list, self->view_mode == KAJO_VIEW_LIST);
     files_window_set_widget_active_class(self->btn_hidden, self->show_hidden);
     files_window_set_widget_active_class(self->btn_inspector, self->inspector_visible);
-    gtk_widget_set_visible(self->inspector_vbox, self->inspector_visible && !self->is_narrow);
+    self->col_tier = KAJO_COL_L;
+    kajo_responsive_pane_init(&self->sidebar_pane, TRUE);
+    kajo_responsive_pane_init(&self->inspector_pane, self->inspector_visible);
+    gtk_widget_set_visible(self->inspector_vbox, self->inspector_visible);
     gtk_stack_set_visible_child_name(
         self->view_stack,
         (self->view_mode == KAJO_VIEW_GRID) ? "grid" : "list"
@@ -1965,6 +2005,7 @@ kajo_files_window_init(KajoFilesWindow *self)
     build_trash_banner(self);
     build_archive_banner(self);
     build_prompt_banner(self);
+    build_overflow_menu(self);
     files_window_views_init_breadcrumbs(self);
     files_window_build_context_menu_popover(self);
 
@@ -2002,7 +2043,21 @@ kajo_files_window_init(KajoFilesWindow *self)
     g_signal_connect(key_ctrl, "key-pressed", G_CALLBACK(files_window_on_key_pressed), self);
     gtk_widget_add_controller(GTK_WIDGET(self), key_ctrl);
 
-    g_signal_connect(self, "realize", G_CALLBACK(on_window_realize), self);
+    self->responsive_ctrl = kajo_responsive_attach(
+        GTK_WINDOW(self), KAJO_FOOTPRINT_A, on_files_responsive_tier, self
+    );
+    kajo_responsive_bind_float_button(self->responsive_ctrl, self->btn_float);
+    kajo_responsive_bind_title_label(self->responsive_ctrl, self->title_label, "KAJO FILES", "FILES", NULL);
+    kajo_responsive_sync(self->responsive_ctrl);
+}
+
+void
+kajo_files_window_set_simulated_column_width(GtkWidget *window, int col_width)
+{
+    g_return_if_fail(KAJO_IS_FILES_WINDOW(window));
+    KajoFilesWindow *self = KAJO_FILES_WINDOW(window);
+    if (self->responsive_ctrl)
+        kajo_responsive_set_simulated_width(self->responsive_ctrl, col_width);
 }
 
 GPtrArray *

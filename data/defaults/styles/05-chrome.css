@@ -283,6 +283,79 @@ window.kajo-window .kajo-find-bar {
     min-height: 32px;
 }
 
+window.kajo-window.col-m .kajo-find-bar,
+window.kajo-window.col-s .kajo-find-bar {
+    padding: 4px 6px;
+}
+
+/* Overflow Menu (⋯) & Shortcuts Dialog */
+window.kajo-window popover.kajo-overflow-popover > contents {
+    background: none;
+    background-image: none;
+    background-color: @metro-surface-bg;
+    border: 1px solid @metro-accent;
+    border-radius: 0px;
+    padding: 4px 6px;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.72);
+}
+
+window.kajo-window popover.kajo-overflow-popover separator {
+    margin: 3px 4px;
+    background-color: @metro-border;
+    min-height: 1px;
+}
+
+window.kajo-window popover.kajo-overflow-popover button.kajo-overflow-item {
+    background: none;
+    background-image: none;
+    background-color: transparent;
+    border: 1px solid transparent;
+    border-radius: 0px;
+    padding: 4px 10px;
+    min-height: 24px;
+    color: @metro-fg-soft;
+    font-size: 12px;
+    font-weight: 500;
+    box-shadow: none;
+    outline: none;
+}
+
+window.kajo-window popover.kajo-overflow-popover button.kajo-overflow-item:hover {
+    background-color: @metro-accent;
+    border-color: @metro-accent;
+    color: @metro-fg-primary;
+}
+
+window.kajo-window popover.kajo-overflow-popover .kajo-shortcut-hint {
+    font-size: 11px;
+    font-weight: 600;
+    color: @metro-fg-dim;
+}
+
+window.kajo-window popover.kajo-overflow-popover button.kajo-overflow-item:hover .kajo-shortcut-hint {
+    color: @metro-fg-primary;
+}
+
+window.kajo-window.kajo-shortcuts-dialog .kajo-shortcuts-section {
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 1px;
+    color: @metro-accent;
+    margin-top: 8px;
+    margin-bottom: 2px;
+}
+
+window.kajo-window.kajo-shortcuts-dialog .kajo-shortcut-row {
+    background-color: @metro-surface-3;
+    border: 1px solid @metro-border-subtle;
+    padding: 5px 10px;
+}
+
+window.kajo-window.kajo-shortcuts-dialog .kajo-shortcut-desc {
+    font-size: 12px;
+    color: @metro-fg-soft;
+}
+
 window.kajo-window .kajo-inline-banner {
     background-color: @metro-surface-3;
     border: 1px solid @metro-border;
