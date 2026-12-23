@@ -591,6 +591,28 @@ mutate_remove_library_root(KajoModCfg *draft, gpointer user_data)
 }
 
 static void
+focus_and_expand_root_path(KajoModWindow *self, const gchar *root_path)
+{
+    if (!self || !self->lib_view || !self->lib_view->selection || !root_path)
+        return;
+
+    guint n = g_list_model_get_n_items(G_LIST_MODEL(self->lib_view->selection));
+    for (guint i = 0; i < n; i++) {
+        g_autoptr(GtkTreeListRow) trow = GTK_TREE_LIST_ROW(
+            g_list_model_get_item(G_LIST_MODEL(self->lib_view->selection), i));
+        if (!trow) continue;
+        g_autoptr(KajoModLibNode) node = KAJO_MOD_LIB_NODE(gtk_tree_list_row_get_item(trow));
+        if (node && node->is_root && g_strcmp0(node->path, root_path) == 0) {
+            gtk_tree_list_row_set_expanded(trow, TRUE);
+            gtk_single_selection_set_selected(self->lib_view->selection, i);
+            gtk_list_view_scroll_to(GTK_LIST_VIEW(self->lib_view->list_view),
+                                    i, GTK_LIST_SCROLL_SELECT, NULL);
+            break;
+        }
+    }
+}
+
+static void
 on_add_root_finish(GObject *source, GAsyncResult *res, gpointer user_data)
 {
     GWeakRef *wr = (GWeakRef *)user_data;
@@ -610,6 +632,8 @@ on_add_root_finish(GObject *source, GAsyncResult *res, gpointer user_data)
         mod_window_set_status(self, m_err ? m_err->message : "Failed to save library root");
         return;
     }
+    mod_library_view_refresh_roots(self);
+    focus_and_expand_root_path(self, p);
     mod_window_set_status(self, p);
 }
 
@@ -644,23 +668,7 @@ on_focus_root_clicked(GtkButton *btn, gpointer user_data)
 {
     KajoModWindow *self = KAJO_MOD_WINDOW(user_data);
     const gchar *root_path = g_object_get_data(G_OBJECT(btn), "root-path");
-    if (!self || !self->lib_view || !self->lib_view->selection || !root_path)
-        return;
-
-    guint n = g_list_model_get_n_items(G_LIST_MODEL(self->lib_view->selection));
-    for (guint i = 0; i < n; i++) {
-        g_autoptr(GtkTreeListRow) trow = GTK_TREE_LIST_ROW(
-            g_list_model_get_item(G_LIST_MODEL(self->lib_view->selection), i));
-        if (!trow) continue;
-        g_autoptr(KajoModLibNode) node = KAJO_MOD_LIB_NODE(gtk_tree_list_row_get_item(trow));
-        if (node && node->is_root && g_strcmp0(node->path, root_path) == 0) {
-            gtk_tree_list_row_set_expanded(trow, TRUE);
-            gtk_single_selection_set_selected(self->lib_view->selection, i);
-            gtk_list_view_scroll_to(GTK_LIST_VIEW(self->lib_view->list_view),
-                                    i, GTK_LIST_SCROLL_SELECT, NULL);
-            break;
-        }
-    }
+    focus_and_expand_root_path(self, root_path);
 }
 
 static gboolean

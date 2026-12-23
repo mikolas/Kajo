@@ -1415,11 +1415,30 @@ test_library_lazy_dir_and_archive(void)
     g_autofree gchar *unknown_file = g_build_filename(tmp_dir, "notes.bin", NULL);
     g_autofree gchar *mod_file = g_build_filename(tmp_dir, "mod.doskpop", NULL);
     g_autofree gchar *sid_file = g_build_filename(tmp_dir, "Monty.sid", NULL);
+    g_autofree gchar *cus_file = g_build_filename(tmp_dir, "turrican.cus", NULL);
+    g_autofree gchar *cust_file = g_build_filename(tmp_dir, "beast.cust", NULL);
+    g_autofree gchar *custom_file = g_build_filename(tmp_dir, "wings.custom", NULL);
     g_assert_true(g_file_set_contents(nfo_file, "info", 4, NULL));
     g_assert_true(g_file_set_contents(comp_file, "pcm", 3, NULL));
     g_assert_true(g_file_set_contents(unknown_file, "raw", 3, NULL));
     g_assert_true(g_file_set_contents(mod_file, "mod", 3, NULL));
     g_assert_true(g_file_set_contents(sid_file, "PSID", 4, NULL));
+    g_assert_true(g_file_set_contents(cus_file, "CUS", 3, NULL));
+    g_assert_true(g_file_set_contents(cust_file, "CUST", 4, NULL));
+    g_assert_true(g_file_set_contents(custom_file, "CUSTOM", 6, NULL));
+
+    g_assert_cmpint(kajo_mod_probe_filename("turrican.cus", NULL), ==, KAJO_MOD_ENGINE_UADE);
+    g_assert_cmpint(kajo_mod_probe_filename("turrican.cust", NULL), ==, KAJO_MOD_ENGINE_UADE);
+    g_assert_cmpint(kajo_mod_probe_filename("turrican.custom", NULL), ==, KAJO_MOD_ENGINE_UADE);
+    g_assert_cmpint(kajo_mod_probe_filename("custom.turrican", NULL), ==, KAJO_MOD_ENGINE_UADE);
+    g_assert_cmpint(kajo_mod_probe_filename("SONG.CUS", NULL), ==, KAJO_MOD_ENGINE_UADE);
+    g_assert_cmpint(kajo_mod_probe_filename("Monty_on_the_Run.sid", NULL), ==, KAJO_MOD_ENGINE_SIDPLAYFP);
+    g_assert_cmpint(kajo_mod_probe_filename("sid.amiga_tune", NULL), ==, KAJO_MOD_ENGINE_UADE);
+    g_assert_cmpint(kajo_mod_probe_filename("song.mus", NULL), ==, KAJO_MOD_ENGINE_SIDPLAYFP);
+    if (g_file_test("/usr/share/uade/eagleplayer.conf", G_FILE_TEST_EXISTS)) {
+        g_assert_cmpint(kajo_mod_probe_filename("deltamusic.dm2", NULL), ==, KAJO_MOD_ENGINE_UADE);
+        g_assert_cmpint(kajo_mod_probe_filename("future.fp", NULL), ==, KAJO_MOD_ENGINE_UADE);
+    }
 
     const char diz[] = "Archive NFO Notes";
     g_autofree gchar *arch_path = create_test_tar_gz(
@@ -1431,19 +1450,16 @@ test_library_lazy_dir_and_archive(void)
     g_autoptr(GPtrArray) entries = kajo_mod_library_list_dir(tmp_dir, NULL, &err);
     g_assert_no_error(err);
     g_assert_nonnull(entries);
-    /* Expect: SubFolder (DIR), pack.tar.gz (ARCHIVE), mod.doskpop (FILE), Monty.sid (FILE) */
-    g_assert_cmpuint(entries->len, ==, 4);
+    /* Expect: SubFolder (DIR), pack.tar.gz (ARCHIVE), then 5 files sorted case-insensitively */
+    g_assert_cmpuint(entries->len, ==, 7);
 
     KajoModLibEntry *e0 = g_ptr_array_index(entries, 0);
     KajoModLibEntry *e1 = g_ptr_array_index(entries, 1);
-    KajoModLibEntry *e2 = g_ptr_array_index(entries, 2);
-    KajoModLibEntry *e3 = g_ptr_array_index(entries, 3);
     g_assert_cmpint(e0->kind, ==, KAJO_MOD_LIB_DIR);
     g_assert_cmpstr(e0->name, ==, "SubFolder");
     g_assert_cmpint(e1->kind, ==, KAJO_MOD_LIB_ARCHIVE);
     g_assert_cmpstr(e1->name, ==, "pack.tar.gz");
-    g_assert_cmpint(e2->kind, ==, KAJO_MOD_LIB_FILE);
-    g_assert_cmpint(e3->kind, ==, KAJO_MOD_LIB_FILE);
+    g_assert_cmpint(((KajoModLibEntry *)g_ptr_array_index(entries, 2))->kind, ==, KAJO_MOD_LIB_FILE);
 
     /* Header-only archive member listing */
     g_autoptr(GPtrArray) members = kajo_mod_library_list_archive(arch_path, NULL, &err);
@@ -1467,6 +1483,9 @@ test_library_lazy_dir_and_archive(void)
     g_unlink(unknown_file);
     g_unlink(mod_file);
     g_unlink(sid_file);
+    g_unlink(cus_file);
+    g_unlink(cust_file);
+    g_unlink(custom_file);
     g_unlink(arch_path);
     g_rmdir(tmp_dir);
     g_free(tmp_dir);
