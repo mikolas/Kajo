@@ -311,8 +311,12 @@ test_ide_window_lifecycle(void)
 static void
 test_player_window_lifecycle(void)
 {
-    for (int cycle = 0; cycle < 2; cycle++) {
+    for (int cycle = 0; cycle < 5; cycle++) {
         KajoPlayerWindow *win = kajo_player_window_new(NULL);
+        if (cycle % 2 == 1) {
+            while (g_main_context_pending(NULL))
+                g_main_context_iteration(NULL, FALSE);
+        }
         dispose_twice_and_unref(GTK_WIDGET(win));
     }
 }

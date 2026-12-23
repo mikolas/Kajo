@@ -279,7 +279,7 @@ on_main_thread_render_update(gpointer user_data)
     KajoPlayerMpv *self = user_data;
     g_atomic_int_set(&self->render_scheduled, 0);
 
-    if (self->destroyed || !self->mpv_gl || !self->gl_area)
+    if (g_atomic_int_get(&self->destroyed) || !self->mpv_gl || !self->gl_area)
         return G_SOURCE_REMOVE;
 
     uint64_t flags = mpv_render_context_update(self->mpv_gl);
@@ -293,9 +293,14 @@ static void
 on_mpv_render_update(void *ctx)
 {
     KajoPlayerMpv *self = ctx;
+    if (g_atomic_int_get(&self->destroyed))
+        return;
+
+    /* Always queue via g_idle_add_full(): g_main_context_invoke_full(NULL, ...)
+     * acquires an unowned default context directly on libmpv's worker thread
+     * or re-enters synchronously inside libmpv's lock. */
     if (g_atomic_int_compare_and_exchange(&self->render_scheduled, 0, 1)) {
-        g_main_context_invoke_full(
-            NULL,
+        g_idle_add_full(
             G_PRIORITY_HIGH_IDLE,
             on_main_thread_render_update,
             self,
@@ -792,12 +797,12 @@ on_main_thread_mpv_events(gpointer user_data)
     KajoPlayerMpv *self = user_data;
     g_atomic_int_set(&self->wakeup_scheduled, 0);
 
-    if (self->destroyed || !self->mpv)
+    if (g_atomic_int_get(&self->destroyed) || !self->mpv)
         return G_SOURCE_REMOVE;
 
     KajoMpvDirtyFlags batch_dirty = KAJO_MPV_DIRTY_NONE;
 
-    while (!self->destroyed && self->mpv) {
+    while (!g_atomic_int_get(&self->destroyed) && self->mpv) {
         mpv_event *event = mpv_wait_event(self->mpv, 0);
         if (!event || event->event_id == MPV_EVENT_NONE)
             break;
@@ -856,9 +861,14 @@ static void
 on_mpv_wakeup(void *ctx)
 {
     KajoPlayerMpv *self = ctx;
+    if (g_atomic_int_get(&self->destroyed))
+        return;
+
+    /* Always queue via g_idle_add_full(): g_main_context_invoke_full(NULL, ...)
+     * runs synchronously inside mpv_set_wakeup_callback()'s lock or directly on
+     * libmpv's worker thread when the main loop is not currently polling. */
     if (g_atomic_int_compare_and_exchange(&self->wakeup_scheduled, 0, 1)) {
-        g_main_context_invoke_full(
-            NULL,
+        g_idle_add_full(
             G_PRIORITY_DEFAULT_IDLE,
             on_main_thread_mpv_events,
             self,
@@ -954,7 +964,7 @@ kajo_player_mpv_detach(KajoPlayerMpv *self)
     if (!self)
         return;
 
-    self->destroyed = TRUE;
+    g_atomic_int_set(&self->destroyed, TRUE);
     cancel_pos_throttle_timer(self);
     self->pending_dirty = KAJO_MPV_DIRTY_NONE;
 
@@ -980,6 +990,8 @@ kajo_player_mpv_detach(KajoPlayerMpv *self)
     while (g_idle_remove_by_data(self)) {
         /* removed */
     }
+    g_atomic_int_set(&self->wakeup_scheduled, 0);
+    g_atomic_int_set(&self->render_scheduled, 0);
 
     self->gl_area = NULL;
 }
