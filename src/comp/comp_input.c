@@ -980,11 +980,14 @@ cursor_button(void *owner, void *data)
         struct CompWindow *w = comp_window_at(s, s->cursor->x, s->cursor->y, &surf, &sx, &sy);
         if (w) {
             comp_window_focus(s, w);
+            comp_xwayland_sync_stacking(s, true);
         } else {
             if (surf && !comp_xwayland_handle_or_click(s, surf))
                 maybe_focus_on_demand_layer(s, surf);
-            pointer_focus_at_cursor(s, ev->time_msec);
+            else if (surf)
+                comp_xwayland_sync_stacking(s, true);
         }
+        pointer_focus_at_cursor(s, ev->time_msec);
     }
     wlr_seat_pointer_notify_button(s->seat, ev->time_msec, ev->button, ev->state);
 }
@@ -1179,10 +1182,14 @@ cursor_touch_down(void *owner, void *data)
         struct wlr_surface *wsurf = NULL;
         double wsx = 0.0, wsy = 0.0;
         struct CompWindow *w = comp_window_at(s, lx, ly, &wsurf, &wsx, &wsy);
-        if (w)
+        if (w) {
             comp_window_focus(s, w);
-        else if (wsurf && !comp_xwayland_handle_or_click(s, wsurf))
+            comp_xwayland_sync_stacking(s, true);
+        } else if (wsurf && !comp_xwayland_handle_or_click(s, wsurf)) {
             maybe_focus_on_demand_layer(s, wsurf);
+        } else if (wsurf) {
+            comp_xwayland_sync_stacking(s, true);
+        }
     }
 
     double sx = 0.0, sy = 0.0;

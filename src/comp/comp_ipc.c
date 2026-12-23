@@ -594,14 +594,8 @@ handle_action_cmd(CompIpcClient *c, const JVal *req)
 
     CompAction layout_act;
     if (comp_action_from_name(name, &layout_act)) {
-        if (layout_act == COMP_ACT_TOGGLE_WINDOW_FLOATING) {
-            CompBind b = { .kind = COMP_BIND_LAYOUT, .layout_action = layout_act };
-            comp_window_handle_bind(s, &b);
-        } else if (comp_layout_apply(s->layout, layout_act)) {
-            comp_window_relayout(s);
-            comp_ipc_emit_workspaces(s);
-            comp_ipc_emit_windows(s);
-        }
+        CompBind b = { .kind = COMP_BIND_LAYOUT, .layout_action = layout_act };
+        comp_window_handle_bind(s, &b);
         client_reply_ok(c);
         return;
     }

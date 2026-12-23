@@ -121,10 +121,8 @@ comp_server_restore_keyboard_focus(CompServer *s)
     s->xwayland_or_focus = NULL;
     CompWindow *w = s->layout ? comp_win_from_id(s, comp_layout_focused_window(s->layout)) : NULL;
     if (w && w->mapped && w->xsurf) {
-        if (comp_xwayland_focus_surface(s, w->xsurf))
-            enter_keyboard_surface(s, comp_window_get_surface(w));
-        else
-            enter_keyboard_surface(s, NULL);
+        struct wlr_surface *kb_surf = comp_xwayland_focus_surface(s, w->xsurf);
+        enter_keyboard_surface(s, kb_surf);
         return;
     }
     comp_xwayland_deactivate(s);
@@ -228,17 +226,13 @@ comp_window_relayout(CompServer *s)
             new_w->is_urgent = false;
             if (new_w->is_floating && new_w->scene_tree)
                 wlr_scene_node_raise_to_top(&new_w->scene_tree->node);
-            if (new_w->xsurf && !new_w->xsurf->override_redirect && !s->xwayland_shutting_down) {
+            if (new_w->xsurf && !new_w->xsurf->override_redirect)
                 new_w->xwayland_hidden = false;
-                wlr_xwayland_surface_restack(new_w->xsurf, NULL, XCB_STACK_MODE_ABOVE);
-            }
             if (new_w->foreign_handle)
                 wlr_foreign_toplevel_handle_v1_set_activated(new_w->foreign_handle, true);
         }
-        comp_server_restore_keyboard_focus(s);
-    } else {
-        comp_server_restore_keyboard_focus(s);
     }
+    comp_server_restore_keyboard_focus(s);
 
     size_t active_ws = comp_layout_active_workspace(s->layout);
     bool ws_changed = (active_ws != s->last_active_ws);
@@ -322,6 +316,42 @@ comp_window_request_activate(CompServer *s, struct CompWindow *w,
     }
 }
 
+static CompWindow *
+find_mapped_modal_xwayland_child(CompServer *s, CompWindow *parent)
+{
+    if (!s || !parent || !parent->xsurf)
+        return NULL;
+    size_t parent_ws = 0;
+    bool have_parent_ws = s->layout && comp_layout_window_workspace(s->layout, parent->id, &parent_ws);
+    CompWindow *best = NULL;
+    for (int hop = 0; hop < 8; hop++) {
+        CompWindow *next = NULL;
+        CompWindow *cand;
+        wl_list_for_each(cand, &s->windows, link) {
+            if (!cand->mapped || cand == parent || cand == best || !cand->xsurf ||
+                cand->xsurf->override_redirect || !cand->xsurf->modal) {
+                continue;
+            }
+            if (have_parent_ws) {
+                size_t cand_ws = 0;
+                if (comp_layout_window_workspace(s->layout, cand->id, &cand_ws) &&
+                    cand_ws != parent_ws) {
+                    continue;
+                }
+            }
+            const struct wlr_xwayland_surface *anc = best ? best->xsurf : parent->xsurf;
+            if (comp_xwayland_is_transient_for(cand->xsurf, anc)) {
+                next = cand;
+                break;
+            }
+        }
+        if (!next)
+            break;
+        best = next;
+    }
+    return best;
+}
+
 void
 comp_window_focus_id(CompServer *s, CompWinId id)
 {
@@ -330,6 +360,11 @@ comp_window_focus_id(CompServer *s, CompWinId id)
     CompWindow *w = comp_win_from_id(s, id);
     if (!w || !w->mapped)
         return;
+    CompWindow *modal_child = find_mapped_modal_xwayland_child(s, w);
+    if (modal_child) {
+        w  = modal_child;
+        id = modal_child->id;
+    }
     s->xwayland_or_focus = NULL;
     if (comp_layout_focus_window(s->layout, id)) {
         if (w->is_floating && w->scene_tree)
@@ -337,9 +372,11 @@ comp_window_focus_id(CompServer *s, CompWinId id)
         comp_window_relayout(s);
         comp_ipc_emit_windows(s);
     } else {
+        if (w->is_floating && w->scene_tree)
+            wlr_scene_node_raise_to_top(&w->scene_tree->node);
         if (w->xsurf && !w->xsurf->override_redirect && !s->xwayland_shutting_down) {
             w->xwayland_hidden = false;
-            wlr_xwayland_surface_restack(w->xsurf, NULL, XCB_STACK_MODE_ABOVE);
+            comp_xwayland_sync_stacking(s, false);
         }
         comp_server_restore_keyboard_focus(s);
     }
@@ -697,12 +734,16 @@ comp_window_handle_bind(CompServer *s, const CompBind *bind)
     case COMP_BIND_LAYOUT: {
         CompWindow *fw = comp_win_from_id(s, comp_layout_focused_window(s->layout));
         if (fw) {
-            if (bind->layout_action == COMP_ACT_TOGGLE_WINDOW_FLOATING)
-                fw->manually_floated = true;
+            if (bind->layout_action == COMP_ACT_TOGGLE_WINDOW_FLOATING) {
+                fw->manually_floated   = true;
+                fw->maximized_to_edges = false;
+            }
             if (bind->layout_action == COMP_ACT_SWITCH_PRESET_COLUMN_WIDTH ||
                 bind->layout_action == COMP_ACT_MAXIMIZE_COLUMN ||
                 bind->layout_action == COMP_ACT_EXPAND_COLUMN_TO_AVAILABLE) {
                 fw->maximized_to_edges = false;
+                if (!fw->is_floating)
+                    fw->user_sized_tiled = true;
             }
         }
         if (comp_layout_apply(s->layout, bind->layout_action)) {
@@ -1056,6 +1097,21 @@ reapply_dynamic_rules_for_window(CompWindow *w)
         if (prev_focus != 0 && prev_focus != w->id)
             comp_layout_focus_window(s->layout, prev_focus);
         comp_window_relayout(s);
+    } else if (!w->is_floating && !w->is_fullscreen && !w->user_sized_tiled && !rr.has_width &&
+               w->xsurf && w->xsurf->size_hints && w->xsurf->size_hints->min_width > 0) {
+        CompRect work = {0};
+        comp_server_working_area(s, &work);
+        int32_t b = comp_window_server_border_px(s);
+        if (b < 0)
+            b = 0;
+        double min_tile = (double)w->xsurf->size_hints->min_width + 2.0 * (double)b;
+        if (work.w > 0.0 && comp_layout_ensure_column_min_width(s->layout, w->id, min_tile, work.w)) {
+            comp_window_relayout(s);
+        } else {
+            if (w->has_last_g)
+                comp_window_update_borders(w, w->last_rw, w->last_rh, &w->last_g);
+            comp_output_update_vrr(s);
+        }
     } else {
         if (w->has_last_g)
             comp_window_update_borders(w, w->last_rw, w->last_rh, &w->last_g);
@@ -1119,6 +1175,14 @@ handle_toplevel_map(void *owner, void *data)
     w->pending_open_transition = true;
     w->was_resizing = false;
     w->manually_floated = false;
+    w->user_sized_tiled = false;
+    w->has_saved_floating_rect = false;
+    w->cfg_w = 0;
+    w->cfg_h = 0;
+    w->cfg_x = 0;
+    w->cfg_y = 0;
+    w->xw_cfg_gen = 0;
+    w->xw_cfg_replied_gen = 0;
     wl_list_insert(&s->windows, &w->link);
     create_foreign_handles(w);
 
@@ -1147,6 +1211,8 @@ handle_toplevel_map(void *owner, void *data)
 
     if (floating) {
         CompRect r = comp_window_initial_floating_rect(w, &rr, vw, vh);
+        w->saved_floating_rect = r;
+        w->has_saved_floating_rect = true;
         comp_layout_add_floating(s->layout, w->id, r);
         if (w->scene_tree) {
             wlr_scene_node_reparent(&w->scene_tree->node, s->tree_floating);
@@ -1157,6 +1223,12 @@ handle_toplevel_map(void *owner, void *data)
         if (rr.has_width) {
             comp_layout_adjust_column_width(s->layout, -1.0);
             comp_layout_adjust_column_width(s->layout, rr.width - 0.05);
+        } else if (w->xsurf && w->xsurf->size_hints && w->xsurf->size_hints->min_width > 0 && vw > 0.0) {
+            int32_t b = comp_window_server_border_px(s);
+            if (b < 0)
+                b = 0;
+            double min_tile = (double)w->xsurf->size_hints->min_width + 2.0 * (double)b;
+            (void)comp_layout_ensure_column_min_width(s->layout, w->id, min_tile, vw);
         }
     }
 
@@ -1167,10 +1239,14 @@ handle_toplevel_map(void *owner, void *data)
     if (want_fullscreen)
         comp_layout_set_fullscreen(s->layout, w->id, true);
     if (want_maximized) {
-        if (floating)
+        if (floating) {
             w->maximized_to_edges = true;
-        else
-            comp_layout_apply(s->layout, COMP_ACT_MAXIMIZE_COLUMN);
+            comp_layout_set_floating_rect(s->layout, w->id,
+                                          (CompRect){ .x = 0.0, .y = 0.0, .w = vw, .h = vh });
+        } else {
+            w->maximized_to_edges = false;
+            comp_layout_set_column_maximized(s->layout, w->id, true);
+        }
     }
 
     if (rr.has_focus && !rr.focus && prev_focus != 0)
@@ -1257,25 +1333,57 @@ handle_toplevel_destroy(void *owner, void *data)
 }
 
 static void
+apply_window_maximized_state(CompWindow *w, bool maximized)
+{
+    if (!w)
+        return;
+    CompServer *s = w->server;
+    if (!w->mapped || !s || !s->layout) {
+        w->maximized_to_edges = maximized;
+        return;
+    }
+
+    if (!w->is_floating) {
+        w->maximized_to_edges = false;
+        if (comp_layout_set_column_maximized(s->layout, w->id, maximized)) {
+            comp_window_relayout(s);
+            comp_ipc_emit_windows(s);
+        } else if (w->xsurf) {
+            /* Ensure _NET_WM_STATE matches actual column state even if unchanged in layout. */
+            wlr_xwayland_surface_set_maximized(w->xsurf, maximized, maximized);
+        }
+        return;
+    }
+
+    CompRect work = {0};
+    comp_server_working_area(s, &work);
+    if (maximized) {
+        if (!w->maximized_to_edges && w->last_screen_rect.w > 0.0 && w->last_screen_rect.h > 0.0) {
+            w->saved_floating_rect     = w->last_screen_rect;
+            w->has_saved_floating_rect = true;
+        }
+        w->maximized_to_edges = true;
+        if (work.w > 0.0 && work.h > 0.0) {
+            comp_layout_set_floating_rect(s->layout, w->id,
+                                          (CompRect){ .x = 0.0, .y = 0.0, .w = work.w, .h = work.h });
+        }
+    } else {
+        w->maximized_to_edges = false;
+        if (w->has_saved_floating_rect && work.w > 0.0 && work.h > 0.0) {
+            CompRect r = comp_window_clamp_floating_rect(w->saved_floating_rect, work.w, work.h);
+            comp_layout_set_floating_rect(s->layout, w->id, r);
+        }
+    }
+    comp_window_relayout(s);
+    comp_ipc_emit_windows(s);
+}
+
+static void
 handle_request_maximize(void *owner, void *data)
 {
     CompWindow *w = owner;
-    CompServer *s = w->server;
     (void)data;
-    if (w->mapped && s && !w->is_floating) {
-        w->maximized_to_edges = false;
-        CompWinId prev_focus = comp_layout_focused_window(s->layout);
-        comp_layout_focus_window(s->layout, w->id);
-        comp_layout_apply(s->layout, COMP_ACT_MAXIMIZE_COLUMN);
-        if (prev_focus != 0 && prev_focus != w->id)
-            comp_layout_focus_window(s->layout, prev_focus);
-        comp_window_relayout(s);
-        comp_ipc_emit_windows(s);
-    } else {
-        w->maximized_to_edges = w->toplevel->requested.maximized;
-        if (w->mapped && s)
-            comp_window_relayout(s);
-    }
+    apply_window_maximized_state(w, w->toplevel->requested.maximized);
     if (w->toplevel->base->initialized)
         wlr_xdg_surface_schedule_configure(w->toplevel->base);
 }
@@ -1404,10 +1512,8 @@ comp_window_map_xwayland(struct CompWindow *w)
     w->border_state_valid = false;
     w->xwayland_hidden = false;
     handle_toplevel_map(w, NULL);
-    if (w->mapped && w->xsurf && !w->xsurf->override_redirect && w->server &&
-        w->id == comp_layout_focused_window(w->server->layout)) {
-        wlr_xwayland_surface_restack(w->xsurf, NULL, XCB_STACK_MODE_ABOVE);
-    }
+    if (w->mapped && w->xsurf && !w->xsurf->override_redirect && w->server)
+        comp_xwayland_sync_stacking(w->server, true);
 }
 
 void
@@ -1446,11 +1552,7 @@ comp_window_set_xwayland_maximized(struct CompWindow *w, bool maximized)
 {
     if (!w || !w->server)
         return;
-    w->maximized_to_edges = maximized;
-    if (w->mapped) {
-        comp_window_relayout(w->server);
-        comp_ipc_emit_windows(w->server);
-    }
+    apply_window_maximized_state(w, maximized);
 }
 
 void
@@ -1461,39 +1563,98 @@ comp_window_xwayland_request_configure(struct CompWindow *w,
         w->server->xwayland_shutting_down || !ev) {
         return;
     }
-    if (w->is_floating && !w->is_fullscreen && w->server->grab_win != w->id) {
-        CompRect work = {0};
-        comp_server_working_area(w->server, &work);
-        int32_t b = comp_window_server_border_px(w->server);
-        CompRect r = w->last_screen_rect;
-        bool has_pos  = (ev->mask & (XCB_CONFIG_WINDOW_X | XCB_CONFIG_WINDOW_Y)) != 0;
-        bool has_size = (ev->mask & (XCB_CONFIG_WINDOW_WIDTH | XCB_CONFIG_WINDOW_HEIGHT)) != 0 &&
-                        ev->width > 0 && ev->height > 0;
-        if (!(r.w > 0.0) || !(r.h > 0.0)) {
+
+    /* Tiled, fullscreen, maximized, or interactively grabbed windows keep their
+     * compositor-assigned geometry. However, Win32 apps under Wine enforce dynamic
+     * WM_GETMINMAXINFO track limits without advertising PMinSize on resizable windows,
+     * and Wine omits SWP_NOSENDCHANGING unless _NET_WM_STATE_MAXIMIZED / FULLSCREEN is
+     * set—clamping narrow HiDPI half-width tiles and firing XReconfigureWMWindow back.
+     * Widen/maximize the column once to satisfy the client's minimum size, and cap
+     * ICCCM §4.1.5 synthetic ConfigureNotify replies to at most one per compositor
+     * configure generation so rejected ConfigureRequests cannot spin a 1000+ Hz storm. */
+    if (!w->is_floating || w->is_fullscreen || w->maximized_to_edges ||
+        w->server->grab_win == w->id) {
+        if (!w->is_floating && !w->is_fullscreen && !w->maximized_to_edges &&
+            w->server->grab_win != w->id && !w->user_sized_tiled && w->server->layout) {
+            int32_t req_w = ((ev->mask & XCB_CONFIG_WINDOW_WIDTH) && ev->width > 0)
+                                ? (int32_t)ev->width : w->cfg_w;
+            int32_t req_h = ((ev->mask & XCB_CONFIG_WINDOW_HEIGHT) && ev->height > 0)
+                                ? (int32_t)ev->height : w->cfg_h;
+            if (req_w > w->cfg_w || req_h > w->cfg_h) {
+                CompRect work = {0};
+                comp_server_working_area(w->server, &work);
+                int32_t b = comp_window_server_border_px(w->server);
+                if (b < 0)
+                    b = 0;
+                bool layout_changed = false;
+                if (req_w > w->cfg_w && work.w > 0.0) {
+                    layout_changed |= comp_layout_ensure_column_min_width(
+                        w->server->layout, w->id, (double)req_w + 2.0 * (double)b, work.w);
+                }
+                if (req_h > w->cfg_h &&
+                    !comp_layout_is_column_maximized(w->server->layout, w->id)) {
+                    layout_changed |= comp_layout_set_column_maximized(
+                        w->server->layout, w->id, true);
+                }
+                if (layout_changed) {
+                    uint32_t prev_gen = w->xw_cfg_gen;
+                    comp_window_relayout(w->server);
+                    comp_ipc_emit_windows(w->server);
+                    if (w->xw_cfg_gen != prev_gen)
+                        return;
+                }
+            }
+        }
+        if (w->cfg_w > 0 && w->cfg_h > 0 && w->xw_cfg_replied_gen != w->xw_cfg_gen) {
+            w->xw_cfg_replied_gen = w->xw_cfg_gen;
+            wlr_xwayland_surface_configure(w->xsurf, (int16_t)w->cfg_x, (int16_t)w->cfg_y,
+                                           (uint16_t)w->cfg_w, (uint16_t)w->cfg_h);
+        }
+        return;
+    }
+
+    CompRect work = {0};
+    comp_server_working_area(w->server, &work);
+    int32_t b = comp_window_server_border_px(w->server);
+    if (b < 0)
+        b = 0;
+    CompRect r = w->last_screen_rect;
+    bool has_pos  = (ev->mask & (XCB_CONFIG_WINDOW_X | XCB_CONFIG_WINDOW_Y)) != 0;
+    bool has_size = (ev->mask & (XCB_CONFIG_WINDOW_WIDTH | XCB_CONFIG_WINDOW_HEIGHT)) != 0 &&
+                    ev->width > 0 && ev->height > 0;
+    if (!(r.w > 0.0) || !(r.h > 0.0)) {
+        r.x = (double)ev->x - (double)b - work.x;
+        r.y = (double)ev->y - (double)b - work.y;
+        r.w = (double)(ev->width > 0 ? ev->width : w->xsurf->width) + 2.0 * (double)b;
+        r.h = (double)(ev->height > 0 ? ev->height : w->xsurf->height) + 2.0 * (double)b;
+    }
+    if (has_pos) {
+        if (ev->mask & XCB_CONFIG_WINDOW_X)
             r.x = (double)ev->x - (double)b - work.x;
+        if (ev->mask & XCB_CONFIG_WINDOW_Y)
             r.y = (double)ev->y - (double)b - work.y;
-            r.w = (double)(ev->width > 0 ? ev->width : w->xsurf->width) + 2.0 * (double)b;
-            r.h = (double)(ev->height > 0 ? ev->height : w->xsurf->height) + 2.0 * (double)b;
-        }
-        if (has_pos) {
-            if (ev->mask & XCB_CONFIG_WINDOW_X)
-                r.x = (double)ev->x - (double)b - work.x;
-            if (ev->mask & XCB_CONFIG_WINDOW_Y)
-                r.y = (double)ev->y - (double)b - work.y;
-        }
-        if (has_size) {
-            if (ev->mask & XCB_CONFIG_WINDOW_WIDTH)
-                r.w = (double)ev->width + 2.0 * (double)b;
-            if (ev->mask & XCB_CONFIG_WINDOW_HEIGHT)
-                r.h = (double)ev->height + 2.0 * (double)b;
-        }
-        if (has_pos || has_size) {
-            r = comp_window_clamp_floating_rect(r, work.w, work.h);
-            comp_layout_set_floating_rect(w->server->layout, w->id, r);
+    }
+    if (has_size) {
+        if (ev->mask & XCB_CONFIG_WINDOW_WIDTH)
+            r.w = (double)ev->width + 2.0 * (double)b;
+        if (ev->mask & XCB_CONFIG_WINDOW_HEIGHT)
+            r.h = (double)ev->height + 2.0 * (double)b;
+    }
+
+    bool sent_configure = false;
+    if (has_pos || has_size) {
+        r = comp_window_clamp_floating_rect(r, work.w, work.h);
+        w->saved_floating_rect     = r;
+        w->has_saved_floating_rect = true;
+        if (comp_layout_set_floating_rect(w->server->layout, w->id, r)) {
+            int32_t prev_x = w->cfg_x, prev_y = w->cfg_y;
+            int32_t prev_w = w->cfg_w, prev_h = w->cfg_h;
+            comp_window_relayout(w->server);
+            sent_configure = (w->cfg_x != prev_x || w->cfg_y != prev_y ||
+                              w->cfg_w != prev_w || w->cfg_h != prev_h);
         }
     }
-    comp_window_relayout(w->server);
-    if (w->cfg_w > 0 && w->cfg_h > 0) {
+    if (!sent_configure && w->cfg_w > 0 && w->cfg_h > 0) {
         wlr_xwayland_surface_configure(w->xsurf, (int16_t)w->cfg_x, (int16_t)w->cfg_y,
                                        (uint16_t)w->cfg_w, (uint16_t)w->cfg_h);
     }

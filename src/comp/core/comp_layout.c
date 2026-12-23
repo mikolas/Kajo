@@ -1015,6 +1015,81 @@ comp_layout_apply(CompLayout *L, CompAction a)
 }
 
 bool
+comp_layout_set_column_maximized(CompLayout *L, CompWinId id, bool maximized)
+{
+    Loc loc;
+    if (!L || !find_window(L, id, &loc) || loc.floating)
+        return false;
+    Column *c = &L->ws[loc.ws].cols[loc.col];
+    if (c->maximized == maximized)
+        return false;
+    if (maximized) {
+        c->width_saved = c->width;
+        c->width       = 1.0;
+        c->maximized   = true;
+    } else {
+        c->width     = (c->width_saved >= MIN_COL_WIDTH && c->width_saved <= 1.0)
+                           ? c->width_saved
+                           : L->cfg.default_width;
+        c->maximized = false;
+    }
+    return true;
+}
+
+bool
+comp_layout_is_column_maximized(const CompLayout *L, CompWinId id)
+{
+    Loc loc;
+    if (!L || !find_window(L, id, &loc) || loc.floating)
+        return false;
+    return L->ws[loc.ws].cols[loc.col].maximized;
+}
+
+bool
+comp_layout_ensure_column_min_width(CompLayout *L, CompWinId id, double min_tile_px, double view_w)
+{
+    Loc loc;
+    if (!L || !find_window(L, id, &loc) || loc.floating)
+        return false;
+    if (!isfinite(min_tile_px) || !isfinite(view_w) || min_tile_px <= 0.0 || view_w <= 0.0)
+        return false;
+
+    Column *c = &L->ws[loc.ws].cols[loc.col];
+    if (c->fullscreen)
+        return false;
+
+    double gap = L->cfg.gap;
+    double cur_px = c->maximized ? fmax(1.0, view_w - 2.0 * gap)
+                                 : fmax(1.0, (view_w - gap) * c->width - gap);
+    if (cur_px + WIDTH_EPS >= min_tile_px)
+        return false;
+
+    double max_px = fmax(1.0, view_w - 2.0 * gap);
+    if (min_tile_px >= floor(max_px) - WIDTH_EPS || view_w <= gap + 1.0) {
+        if (c->maximized)
+            return false;
+        c->width_saved = c->width;
+        c->width       = 1.0;
+        c->maximized   = true;
+        return true;
+    }
+
+    double need_prop = clampd((min_tile_px + gap) / (view_w - gap), MIN_COL_WIDTH, 1.0);
+    if (need_prop >= 1.0 - WIDTH_EPS) {
+        if (c->maximized)
+            return false;
+        c->width_saved = c->width;
+        c->width       = 1.0;
+        c->maximized   = true;
+        return true;
+    }
+    if (need_prop <= c->width + WIDTH_EPS)
+        return false;
+    c->width = need_prop;
+    return true;
+}
+
+bool
 comp_layout_adjust_column_width(CompLayout *L, double delta)
 {
     if (!L || !isfinite(delta))
