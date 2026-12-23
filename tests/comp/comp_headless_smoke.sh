@@ -1182,6 +1182,162 @@ PY
     env -u KAJO_COMP_NO_XWAYLAND -u DISPLAY KAJO_COMP_NO_DBUS_ENV=1 XDG_CONFIG_HOME="$WINE_XW_CFG" \
         timeout 30 "$KC" -q --exit-with-command -- python3 "$RT/wine_xw_test.py" || WINE_XW_RC=1
     check "XWayland Wine/Proton stacking, modal focus redirect, ConfigureRequest & maximize stability" 0 $WINE_XW_RC
+
+    # Regression: XWayland position-only configures must be coalesced during scroll animations
+    # and flushed once settled rather than firing per-frame ConfigureNotify storms.
+    XW_ANIM_CFG="$RT/xw-anim-cfg"
+    mkdir -p "$XW_ANIM_CFG/kajo"
+    cat > "$XW_ANIM_CFG/kajo/comp.toml" << 'EOF'
+[layout]
+default_column_width = 0.75
+
+[animations]
+enabled = true
+
+[xwayland]
+enabled = true
+EOF
+    cat > "$RT/xw_anim_test.py" << 'PY'
+import ctypes, json, os, socket, time
+
+x11 = ctypes.CDLL("libX11.so.6")
+x11.XOpenDisplay.argtypes = [ctypes.c_char_p]
+x11.XOpenDisplay.restype = ctypes.c_void_p
+x11.XDefaultRootWindow.argtypes = [ctypes.c_void_p]
+x11.XDefaultRootWindow.restype = ctypes.c_ulong
+x11.XCreateSimpleWindow.argtypes = [
+    ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_int,
+    ctypes.c_uint, ctypes.c_uint, ctypes.c_uint, ctypes.c_ulong, ctypes.c_ulong,
+]
+x11.XCreateSimpleWindow.restype = ctypes.c_ulong
+x11.XInternAtom.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int]
+x11.XInternAtom.restype = ctypes.c_ulong
+x11.XChangeProperty.argtypes = [
+    ctypes.c_void_p, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong,
+    ctypes.c_int, ctypes.c_int, ctypes.c_void_p, ctypes.c_int,
+]
+x11.XSelectInput.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_long]
+x11.XMapWindow.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+x11.XSync.argtypes = [ctypes.c_void_p, ctypes.c_int]
+x11.XPending.argtypes = [ctypes.c_void_p]
+x11.XPending.restype = ctypes.c_int
+x11.XNextEvent.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+
+class XConfigureEvent(ctypes.Structure):
+    _fields_ = [
+        ("type", ctypes.c_int),
+        ("serial", ctypes.c_ulong),
+        ("send_event", ctypes.c_int),
+        ("display", ctypes.c_void_p),
+        ("event", ctypes.c_ulong),
+        ("window", ctypes.c_ulong),
+        ("x", ctypes.c_int),
+        ("y", ctypes.c_int),
+        ("width", ctypes.c_int),
+        ("height", ctypes.c_int),
+        ("border_width", ctypes.c_int),
+        ("above", ctypes.c_ulong),
+        ("override_redirect", ctypes.c_int),
+    ]
+
+class XEvent(ctypes.Union):
+    _fields_ = [
+        ("type", ctypes.c_int),
+        ("xconfigure", XConfigureEvent),
+        ("pad", ctypes.c_long * 24),
+    ]
+
+def ipc(payload):
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.connect(os.environ["KAJO_COMP_SOCKET"])
+    s.sendall((json.dumps(payload) + "\n").encode())
+    out = b""
+    while not out.endswith(b"\n"):
+        chunk = s.recv(4096)
+        if not chunk:
+            break
+        out += chunk
+    s.close()
+    return json.loads(out.decode())
+
+dpy = x11.XOpenDisplay(None)
+assert dpy, "XOpenDisplay failed"
+root = x11.XDefaultRootWindow(dpy)
+XA_STRING = 31
+XA_WM_NAME = 39
+PropModeReplace = 0
+StructureNotifyMask = 1 << 17
+ConfigureNotify = 22
+
+def set_title(w, title):
+    b = title.encode()
+    x11.XChangeProperty(dpy, w, XA_WM_NAME, XA_STRING, 8, PropModeReplace, b, len(b))
+
+def collect_cfgs(target_win, duration_s, start_pos=None):
+    synth_xs = []
+    pos_transitions = []
+    last_pos = start_pos
+    ev = XEvent()
+    deadline = time.monotonic() + duration_s
+    while True:
+        x11.XSync(dpy, 0)
+        while x11.XPending(dpy) > 0:
+            x11.XNextEvent(dpy, ctypes.byref(ev))
+            if ev.type == ConfigureNotify and ev.xconfigure.window == target_win:
+                c = ev.xconfigure
+                pos = (c.x, c.y)
+                if c.send_event != 0:
+                    synth_xs.append(c.x)
+                if pos != last_pos:
+                    pos_transitions.append(pos)
+                    last_pos = pos
+        if time.monotonic() >= deadline:
+            break
+        time.sleep(0.01)
+    return synth_xs, pos_transitions, last_pos
+
+w1 = x11.XCreateSimpleWindow(dpy, root, 0, 0, 600, 500, 0, 0, 0)
+x11.XSelectInput(dpy, w1, StructureNotifyMask)
+set_title(w1, "anim-win-1")
+x11.XMapWindow(dpy, w1)
+w2 = x11.XCreateSimpleWindow(dpy, root, 0, 0, 600, 500, 0, 0, 0)
+set_title(w2, "anim-win-2")
+x11.XMapWindow(dpy, w2)
+x11.XSync(dpy, 0)
+
+for _ in range(150):
+    wins = ipc({"cmd": "get-windows"})["ok"]["windows"]
+    if len(wins) == 2:
+        break
+    time.sleep(0.02)
+assert len(wins) == 2, f"expected 2 mapped windows, got {wins}"
+
+_, init_pos, last_pos = collect_cfgs(w1, 1.0)
+assert len(init_pos) >= 1 and last_pos is not None, f"expected initial ConfigureNotify on w1, got {init_pos}"
+x_col2_focused = last_pos[0]
+
+# Scroll left to column 1; animation configures must coalesce and flush final settled x.
+res = ipc({"cmd": "action", "name": "focus-column-left"})
+assert "ok" in res, res
+synth_left, pos_left, last_pos = collect_cfgs(w1, 1.0, last_pos)
+assert len(synth_left) == 1, f"expected 1 synthetic ConfigureNotify on scroll left, got {len(synth_left)}: {synth_left}"
+assert len(pos_left) == 1, f"expected 1 position transition on scroll left, got {len(pos_left)}: {pos_left}"
+assert pos_left[-1][0] != x_col2_focused and synth_left[-1] == pos_left[-1][0], \
+    f"unexpected scroll-left coords: synth={synth_left}, pos={pos_left}, prev={x_col2_focused}"
+
+# Scroll back right to column 2; w1 must return cleanly to x_col2_focused with coalesced configures.
+res = ipc({"cmd": "action", "name": "focus-column-right"})
+assert "ok" in res, res
+synth_right, pos_right, last_pos = collect_cfgs(w1, 1.0, last_pos)
+assert len(synth_right) == 1, f"expected 1 synthetic ConfigureNotify on scroll right, got {len(synth_right)}: {synth_right}"
+assert len(pos_right) == 1, f"expected 1 position transition on scroll right, got {len(pos_right)}: {pos_right}"
+assert pos_right[-1][0] == x_col2_focused and synth_right[-1] == x_col2_focused, \
+    f"expected w1 x to return to {x_col2_focused}, got synth={synth_right}, pos={pos_right}"
+PY
+    XW_ANIM_RC=0
+    env -u KAJO_COMP_NO_XWAYLAND -u DISPLAY KAJO_COMP_NO_DBUS_ENV=1 XDG_CONFIG_HOME="$XW_ANIM_CFG" \
+        timeout 30 "$KC" -q --exit-with-command -- python3 "$RT/xw_anim_test.py" || XW_ANIM_RC=1
+    check "XWayland scroll animations coalesce position ConfigureNotify until settled" 0 $XW_ANIM_RC
 fi
 
 # Regression: holding a reload-config keybind past repeat_delay must not UAF s->binds or re-arm repeat

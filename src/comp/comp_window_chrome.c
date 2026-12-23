@@ -376,10 +376,22 @@ comp_window_configure_toplevel(CompWindow *w, int32_t tile_x, int32_t tile_y,
     bool xw_max  = floating ? w->maximized_to_edges : col_max;
     bool cfg_max = is_x11 ? xw_max : w->maximized_to_edges;
 
-    bool xw_geom_changed = is_x11 && ((cw != w->cfg_w) || (ch != w->cfg_h) ||
-                                      (xw_x != w->cfg_x) || (xw_y != w->cfg_y));
+    bool xw_size_changed = is_x11 && ((cw != w->cfg_w) || (ch != w->cfg_h) ||
+                                      w->cfg_w <= 0 || w->cfg_h <= 0);
+    bool xw_pos_changed  = is_x11 && ((xw_x != w->cfg_x) || (xw_y != w->cfg_y));
+    bool defer_xw_pos    = false;
+    if (is_x11 && !xw_size_changed && xw_pos_changed && w->server) {
+        if (floating) {
+            defer_xw_pos = (w->server->grab_mode == COMP_GRAB_FLOATING_MOVE &&
+                            w->server->grab_win == w->id);
+        } else {
+            defer_xw_pos = (w->server->motion &&
+                            comp_motion_is_animating(w->server->motion, comp_now_sec()));
+        }
+    }
+    bool xw_send_configure = is_x11 && (xw_size_changed || (xw_pos_changed && !defer_xw_pos));
     bool changed = (cw != w->cfg_w) || (ch != w->cfg_h) ||
-                   xw_geom_changed ||
+                   xw_send_configure ||
                    (is_x11 && (w->xsurf->maximized_horz != xw_max || w->xsurf->maximized_vert != xw_max)) ||
                    (activated != w->cfg_activated) ||
                    (fullscreen != w->cfg_fullscreen) ||
@@ -390,8 +402,10 @@ comp_window_configure_toplevel(CompWindow *w, int32_t tile_x, int32_t tile_y,
 
     w->cfg_w          = cw;
     w->cfg_h          = ch;
-    w->cfg_x          = xw_x;
-    w->cfg_y          = xw_y;
+    if (!is_x11 || xw_send_configure) {
+        w->cfg_x      = xw_x;
+        w->cfg_y      = xw_y;
+    }
     w->cfg_activated  = activated;
     w->cfg_fullscreen = fullscreen;
     w->cfg_maximized  = cfg_max;
@@ -407,7 +421,7 @@ comp_window_configure_toplevel(CompWindow *w, int32_t tile_x, int32_t tile_y,
         comp_xwayland_set_activated(w->server, w->xsurf, activated);
         wlr_xwayland_surface_set_fullscreen(w->xsurf, fullscreen);
         wlr_xwayland_surface_set_maximized(w->xsurf, xw_max, xw_max);
-        if (xw_geom_changed) {
+        if (xw_send_configure) {
             if (++w->xw_cfg_gen == 0)
                 w->xw_cfg_gen = 1;
             wlr_xwayland_surface_configure(w->xsurf, (int16_t)xw_x, (int16_t)xw_y,
@@ -443,6 +457,7 @@ comp_window_tick_frame(CompServer *s, double now_s)
     size_t n = comp_motion_sample(s->motion, now_s, geoms, cap, &view_x, &ws_y);
     if (n > cap)
         n = cap;
+    bool motion_animating = comp_motion_is_animating(s->motion, now_s);
 
     CompWindow *w;
     wl_list_for_each(w, &s->windows, link) {
@@ -503,7 +518,9 @@ comp_window_tick_frame(CompServer *s, double now_s)
         wlr_scene_node_set_position(&win->scene_tree->node, rx, ry);
         comp_window_update_borders(win, rw, rh, g);
 
-        if (win->xsurf && !win->xsurf->override_redirect && !s->xwayland_shutting_down) {
+        bool defer_xw_pos = motion_animating ||
+                            (s->grab_mode == COMP_GRAB_FLOATING_MOVE && s->grab_win == win->id);
+        if (!defer_xw_pos && win->xsurf && !win->xsurf->override_redirect && !s->xwayland_shutting_down) {
             bool hide_border = g->fullscreen || win->maximized_to_edges;
             int32_t b        = hide_border ? 0 : comp_window_server_border_px(s);
             int32_t xw_x     = rx + b;
@@ -513,6 +530,8 @@ comp_window_tick_frame(CompServer *s, double now_s)
             if (xw_x != win->cfg_x || xw_y != win->cfg_y) {
                 win->cfg_x = xw_x;
                 win->cfg_y = xw_y;
+                if (++win->xw_cfg_gen == 0)
+                    win->xw_cfg_gen = 1;
                 wlr_xwayland_surface_configure(win->xsurf, (int16_t)xw_x, (int16_t)xw_y,
                                                (uint16_t)cw, (uint16_t)ch);
             }
@@ -958,6 +977,7 @@ comp_window_end_grab(CompServer *s)
     comp_window_flush_grab(s);
     if (s->grab_win == 0 && s->grab_mode == COMP_GRAB_NONE)
         return;
+    bool was_floating_move = (s->grab_mode == COMP_GRAB_FLOATING_MOVE);
     CompWindow *w = comp_win_from_id(s, s->grab_win);
     if (w && w->mapped && s->grab_resizing && w->toplevel && w->toplevel->base->initialized)
         wlr_xdg_toplevel_set_resizing(w->toplevel, false);
@@ -970,6 +990,8 @@ comp_window_end_grab(CompServer *s)
     s->grab_dirty    = false;
     s->grab_button   = 0;
     s->grab_edges    = 0;
+    if (was_floating_move && w && w->mapped && w->xsurf && !w->xsurf->override_redirect)
+        comp_window_relayout(s);
 }
 
 static void
