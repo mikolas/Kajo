@@ -492,6 +492,11 @@ comp_server_create(const CompServerOptions *opts)
     s->output_layout = wlr_output_layout_create(s->display);
     if (!s->scene || !s->output_layout || !create_scene_layers(s))
         goto fail;
+    /* comp_xwayland_sync_stacking() authoritatively manages X11 stacking
+     * (including hidden/unfocused windows); disable wlroots's per-frame
+     * scene restacking so scroll animations do not emit spurious X11
+     * ConfigureNotify events. */
+    s->scene->restack_xwayland_surfaces = false;
     s->scene_layout = wlr_scene_attach_output_layout(s->scene, s->output_layout);
     if (!s->scene_layout)
         goto fail;
