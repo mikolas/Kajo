@@ -33,6 +33,12 @@ GPtrArray *kajo_mod_library_list_dir(const gchar  *dir_path,
                                      GCancellable *cancellable,
                                      GError      **error);
 
+/* Non-recursive single-directory container listing (DIR and ARCHIVE entries only;
+ * skips all regular files for the Explorer left folder tree). */
+GPtrArray *kajo_mod_library_list_containers(const gchar  *dir_path,
+                                            GCancellable *cancellable,
+                                            GError      **error);
+
 /* Header-only archive member listing (zero payload extraction). */
 GPtrArray *kajo_mod_library_list_archive(const gchar  *archive_path,
                                          GCancellable *cancellable,

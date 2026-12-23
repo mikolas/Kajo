@@ -129,8 +129,14 @@ append_playlist_row_at(KajoModWindow *self, guint i, const char *q_low)
     gtk_widget_set_valign(l_b, GTK_ALIGN_CENTER);
     gtk_box_append(GTK_BOX(rbox), l_b);
 
-    mod_window_append_row_label(rbox, it->sub_text ? it->sub_text : "1 SUB",
-                                "mod-pl-meta", 40, 0.0f, FALSE);
+    GtkWidget *l_sub = gtk_label_new(it->sub_text ? it->sub_text : "1 SUB");
+    gtk_widget_add_css_class(l_sub, "mod-pl-meta");
+    gtk_label_set_xalign(GTK_LABEL(l_sub), 0.0f);
+    gtk_widget_set_size_request(l_sub, 40, -1);
+    gtk_widget_set_valign(l_sub, GTK_ALIGN_CENTER);
+    gtk_widget_set_visible(l_sub, self->pl_show_sub);
+    gtk_box_append(GTK_BOX(rbox), l_sub);
+
     mod_window_append_row_label(rbox, it->dur_text ? it->dur_text : "--:--",
                                 "mod-pl-meta", 40, 1.0f, FALSE);
 
@@ -144,6 +150,7 @@ append_playlist_row_at(KajoModWindow *self, guint i, const char *q_low)
 
     GtkWidget *row = gtk_list_box_row_new();
     gtk_list_box_row_set_child(GTK_LIST_BOX_ROW(row), rbox);
+    g_object_set_data(G_OBJECT(row), "sub-lbl", l_sub);
     if (is_playing)
         gtk_widget_add_css_class(row, "playing");
 
@@ -206,9 +213,27 @@ mod_playlist_view_sync_playing_row(KajoModWindow *self)
     }
 }
 
+void
+mod_playlist_view_set_show_sub(KajoModWindow *self, gboolean show_sub)
+{
+    if (!self) return;
+    self->pl_show_sub = show_sub ? TRUE : FALSE;
+    if (self->pl_col_sub_hdr)
+        gtk_widget_set_visible(self->pl_col_sub_hdr, self->pl_show_sub);
+    if (!self->pl_listbox) return;
+    for (GtkWidget *child = gtk_widget_get_first_child(self->pl_listbox);
+         child != NULL;
+         child = gtk_widget_get_next_sibling(child)) {
+        GtkWidget *sub_lbl = g_object_get_data(G_OBJECT(child), "sub-lbl");
+        if (GTK_IS_WIDGET(sub_lbl))
+            gtk_widget_set_visible(sub_lbl, self->pl_show_sub);
+    }
+}
+
 GtkWidget *
 mod_playlist_view_build(KajoModWindow *self)
 {
+    self->pl_show_sub = TRUE;
     GtkWidget *vbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
     gtk_widget_add_css_class(vbox, "mod-workspace-pane");
     gtk_widget_set_hexpand(vbox, TRUE);
@@ -225,7 +250,7 @@ mod_playlist_view_build(KajoModWindow *self)
 
     self->entry_filter = gtk_entry_new();
     gtk_entry_set_placeholder_text(GTK_ENTRY(self->entry_filter), "Filter...");
-    gtk_editable_set_width_chars(GTK_EDITABLE(self->entry_filter), 6);
+    gtk_editable_set_width_chars(GTK_EDITABLE(self->entry_filter), 4);
     gtk_editable_set_max_width_chars(GTK_EDITABLE(self->entry_filter), 12);
     gtk_widget_set_valign(self->entry_filter, GTK_ALIGN_CENTER);
     g_signal_connect(self->entry_filter, "changed", G_CALLBACK(on_filter_changed), self);
@@ -243,7 +268,11 @@ mod_playlist_view_build(KajoModWindow *self)
     mod_window_append_row_label(col_hdr, "#", NULL, 24, 0.0f, FALSE);
     mod_window_append_row_label(col_hdr, "TRACK / ARCHIVE", NULL, -1, 0.0f, TRUE);
     mod_window_append_row_label(col_hdr, "ENGINE", NULL, 64, 0.5f, FALSE);
-    mod_window_append_row_label(col_hdr, "SUB", NULL, 40, 0.0f, FALSE);
+    self->pl_col_sub_hdr = gtk_label_new("SUB");
+    gtk_label_set_xalign(GTK_LABEL(self->pl_col_sub_hdr), 0.0f);
+    gtk_widget_set_size_request(self->pl_col_sub_hdr, 40, -1);
+    gtk_widget_set_valign(self->pl_col_sub_hdr, GTK_ALIGN_CENTER);
+    gtk_box_append(GTK_BOX(col_hdr), self->pl_col_sub_hdr);
     mod_window_append_row_label(col_hdr, "TIME", NULL, 40, 1.0f, FALSE);
     mod_window_append_row_label(col_hdr, "ACT", NULL, 46, 1.0f, FALSE);
 

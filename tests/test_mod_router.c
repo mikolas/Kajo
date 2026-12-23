@@ -1461,6 +1461,16 @@ test_library_lazy_dir_and_archive(void)
     g_assert_cmpstr(e1->name, ==, "pack.tar.gz");
     g_assert_cmpint(((KajoModLibEntry *)g_ptr_array_index(entries, 2))->kind, ==, KAJO_MOD_LIB_FILE);
 
+    /* Container-only listing for Explorer left tree: strictly DIR + ARCHIVE */
+    g_autoptr(GPtrArray) containers = kajo_mod_library_list_containers(tmp_dir, NULL, &err);
+    g_assert_no_error(err);
+    g_assert_nonnull(containers);
+    g_assert_cmpuint(containers->len, ==, 2);
+    g_assert_cmpint(((KajoModLibEntry *)g_ptr_array_index(containers, 0))->kind, ==, KAJO_MOD_LIB_DIR);
+    g_assert_cmpstr(((KajoModLibEntry *)g_ptr_array_index(containers, 0))->name, ==, "SubFolder");
+    g_assert_cmpint(((KajoModLibEntry *)g_ptr_array_index(containers, 1))->kind, ==, KAJO_MOD_LIB_ARCHIVE);
+    g_assert_cmpstr(((KajoModLibEntry *)g_ptr_array_index(containers, 1))->name, ==, "pack.tar.gz");
+
     /* Header-only archive member listing */
     g_autoptr(GPtrArray) members = kajo_mod_library_list_archive(arch_path, NULL, &err);
     g_assert_no_error(err);

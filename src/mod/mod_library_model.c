@@ -54,10 +54,11 @@ cmp_lib_entry(gconstpointer a, gconstpointer b)
     return g_ascii_strcasecmp(ea->name ? ea->name : "", eb->name ? eb->name : "");
 }
 
-GPtrArray *
-kajo_mod_library_list_dir(const gchar  *dir_path,
-                          GCancellable *cancellable,
-                          GError      **error)
+static GPtrArray *
+list_dir_internal(const gchar  *dir_path,
+                  gboolean      include_files,
+                  GCancellable *cancellable,
+                  GError      **error)
 {
     if (!dir_path || *dir_path == '\0') {
         g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT, "Empty directory path");
@@ -100,7 +101,7 @@ kajo_mod_library_list_dir(const gchar  *dir_path,
             continue;
         }
 
-        if (g_file_test(child_path, G_FILE_TEST_IS_REGULAR)) {
+        if (include_files && g_file_test(child_path, G_FILE_TEST_IS_REGULAR)) {
             KajoModEngineKind kind = kajo_mod_probe_filename(name, NULL);
             if (kind != KAJO_MOD_ENGINE_NONE) {
                 g_ptr_array_add(entries,
@@ -113,6 +114,22 @@ kajo_mod_library_list_dir(const gchar  *dir_path,
 
     g_ptr_array_sort(entries, cmp_lib_entry);
     return entries;
+}
+
+GPtrArray *
+kajo_mod_library_list_dir(const gchar  *dir_path,
+                          GCancellable *cancellable,
+                          GError      **error)
+{
+    return list_dir_internal(dir_path, TRUE, cancellable, error);
+}
+
+GPtrArray *
+kajo_mod_library_list_containers(const gchar  *dir_path,
+                                 GCancellable *cancellable,
+                                 GError      **error)
+{
+    return list_dir_internal(dir_path, FALSE, cancellable, error);
 }
 
 GPtrArray *

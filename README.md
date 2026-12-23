@@ -75,7 +75,7 @@ kajo-player [FILE_OR_URI...]
 ```
 
 ### `kajo-mod` (`org.kajo.Mod`) — Retro Amiga, SID & Tracker Player
-5-tier retro audio router (`libuade`, `libsidplayfp`/reSIDfp + HVSC, `libgme`, `libopenmpt`, `libxmp`) with slim persistent transport strip, multi-view `DECK` / `PLAYLIST` / lazy `LIBRARY` / `LIB + PL` (`>= 980px`) workspace, pinned `mod.toml` `[library]` roots + `.lha`/`.zip` lazy tree browser, Paula/SID filter switches, `$D400`/sample inspector, and 60 FPS oscilloscope + 16-band FFT ([Spec](docs/spec_kajo_mod.md)).
+5-tier retro audio router (`libuade` w/ full `eagleplayer.conf` format registry, `libsidplayfp`/reSIDfp + HVSC, `libgme`, `libopenmpt`, `libxmp`) with slim persistent transport strip, multi-view `DECK` / `PLAYLIST` / 2-pane Windows-Explorer `LIBRARY` / Vertical `SPLIT` (`≥ 600px`), pinned `mod.toml` `[library]` roots + `.lha`/`.zip` lazy browsing, Paula/SID filter switches, `$D400`/sample inspector, and gated 60 FPS oscilloscope + 16-band FFT ([Spec](docs/spec_kajo_mod.md)).
 
 ```bash
 kajo-mod [--column-width|--col-width <PX>] [--view deck|playlist|library|split] \

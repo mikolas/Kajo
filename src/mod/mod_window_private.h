@@ -49,6 +49,8 @@ struct _KajoModWindow {
     guint             cfg_sub_id;
 
     /* 1. Frameless Header Bar & Mode Tabs */
+    GtkWidget *hdr_bar;
+    GtkWidget *lbl_app_title;
     GtkWidget *btn_float;
     GtkWidget *hdr_engine_badge;
     GtkWidget *btn_tab_deck;
@@ -57,6 +59,7 @@ struct _KajoModWindow {
     GtkWidget *btn_tab_split;
 
     /* 2. Slim Persistent Now-Playing & Transport Strip (~90px) */
+    GtkWidget *ctrl_row;
     GtkWidget *np_state_dot;
     GtkWidget *lbl_title;
     GtkWidget *lbl_sub;
@@ -145,8 +148,10 @@ struct _KajoModWindow {
 
     /* PLAYLIST View Widgets */
     GtkWidget *lbl_pl_title;
+    GtkWidget *pl_col_sub_hdr;
     GtkWidget *pl_listbox;
     GtkWidget *entry_filter;
+    gboolean   pl_show_sub;
 
     /* LIBRARY View State */
     KajoModLibraryView *lib_view;
@@ -210,10 +215,12 @@ GtkWidget *mod_playlist_view_build(KajoModWindow *self);
 void       mod_playlist_view_rebuild(KajoModWindow *self);
 void       mod_playlist_view_append_from(KajoModWindow *self, guint start_index);
 void       mod_playlist_view_sync_playing_row(KajoModWindow *self);
+void       mod_playlist_view_set_show_sub(KajoModWindow *self, gboolean show_sub);
 
 /* Library pane (mod_library_view.c) */
 GtkWidget *mod_library_view_build(KajoModWindow *self);
 void       mod_library_view_refresh_roots(KajoModWindow *self);
+void       mod_library_view_apply_width(KajoModWindow *self, int eff_w);
 void       mod_library_view_dispose(KajoModWindow *self);
 
 G_END_DECLS

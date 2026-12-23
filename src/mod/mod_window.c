@@ -207,13 +207,34 @@ mod_window_set_status(KajoModWindow *self, const char *text)
     mod_label_set_text_if_changed(self->lbl_status_engine, text ? text : "");
 }
 
+static void
+sync_header_tab_labels(KajoModWindow *self)
+{
+    if (!self) return;
+    int eff_w = self->effective_width > 0 ? self->effective_width : 1070;
+    gboolean compact = (eff_w < 860);
+    guint count = self->playlist ? self->playlist->items->len : 0;
+
+    if (GTK_IS_BUTTON(self->btn_tab_deck))
+        gtk_button_set_label(GTK_BUTTON(self->btn_tab_deck),
+                             compact ? "📊 DECK" : "📊 DECK  1");
+    if (GTK_IS_BUTTON(self->btn_tab_playlist)) {
+        g_autofree gchar *lbl = g_strdup_printf(
+            compact ? "📋 PL [%u]" : "📋 PLAYLIST [%u]  2", count);
+        gtk_button_set_label(GTK_BUTTON(self->btn_tab_playlist), lbl);
+    }
+    if (GTK_IS_BUTTON(self->btn_tab_library))
+        gtk_button_set_label(GTK_BUTTON(self->btn_tab_library),
+                             compact ? "🗂 LIB" : "🗂 LIBRARY  3");
+    if (GTK_IS_BUTTON(self->btn_tab_split))
+        gtk_button_set_label(GTK_BUTTON(self->btn_tab_split),
+                             compact ? "⬒ SPLIT" : "⬒ SPLIT  4");
+}
+
 void
 mod_window_update_tab_counts(KajoModWindow *self)
 {
-    if (!self || !GTK_IS_BUTTON(self->btn_tab_playlist)) return;
-    guint count = self->playlist ? self->playlist->items->len : 0;
-    g_autofree gchar *lbl = g_strdup_printf("📋 PLAYLIST [%u]  2", count);
-    gtk_button_set_label(GTK_BUTTON(self->btn_tab_playlist), lbl);
+    sync_header_tab_labels(self);
 }
 
 void
@@ -336,9 +357,9 @@ apply_view_mode_internal(KajoModWindow *self, KajoModViewMode mode, gboolean use
     if (!self || !self->workspace_host) return;
     int eff_w = self->effective_width > 0 ? self->effective_width : 1070;
 
-    if (mode == KAJO_MOD_VIEW_SPLIT && eff_w < 980) {
+    if (mode == KAJO_MOD_VIEW_SPLIT && eff_w < 600) {
         if (user_action)
-            mod_window_set_status(self, "LIB + PL split requires >= 980px column width");
+            mod_window_set_status(self, "Vertical Split requires >= 600px column width");
         mode = self->preferred_non_split;
     }
 
@@ -370,10 +391,16 @@ apply_view_mode_internal(KajoModWindow *self, KajoModViewMode mode, gboolean use
     case KAJO_MOD_VIEW_SPLIT:
         gtk_paned_set_start_child(GTK_PANED(self->view_split_paned), self->library_pane);
         gtk_paned_set_end_child(GTK_PANED(self->view_split_paned), self->playlist_pane);
-        if (!self->split_pos_initialized) {
-            int pos = (int)(MAX(980, eff_w) * 0.54);
-            gtk_paned_set_position(GTK_PANED(self->view_split_paned), pos);
-            self->split_pos_initialized = TRUE;
+        {
+            int alloc_h = gtk_widget_get_height(self->workspace_host);
+            if (!self->split_pos_initialized || alloc_h > 200) {
+                int h = (alloc_h > 200) ? alloc_h : 572;
+                if (!self->split_pos_initialized) {
+                    gtk_paned_set_position(GTK_PANED(self->view_split_paned), (int)(h * 0.58));
+                    if (alloc_h > 200)
+                        self->split_pos_initialized = TRUE;
+                }
+            }
         }
         gtk_stack_set_visible_child(GTK_STACK(self->workspace_host), self->view_split_paned);
         break;
@@ -397,20 +424,41 @@ apply_responsive_layout(KajoModWindow *self, int width)
         eff_w = 1070;
     self->effective_width = eff_w;
 
-    gboolean can_split = (eff_w >= 980);
+    gboolean can_split = (eff_w >= 600);
+    gboolean compact_hdr = (eff_w < 860);
     gboolean narrow_col = (eff_w < 640);
+
+    if (compact_hdr)
+        gtk_widget_add_css_class(GTK_WIDGET(self), "compact-hdr");
+    else
+        gtk_widget_remove_css_class(GTK_WIDGET(self), "compact-hdr");
 
     if (narrow_col)
         gtk_widget_add_css_class(GTK_WIDGET(self), "narrow-col");
     else
         gtk_widget_remove_css_class(GTK_WIDGET(self), "narrow-col");
 
+    if (self->hdr_bar)
+        gtk_box_set_spacing(GTK_BOX(self->hdr_bar), compact_hdr ? 4 : 8);
+    if (self->ctrl_row)
+        gtk_box_set_spacing(GTK_BOX(self->ctrl_row), narrow_col ? 4 : 8);
+    if (GTK_IS_LABEL(self->lbl_app_title))
+        gtk_label_set_text(GTK_LABEL(self->lbl_app_title),
+                           narrow_col ? "🎹 MOD" : "🎹 KAJO MOD");
+
+    sync_header_tab_labels(self);
+
     if (self->btn_float)
         gtk_button_set_label(GTK_BUTTON(self->btn_float), (eff_w < 760) ? "🗗" : "🗗 FLOAT / TILE");
     if (self->btn_dsp_summary)
         gtk_widget_set_visible(self->btn_dsp_summary, eff_w >= 640);
+    if (self->lbl_vol_readout)
+        gtk_widget_set_visible(self->lbl_vol_readout, !narrow_col);
     if (self->lbl_status_hint)
         gtk_widget_set_visible(self->lbl_status_hint, eff_w >= 760);
+
+    mod_library_view_apply_width(self, eff_w);
+    mod_playlist_view_set_show_sub(self, eff_w >= 650);
 
     if (self->btn_tab_split)
         gtk_widget_set_visible(self->btn_tab_split, can_split);
@@ -1799,9 +1847,14 @@ build_header_bar(KajoModWindow *self)
 {
     GtkWidget *win_handle = gtk_window_handle_new();
     GtkWidget *hdr_bar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    self->hdr_bar = hdr_bar;
     gtk_widget_add_css_class(hdr_bar, "settings-header-bar");
 
-    mod_window_append_row_label(hdr_bar, "🎹 KAJO MOD", "settings-header-title", -1, 0.0f, FALSE);
+    self->lbl_app_title = gtk_label_new("🎹 KAJO MOD");
+    gtk_widget_add_css_class(self->lbl_app_title, "settings-header-title");
+    gtk_label_set_xalign(GTK_LABEL(self->lbl_app_title), 0.0f);
+    gtk_widget_set_valign(self->lbl_app_title, GTK_ALIGN_CENTER);
+    gtk_box_append(GTK_BOX(hdr_bar), self->lbl_app_title);
     self->hdr_engine_badge = mod_window_create_badge_label("IDLE", "accent");
     gtk_label_set_max_width_chars(GTK_LABEL(self->hdr_engine_badge), 18);
     gtk_box_append(GTK_BOX(hdr_bar), self->hdr_engine_badge);
@@ -1815,7 +1868,7 @@ build_header_bar(KajoModWindow *self)
     self->btn_tab_deck     = create_mode_tab_button(self, "📊 DECK  1", KAJO_MOD_VIEW_DECK);
     self->btn_tab_playlist = create_mode_tab_button(self, "📋 PLAYLIST [0]  2", KAJO_MOD_VIEW_PLAYLIST);
     self->btn_tab_library  = create_mode_tab_button(self, "🗂 LIBRARY  3", KAJO_MOD_VIEW_LIBRARY);
-    self->btn_tab_split    = create_mode_tab_button(self, "◫ LIB + PL  4", KAJO_MOD_VIEW_SPLIT);
+    self->btn_tab_split    = create_mode_tab_button(self, "⬒ SPLIT  4", KAJO_MOD_VIEW_SPLIT);
     gtk_box_append(GTK_BOX(tabs_box), self->btn_tab_deck);
     gtk_box_append(GTK_BOX(tabs_box), self->btn_tab_playlist);
     gtk_box_append(GTK_BOX(tabs_box), self->btn_tab_library);
@@ -1915,6 +1968,7 @@ build_persistent_transport_strip(KajoModWindow *self)
 
     /* Row 2: Transport + Subsong Stepper + Loop Cycler + Seek + Mute/Vol */
     GtkWidget *ctrl_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    self->ctrl_row = ctrl_row;
     gtk_widget_set_valign(ctrl_row, GTK_ALIGN_CENTER);
 
     GtkWidget *t_btns = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 2);
@@ -1952,7 +2006,7 @@ build_persistent_transport_strip(KajoModWindow *self)
     gtk_widget_set_valign(self->btn_loop_mode, GTK_ALIGN_CENTER);
     g_signal_connect(self->btn_loop_mode, "clicked", G_CALLBACK(on_loop_mode_clicked), self);
 
-    self->seek_scale = create_scale_widget(0.0, 1.0, 0.0, "player-seek-scale", 60,
+    self->seek_scale = create_scale_widget(0.0, 1.0, 0.0, "player-seek-scale", 24,
                                            G_CALLBACK(on_seek_value_changed), self);
     gtk_widget_set_hexpand(self->seek_scale, TRUE);
 
@@ -1963,7 +2017,7 @@ build_persistent_transport_strip(KajoModWindow *self)
     gtk_widget_set_valign(self->btn_mute, GTK_ALIGN_CENTER);
     g_signal_connect(self->btn_mute, "clicked", G_CALLBACK(on_vol_mute_clicked), self);
 
-    self->vol_scale = create_scale_widget(0.0, 100.0, 85.0, "player-volume-scale", 64,
+    self->vol_scale = create_scale_widget(0.0, 100.0, 85.0, "player-volume-scale", 32,
                                           G_CALLBACK(on_vol_changed), self);
     self->lbl_vol_readout = gtk_label_new("85%");
     gtk_widget_add_css_class(self->lbl_vol_readout, "mod-vol-pct");
@@ -2298,6 +2352,8 @@ kajo_mod_window_init(KajoModWindow *self)
     self->workspace_host = gtk_stack_new();
     gtk_widget_set_hexpand(self->workspace_host, TRUE);
     gtk_widget_set_vexpand(self->workspace_host, TRUE);
+    gtk_stack_set_hhomogeneous(GTK_STACK(self->workspace_host), FALSE);
+    gtk_stack_set_vhomogeneous(GTK_STACK(self->workspace_host), FALSE);
     gtk_stack_set_transition_type(GTK_STACK(self->workspace_host), GTK_STACK_TRANSITION_TYPE_NONE);
 
     self->view_deck = build_deck_view(self);
@@ -2306,7 +2362,7 @@ kajo_mod_window_init(KajoModWindow *self)
     gtk_widget_set_hexpand(self->view_single_slot, TRUE);
     gtk_widget_set_vexpand(self->view_single_slot, TRUE);
 
-    self->view_split_paned = gtk_paned_new(GTK_ORIENTATION_HORIZONTAL);
+    self->view_split_paned = gtk_paned_new(GTK_ORIENTATION_VERTICAL);
     gtk_widget_add_css_class(self->view_split_paned, "mod-split-paned");
     gtk_widget_set_hexpand(self->view_split_paned, TRUE);
     gtk_widget_set_vexpand(self->view_split_paned, TRUE);

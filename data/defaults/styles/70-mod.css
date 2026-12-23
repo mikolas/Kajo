@@ -42,8 +42,13 @@ window.shell-mod-window button.mod-mode-tab.active {
     border-bottom: 2px solid @metro-accent;
 }
 
+window.shell-mod-window.compact-hdr button.mod-mode-tab {
+    padding: 0 6px;
+    font-size: 10px;
+}
+
 window.shell-mod-window.narrow-col button.mod-mode-tab {
-    padding: 0 7px;
+    padding: 0 5px;
     font-size: 10px;
 }
 
@@ -52,6 +57,14 @@ window.shell-mod-window .mod-transport-strip {
     background-color: @metro-surface-2;
     border-bottom: 1px solid @metro-border;
     padding: 7px 10px;
+}
+
+window.shell-mod-window.compact-hdr .mod-transport-strip {
+    padding: 6px 8px;
+}
+
+window.shell-mod-window.narrow-col .mod-transport-strip {
+    padding: 6px 6px;
 }
 
 window.shell-mod-window .mod-np-dot {
@@ -132,6 +145,11 @@ window.shell-mod-window button.mod-t-btn {
     padding: 0 6px;
 }
 
+window.shell-mod-window.narrow-col button.mod-t-btn {
+    min-width: 22px;
+    padding: 0 4px;
+}
+
 window.shell-mod-window button.mod-t-btn.play-active {
     background-color: @metro-accent;
     border-color: @metro-accent;
@@ -173,6 +191,10 @@ window.shell-mod-window .mod-subsong-readout {
     border-right: 1px solid @metro-border-subtle;
 }
 
+window.shell-mod-window.narrow-col .mod-subsong-readout {
+    padding: 2px 4px;
+}
+
 window.shell-mod-window button.mod-loop-btn {
     background: none;
     background-image: none;
@@ -185,6 +207,10 @@ window.shell-mod-window button.mod-loop-btn {
     font-family: "Fira Code", "FiraCode Nerd Font", monospace;
     font-size: 10px;
     color: @metro-fg-secondary;
+}
+
+window.shell-mod-window.narrow-col button.mod-loop-btn {
+    padding: 0 5px;
 }
 
 window.shell-mod-window button.mod-loop-btn:hover {
@@ -662,32 +688,161 @@ window.shell-mod-window .mod-lazy-badge.scanning {
     color: @metro-warning;
 }
 
-window.shell-mod-window listview.mod-lib-listview {
-    background-color: @metro-surface-0;
+/* Windows-Explorer 2-Pane Library (Folders Left | Flat Contents Right) */
+window.shell-mod-window .mod-exp-tree-pane {
+    background-color: @metro-surface-1;
 }
 
-window.shell-mod-window listview.mod-lib-listview > row {
+window.shell-mod-window .mod-exp-tree-hdr {
+    background-color: @metro-surface-2;
+    border-bottom: 1px solid @metro-border;
+    padding: 3px 8px;
+    min-height: 26px;
+    font-family: "Fira Code", "FiraCode Nerd Font", monospace;
+    font-size: 10px;
+    font-weight: 700;
+    color: @metro-fg-dim;
+}
+
+window.shell-mod-window paned.mod-explorer-paned > separator {
+    background-color: @metro-border;
+    min-width: 4px;
+}
+
+window.shell-mod-window paned.mod-explorer-paned > separator:hover {
+    background-color: @metro-accent;
+}
+
+window.shell-mod-window listview.mod-exp-tree-list {
+    background-color: @metro-surface-1;
+}
+
+window.shell-mod-window listview.mod-exp-tree-list > row {
     background: none;
     background-image: none;
     background-color: transparent;
     border-bottom: 1px solid @metro-surface-2;
-    padding: 2px 6px;
-    min-height: 26px;
+    border-left: 3px solid transparent;
+    padding: 2px 6px 2px 4px;
+    min-height: 25px;
 }
 
-window.shell-mod-window listview.mod-lib-listview > row:hover {
+window.shell-mod-window listview.mod-exp-tree-list > row:hover {
     background-color: @metro-surface-3;
 }
 
-window.shell-mod-window listview.mod-lib-listview > row:selected {
+window.shell-mod-window listview.mod-exp-tree-list > row:selected {
+    background: none;
+    background-image: none;
+    background-color: alpha(@metro-accent, 0.18);
+    border-left: 3px solid @metro-accent;
+    color: @metro-fg-primary;
+}
+
+window.shell-mod-window .mod-exp-tree-row {
+    padding: 1px 2px;
+}
+
+window.shell-mod-window .mod-exp-tree-name {
+    font-size: 12px;
+    color: @metro-fg-secondary;
+}
+
+window.shell-mod-window listview.mod-exp-tree-list > row:selected .mod-exp-tree-name {
+    color: @metro-fg-primary;
+    font-weight: 700;
+}
+
+window.shell-mod-window .mod-exp-right-pane {
+    background-color: @metro-surface-0;
+}
+
+window.shell-mod-window .mod-crumb-bar {
+    background-color: @metro-surface-2;
+    border-bottom: 1px solid @metro-border;
+    padding: 4px 8px;
+    min-height: 30px;
+}
+
+window.shell-mod-window button.mod-tree-toggle {
+    background: none;
+    background-image: none;
+    background-color: @metro-surface-3;
+    border: 1px solid @metro-border;
+    border-radius: 0px;
+    padding: 0 7px;
+    min-height: 22px;
+    min-width: 0;
+    font-family: "Fira Code", "FiraCode Nerd Font", monospace;
+    font-size: 10px;
+    font-weight: 700;
+    color: @metro-telemetry;
+}
+
+window.shell-mod-window button.mod-tree-toggle.active {
+    background-color: @metro-accent;
+    border-color: @metro-accent;
+    color: @metro-fg-primary;
+}
+
+window.shell-mod-window button.mod-crumb-btn {
+    background: none;
+    background-image: none;
+    background-color: @metro-surface-3;
+    border: 1px solid @metro-border-subtle;
+    border-radius: 0px;
+    padding: 0 6px;
+    min-height: 22px;
+    min-width: 0;
+    font-family: "Fira Code", "FiraCode Nerd Font", monospace;
+    font-size: 10px;
+    color: @metro-fg-secondary;
+}
+
+window.shell-mod-window button.mod-crumb-btn:hover {
+    border-color: @metro-accent;
+    color: @metro-fg-primary;
+}
+
+window.shell-mod-window button.mod-crumb-btn.current {
+    background-color: @metro-surface-4;
+    border-color: @metro-border;
+    color: @metro-fg-primary;
+    font-weight: 700;
+}
+
+window.shell-mod-window .mod-crumb-sep {
+    font-family: "Fira Code", "FiraCode Nerd Font", monospace;
+    font-size: 10px;
+    color: @metro-fg-dim;
+}
+
+window.shell-mod-window listview.mod-exp-content-list {
+    background-color: @metro-surface-0;
+}
+
+window.shell-mod-window listview.mod-exp-content-list > row {
+    background: none;
+    background-image: none;
+    background-color: transparent;
+    border-bottom: 1px solid @metro-surface-2;
+    padding: 2px 8px;
+    min-height: 26px;
+}
+
+window.shell-mod-window listview.mod-exp-content-list > row:hover {
+    background-color: @metro-surface-3;
+}
+
+window.shell-mod-window listview.mod-exp-content-list > row:selected {
     background: none;
     background-image: none;
     background-color: alpha(@metro-accent, 0.18);
     color: @metro-fg-primary;
 }
 
-window.shell-mod-window .mod-lib-row {
-    padding: 1px 2px;
+window.shell-mod-window .mod-exp-row {
+    padding: 1px 0;
 }
 
 window.shell-mod-window .mod-lib-icon {
@@ -709,6 +864,11 @@ window.shell-mod-window .mod-lib-badge {
     color: @metro-telemetry;
 }
 
+window.shell-mod-window .mod-lib-badge.folder {
+    border-color: @metro-border;
+    color: @metro-fg-secondary;
+}
+
 window.shell-mod-window .mod-lib-badge.archive {
     border-color: @metro-warning;
     color: @metro-warning;
@@ -723,11 +883,11 @@ window.shell-mod-window .mod-empty-desc {
     font-size: 11px;
 }
 
-/* 5. Split Divider & Status Bar */
+/* 5. Vertical Split Divider & Status Bar */
 window.shell-mod-window paned.mod-split-paned > separator {
     background-color: @metro-border;
-    min-width: 4px;
-    min-height: 4px;
+    min-width: 5px;
+    min-height: 5px;
 }
 
 window.shell-mod-window paned.mod-split-paned > separator:hover {
