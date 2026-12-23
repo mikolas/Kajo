@@ -7,8 +7,9 @@
 #include "../theme.h"
 #include "../app_init.h"
 
-static ShellTheme *g_mod_theme     = NULL;
-static int         g_opt_col_width = 0;
+static ShellTheme  *g_mod_theme     = NULL;
+static int          g_opt_col_width = 0;
+static const gchar *g_opt_view      = NULL;
 
 static void
 ensure_theme_loaded(void)
@@ -19,22 +20,31 @@ ensure_theme_loaded(void)
 }
 
 static KajoModWindow *
-find_or_create_mod_window(GtkApplication *app, int col_width)
+find_or_create_mod_window(GtkApplication *app, int col_width, const gchar *view_name)
 {
     GtkWindow *active = gtk_application_get_active_window(app);
-    if (active && KAJO_IS_MOD_WINDOW(active))
+    if (active && KAJO_IS_MOD_WINDOW(active)) {
+        if (view_name && *view_name)
+            kajo_mod_window_set_view_name(KAJO_MOD_WINDOW(active), view_name);
         return KAJO_MOD_WINDOW(active);
+    }
 
     GList *wins = gtk_application_get_windows(app);
     for (GList *l = wins; l != NULL; l = l->next) {
-        if (KAJO_IS_MOD_WINDOW(l->data))
+        if (KAJO_IS_MOD_WINDOW(l->data)) {
+            if (view_name && *view_name)
+                kajo_mod_window_set_view_name(KAJO_MOD_WINDOW(l->data), view_name);
             return KAJO_MOD_WINDOW(l->data);
+        }
     }
 
-    int w = (col_width >= 480) ? col_width : 814;
-    KajoModWindow *win = kajo_mod_window_new(app, w, 940);
+    int w = (col_width >= 480) ? col_width : 1070;
+    KajoModWindow *win = kajo_mod_window_new(app, w, 856);
     if (col_width >= 480) {
         kajo_mod_window_set_simulated_column_width(win, col_width);
+    }
+    if (view_name && *view_name) {
+        kajo_mod_window_set_view_name(win, view_name);
     }
     return win;
 }
@@ -43,7 +53,7 @@ static void
 on_app_activate(GtkApplication *app, gpointer user_data G_GNUC_UNUSED)
 {
     ensure_theme_loaded();
-    KajoModWindow *win = find_or_create_mod_window(app, g_opt_col_width);
+    KajoModWindow *win = find_or_create_mod_window(app, g_opt_col_width, g_opt_view);
     gtk_window_present(GTK_WINDOW(win));
 }
 
@@ -68,6 +78,7 @@ on_app_command_line(GtkApplication          *app,
     g_autoptr(GPtrArray) paths = g_ptr_array_new_with_free_func(g_free);
 
     int col_width = g_opt_col_width;
+    const gchar *view_name = g_opt_view;
     gboolean has_explicit_mode = FALSE;
     KajoModOpenMode open_mode = KAJO_MOD_OPEN_APPEND_PLAY;
 
@@ -78,6 +89,8 @@ on_app_command_line(GtkApplication          *app,
         if ((g_strcmp0(arg, "--column-width") == 0 ||
              g_strcmp0(arg, "--col-width") == 0) && i + 1 < n_args) {
             col_width = atoi(args[++i]);
+        } else if (g_strcmp0(arg, "--view") == 0 && i + 1 < n_args) {
+            view_name = args[++i];
         } else if (g_strcmp0(arg, "--new-instance") == 0) {
             continue;
         } else if (g_strcmp0(arg, "--replace") == 0) {
@@ -100,9 +113,8 @@ on_app_command_line(GtkApplication          *app,
             }
         }
     }
-    g_strfreev(args);
 
-    KajoModWindow *win = find_or_create_mod_window(app, col_width);
+    KajoModWindow *win = find_or_create_mod_window(app, col_width, view_name);
     if (paths->len > 0) {
         if (!has_explicit_mode)
             open_mode = default_external_open_mode();
@@ -111,6 +123,7 @@ on_app_command_line(GtkApplication          *app,
                                         (int)paths->len,
                                         open_mode);
     }
+    g_strfreev(args);
     gtk_window_present(GTK_WINDOW(win));
     return 0;
 }
@@ -132,6 +145,8 @@ main(int argc, char *argv[])
              g_strcmp0(argv[i], "--col-width") == 0) && i + 1 < argc) {
             g_opt_col_width = atoi(argv[++i]);
             non_unique = TRUE;
+        } else if (g_strcmp0(argv[i], "--view") == 0 && i + 1 < argc) {
+            g_opt_view = argv[++i];
         } else if (g_strcmp0(argv[i], "--new-instance") == 0) {
             non_unique = TRUE;
         }

@@ -580,6 +580,7 @@ mod_engine_sources = files(
   'src/mod/mod_backend_openmpt.c',
   'src/mod/mod_audio.c',
   'src/mod/mod_playlist.c',
+  'src/mod/mod_library_model.c',
 )
 
 mod_engine_deps = [
@@ -601,6 +602,8 @@ mod_sources = files(
   'src/mod/main.c',
   'src/mod/mod_window.c',
   'src/mod/mod_inspector.c',
+  'src/mod/mod_playlist_view.c',
+  'src/mod/mod_library_view.c',
   'src/mod/mod_vis.c',
 ) + mod_engine_sources
 

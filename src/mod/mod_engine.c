@@ -266,6 +266,95 @@ is_pc_tracker_magic(const guint8 *hdr, gsize len, const gchar *lower_base, gchar
     return FALSE;
 }
 
+static void
+insert_lower_token(GHashTable *tbl, const gchar *tok)
+{
+    if (!tbl || !tok || *tok == '\0')
+        return;
+    g_autofree gchar *tmp = g_ascii_strdown(tok, -1);
+    g_strstrip(tmp);
+    if (tmp[0] == '\0')
+        return;
+    g_hash_table_add(tbl, g_steal_pointer(&tmp));
+}
+
+static void
+load_eagleplayer_conf_tokens(GHashTable *tbl)
+{
+    static const gchar *const k_builtin_tokens[] = {
+        "mod", "mdat", "tfx", "ahx", "thx", "med", "mmd0", "mmd1", "mmd2", "mmd3",
+        "okt", "okta", "digi", "dbm", "hip", "hip7", "hipc", "sog", "fc", "fc13",
+        "fc14", "sid", "sid1", "sid2", "bp", "bp3", "sndmon", "cus", "cust",
+        "custom", "dw", "np2", "np3", "p61", "pha", "prt", "jam", "jmf", "scumm",
+        "fred", "mon", "rh", "bd", "sa", NULL
+    };
+    for (int i = 0; k_builtin_tokens[i] != NULL; i++) {
+        insert_lower_token(tbl, k_builtin_tokens[i]);
+    }
+
+    const gchar *env_conf = g_getenv("KAJO_UADE_EAGLEPLAYER_CONF");
+    const gchar *candidates[3] = {
+        (env_conf && *env_conf) ? env_conf : NULL,
+        "/usr/share/uade/eagleplayer.conf",
+        "/usr/local/share/uade/eagleplayer.conf",
+    };
+
+    g_autofree gchar *contents = NULL;
+    for (int i = 0; i < 3; i++) {
+        if (!candidates[i]) continue;
+        if (g_file_get_contents(candidates[i], &contents, NULL, NULL))
+            break;
+    }
+    if (!contents)
+        return;
+
+    g_auto(GStrv) lines = g_strsplit(contents, "\n", -1);
+    for (int i = 0; lines && lines[i] != NULL; i++) {
+        const gchar *line = lines[i];
+        while (*line == ' ' || *line == '\t') line++;
+        if (*line == '\0' || *line == '#')
+            continue;
+
+        const gchar *pfx = strstr(line, "prefixes=");
+        if (!pfx)
+            continue;
+        pfx += strlen("prefixes=");
+        const gchar *end = pfx;
+        while (*end != '\0' && *end != ' ' && *end != '\t' && *end != '\r' && *end != '\n')
+            end++;
+        if (end <= pfx)
+            continue;
+
+        g_autofree gchar *list = g_strndup(pfx, (gsize)(end - pfx));
+        g_auto(GStrv) toks = g_strsplit(list, ",", -1);
+        for (int j = 0; toks && toks[j] != NULL; j++) {
+            insert_lower_token(tbl, toks[j]);
+        }
+    }
+}
+
+static GHashTable *
+get_uade_format_tokens(void)
+{
+    static gsize init_guard = 0;
+    static GHashTable *s_tokens = NULL;
+    if (g_once_init_enter(&init_guard)) {
+        GHashTable *tbl = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+        load_eagleplayer_conf_tokens(tbl);
+        s_tokens = tbl;
+        g_once_init_leave(&init_guard, 1);
+    }
+    return s_tokens;
+}
+
+static gboolean
+is_excluded_amiga_suffix(const gchar *ext)
+{
+    return (g_strcmp0(ext, "sid") == 0 ||
+            g_strcmp0(ext, "mus") == 0 ||
+            g_strcmp0(ext, "ay") == 0);
+}
+
 gboolean
 kajo_mod_is_amiga_mod_magic(const guint8 *hdr, gsize len, const gchar *basename, guint *out_channels)
 {
@@ -300,32 +389,44 @@ kajo_mod_is_amiga_mod_magic(const guint8 *hdr, gsize len, const gchar *basename,
         }
     }
 
-    if (!basename) return FALSE;
+    if (!basename || *basename == '\0')
+        return FALSE;
+
+    GHashTable *tokens = get_uade_format_tokens();
     g_autofree gchar *lower = g_ascii_strdown(basename, -1);
 
-    /* Classic Amiga prefix.songname and songname.ext conventions */
-    static const gchar * const k_amiga_prefixes[] = {
-        "mod.", "mdat.", "tfx.", "ahx.", "thx.", "med.", "okt.",
-        "hip.", "hip7.", "hipc.", "sog.", "fc.", "fc13.", "fc14.",
-        "sid.", "sid1.", "sid2.", "bp.", "bp3.", "sndmon.", "cus.",
-        "cust.", "dw.", "np2.", "np3.", "p61.", "pha.", "prt.", "jam.",
-        "jmf.", "scumm.", "fred.", "mon.", "rh.", "bd.", "sa.", NULL
-    };
-    for (int i = 0; k_amiga_prefixes[i] != NULL; i++) {
-        if (g_str_has_prefix(lower, k_amiga_prefixes[i])) {
+    /* Prefix match (before 1st dot, plus optional 2-part dotted prefix like tfmx1.5.) */
+    const gchar *first_dot = strchr(lower, '.');
+    if (first_dot && first_dot > lower) {
+        g_autofree gchar *pfx = g_strndup(lower, (gsize)(first_dot - lower));
+        if (g_hash_table_contains(tokens, pfx))
             return TRUE;
+
+        const gchar *second_dot = strchr(first_dot + 1, '.');
+        if (second_dot && second_dot > lower) {
+            g_autofree gchar *pfx2 = g_strndup(lower, (gsize)(second_dot - lower));
+            if (g_hash_table_contains(tokens, pfx2))
+                return TRUE;
         }
     }
 
-    static const gchar * const k_amiga_exts[] = {
-        ".mod", ".ahx", ".thx", ".med", ".mmd0", ".mmd1", ".mmd2", ".mmd3",
-        ".okt", ".okta", ".digi", ".dbm", ".tfx", ".mdat", ".hip", ".hip7",
-        ".hipc", ".fc", ".fc13", ".fc14", ".bp", ".sndmon", ".dw", ".p61",
-        ".jam", ".fred", ".mon", ".bd", NULL
-    };
-    for (int i = 0; k_amiga_exts[i] != NULL; i++) {
-        if (g_str_has_suffix(lower, k_amiga_exts[i])) {
+    /* Suffix match (after last dot, plus optional 2-part dotted suffix like .tfmx1.5),
+     * excluding .sid/.mus/.ay which belong to SIDPLAYFP / LIBGME when filename-only. */
+    const gchar *last_dot = strrchr(lower, '.');
+    if (last_dot && last_dot[1] != '\0') {
+        const gchar *ext = last_dot + 1;
+        if (!is_excluded_amiga_suffix(ext) && g_hash_table_contains(tokens, ext))
             return TRUE;
+
+        if (first_dot && first_dot < last_dot) {
+            const gchar *prev_dot = last_dot - 1;
+            while (prev_dot > lower && *prev_dot != '.')
+                prev_dot--;
+            if (*prev_dot == '.' && prev_dot[1] != '\0') {
+                const gchar *ext2 = prev_dot + 1;
+                if (!is_excluded_amiga_suffix(ext2) && g_hash_table_contains(tokens, ext2))
+                    return TRUE;
+            }
         }
     }
 

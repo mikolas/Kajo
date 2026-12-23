@@ -246,6 +246,96 @@ make_playlist_item(const gchar      *file_path,
     return it;
 }
 
+KajoModPlaylistItem *
+kajo_mod_playlist_item_new_file(const gchar      *file_path,
+                                KajoModEngineKind kind,
+                                KajoModNfo       *shared_nfo)
+{
+    if (!file_path || *file_path == '\0')
+        return NULL;
+    if (kind == KAJO_MOD_ENGINE_NONE)
+        kind = kajo_mod_probe_file(file_path, NULL);
+    g_autofree gchar *base = g_path_get_basename(file_path);
+    return make_playlist_item(file_path, NULL, NULL, NULL, base, kind, shared_nfo);
+}
+
+KajoModPlaylistItem *
+kajo_mod_playlist_item_new_archive_member(const gchar      *archive_path,
+                                          const gchar      *archive_member,
+                                          KajoModEngineKind kind,
+                                          KajoModNfo       *shared_nfo)
+{
+    if (!archive_path || *archive_path == '\0' || !archive_member || *archive_member == '\0')
+        return NULL;
+    if (kind == KAJO_MOD_ENGINE_NONE)
+        kind = kajo_mod_probe_filename(archive_member, NULL);
+    g_autofree gchar *arch_base = g_path_get_basename(archive_path);
+    g_autofree gchar *base = g_path_get_basename(archive_member);
+    return make_playlist_item(NULL, archive_path, archive_member, arch_base, base, kind, shared_nfo);
+}
+
+int
+kajo_mod_playlist_find_file(const KajoModPlaylist *pl, const gchar *file_path)
+{
+    if (!pl || !pl->items || !file_path || *file_path == '\0')
+        return -1;
+    for (guint i = 0; i < pl->items->len; i++) {
+        const KajoModPlaylistItem *it = g_ptr_array_index(pl->items, i);
+        if (it && it->file_path && g_strcmp0(it->file_path, file_path) == 0)
+            return (int)i;
+    }
+    return -1;
+}
+
+int
+kajo_mod_playlist_find_archive_member(const KajoModPlaylist *pl,
+                                      const gchar           *archive_path,
+                                      const gchar           *archive_member)
+{
+    if (!pl || !pl->items || !archive_path || *archive_path == '\0' ||
+        !archive_member || *archive_member == '\0') {
+        return -1;
+    }
+    for (guint i = 0; i < pl->items->len; i++) {
+        const KajoModPlaylistItem *it = g_ptr_array_index(pl->items, i);
+        if (it && it->archive_path && it->archive_member &&
+            g_strcmp0(it->archive_path, archive_path) == 0 &&
+            g_strcmp0(it->archive_member, archive_member) == 0) {
+            return (int)i;
+        }
+    }
+    return -1;
+}
+
+void
+kajo_mod_playlist_shuffle(KajoModPlaylist *pl, int *io_active_index)
+{
+    if (!pl || !pl->items || pl->items->len <= 1)
+        return;
+
+    const KajoModPlaylistItem *active_ptr = NULL;
+    if (io_active_index && *io_active_index >= 0 && *io_active_index < (int)pl->items->len)
+        active_ptr = g_ptr_array_index(pl->items, (guint)*io_active_index);
+
+    for (guint i = pl->items->len - 1; i > 0; i--) {
+        guint j = (guint)g_random_int_range(0, (gint)(i + 1));
+        if (i != j) {
+            gpointer tmp = pl->items->pdata[i];
+            pl->items->pdata[i] = pl->items->pdata[j];
+            pl->items->pdata[j] = tmp;
+        }
+    }
+
+    if (io_active_index && active_ptr) {
+        for (guint i = 0; i < pl->items->len; i++) {
+            if (g_ptr_array_index(pl->items, i) == active_ptr) {
+                *io_active_index = (int)i;
+                break;
+            }
+        }
+    }
+}
+
 static int
 scan_single_file(const gchar          *file_path,
                  KajoModNfo           *shared_nfo,

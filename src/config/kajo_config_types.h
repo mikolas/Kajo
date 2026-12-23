@@ -356,6 +356,7 @@ typedef struct {
     gboolean                auto_extract_archives;
     gchar                  *hvsc_path;             /* "" */
     KajoModExternalOpenMode external_open_mode;
+    GPtrArray              *library_roots;         /* gchar* absolute directory paths */
 } KajoModCfg;
 
 /* ─── 6. Web Browser Domain (web.toml) ─── */

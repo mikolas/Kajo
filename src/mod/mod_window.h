@@ -19,6 +19,7 @@ typedef enum {
 
 KajoModWindow *kajo_mod_window_new(GtkApplication *app, int initial_width, int initial_height);
 void           kajo_mod_window_set_simulated_column_width(KajoModWindow *self, int col_width);
+void           kajo_mod_window_set_view_name(KajoModWindow *self, const char *view_name);
 void           kajo_mod_window_open_paths(KajoModWindow *self, const char * const *paths, int n_paths);
 void           kajo_mod_window_open_paths_mode(KajoModWindow      *self,
                                                const char * const *paths,

@@ -1,0 +1,3612 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Kajo Mod v3 — Windows-Explorer + Vertical Split Proposal (Aero + Metro)</title>
+  <style>
+    /* =========================================================================
+       KAJO AERO + METRO DESIGN TOKENS (0px corner radius, flat 1px borders)
+       Offline-safe: zero external network requests.
+       ========================================================================= */
+    :root {
+      --metro-bg: #111111;
+      --metro-surface-0: #0a0a0a;
+      --metro-surface-1: #101010;
+      --metro-surface-2: #141414;
+      --metro-surface-3: #181818;
+      --metro-surface-4: #1e1e1e;
+      --metro-border: #2b2b2b;
+      --metro-border-subtle: #242424;
+      --metro-text: #ffffff;
+      --metro-subtext: #a0a0a0;
+      --metro-dim: #777777;
+      --metro-accent: #0078d4;
+      --metro-accent-soft: rgba(0, 120, 212, 0.16);
+      --metro-telemetry: #00d8f0;
+      --metro-success: #10893e;
+      --metro-warning: #ffb900;
+      --metro-urgent: #e81123;
+      --metro-font-mono: 'Fira Code', 'JetBrains Mono', 'DejaVu Sans Mono', monospace;
+      --metro-font-sans: 'Inter', 'Cantarell', 'Segoe UI', system-ui, sans-serif;
+    }
+
+    * {
+      box-sizing: border-box;
+      border-radius: 0 !important;
+      margin: 0;
+      padding: 0;
+    }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      background-color: #060606;
+      color: var(--metro-text);
+      font-family: var(--metro-font-sans);
+      font-size: 13px;
+      line-height: 1.3;
+      overflow: hidden;
+      user-select: none;
+    }
+
+    button, input {
+      font-family: inherit;
+      color: inherit;
+      background: none;
+      background-image: none;
+      border: none;
+      outline: none;
+    }
+
+    button {
+      cursor: pointer;
+    }
+
+    /* =========================================================================
+       TOP COMPOSITOR COLUMN SIMULATOR BAR (32px)
+       ========================================================================= */
+    .niri-sim-bar {
+      height: 32px;
+      background-color: #090909;
+      border-bottom: 1px solid #222222;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 10px;
+      font-family: var(--metro-font-mono);
+      font-size: 11px;
+      gap: 10px;
+    }
+
+    .sim-group {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+    }
+
+    .sim-label {
+      color: var(--metro-dim);
+      font-size: 10px;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      margin-right: 4px;
+    }
+
+    .sim-btn {
+      height: 22px;
+      padding: 0 8px;
+      background-color: var(--metro-surface-2);
+      border: 1px solid var(--metro-border);
+      color: var(--metro-subtext);
+      font-size: 11px;
+      font-family: var(--metro-font-mono);
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+
+    .sim-btn:hover {
+      background-color: var(--metro-surface-4);
+      color: var(--metro-text);
+      border-color: #444444;
+    }
+
+    .sim-btn.active {
+      background-color: var(--metro-accent);
+      border-color: var(--metro-accent);
+      color: #ffffff;
+      font-weight: 600;
+    }
+
+    .sim-swatches {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      margin-left: 6px;
+    }
+
+    .swatch-btn {
+      width: 16px;
+      height: 16px;
+      border: 1px solid #3a3a3a;
+    }
+
+    .swatch-btn.active {
+      outline: 1px solid #ffffff;
+      outline-offset: 1px;
+    }
+
+    .sim-telemetry {
+      color: var(--metro-telemetry);
+      font-weight: 600;
+      letter-spacing: 0.04em;
+      white-space: nowrap;
+    }
+
+    /* =========================================================================
+       DESKTOP STAGE & KAJO-MOD WINDOW CHROME
+       ========================================================================= */
+    .stage {
+      width: 100%;
+      height: calc(100vh - 32px);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 6px;
+      background:
+        repeating-linear-gradient(
+          0deg,
+          rgba(255, 255, 255, 0.014) 0px,
+          rgba(255, 255, 255, 0.014) 1px,
+          transparent 1px,
+          transparent 24px
+        ),
+        repeating-linear-gradient(
+          90deg,
+          rgba(255, 255, 255, 0.014) 0px,
+          rgba(255, 255, 255, 0.014) 1px,
+          transparent 1px,
+          transparent 24px
+        ),
+        #070707;
+      overflow: auto;
+    }
+
+    .shell-mod-window {
+      width: 1070px;
+      height: 856px;
+      max-width: 100%;
+      background-color: var(--metro-bg);
+      border: 1px solid var(--metro-accent);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      flex-shrink: 0;
+      transition: width 120ms ease-out;
+    }
+
+    .shell-mod-window.full-vh {
+      height: calc(100vh - 44px);
+    }
+
+    /* =========================================================================
+       1. FRAMELESS HEADER BAR (34px)
+       ========================================================================= */
+    .settings-header-bar {
+      height: 34px;
+      min-height: 34px;
+      background-color: var(--metro-surface-1);
+      border-bottom: 1px solid var(--metro-border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 0 0 10px;
+      gap: 8px;
+    }
+
+    .header-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+
+    .settings-header-title {
+      font-family: var(--metro-font-mono);
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      color: var(--metro-text);
+      white-space: nowrap;
+    }
+
+    .shell-popover-badge {
+      font-family: var(--metro-font-mono);
+      font-size: 10px;
+      font-weight: 600;
+      letter-spacing: 0.06em;
+      padding: 2px 6px;
+      background-color: var(--metro-surface-3);
+      border: 1px solid var(--metro-border);
+      color: var(--metro-telemetry);
+      text-transform: uppercase;
+      white-space: nowrap;
+    }
+
+    .header-tabs {
+      display: flex;
+      align-items: stretch;
+      height: 34px;
+      margin-left: auto;
+    }
+
+    .mode-tab {
+      height: 34px;
+      padding: 0 10px;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-family: var(--metro-font-mono);
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.04em;
+      color: var(--metro-subtext);
+      background-color: transparent;
+      border-left: 1px solid var(--metro-border-subtle);
+      border-bottom: 2px solid transparent;
+      white-space: nowrap;
+    }
+
+    .mode-tab:hover {
+      background-color: var(--metro-surface-3);
+      color: var(--metro-text);
+    }
+
+    .mode-tab.active {
+      background-color: var(--metro-surface-3);
+      color: var(--metro-text);
+      border-bottom: 2px solid var(--metro-accent);
+    }
+
+    .mode-tab .kbd {
+      font-size: 9px;
+      color: var(--metro-dim);
+      border: 1px solid #2f2f2f;
+      padding: 0 3px;
+      background: var(--metro-surface-0);
+    }
+
+    .mode-tab.active .kbd {
+      color: var(--metro-telemetry);
+      border-color: var(--metro-accent);
+    }
+
+    .tab-count {
+      color: var(--metro-telemetry);
+    }
+
+    .header-actions {
+      display: flex;
+      align-items: stretch;
+      height: 34px;
+      border-left: 1px solid var(--metro-border);
+    }
+
+    .win-btn {
+      height: 34px;
+      padding: 0 10px;
+      font-family: var(--metro-font-mono);
+      font-size: 10px;
+      letter-spacing: 0.05em;
+      color: var(--metro-subtext);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      white-space: nowrap;
+    }
+
+    .win-btn:hover {
+      background-color: var(--metro-surface-4);
+      color: var(--metro-text);
+    }
+
+    .win-btn.floating-on {
+      color: var(--metro-warning);
+    }
+
+    .settings-close-btn {
+      width: 38px;
+      padding: 0;
+      font-size: 13px;
+      border-left: 1px solid var(--metro-border-subtle);
+    }
+
+    .settings-close-btn:hover {
+      background-color: var(--metro-urgent);
+      color: #ffffff;
+    }
+
+    /* =========================================================================
+       2. SLIM PERSISTENT NOW-PLAYING & TRANSPORT STRIP (~90px)
+       ========================================================================= */
+    .transport-strip {
+      min-height: 90px;
+      background-color: var(--metro-surface-2);
+      border-bottom: 1px solid var(--metro-border);
+      padding: 8px 10px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 7px;
+      flex-shrink: 0;
+    }
+
+    .np-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      min-width: 0;
+    }
+
+    .np-meta {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+      flex: 1;
+      gap: 2px;
+    }
+
+    .np-title-line {
+      display: flex;
+      align-items: baseline;
+      gap: 8px;
+      min-width: 0;
+    }
+
+    .np-state-dot {
+      width: 8px;
+      height: 8px;
+      background-color: var(--metro-success);
+      flex-shrink: 0;
+      align-self: center;
+    }
+
+    .np-state-dot.paused {
+      background-color: var(--metro-warning);
+    }
+
+    .np-state-dot.stopped {
+      background-color: var(--metro-dim);
+    }
+
+    .np-title {
+      font-size: 14px;
+      font-weight: 700;
+      color: var(--metro-text);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .np-author {
+      font-size: 12px;
+      color: var(--metro-subtext);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .np-subline {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-family: var(--metro-font-mono);
+      font-size: 11px;
+      color: var(--metro-dim);
+      min-width: 0;
+    }
+
+    .np-path {
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .np-right {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+
+    .np-time {
+      font-family: var(--metro-font-mono);
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--metro-text);
+      letter-spacing: 0.04em;
+      white-space: nowrap;
+    }
+
+    .np-time span {
+      color: var(--metro-dim);
+    }
+
+    .micro-vu-btn {
+      height: 24px;
+      padding: 3px 6px;
+      background-color: var(--metro-surface-0);
+      border: 1px solid var(--metro-border);
+      display: inline-flex;
+      align-items: flex-end;
+      gap: 2px;
+    }
+
+    .micro-vu-btn:hover {
+      border-color: var(--metro-telemetry);
+    }
+
+    .micro-vu-bar {
+      width: 4px;
+      height: 16px;
+      background-color: #1c1c1c;
+      display: flex;
+      align-items: flex-end;
+    }
+
+    .micro-vu-fill {
+      width: 100%;
+      height: 30%;
+      background-color: var(--metro-telemetry);
+      transition: height 60ms linear;
+    }
+
+    .dsp-summary-btn {
+      height: 24px;
+      padding: 0 7px;
+      background-color: var(--metro-surface-3);
+      border: 1px solid var(--metro-border);
+      font-family: var(--metro-font-mono);
+      font-size: 10px;
+      color: var(--metro-subtext);
+      white-space: nowrap;
+      display: inline-flex;
+      align-items: center;
+    }
+
+    .dsp-summary-btn:hover {
+      border-color: var(--metro-accent);
+      color: var(--metro-text);
+    }
+
+    .ctrl-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+
+    .transport-btns {
+      display: flex;
+      align-items: center;
+      gap: 2px;
+      flex-shrink: 0;
+    }
+
+    .t-btn {
+      height: 26px;
+      min-width: 28px;
+      padding: 0 6px;
+      background-color: var(--metro-surface-3);
+      border: 1px solid var(--metro-border);
+      font-family: var(--metro-font-mono);
+      font-size: 11px;
+      color: var(--metro-text);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .t-btn:hover {
+      background-color: var(--metro-surface-4);
+      border-color: #464646;
+    }
+
+    .t-btn.play-active {
+      background-color: var(--metro-accent);
+      border-color: var(--metro-accent);
+      font-weight: 700;
+    }
+
+    .subsong-ctrl {
+      display: flex;
+      align-items: center;
+      border: 1px solid var(--metro-border);
+      background-color: var(--metro-surface-1);
+      height: 26px;
+      flex-shrink: 0;
+    }
+
+    .sub-btn {
+      width: 20px;
+      height: 24px;
+      font-family: var(--metro-font-mono);
+      font-size: 10px;
+      color: var(--metro-subtext);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .sub-btn:hover {
+      background-color: var(--metro-surface-4);
+      color: var(--metro-text);
+    }
+
+    .sub-readout {
+      padding: 0 6px;
+      font-family: var(--metro-font-mono);
+      font-size: 10px;
+      color: var(--metro-telemetry);
+      border-left: 1px solid var(--metro-border-subtle);
+      border-right: 1px solid var(--metro-border-subtle);
+      white-space: nowrap;
+    }
+
+    .loop-btn {
+      height: 26px;
+      padding: 0 7px;
+      background-color: var(--metro-surface-3);
+      border: 1px solid var(--metro-border);
+      font-family: var(--metro-font-mono);
+      font-size: 10px;
+      color: var(--metro-subtext);
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+
+    .loop-btn:hover {
+      border-color: #464646;
+      color: var(--metro-text);
+    }
+
+    .loop-btn.loop-single {
+      border-color: var(--metro-warning);
+      color: var(--metro-warning);
+    }
+
+    .seek-wrap {
+      flex: 1;
+      min-width: 70px;
+      height: 26px;
+      display: flex;
+      align-items: center;
+      cursor: pointer;
+    }
+
+    .seek-track {
+      width: 100%;
+      height: 10px;
+      background-color: var(--metro-surface-0);
+      border: 1px solid var(--metro-border);
+      position: relative;
+    }
+
+    .seek-fill {
+      height: 100%;
+      width: 42%;
+      background-color: var(--metro-accent);
+      pointer-events: none;
+    }
+
+    .seek-wrap:hover .seek-fill {
+      background-color: var(--metro-telemetry);
+    }
+
+    .vol-wrap {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+
+    .vol-mute {
+      font-family: var(--metro-font-mono);
+      font-size: 11px;
+      color: var(--metro-subtext);
+      width: 22px;
+      height: 24px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      border: 1px solid var(--metro-border);
+      background: var(--metro-surface-3);
+    }
+
+    .vol-mute:hover {
+      color: var(--metro-text);
+    }
+
+    .vol-mute.muted {
+      color: var(--metro-urgent);
+      border-color: var(--metro-urgent);
+    }
+
+    .vol-slider {
+      width: 72px;
+      height: 6px;
+      -webkit-appearance: none;
+      appearance: none;
+      background: var(--metro-surface-0);
+      border: 1px solid var(--metro-border);
+      cursor: pointer;
+    }
+
+    .vol-slider::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 10px;
+      height: 14px;
+      background: var(--metro-accent);
+      border: 1px solid #ffffff;
+      cursor: pointer;
+    }
+
+    .vol-slider::-moz-range-thumb {
+      width: 10px;
+      height: 14px;
+      background: var(--metro-accent);
+      border: 1px solid #ffffff;
+      border-radius: 0;
+      cursor: pointer;
+    }
+
+    .vol-pct {
+      font-family: var(--metro-font-mono);
+      font-size: 11px;
+      color: var(--metro-subtext);
+      width: 34px;
+      text-align: right;
+    }
+
+    /* =========================================================================
+       3. FULL-HEIGHT WORKSPACE BODY (~706px)
+       ========================================================================= */
+    .workspace-body {
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+      background-color: var(--metro-bg);
+      overflow: hidden;
+    }
+
+    .view-panel {
+      display: none;
+      flex: 1;
+      min-height: 0;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    .view-panel.active {
+      display: flex;
+    }
+
+    /* =========================================================================
+       VERTICAL SPLIT CONTAINER (Explorer Top ~58% + Full-Width Playlist Bottom ~42%)
+       ========================================================================= */
+    .vsplit-container {
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    .vsplit-top {
+      height: 58%;
+      min-height: 170px;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    .vsplit-bottom {
+      flex: 1;
+      min-height: 150px;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    .h-resizer {
+      height: 5px;
+      min-height: 5px;
+      background-color: var(--metro-surface-2);
+      border-top: 1px solid var(--metro-border);
+      border-bottom: 1px solid var(--metro-border);
+      cursor: ns-resize;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+
+    .h-resizer:hover, .h-resizer.dragging {
+      background-color: var(--metro-accent);
+    }
+
+    .h-resizer::after {
+      content: "";
+      width: 36px;
+      height: 1px;
+      background-color: #555555;
+    }
+
+    .h-resizer:hover::after, .h-resizer.dragging::after {
+      background-color: #ffffff;
+    }
+
+    /* =========================================================================
+       WINDOWS-EXPLORER LIBRARY VIEW (Folders Left | Flat Track List Right)
+       ========================================================================= */
+    .explorer-shell {
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      background-color: var(--metro-surface-0);
+    }
+
+    .roots-strip {
+      min-height: 30px;
+      background-color: var(--metro-surface-1);
+      border-bottom: 1px solid var(--metro-border);
+      padding: 4px 8px;
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      flex-wrap: wrap;
+      flex-shrink: 0;
+    }
+
+    .root-chip {
+      height: 22px;
+      padding: 0 8px;
+      background-color: var(--metro-surface-3);
+      border: 1px solid var(--metro-border);
+      font-family: var(--metro-font-mono);
+      font-size: 10px;
+      color: var(--metro-subtext);
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+
+    .root-chip:hover {
+      border-color: #4a4a4a;
+      color: var(--metro-text);
+    }
+
+    .root-chip.active {
+      border-color: var(--metro-accent);
+      background-color: var(--metro-accent-soft);
+      color: #ffffff;
+    }
+
+    .root-chip.add-root {
+      border-style: dashed;
+      border-color: var(--metro-telemetry);
+      color: var(--metro-telemetry);
+    }
+
+    .explorer-split {
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      flex-direction: row;
+      overflow: hidden;
+    }
+
+    .explorer-tree-pane {
+      width: 230px;
+      min-width: 150px;
+      max-width: 420px;
+      background-color: var(--metro-surface-1);
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      flex-shrink: 0;
+    }
+
+    .explorer-tree-pane.collapsed {
+      display: none;
+    }
+
+    .explorer-tree-hdr {
+      height: 26px;
+      padding: 0 8px;
+      background-color: var(--metro-surface-2);
+      border-bottom: 1px solid var(--metro-border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-family: var(--metro-font-mono);
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      color: var(--metro-dim);
+      flex-shrink: 0;
+    }
+
+    .v-resizer {
+      width: 4px;
+      min-width: 4px;
+      background-color: var(--metro-border);
+      cursor: ew-resize;
+      flex-shrink: 0;
+    }
+
+    .v-resizer:hover, .v-resizer.dragging {
+      background-color: var(--metro-accent);
+    }
+
+    .v-resizer.hidden {
+      display: none;
+    }
+
+    .explorer-right-pane {
+      flex: 1;
+      min-width: 0;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      background-color: var(--metro-surface-0);
+    }
+
+    /* Right-Pane Breadcrumb & Batch Bar */
+    .crumb-bar {
+      min-height: 32px;
+      background-color: var(--metro-surface-2);
+      border-bottom: 1px solid var(--metro-border);
+      padding: 4px 8px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+
+    .crumb-left {
+      display: flex;
+      align-items: center;
+      gap: 3px;
+      min-width: 0;
+      overflow: hidden;
+      flex: 1;
+    }
+
+    .tree-toggle-btn {
+      display: none;
+      height: 22px;
+      padding: 0 7px;
+      background-color: var(--metro-surface-3);
+      border: 1px solid var(--metro-border);
+      font-family: var(--metro-font-mono);
+      font-size: 10px;
+      font-weight: 600;
+      color: var(--metro-telemetry);
+      flex-shrink: 0;
+      margin-right: 4px;
+    }
+
+    .tree-toggle-btn.visible {
+      display: inline-flex;
+      align-items: center;
+    }
+
+    .tree-toggle-btn.active {
+      background-color: var(--metro-accent);
+      border-color: var(--metro-accent);
+      color: #ffffff;
+    }
+
+    .crumb-btn {
+      height: 22px;
+      padding: 0 6px;
+      background-color: var(--metro-surface-3);
+      border: 1px solid var(--metro-border-subtle);
+      font-family: var(--metro-font-mono);
+      font-size: 11px;
+      color: var(--metro-subtext);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      max-width: 190px;
+    }
+
+    .crumb-btn:hover {
+      border-color: var(--metro-accent);
+      color: var(--metro-text);
+    }
+
+    .crumb-btn.current {
+      color: var(--metro-text);
+      font-weight: 700;
+      border-color: var(--metro-border);
+      background-color: var(--metro-surface-4);
+    }
+
+    .crumb-sep {
+      font-family: var(--metro-font-mono);
+      font-size: 10px;
+      color: var(--metro-dim);
+      flex-shrink: 0;
+    }
+
+    .crumb-actions {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      flex-shrink: 0;
+    }
+
+    .filter-strip {
+      min-height: 30px;
+      background-color: var(--metro-surface-1);
+      border-bottom: 1px solid var(--metro-border);
+      padding: 4px 8px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      flex-wrap: wrap;
+      flex-shrink: 0;
+    }
+
+    .eng-pills {
+      display: flex;
+      align-items: center;
+      gap: 3px;
+    }
+
+    .eng-pill {
+      height: 22px;
+      padding: 0 7px;
+      background-color: var(--metro-surface-0);
+      border: 1px solid var(--metro-border);
+      font-family: var(--metro-font-mono);
+      font-size: 10px;
+      color: var(--metro-subtext);
+    }
+
+    .eng-pill:hover {
+      color: var(--metro-text);
+    }
+
+    .eng-pill.active {
+      background-color: var(--metro-accent);
+      border-color: var(--metro-accent);
+      color: #ffffff;
+      font-weight: 600;
+    }
+
+    .lazy-badge {
+      font-family: var(--metro-font-mono);
+      font-size: 10px;
+      padding: 2px 6px;
+      background-color: #0e1e14;
+      border: 1px solid var(--metro-success);
+      color: #6ce596;
+      white-space: nowrap;
+    }
+
+    /* Left Folder-Only Tree Rows */
+    .ftree-row {
+      height: 26px;
+      padding-right: 6px;
+      border-bottom: 1px solid #151515;
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      cursor: pointer;
+    }
+
+    .ftree-row:hover {
+      background-color: var(--metro-surface-3);
+    }
+
+    .ftree-row.selected {
+      background-color: var(--metro-accent-soft);
+      border-left: 3px solid var(--metro-accent);
+    }
+
+    .ftree-twist {
+      width: 14px;
+      height: 20px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-family: var(--metro-font-mono);
+      font-size: 10px;
+      color: var(--metro-dim);
+      flex-shrink: 0;
+    }
+
+    .ftree-twist:hover {
+      color: var(--metro-text);
+    }
+
+    .ftree-icon {
+      font-size: 11px;
+      flex-shrink: 0;
+    }
+
+    .ftree-name {
+      flex: 1;
+      min-width: 0;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      font-size: 12px;
+      color: var(--metro-subtext);
+    }
+
+    .ftree-row.selected .ftree-name {
+      color: var(--metro-text);
+      font-weight: 600;
+    }
+
+    /* Flat Zero-Indentation Content Rows */
+    .exp-row {
+      height: 27px;
+      padding: 0 10px;
+      border-bottom: 1px solid #151515;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      cursor: pointer;
+    }
+
+    .exp-row:hover {
+      background-color: var(--metro-surface-3);
+    }
+
+    .exp-row.playing {
+      background-color: var(--metro-accent-soft);
+      border-left: 3px solid var(--metro-accent);
+      padding-left: 7px;
+    }
+
+    .exp-icon {
+      width: 16px;
+      text-align: center;
+      font-size: 11px;
+      flex-shrink: 0;
+      color: var(--metro-telemetry);
+    }
+
+    .exp-name {
+      flex: 1;
+      min-width: 0;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      font-size: 12px;
+      color: var(--metro-text);
+    }
+
+    .exp-row.folder-item .exp-name {
+      font-weight: 600;
+    }
+
+    .exp-fmt {
+      width: 56px;
+      font-family: var(--metro-font-mono);
+      font-size: 10px;
+      color: var(--metro-telemetry);
+      text-align: center;
+      border: 1px solid var(--metro-border-subtle);
+      background-color: var(--metro-surface-2);
+      padding: 1px 0;
+      flex-shrink: 0;
+    }
+
+    .exp-fmt.arch {
+      border-color: #6b4c14;
+      background-color: #1f1707;
+      color: var(--metro-warning);
+    }
+
+    .exp-dur {
+      width: 44px;
+      font-family: var(--metro-font-mono);
+      font-size: 11px;
+      color: var(--metro-subtext);
+      text-align: right;
+      flex-shrink: 0;
+    }
+
+    /* =========================================================================
+       SHARED TOOLBAR & PLAYLIST DENSE LIST STYLES
+       ========================================================================= */
+    .pane-toolbar {
+      min-height: 34px;
+      background-color: var(--metro-surface-2);
+      border-bottom: 1px solid var(--metro-border);
+      padding: 4px 8px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+
+    .toolbar-left, .toolbar-right {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      flex-wrap: wrap;
+    }
+
+    .pane-title {
+      font-family: var(--metro-font-mono);
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      color: var(--metro-text);
+      margin-right: 4px;
+    }
+
+    .tool-btn {
+      height: 22px;
+      padding: 0 7px;
+      background-color: var(--metro-surface-3);
+      border: 1px solid var(--metro-border);
+      font-family: var(--metro-font-mono);
+      font-size: 10px;
+      font-weight: 600;
+      color: var(--metro-subtext);
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      white-space: nowrap;
+    }
+
+    .tool-btn:hover {
+      background-color: var(--metro-surface-4);
+      border-color: #4a4a4a;
+      color: var(--metro-text);
+    }
+
+    .tool-btn.danger:hover {
+      border-color: var(--metro-urgent);
+      color: #ff6b78;
+    }
+
+    .tool-btn.accent {
+      border-color: var(--metro-accent);
+      color: #ffffff;
+      background-color: var(--metro-accent-soft);
+    }
+
+    .search-input {
+      height: 22px;
+      width: 150px;
+      padding: 0 7px;
+      background-color: var(--metro-surface-0);
+      border: 1px solid var(--metro-border);
+      font-family: var(--metro-font-mono);
+      font-size: 11px;
+      color: var(--metro-text);
+    }
+
+    .search-input:focus {
+      border-color: var(--metro-accent);
+    }
+
+    .search-input::placeholder {
+      color: var(--metro-dim);
+    }
+
+    .list-header {
+      height: 22px;
+      background-color: var(--metro-surface-1);
+      border-bottom: 1px solid var(--metro-border);
+      padding: 0 10px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-family: var(--metro-font-mono);
+      font-size: 10px;
+      color: var(--metro-dim);
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      flex-shrink: 0;
+    }
+
+    .scroll-list {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      background-color: var(--metro-surface-0);
+    }
+
+    .pl-row {
+      height: 26px;
+      padding: 0 10px;
+      border-bottom: 1px solid #161616;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      cursor: pointer;
+    }
+
+    .pl-row:hover {
+      background-color: var(--metro-surface-3);
+    }
+
+    .pl-row.selected {
+      background-color: var(--metro-surface-4);
+      outline: 1px solid #353535;
+      outline-offset: -1px;
+    }
+
+    .pl-row.playing {
+      background-color: var(--metro-accent-soft);
+      border-left: 3px solid var(--metro-accent);
+      padding-left: 7px;
+    }
+
+    .pl-idx {
+      width: 24px;
+      font-family: var(--metro-font-mono);
+      font-size: 10px;
+      color: var(--metro-dim);
+      flex-shrink: 0;
+    }
+
+    .pl-row.playing .pl-idx {
+      color: var(--metro-telemetry);
+      font-weight: 700;
+    }
+
+    .pl-title {
+      flex: 1;
+      min-width: 0;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      font-size: 12px;
+      color: var(--metro-text);
+    }
+
+    .pl-fmt {
+      width: 52px;
+      font-family: var(--metro-font-mono);
+      font-size: 10px;
+      color: var(--metro-telemetry);
+      text-align: center;
+      border: 1px solid var(--metro-border-subtle);
+      background-color: var(--metro-surface-2);
+      padding: 1px 0;
+      flex-shrink: 0;
+    }
+
+    .pl-sub {
+      width: 42px;
+      font-family: var(--metro-font-mono);
+      font-size: 10px;
+      color: var(--metro-dim);
+      text-align: center;
+      flex-shrink: 0;
+    }
+
+    .pl-dur {
+      width: 44px;
+      font-family: var(--metro-font-mono);
+      font-size: 11px;
+      color: var(--metro-subtext);
+      text-align: right;
+      flex-shrink: 0;
+    }
+
+    .row-actions {
+      display: flex;
+      align-items: center;
+      gap: 3px;
+      flex-shrink: 0;
+    }
+
+    .mini-act {
+      height: 19px;
+      min-width: 22px;
+      padding: 0 5px;
+      background-color: var(--metro-surface-3);
+      border: 1px solid var(--metro-border);
+      font-family: var(--metro-font-mono);
+      font-size: 10px;
+      color: var(--metro-subtext);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .mini-act:hover {
+      background-color: var(--metro-accent);
+      border-color: var(--metro-accent);
+      color: #ffffff;
+    }
+
+    .mini-act.danger:hover {
+      background-color: var(--metro-urgent);
+      border-color: var(--metro-urgent);
+    }
+
+    /* Hide SUB column automatically below 650px */
+    .shell-mod-window.hide-sub-col .pl-sub,
+    .shell-mod-window.hide-sub-col .col-sub-hdr {
+      display: none;
+    }
+
+    /* =========================================================================
+       DECK VIEW (Telemetry + Scope/FFT + Channels + DSP + Inspector)
+       ========================================================================= */
+    .deck-view {
+      padding: 8px 10px;
+      gap: 8px;
+    }
+
+    .telemetry-grid {
+      display: grid;
+      grid-template-columns: repeat(6, minmax(0, 1fr));
+      gap: 6px;
+      flex-shrink: 0;
+    }
+
+    .tele-cell {
+      background-color: var(--metro-surface-2);
+      border: 1px solid var(--metro-border);
+      padding: 6px 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .tele-label {
+      font-family: var(--metro-font-mono);
+      font-size: 9px;
+      letter-spacing: 0.08em;
+      color: var(--metro-dim);
+      text-transform: uppercase;
+    }
+
+    .tele-val {
+      font-family: var(--metro-font-mono);
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--metro-telemetry);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .scope-row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+      height: 150px;
+      flex-shrink: 0;
+    }
+
+    .canvas-box {
+      background-color: var(--metro-surface-0);
+      border: 1px solid var(--metro-border);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    .box-head {
+      height: 24px;
+      background-color: var(--metro-surface-2);
+      border-bottom: 1px solid var(--metro-border-subtle);
+      padding: 0 8px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-family: var(--metro-font-mono);
+      font-size: 10px;
+      letter-spacing: 0.06em;
+      color: var(--metro-subtext);
+      text-transform: uppercase;
+      flex-shrink: 0;
+    }
+
+    .canvas-wrap {
+      flex: 1;
+      position: relative;
+      min-height: 0;
+    }
+
+    .canvas-wrap canvas {
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+
+    .channel-strip {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 6px;
+      flex-shrink: 0;
+    }
+
+    .ch-pill {
+      background-color: var(--metro-surface-2);
+      border: 1px solid var(--metro-border);
+      padding: 6px 8px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .ch-pill.muted {
+      opacity: 0.48;
+      border-color: #3a2020;
+    }
+
+    .ch-pill.soloed {
+      border-color: var(--metro-warning);
+    }
+
+    .ch-id {
+      font-family: var(--metro-font-mono);
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--metro-text);
+      width: 28px;
+    }
+
+    .ch-meter {
+      flex: 1;
+      height: 8px;
+      background-color: var(--metro-surface-0);
+      border: 1px solid var(--metro-border-subtle);
+      overflow: hidden;
+    }
+
+    .ch-meter-fill {
+      height: 100%;
+      width: 40%;
+      background-color: var(--metro-telemetry);
+      transition: height 60ms linear, width 60ms linear;
+    }
+
+    .ch-btn {
+      width: 20px;
+      height: 20px;
+      font-family: var(--metro-font-mono);
+      font-size: 10px;
+      font-weight: 700;
+      background-color: var(--metro-surface-3);
+      border: 1px solid var(--metro-border);
+      color: var(--metro-subtext);
+    }
+
+    .ch-btn:hover {
+      border-color: #4a4a4a;
+      color: var(--metro-text);
+    }
+
+    .ch-btn.m-on {
+      background-color: var(--metro-urgent);
+      border-color: var(--metro-urgent);
+      color: #ffffff;
+    }
+
+    .ch-btn.s-on {
+      background-color: var(--metro-warning);
+      border-color: var(--metro-warning);
+      color: #000000;
+    }
+
+    .dsp-bar {
+      background-color: var(--metro-surface-2);
+      border: 1px solid var(--metro-border);
+      padding: 7px 9px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px 14px;
+      flex-shrink: 0;
+    }
+
+    .dsp-group {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+    }
+
+    .dsp-lbl {
+      font-family: var(--metro-font-mono);
+      font-size: 10px;
+      color: var(--metro-dim);
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+    }
+
+    .seg-group {
+      display: inline-flex;
+      border: 1px solid var(--metro-border);
+      background-color: var(--metro-surface-0);
+    }
+
+    .seg-btn {
+      height: 22px;
+      padding: 0 7px;
+      font-family: var(--metro-font-mono);
+      font-size: 10px;
+      color: var(--metro-subtext);
+      border-right: 1px solid var(--metro-border-subtle);
+    }
+
+    .seg-btn:last-child {
+      border-right: none;
+    }
+
+    .seg-btn:hover {
+      color: var(--metro-text);
+      background-color: var(--metro-surface-3);
+    }
+
+    .seg-btn.active {
+      background-color: var(--metro-accent);
+      color: #ffffff;
+      font-weight: 600;
+    }
+
+    .dsp-val {
+      font-family: var(--metro-font-mono);
+      font-size: 11px;
+      color: var(--metro-telemetry);
+      min-width: 36px;
+    }
+
+    .inspector-box {
+      flex: 1;
+      min-height: 150px;
+      background-color: var(--metro-surface-1);
+      border: 1px solid var(--metro-border);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    .insp-head {
+      height: 28px;
+      background-color: var(--metro-surface-2);
+      border-bottom: 1px solid var(--metro-border);
+      display: flex;
+      align-items: stretch;
+      justify-content: space-between;
+      padding-right: 8px;
+      flex-shrink: 0;
+    }
+
+    .insp-tabs {
+      display: flex;
+      align-items: stretch;
+    }
+
+    .insp-tab {
+      padding: 0 12px;
+      font-family: var(--metro-font-mono);
+      font-size: 11px;
+      color: var(--metro-subtext);
+      border-right: 1px solid var(--metro-border-subtle);
+      border-bottom: 2px solid transparent;
+    }
+
+    .insp-tab.active {
+      background-color: var(--metro-surface-3);
+      color: var(--metro-text);
+      border-bottom-color: var(--metro-accent);
+    }
+
+    .insp-body {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      padding: 8px;
+      font-family: var(--metro-font-mono);
+      font-size: 11px;
+    }
+
+    .sample-table {
+      width: 100%;
+      border-collapse: collapse;
+    }
+
+    .sample-table th {
+      text-align: left;
+      color: var(--metro-dim);
+      font-size: 10px;
+      padding: 3px 6px;
+      border-bottom: 1px solid var(--metro-border);
+    }
+
+    .sample-table td {
+      padding: 3px 6px;
+      border-bottom: 1px solid #1b1b1b;
+      color: var(--metro-subtext);
+    }
+
+    .sample-table tr:hover td {
+      background-color: var(--metro-surface-3);
+      color: var(--metro-text);
+    }
+
+    .stil-pre {
+      white-space: pre-wrap;
+      line-height: 1.5;
+      color: var(--metro-subtext);
+    }
+
+    .stil-pre strong {
+      color: var(--metro-telemetry);
+    }
+
+    /* =========================================================================
+       4. SLIM STATUS BAR (24px)
+       ========================================================================= */
+    .status-bar {
+      height: 24px;
+      min-height: 24px;
+      background-color: var(--metro-surface-1);
+      border-top: 1px solid var(--metro-border);
+      padding: 0 10px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      font-family: var(--metro-font-mono);
+      font-size: 10px;
+      color: var(--metro-subtext);
+      flex-shrink: 0;
+    }
+
+    .status-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+
+    .pw-dot {
+      color: #4be37d;
+      white-space: nowrap;
+    }
+
+    .status-msg {
+      color: var(--metro-telemetry);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .status-hints {
+      color: var(--metro-dim);
+      white-space: nowrap;
+    }
+
+    /* =========================================================================
+       RESPONSIVE TWEAKS (< 760px & 33% NARROW 480px)
+       ========================================================================= */
+    .shell-mod-window.compact-hdr .hdr-float-lbl {
+      display: none;
+    }
+
+    .shell-mod-window.narrow-33 .telemetry-grid {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+
+    .shell-mod-window.narrow-33 .scope-row {
+      grid-template-columns: 1fr;
+      height: 210px;
+    }
+
+    .shell-mod-window.narrow-33 .channel-strip {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .shell-mod-window.narrow-33 .dsp-summary-btn,
+    .shell-mod-window.narrow-33 .status-hints,
+    .shell-mod-window.narrow-33 .vol-pct {
+      display: none;
+    }
+
+    .shell-mod-window.narrow-33 .header-tabs .mode-tab {
+      padding: 0 7px;
+      font-size: 10px;
+    }
+
+    .shell-mod-window.narrow-33 .search-input {
+      width: 112px;
+    }
+
+    ::-webkit-scrollbar {
+      width: 7px;
+      height: 7px;
+    }
+    ::-webkit-scrollbar-track {
+      background: var(--metro-surface-0);
+    }
+    ::-webkit-scrollbar-thumb {
+      background: #2f2f2f;
+    }
+    ::-webkit-scrollbar-thumb:hover {
+      background: var(--metro-accent);
+    }
+  </style>
+</head>
+<body>
+  <!-- TOP COMPOSITOR COLUMN SIMULATOR BAR -->
+  <div class="niri-sim-bar">
+    <div class="sim-group">
+      <span class="sim-label">NIRI / KAJO-COMP COLUMN (1440×900 LAPTOP):</span>
+      <button class="sim-btn" data-width="480" data-label="33% NARROW">33% 480px</button>
+      <button class="sim-btn" data-width="710" data-label="50% VERTICAL SPLIT">50% 710px</button>
+      <button class="sim-btn active" data-width="1070" data-label="75% VERTICAL SPLIT">75% 1070px</button>
+      <button class="sim-btn" data-width="1428" data-label="100% FULL">100% 1428px</button>
+    </div>
+
+    <div class="sim-group">
+      <button class="sim-btn active" id="btnHeightMode" data-height="laptop">Laptop 900px (856px)</button>
+      <div class="sim-swatches" aria-label="Accent Swatches">
+        <button class="swatch-btn active" data-accent="#0078d4" style="background:#0078d4" title="Metro Blue"></button>
+        <button class="swatch-btn" data-accent="#10893e" style="background:#10893e" title="Kajo Green"></button>
+        <button class="swatch-btn" data-accent="#d97706" style="background:#d97706" title="Amber"></button>
+        <button class="swatch-btn" data-accent="#e81123" style="background:#e81123" title="Amiga Red"></button>
+        <button class="swatch-btn" data-accent="#881798" style="background:#881798" title="Violet"></button>
+      </div>
+    </div>
+
+    <div class="sim-telemetry" id="simTelemetry">1070×856 • 75% VERTICAL SPLIT</div>
+  </div>
+
+  <!-- DESKTOP STAGE -->
+  <div class="stage">
+    <div class="shell-mod-window" id="modWindow">
+      <!-- 1. FRAMELESS HEADER BAR (34px) -->
+      <header class="settings-header-bar">
+        <div class="header-left">
+          <span class="settings-header-title">🎹 KAJO MOD</span>
+          <span class="shell-popover-badge" id="hdrEngineBadge">UADE · CUS</span>
+        </div>
+
+        <nav class="header-tabs" aria-label="Workspace Views">
+          <button class="mode-tab" data-view="deck">📊 DECK <span class="kbd">1</span></button>
+          <button class="mode-tab" data-view="playlist">📋 PLAYLIST [<span class="tab-count" id="hdrPlCount">0</span>] <span class="kbd">2</span></button>
+          <button class="mode-tab" data-view="library">🗂 LIBRARY <span class="kbd">3</span></button>
+          <button class="mode-tab active" data-view="split" id="tabSplit">⬒ SPLIT <span class="kbd">4</span></button>
+        </nav>
+
+        <div class="header-actions">
+          <button class="win-btn" id="btnFloatTile" title="Float / Tile Column">🗗 <span class="hdr-float-lbl">FLOAT / TILE</span></button>
+          <button class="win-btn settings-close-btn" id="btnCloseWin" title="Close">✕</button>
+        </div>
+      </header>
+
+      <!-- 2. SLIM PERSISTENT NOW-PLAYING & TRANSPORT STRIP (~90px) -->
+      <section class="transport-strip" aria-label="Now Playing and Transport">
+        <div class="np-row">
+          <div class="np-meta">
+            <div class="np-title-line">
+              <span class="np-state-dot" id="npStateDot"></span>
+              <span class="np-title" id="npTitle">—</span>
+              <span class="np-author" id="npAuthor"></span>
+            </div>
+            <div class="np-subline">
+              <span class="np-path" id="npPath">—</span>
+            </div>
+          </div>
+          <div class="np-right">
+            <span class="np-time" id="npTime">00:00 <span>/ 00:00</span></span>
+            <button class="micro-vu-btn" id="btnMicroVu" title="Jump to DECK (Oscilloscope & Channels)">
+              <span class="micro-vu-bar"><span class="micro-vu-fill" id="mvu0"></span></span>
+              <span class="micro-vu-bar"><span class="micro-vu-fill" id="mvu1"></span></span>
+              <span class="micro-vu-bar"><span class="micro-vu-fill" id="mvu2"></span></span>
+              <span class="micro-vu-bar"><span class="micro-vu-fill" id="mvu3"></span></span>
+            </button>
+            <button class="dsp-summary-btn" id="btnDspSummary" title="Jump to DECK DSP settings">A500 · LED AUTO · 70%</button>
+          </div>
+        </div>
+
+        <div class="ctrl-row">
+          <div class="transport-btns">
+            <button class="t-btn" id="btnPrev" title="Previous Track">⏮</button>
+            <button class="t-btn play-active" id="btnPlayPause" title="Play / Pause (Space)">⏸</button>
+            <button class="t-btn" id="btnStop" title="Stop">⏹</button>
+            <button class="t-btn" id="btnNext" title="Next Track">⏭</button>
+          </div>
+
+          <div class="subsong-ctrl" title="Subsong (Alt+Left / Alt+Right)">
+            <button class="sub-btn" id="btnSubPrev">◀</button>
+            <span class="sub-readout" id="subReadout">SUB 1/1</span>
+            <button class="sub-btn" id="btnSubNext">▶</button>
+          </div>
+
+          <button class="loop-btn" id="btnLoopMode" title="Cycle Loop Behavior">ADVANCE</button>
+
+          <div class="seek-wrap" id="seekWrap" title="Click or drag to seek">
+            <div class="seek-track">
+              <div class="seek-fill" id="seekFill"></div>
+            </div>
+          </div>
+
+          <div class="vol-wrap">
+            <button class="vol-mute" id="btnMute" title="Toggle Mute">🔊</button>
+            <input type="range" class="vol-slider" id="volSlider" min="0" max="100" value="82" aria-label="Master Volume" />
+            <span class="vol-pct" id="volPct">82%</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- 3. FULL-HEIGHT WORKSPACE BODY -->
+      <main class="workspace-body">
+        <!-- VIEW 1: DECK -->
+        <section class="view-panel deck-view" id="viewDeck">
+          <div class="telemetry-grid">
+            <div class="tele-cell"><span class="tele-label">SUBSONG</span><span class="tele-val" id="teleSub">1 / 1</span></div>
+            <div class="tele-cell"><span class="tele-label">VOICES</span><span class="tele-val" id="teleVoices">4 CH PAULA</span></div>
+            <div class="tele-cell"><span class="tele-label">TIMING</span><span class="tele-val" id="teleTiming">125 BPM · SPD 6</span></div>
+            <div class="tele-cell"><span class="tele-label">CLOCK</span><span class="tele-val" id="teleClock">PAL 50Hz</span></div>
+            <div class="tele-cell"><span class="tele-label">FORMAT</span><span class="tele-val" id="teleFormat">PROTRACKER MOD</span></div>
+            <div class="tele-cell"><span class="tele-label">ENGINE</span><span class="tele-val" id="teleEngine">LIBUADE</span></div>
+          </div>
+
+          <div class="scope-row">
+            <div class="canvas-box">
+              <div class="box-head"><span>OSCILLOSCOPE · L+R MIX</span><span id="scopeStatus">LIVE 60 FPS</span></div>
+              <div class="canvas-wrap"><canvas id="scopeCanvas"></canvas></div>
+            </div>
+            <div class="canvas-box">
+              <div class="box-head"><span>16-BAND LOG FFT SPECTRUM</span><span>20Hz — 20kHz</span></div>
+              <div class="canvas-wrap"><canvas id="fftCanvas"></canvas></div>
+            </div>
+          </div>
+
+          <div class="channel-strip" id="channelStrip"></div>
+
+          <div class="dsp-bar">
+            <div class="dsp-group">
+              <span class="dsp-lbl">FLT</span>
+              <div class="seg-group" data-dsp="flt">
+                <button class="seg-btn active" data-val="A500">A500</button>
+                <button class="seg-btn" data-val="A1200">A1200</button>
+                <button class="seg-btn" data-val="NONE">NONE</button>
+              </div>
+            </div>
+            <div class="dsp-group">
+              <span class="dsp-lbl">LED</span>
+              <div class="seg-group" data-dsp="led">
+                <button class="seg-btn active" data-val="AUTO">AUTO</button>
+                <button class="seg-btn" data-val="ON">ON</button>
+                <button class="seg-btn" data-val="OFF">OFF</button>
+              </div>
+            </div>
+            <div class="dsp-group">
+              <span class="dsp-lbl">SID</span>
+              <div class="seg-group" data-dsp="sid">
+                <button class="seg-btn active" data-val="6581">6581</button>
+                <button class="seg-btn" data-val="8580">8580</button>
+              </div>
+            </div>
+            <div class="dsp-group">
+              <span class="dsp-lbl">SEP</span>
+              <input type="range" class="vol-slider" id="sepSlider" min="0" max="100" value="70" />
+              <span class="dsp-val" id="sepVal">70%</span>
+            </div>
+            <div class="dsp-group">
+              <span class="dsp-lbl">TEMPO</span>
+              <input type="range" class="vol-slider" id="tempoSlider" min="50" max="200" step="5" value="100" />
+              <span class="dsp-val" id="tempoVal">1.00×</span>
+            </div>
+          </div>
+
+          <div class="inspector-box">
+            <div class="insp-head">
+              <div class="insp-tabs">
+                <button class="insp-tab active" data-insp="samples" id="inspTabSamples">SAMPLES / $D400</button>
+                <button class="insp-tab" data-insp="stil">HVSC STIL / .NFO</button>
+              </div>
+              <span class="tele-label" style="align-self:center" id="inspMeta">4 SAMPLES · 212 KB</span>
+            </div>
+            <div class="insp-body" id="inspBody"></div>
+          </div>
+        </section>
+
+        <!-- VIEW 2: PLAYLIST (Full-height standalone) -->
+        <section class="view-panel" id="viewPlaylist"></section>
+
+        <!-- VIEW 3: LIBRARY (Full-height Windows Explorer) -->
+        <section class="view-panel" id="viewLibrary"></section>
+
+        <!-- VIEW 4: VERTICAL SPLIT (Explorer Library Top ~58% + Full-Width Playlist Bottom ~42%) -->
+        <section class="view-panel active" id="viewSplit">
+          <div class="vsplit-container" id="vsplitContainer">
+            <div class="vsplit-top" id="splitLibSlot"></div>
+            <div class="h-resizer" id="hResizer" title="Drag to resize Explorer vs Playlist height"></div>
+            <div class="vsplit-bottom" id="splitPlSlot"></div>
+          </div>
+        </section>
+      </main>
+
+      <!-- 4. SLIM STATUS BAR (24px) -->
+      <footer class="status-bar">
+        <div class="status-left">
+          <span class="pw-dot">● PW 48kHz/S16</span>
+          <span class="status-msg" id="statusMsg">Ready — Windows-Explorer vertical split active</span>
+        </div>
+        <span class="status-hints">1:DECK 2:PL 3:LIB 4:SPLIT SPACE:PLAY ALT+◀/▶:SUB</span>
+      </footer>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      "use strict";
+
+      /* =======================================================================
+         MOCK FILE TREE (Modland incl. Delitracker Custom, HVSC, Amiga Packs)
+         Left Tree shows ONLY folders + .lha/.zip archives.
+         Right Pane shows subfolders/archives + flat zero-indent tracks.
+         ======================================================================= */
+      const PINNED_ROOTS = [
+        { id: "root_modland", label: "★ Modland" },
+        { id: "root_hvsc", label: "★ HVSC/C64Music" },
+        { id: "root_amiga", label: "★ Amiga_Packs" }
+      ];
+
+      const LIBRARY_TREE = [
+        {
+          id: "root_modland",
+          type: "dir",
+          name: "Modland",
+          path: "/Music/Modland",
+          expanded: true,
+          children: [
+            {
+              id: "dir_delicustom",
+              type: "dir",
+              name: "Delitracker Custom",
+              path: "/Music/Modland/Delitracker Custom",
+              expanded: true,
+              children: [
+                {
+                  id: "dir_deli_huelsbeck",
+                  type: "dir",
+                  name: "Chris Huelsbeck",
+                  path: "/Music/Modland/Delitracker Custom/Chris Huelsbeck",
+                  expanded: false,
+                  children: [
+                    {
+                      id: "lib_turrican_cust",
+                      type: "file",
+                      name: "Turrican_III.cus",
+                      title: "Turrican III Custom Player",
+                      author: "Chris Huelsbeck",
+                      path: "/Music/Modland/Delitracker Custom/Chris Huelsbeck/Turrican_III.cus",
+                      fmt: "CUS",
+                      engine: "UADE",
+                      chip: "DELITRACKER CUSTOM",
+                      durSec: 348,
+                      subsongs: 9,
+                      voices: "4 CH CUSTOM",
+                      timing: "134 BPM · 50Hz",
+                      clock: "PAL 50Hz",
+                      samples: [
+                        ["01", "Cust Sample Bank A", "24,576 B", "64", "8,192 → 24,576"],
+                        ["02", "Synth Lead 68k", "10,240 B", "64", "4,096 → 10,240"],
+                        ["03", "Paula Drum Kit", "6,144 B", "64", "—"]
+                      ],
+                      stil: "Modland /Delitracker Custom/Chris Huelsbeck/Turrican_III.cus\nSelf-contained 68k Amiga Eagleplayer custom binary.\nAll 9 subsongs routed directly via libuade."
+                    },
+                    {
+                      id: "lib_apydia_cust",
+                      type: "file",
+                      name: "Apidya_OST.cust",
+                      title: "Apidya (Custom Eagleplayer)",
+                      author: "Chris Huelsbeck",
+                      path: "/Music/Modland/Delitracker Custom/Chris Huelsbeck/Apidya_OST.cust",
+                      fmt: "CUST",
+                      engine: "UADE",
+                      chip: "DELITRACKER CUSTOM",
+                      durSec: 295,
+                      subsongs: 7,
+                      voices: "4 CH CUSTOM",
+                      timing: "128 BPM · 50Hz",
+                      clock: "PAL 50Hz",
+                      samples: [
+                        ["01", "Meadow Flute", "14,336 B", "60", "6,000 → 14,336"],
+                        ["02", "Insect Swarm FM", "9,600 B", "58", "—"]
+                      ],
+                      stil: "Modland /Delitracker Custom/Chris Huelsbeck/Apidya_OST.cust"
+                    },
+                    {
+                      id: "lib_jimpower_cust",
+                      type: "file",
+                      name: "Jim_Power_Main.custom",
+                      title: "Jim Power Custom",
+                      author: "Chris Huelsbeck",
+                      path: "/Music/Modland/Delitracker Custom/Chris Huelsbeck/Jim_Power_Main.custom",
+                      fmt: "CUSTOM",
+                      engine: "UADE",
+                      chip: "DELITRACKER CUSTOM",
+                      durSec: 274,
+                      subsongs: 5,
+                      voices: "4 CH CUSTOM",
+                      timing: "130 BPM · 50Hz",
+                      clock: "PAL 50Hz",
+                      samples: [
+                        ["01", "Power Brass", "16,384 B", "64", "4,096 → 16,384"],
+                        ["02", "Hard Kick", "3,200 B", "64", "—"]
+                      ],
+                      stil: "Modland /Delitracker Custom/Chris Huelsbeck/Jim_Power_Main.custom"
+                    }
+                  ]
+                },
+                {
+                  id: "dir_deli_whit",
+                  type: "dir",
+                  name: "David Whittaker (Deli)",
+                  path: "/Music/Modland/Delitracker Custom/David Whittaker (Deli)",
+                  expanded: false,
+                  children: [
+                    {
+                      id: "lib_sotb_cust",
+                      type: "file",
+                      name: "Shadow_Of_The_Beast.cus",
+                      title: "Shadow of the Beast (Custom)",
+                      author: "David Whittaker",
+                      path: "/Music/Modland/Delitracker Custom/David Whittaker (Deli)/Shadow_Of_The_Beast.cus",
+                      fmt: "CUS",
+                      engine: "UADE",
+                      chip: "DELITRACKER CUSTOM",
+                      durSec: 412,
+                      subsongs: 6,
+                      voices: "4 CH CUSTOM",
+                      timing: "118 BPM · 50Hz",
+                      clock: "PAL 50Hz",
+                      samples: [
+                        ["01", "Pan Flute DW", "12,800 B", "62", "5,120 → 12,800"],
+                        ["02", "Beast Bass", "8,192 B", "64", "—"]
+                      ],
+                      stil: "Self-relocating Delitracker Custom Amiga 500 binary (1989)."
+                    },
+                    {
+                      id: "lib_speedball2_cust",
+                      type: "file",
+                      name: "custom.speedball_2",
+                      title: "Speedball 2 Brutal Deluxe",
+                      author: "Nation XII / Whittaker",
+                      path: "/Music/Modland/Delitracker Custom/David Whittaker (Deli)/custom.speedball_2",
+                      fmt: "CUS",
+                      engine: "UADE",
+                      chip: "DELITRACKER CUSTOM",
+                      durSec: 215,
+                      subsongs: 2,
+                      voices: "4 CH CUSTOM",
+                      timing: "126 BPM · 50Hz",
+                      clock: "PAL 50Hz",
+                      samples: [
+                        ["01", "Ice Cream Vox", "22,000 B", "64", "—"],
+                        ["02", "Electro Bass", "7,400 B", "64", "2,048 → 7,400"]
+                      ],
+                      stil: "Classic Bitmap Brothers intro custom module."
+                    }
+                  ]
+                },
+                {
+                  id: "lib_agony_cust",
+                  type: "file",
+                  name: "Agony_Title.cus",
+                  title: "Agony Title Theme (Custom)",
+                  author: "Tim Wright",
+                  path: "/Music/Modland/Delitracker Custom/Agony_Title.cus",
+                  fmt: "CUS",
+                  engine: "UADE",
+                  chip: "DELITRACKER CUSTOM",
+                  durSec: 186,
+                  subsongs: 1,
+                  voices: "4 CH CUSTOM",
+                  timing: "116 BPM · 50Hz",
+                  clock: "PAL 50Hz",
+                  samples: [
+                    ["01", "Agony Harpsichord", "18,432 B", "64", "8,192 → 18,432"],
+                    ["02", "Psygnosis Choir", "20,480 B", "58", "10,240 → 20,480"]
+                  ],
+                  stil: "Psygnosis Agony (1992) Amiga title music."
+                },
+                {
+                  id: "lib_bionic_cust",
+                  type: "file",
+                  name: "Elfmania_Ingame.cust",
+                  title: "Elfmania Stage Music",
+                  author: "Kari / Terramarque",
+                  path: "/Music/Modland/Delitracker Custom/Elfmania_Ingame.cust",
+                  fmt: "CUST",
+                  engine: "UADE",
+                  chip: "DELITRACKER CUSTOM",
+                  durSec: 234,
+                  subsongs: 3,
+                  voices: "4 CH CUSTOM",
+                  timing: "124 BPM · 50Hz",
+                  clock: "PAL 50Hz",
+                  samples: [
+                    ["01", "Fantasy Harp", "10,240 B", "60", "3,072 → 10,240"]
+                  ],
+                  stil: "Terramarque Elfmania (1994) custom player."
+                }
+              ]
+            },
+            {
+              id: "dir_protracker",
+              type: "dir",
+              name: "Protracker",
+              path: "/Music/Modland/Protracker",
+              expanded: false,
+              children: [
+                {
+                  id: "dir_lisp",
+                  type: "dir",
+                  name: "Lizardking & Tip",
+                  path: "/Music/Modland/Protracker/Lizardking & Tip",
+                  expanded: false,
+                  children: [
+                    {
+                      id: "lib_doskpop",
+                      type: "file",
+                      name: "mod.doskpop",
+                      title: "Doskpop (Lizardking)",
+                      author: "Lizardking",
+                      path: "/Music/Modland/Protracker/Lizardking & Tip/mod.doskpop",
+                      fmt: "MOD",
+                      engine: "UADE",
+                      chip: "PAULA · A500",
+                      durSec: 238,
+                      subsongs: 1,
+                      voices: "4 CH PAULA",
+                      timing: "125 BPM · SPD 6",
+                      clock: "PAL 50Hz",
+                      samples: [
+                        ["01", "LK Bassline 01", "16,384 B", "64", "14,200 → 16,384"],
+                        ["02", "Synth Lead Saw", "8,192 B", "58", "6,400 → 8,192"],
+                        ["03", "TR-808 Snare", "4,096 B", "64", "—"]
+                      ],
+                      stil: "Protracker 2.3a module composed by Lizardking (1992)."
+                    },
+                    {
+                      id: "lib_enigma",
+                      type: "file",
+                      name: "mod.enigma",
+                      title: "Enigma Phenomena",
+                      author: "Tip & Mantronix",
+                      path: "/Music/Modland/Protracker/Lizardking & Tip/mod.enigma",
+                      fmt: "MOD",
+                      engine: "UADE",
+                      chip: "PAULA · A500",
+                      durSec: 264,
+                      subsongs: 1,
+                      voices: "4 CH PAULA",
+                      timing: "132 BPM · SPD 6",
+                      clock: "PAL 50Hz",
+                      samples: [
+                        ["01", "Phenomena Pad", "24,576 B", "60", "12,000 → 24,576"],
+                        ["02", "Bass Slap", "5,400 B", "64", "—"]
+                      ],
+                      stil: "Phenomena 'Enigma' Amiga 500 demo soundtrack (1991)."
+                    }
+                  ]
+                },
+                {
+                  id: "lib_stardstm",
+                  type: "file",
+                  name: "mod.stardust_memories",
+                  title: "Stardust Memories",
+                  author: "Jester / Sanity",
+                  path: "/Music/Modland/Protracker/mod.stardust_memories",
+                  fmt: "MOD",
+                  engine: "MPT",
+                  chip: "PROTRACKER · 4CH",
+                  durSec: 245,
+                  subsongs: 1,
+                  voices: "4 CH MPT",
+                  timing: "125 BPM · SPD 6",
+                  clock: "PAL 50Hz",
+                  samples: [
+                    ["01", "Sanity Choir", "21,000 B", "64", "9,500 → 21,000"]
+                  ],
+                  stil: "Sanity — Arte / World of Commodore Amiga demo classic."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          id: "root_hvsc",
+          type: "dir",
+          name: "HVSC / C64Music",
+          path: "/Music/HVSC/C64Music",
+          expanded: true,
+          children: [
+            {
+              id: "dir_hubbard",
+              type: "dir",
+              name: "Hubbard_Rob",
+              path: "/Music/HVSC/C64Music/Hubbard_Rob",
+              expanded: false,
+              children: [
+                {
+                  id: "lib_monty",
+                  type: "file",
+                  name: "Monty_on_the_Run.sid",
+                  title: "Monty on the Run",
+                  author: "Rob Hubbard",
+                  path: "/Music/HVSC/C64Music/Hubbard_Rob/Monty_on_the_Run.sid",
+                  fmt: "SID",
+                  engine: "SID",
+                  chip: "MOS 6581 · PAL",
+                  durSec: 362,
+                  subsongs: 3,
+                  voices: "3 CH SID",
+                  timing: "148 BPM · 50Hz",
+                  clock: "PAL 50Hz",
+                  samples: [
+                    ["$D400", "V1 Freq / Pulse", "PW=0x0800", "6581", "SAW+PULSE"],
+                    ["$D407", "V2 Freq / Sync", "PW=0x0400", "6581", "RING/SAW"],
+                    ["$D40E", "V3 Bass Arp", "PW=0x0C00", "6581", "TRI+NOISE"],
+                    ["$D415", "Filter Cutoff/Res", "FC=0x4A0", "RES=0xA", "LOWPASS"]
+                  ],
+                  stil: "HVSC /MUSICIANS/H/Hubbard_Rob/Monty_on_the_Run.sid\nTITLE: Monty on the Run [main theme] (1985, Gremlin Graphics)\nSubsong 1: High Score / Main Theme (06:02)\nSubsong 2: In-Game Loop (01:44)\nSubsong 3: Game Over Jingle (00:14)"
+                },
+                {
+                  id: "lib_commando",
+                  type: "file",
+                  name: "Commando.sid",
+                  title: "Commando",
+                  author: "Rob Hubbard",
+                  path: "/Music/HVSC/C64Music/Hubbard_Rob/Commando.sid",
+                  fmt: "SID",
+                  engine: "SID",
+                  chip: "MOS 6581 · PAL",
+                  durSec: 342,
+                  subsongs: 3,
+                  voices: "3 CH SID",
+                  timing: "136 BPM · 50Hz",
+                  clock: "PAL 50Hz",
+                  samples: [
+                    ["$D400", "V1 Lead Synth", "PW=0x0720", "6581", "PULSE"],
+                    ["$D407", "V2 Countermelody", "PW=0x0580", "6581", "SAW"],
+                    ["$D40E", "V3 Drums/Bass", "PW=0x0800", "6581", "NOISE+TRI"]
+                  ],
+                  stil: "HVSC /MUSICIANS/H/Hubbard_Rob/Commando.sid\nTITLE: Commando (1985, Elite)"
+                }
+              ]
+            },
+            {
+              id: "dir_tel",
+              type: "dir",
+              name: "Tel_Jeroen",
+              path: "/Music/HVSC/C64Music/Tel_Jeroen",
+              expanded: false,
+              children: [
+                {
+                  id: "lib_cybernoid2",
+                  type: "file",
+                  name: "Cybernoid_II.sid",
+                  title: "Cybernoid II",
+                  author: "Jeroen Tel (Maniacs of Noise)",
+                  path: "/Music/HVSC/C64Music/Tel_Jeroen/Cybernoid_II.sid",
+                  fmt: "SID",
+                  engine: "SID",
+                  chip: "MOS 8580 · PAL",
+                  durSec: 254,
+                  subsongs: 2,
+                  voices: "3 CH SID",
+                  timing: "140 BPM · 50Hz",
+                  clock: "PAL 50Hz",
+                  samples: [
+                    ["$D400", "V1 HardSync Lead", "PW=0x0380", "8580", "SYNC+SAW"],
+                    ["$D407", "V2 Deep Bass", "PW=0x0800", "8580", "PULSE"],
+                    ["$D415", "Filter Sweep", "FC=0x610", "RES=0xD", "BP+LP"]
+                  ],
+                  stil: "HVSC /MUSICIANS/T/Tel_Jeroen/Cybernoid_II.sid"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          id: "root_amiga",
+          type: "dir",
+          name: "Amiga_Packs",
+          path: "/Music/Amiga_Packs",
+          expanded: true,
+          children: [
+            {
+              id: "arch_tfmx",
+              type: "archive",
+              name: "Turrican_II_TFMX.lha",
+              path: "/Music/Amiga_Packs/Turrican_II_TFMX.lha",
+              expanded: false,
+              children: [
+                {
+                  id: "lib_turrican_t1",
+                  type: "file",
+                  name: "mdat.turrican2_title",
+                  title: "Turrican II — The Final Fight",
+                  author: "Chris Huelsbeck",
+                  path: "/Music/Amiga_Packs/Turrican_II_TFMX.lha::mdat.turrican2_title",
+                  fmt: "TFMX",
+                  engine: "UADE",
+                  chip: "PAULA · 7V TFMX",
+                  durSec: 446,
+                  subsongs: 11,
+                  voices: "7 CH TFMX",
+                  timing: "130 BPM · TFMX",
+                  clock: "PAL 50Hz",
+                  samples: [
+                    ["01", "TFMX Choir A", "32,768 B", "64", "16,384 → 32,768"],
+                    ["02", "Synth Brass", "14,200 B", "60", "4,100 → 14,200"]
+                  ],
+                  stil: "Virtual archive contents of Turrican_II_TFMX.lha."
+                },
+                {
+                  id: "lib_turrican_lvl1",
+                  type: "file",
+                  name: "mdat.turrican2_lvl1",
+                  title: "Desert Rocks (Level 1)",
+                  author: "Chris Huelsbeck",
+                  path: "/Music/Amiga_Packs/Turrican_II_TFMX.lha::mdat.turrican2_lvl1",
+                  fmt: "TFMX",
+                  engine: "UADE",
+                  chip: "PAULA · 7V TFMX",
+                  durSec: 274,
+                  subsongs: 4,
+                  voices: "7 CH TFMX",
+                  timing: "138 BPM · TFMX",
+                  clock: "PAL 50Hz",
+                  samples: [
+                    ["01", "TFMX Lead", "12,288 B", "64", "2,048 → 12,288"]
+                  ],
+                  stil: "Turrican II Level 1 theme — 7-channel software mixing."
+                }
+              ]
+            },
+            {
+              id: "arch_gme",
+              type: "archive",
+              name: "SNES_NES_VGM_Collection.zip",
+              path: "/Music/Amiga_Packs/SNES_NES_VGM_Collection.zip",
+              expanded: false,
+              children: [
+                {
+                  id: "lib_ducktales",
+                  type: "file",
+                  name: "ducktales_moon.nsf",
+                  title: "The Moon (DuckTales)",
+                  author: "Hiroshige Tonomura",
+                  path: "/Music/Amiga_Packs/SNES_NES_VGM_Collection.zip::ducktales_moon.nsf",
+                  fmt: "NSF",
+                  engine: "GME",
+                  chip: "2A03 APU · NTSC",
+                  durSec: 128,
+                  subsongs: 8,
+                  voices: "5 CH 2A03",
+                  timing: "152 BPM · 60Hz",
+                  clock: "NTSC 60Hz",
+                  samples: [
+                    ["CH1", "Pulse 50%", "Sweep Off", "Vol 12", "DUTY 2"]
+                  ],
+                  stil: "NSF via libgme — DuckTales (1989, Capcom)."
+                }
+              ]
+            },
+            {
+              id: "lib_space_debris",
+              type: "file",
+              name: "mod.space_debris",
+              title: "Space Debris",
+              author: "Captain / Image",
+              path: "/Music/Amiga_Packs/mod.space_debris",
+              fmt: "MOD",
+              engine: "UADE",
+              chip: "PAULA · A500",
+              durSec: 298,
+              subsongs: 1,
+              voices: "4 CH PAULA",
+              timing: "128 BPM · SPD 6",
+              clock: "PAL 50Hz",
+              samples: [
+                ["01", "Space Pad", "18,400 B", "60", "8,200 → 18,400"]
+              ],
+              stil: "Iconic Amiga demo module by Markus Kaarlonen (Captain)."
+            }
+          ]
+        }
+      ];
+
+      /* Index all folders/archives & tracks by ID + parent trail */
+      const NODE_BY_ID = new Map();
+      const PARENT_BY_ID = new Map();
+      const TRACK_BY_ID = new Map();
+
+      function indexTree(nodes, parent) {
+        for (const n of nodes) {
+          NODE_BY_ID.set(n.id, n);
+          if (parent) PARENT_BY_ID.set(n.id, parent);
+          if (n.type === "file") TRACK_BY_ID.set(n.id, n);
+          if (n.children) indexTree(n.children, n);
+        }
+      }
+      indexTree(LIBRARY_TREE, null);
+
+      /* =======================================================================
+         APPLICATION STATE
+         ======================================================================= */
+      const state = {
+        windowWidth: 1070,
+        heightMode: "laptop",
+        floating: false,
+        activeView: "split",       // "deck" | "playlist" | "library" | "split"
+        preferredNonSplit: "library",
+        inspTab: "samples",
+
+        selectedFolderId: "dir_deli_huelsbeck",
+        treeWidthPx: 230,
+        splitTopPct: 58,
+        showNarrowTree: false,
+
+        playlist: [
+          TRACK_BY_ID.get("lib_turrican_cust"),
+          TRACK_BY_ID.get("lib_monty"),
+          TRACK_BY_ID.get("lib_turrican_t1"),
+          TRACK_BY_ID.get("lib_doskpop"),
+          TRACK_BY_ID.get("lib_sotb_cust"),
+          TRACK_BY_ID.get("lib_space_debris")
+        ],
+        playingIndex: 0,
+        selectedPlIndex: 0,
+        isPlaying: true,
+        isStopped: false,
+        elapsedSec: 94,
+        subsong: 1,
+        loopMode: "ADVANCE",
+        volume: 82,
+        muted: false,
+
+        plFilter: "",
+        libSearch: "",
+        libEngine: "ALL",
+
+        channels: [
+          { id: 1, label: "CH1", muted: false, solo: false, level: 0.68 },
+          { id: 2, label: "CH2", muted: false, solo: false, level: 0.80 },
+          { id: 3, label: "CH3", muted: false, solo: false, level: 0.56 },
+          { id: 4, label: "CH4", muted: false, solo: false, level: 0.72 }
+        ],
+
+        dsp: {
+          flt: "A500",
+          led: "AUTO",
+          sid: "6581",
+          sep: 70,
+          tempo: 100
+        }
+      };
+
+      /* =======================================================================
+         DOM REFERENCES
+         ======================================================================= */
+      const modWindow = document.getElementById("modWindow");
+      const simTelemetry = document.getElementById("simTelemetry");
+      const tabSplit = document.getElementById("tabSplit");
+      const hdrPlCount = document.getElementById("hdrPlCount");
+      const hdrEngineBadge = document.getElementById("hdrEngineBadge");
+      const statusMsg = document.getElementById("statusMsg");
+
+      const npStateDot = document.getElementById("npStateDot");
+      const npTitle = document.getElementById("npTitle");
+      const npAuthor = document.getElementById("npAuthor");
+      const npPath = document.getElementById("npPath");
+      const npTime = document.getElementById("npTime");
+      const subReadout = document.getElementById("subReadout");
+      const seekFill = document.getElementById("seekFill");
+      const seekWrap = document.getElementById("seekWrap");
+      const btnPlayPause = document.getElementById("btnPlayPause");
+      const btnLoopMode = document.getElementById("btnLoopMode");
+      const btnDspSummary = document.getElementById("btnDspSummary");
+      const btnMute = document.getElementById("btnMute");
+      const volSlider = document.getElementById("volSlider");
+      const volPct = document.getElementById("volPct");
+
+      const viewDeck = document.getElementById("viewDeck");
+      const viewPlaylist = document.getElementById("viewPlaylist");
+      const viewLibrary = document.getElementById("viewLibrary");
+      const viewSplit = document.getElementById("viewSplit");
+      const vsplitContainer = document.getElementById("vsplitContainer");
+      const splitLibSlot = document.getElementById("splitLibSlot");
+      const splitPlSlot = document.getElementById("splitPlSlot");
+      const hResizer = document.getElementById("hResizer");
+
+      const scopeCanvas = document.getElementById("scopeCanvas");
+      const fftCanvas = document.getElementById("fftCanvas");
+      const scopeStatus = document.getElementById("scopeStatus");
+      const channelStrip = document.getElementById("channelStrip");
+      const inspBody = document.getElementById("inspBody");
+      const inspMeta = document.getElementById("inspMeta");
+
+      /* =======================================================================
+         HELPERS
+         ======================================================================= */
+      function fmtTime(sec) {
+        const s = Math.max(0, Math.floor(sec));
+        const m = Math.floor(s / 60);
+        const r = s % 60;
+        return String(m).padStart(2, "0") + ":" + String(r).padStart(2, "0");
+      }
+
+      function setStatus(msg) {
+        statusMsg.textContent = msg;
+      }
+
+      function currentTrack() {
+        if (state.playingIndex < 0 || state.playingIndex >= state.playlist.length) {
+          return null;
+        }
+        return state.playlist[state.playingIndex];
+      }
+
+      function collectFiles(node, out = []) {
+        if (!node) return out;
+        if (node.type === "file") {
+          out.push(node);
+        } else if (node.children) {
+          for (const c of node.children) collectFiles(c, out);
+        }
+        return out;
+      }
+
+      function getFolderTrail(nodeId) {
+        const trail = [];
+        let cur = NODE_BY_ID.get(nodeId);
+        while (cur) {
+          trail.unshift(cur);
+          cur = PARENT_BY_ID.get(cur.id) || null;
+        }
+        return trail;
+      }
+
+      function expandAncestors(nodeId) {
+        let cur = PARENT_BY_ID.get(nodeId);
+        while (cur) {
+          cur.expanded = true;
+          cur = PARENT_BY_ID.get(cur.id) || null;
+        }
+      }
+
+      function getRootForNode(nodeId) {
+        const trail = getFolderTrail(nodeId);
+        return trail.length > 0 ? trail[0].id : "root_modland";
+      }
+
+      function isChannelAudible(ch) {
+        const anySolo = state.channels.some((c) => c.solo);
+        if (anySolo) return ch.solo && !ch.muted;
+        return !ch.muted;
+      }
+
+      /* =======================================================================
+         VIEWPORT / COLUMN WIDTH & TAB ROUTING (Split works down to 600px!)
+         ======================================================================= */
+      function applyLayoutWidth(widthPx, labelHint) {
+        state.windowWidth = widthPx;
+        modWindow.style.width = widthPx + "px";
+        modWindow.classList.toggle("narrow-33", widthPx <= 520);
+        modWindow.classList.toggle("compact-hdr", widthPx < 760);
+        modWindow.classList.toggle("hide-sub-col", widthPx < 650);
+
+        const canSplit = widthPx >= 600;
+        tabSplit.style.display = canSplit ? "inline-flex" : "none";
+
+        if (!canSplit && state.activeView === "split") {
+          state.activeView = state.preferredNonSplit || "library";
+          setStatus(`Width ${widthPx}px < 600px: switched to single-pane ${state.activeView.toUpperCase()}`);
+        } else if (canSplit && labelHint && labelHint.includes("SPLIT") && state.activeView !== "deck") {
+          state.activeView = "split";
+          setStatus(`Width ${widthPx}px ≥ 600px: Explorer + Playlist vertical split active`);
+        }
+
+        const heightPx = state.heightMode === "laptop" ? "856" : "100vh";
+        const modeDesc = labelHint || (canSplit ? "VERTICAL SPLIT" : "SINGLE PANE");
+        simTelemetry.textContent = `${widthPx}×${heightPx} • ${modeDesc}`;
+        syncViewPanels();
+      }
+
+      function switchView(view) {
+        if (view === "split" && state.windowWidth < 600) {
+          setStatus("Vertical Split requires ≥ 600px column width (use 50%, 75%, or 100%)");
+          return;
+        }
+        if (view === "library" || view === "playlist") {
+          state.preferredNonSplit = view;
+        }
+        state.activeView = view;
+        syncViewPanels();
+      }
+
+      function syncViewPanels() {
+        document.querySelectorAll(".mode-tab").forEach((btn) => {
+          btn.classList.toggle("active", btn.dataset.view === state.activeView);
+        });
+
+        viewDeck.classList.toggle("active", state.activeView === "deck");
+        viewPlaylist.classList.toggle("active", state.activeView === "playlist");
+        viewLibrary.classList.toggle("active", state.activeView === "library");
+        viewSplit.classList.toggle("active", state.activeView === "split");
+
+        splitLibSlot.style.height = state.splitTopPct + "%";
+        renderWorkspaceLists();
+      }
+
+      /* =======================================================================
+         TRANSPORT & NOW-PLAYING RENDERING
+         ======================================================================= */
+      function renderTransport() {
+        const tr = currentTrack();
+        hdrPlCount.textContent = String(state.playlist.length);
+
+        if (!tr) {
+          hdrEngineBadge.textContent = "IDLE";
+          npStateDot.className = "np-state-dot stopped";
+          npTitle.textContent = "No track loaded";
+          npAuthor.textContent = "";
+          npPath.textContent = "Double-click or press ▶ on any track in Library or Playlist";
+          npTime.innerHTML = "00:00 <span>/ 00:00</span>";
+          subReadout.textContent = "SUB 0/0";
+          seekFill.style.width = "0%";
+          btnPlayPause.textContent = "▶";
+          btnPlayPause.classList.remove("play-active");
+          renderDeck();
+          return;
+        }
+
+        hdrEngineBadge.textContent = `${tr.engine} · ${tr.fmt}`;
+        if (state.isStopped) {
+          npStateDot.className = "np-state-dot stopped";
+          btnPlayPause.textContent = "▶";
+          btnPlayPause.classList.remove("play-active");
+          scopeStatus.textContent = "STOPPED";
+        } else if (state.isPlaying) {
+          npStateDot.className = "np-state-dot";
+          btnPlayPause.textContent = "⏸";
+          btnPlayPause.classList.add("play-active");
+          scopeStatus.textContent = "LIVE 60 FPS";
+        } else {
+          npStateDot.className = "np-state-dot paused";
+          btnPlayPause.textContent = "▶";
+          btnPlayPause.classList.remove("play-active");
+          scopeStatus.textContent = "PAUSED";
+        }
+
+        npTitle.textContent = tr.title;
+        npAuthor.textContent = tr.author ? `— ${tr.author}` : "";
+        npPath.textContent = tr.path;
+        npTime.innerHTML = `${fmtTime(state.elapsedSec)} <span>/ ${fmtTime(tr.durSec)}</span>`;
+        subReadout.textContent = `SUB ${state.subsong}/${tr.subsongs}`;
+
+        const pct = tr.durSec > 0 ? Math.min(100, (state.elapsedSec / tr.durSec) * 100) : 0;
+        seekFill.style.width = pct.toFixed(1) + "%";
+
+        btnLoopMode.textContent = state.loopMode;
+        btnLoopMode.classList.toggle("loop-single", state.loopMode === "LOOP");
+
+        btnDspSummary.textContent = `${state.dsp.flt} · LED ${state.dsp.led} · ${state.dsp.sep}%`;
+        volPct.textContent = state.muted ? "MUTE" : `${state.volume}%`;
+        btnMute.textContent = state.muted ? "🔇" : "🔊";
+        btnMute.classList.toggle("muted", state.muted);
+
+        renderDeck();
+      }
+
+      /* =======================================================================
+         DECK RENDERING
+         ======================================================================= */
+      function renderDeck() {
+        const tr = currentTrack();
+        document.getElementById("teleSub").textContent = tr ? `${state.subsong} / ${tr.subsongs}` : "—";
+        document.getElementById("teleVoices").textContent = tr ? tr.voices : "—";
+        document.getElementById("teleTiming").textContent = tr ? tr.timing : "—";
+        document.getElementById("teleClock").textContent = tr ? tr.clock : "—";
+        document.getElementById("teleFormat").textContent = tr ? `${tr.fmt} (${tr.chip})` : "—";
+        document.getElementById("teleEngine").textContent = tr ? tr.engine : "IDLE";
+
+        channelStrip.innerHTML = "";
+        state.channels.forEach((ch) => {
+          const pill = document.createElement("div");
+          const mutedEffective = !isChannelAudible(ch);
+          pill.className = "ch-pill" + (mutedEffective ? " muted" : "") + (ch.solo ? " soloed" : "");
+          pill.innerHTML = `
+            <span class="ch-id">${ch.label}</span>
+            <div class="ch-meter"><div class="ch-meter-fill" id="chFill${ch.id}"></div></div>
+            <button class="ch-btn ${ch.muted ? "m-on" : ""}" data-ch="${ch.id}" data-act="mute" title="Mute Channel">M</button>
+            <button class="ch-btn ${ch.solo ? "s-on" : ""}" data-ch="${ch.id}" data-act="solo" title="Solo Channel">S</button>
+          `;
+          channelStrip.appendChild(pill);
+        });
+
+        if (!tr) {
+          inspMeta.textContent = "NO MODULE";
+          inspBody.innerHTML = "<span style='color:var(--metro-dim)'>Load a module to inspect samples, SID registers, or HVSC STIL metadata.</span>";
+          return;
+        }
+
+        const isSid = tr.fmt === "SID";
+        document.getElementById("inspTabSamples").textContent = isSid ? "$D400 SID REGISTERS" : "SAMPLES / INSTRUMENTS";
+        inspMeta.textContent = `${tr.samples.length} ENTRIES · ${tr.chip}`;
+
+        if (state.inspTab === "samples") {
+          const headers = isSid
+            ? ["REG", "VOICE / FUNCTION", "PULSE WIDTH", "MODEL", "WAVEFORM"]
+            : ["IDX", "SAMPLE NAME", "LENGTH", "VOL", "LOOP"];
+          let html = `<table class="sample-table"><thead><tr>${headers.map((h) => `<th>${h}</th>`).join("")}</tr></thead><tbody>`;
+          for (const row of tr.samples) {
+            html += `<tr>${row.map((cell) => `<td>${cell}</td>`).join("")}</tr>`;
+          }
+          html += "</tbody></table>";
+          inspBody.innerHTML = html;
+        } else {
+          inspBody.innerHTML = `<div class="stil-pre"><strong>${tr.title}</strong> (${tr.author})\n${tr.stil}</div>`;
+        }
+      }
+
+      /* =======================================================================
+         WINDOWS-EXPLORER LIBRARY MARKUP (Left Folder Tree | Right Flat Contents)
+         ======================================================================= */
+      function renderFolderOnlyTree(nodes, depth, container) {
+        for (const n of nodes) {
+          if (n.type !== "dir" && n.type !== "archive") continue;
+
+          const subContainers = (n.children || []).filter((c) => c.type === "dir" || c.type === "archive");
+          const hasKids = subContainers.length > 0;
+          const isSelected = n.id === state.selectedFolderId;
+          const isArch = n.type === "archive";
+
+          const row = document.createElement("div");
+          row.className = "ftree-row" + (isSelected ? " selected" : "");
+          row.style.paddingLeft = (6 + depth * 12) + "px";
+          row.dataset.ftreeSelect = n.id;
+
+          const twistIcon = hasKids ? (n.expanded ? "▾" : "▸") : " ";
+          const folderIcon = isArch ? "📦" : n.expanded ? "📂" : "📁";
+
+          row.innerHTML = `
+            <span class="ftree-twist" data-ftree-toggle="${n.id}">${twistIcon}</span>
+            <span class="ftree-icon">${folderIcon}</span>
+            <span class="ftree-name">${n.name}</span>
+          `;
+          container.appendChild(row);
+
+          if (n.expanded && hasKids) {
+            renderFolderOnlyTree(subContainers, depth + 1, container);
+          }
+        }
+      }
+
+      function buildExplorerLibraryMarkup() {
+        const selectedNode = NODE_BY_ID.get(state.selectedFolderId) || LIBRARY_TREE[0];
+        const activeRootId = getRootForNode(selectedNode.id);
+        const trail = getFolderTrail(selectedNode.id);
+        const narrowTreeToggle = state.windowWidth < 560;
+        const treeCollapsed = narrowTreeToggle && !state.showNarrowTree;
+
+        const wrap = document.createElement("div");
+        wrap.className = "explorer-shell";
+
+        const rootsHtml = PINNED_ROOTS.map(
+          (r) => `<button class="root-chip ${activeRootId === r.id ? "active" : ""}" data-root-jump="${r.id}">${r.label}</button>`
+        ).join("");
+
+        const crumbsHtml = trail
+          .map((n, idx) => {
+            const isLast = idx === trail.length - 1;
+            const sep = idx > 0 ? `<span class="crumb-sep">▸</span>` : "";
+            return `${sep}<button class="crumb-btn ${isLast ? "current" : ""}" data-crumb-id="${n.id}" title="${n.path}">${n.name}</button>`;
+          })
+          .join("");
+
+        const engines = ["ALL", "UADE", "SID", "GME", "MPT"];
+        const pillsHtml = engines
+          .map((e) => `<button class="eng-pill ${state.libEngine === e ? "active" : ""}" data-eng="${e}">${e}</button>`)
+          .join("");
+
+        const children = selectedNode.children || [];
+        const q = state.libSearch.trim().toLowerCase();
+        const subFolders = children.filter((c) => (c.type === "dir" || c.type === "archive") && (!q || c.name.toLowerCase().includes(q)));
+        const tracks = children.filter((c) => {
+          if (c.type !== "file") return false;
+          const matchEng = state.libEngine === "ALL" || c.engine === state.libEngine;
+          const matchQ = !q || c.name.toLowerCase().includes(q) || c.title.toLowerCase().includes(q) || c.author.toLowerCase().includes(q) || c.fmt.toLowerCase().includes(q);
+          return matchEng && matchQ;
+        });
+
+        wrap.innerHTML = `
+          <div class="roots-strip">
+            ${rootsHtml}
+            <button class="root-chip add-root" data-lib-act="add-root" title="Pin folder to mod.toml">+ ROOT</button>
+          </div>
+          <div class="explorer-split">
+            <aside class="explorer-tree-pane ${treeCollapsed ? "collapsed" : ""}" style="width:${state.treeWidthPx}px">
+              <div class="explorer-tree-hdr"><span>FOLDERS & ARCHIVES</span><span>${LIBRARY_TREE.length} ROOTS</span></div>
+              <div class="scroll-list" data-ftree-list="1"></div>
+            </aside>
+            <div class="v-resizer ${treeCollapsed ? "hidden" : ""}" data-vresizer="1" title="Drag to resize folder tree"></div>
+            <section class="explorer-right-pane">
+              <div class="crumb-bar">
+                <div class="crumb-left">
+                  <button class="tree-toggle-btn ${narrowTreeToggle ? "visible" : ""} ${state.showNarrowTree ? "active" : ""}" data-toggle-tree="1">📁 TREE</button>
+                  ${crumbsHtml}
+                </div>
+                <div class="crumb-actions">
+                  <button class="tool-btn accent" data-dir-play="${selectedNode.id}" title="Append all tracks in this folder/archive & Play">▶ PLAY ALL</button>
+                  <button class="tool-btn" data-dir-add="${selectedNode.id}" title="Enqueue all tracks in this folder/archive">+ ALL</button>
+                </div>
+              </div>
+              <div class="filter-strip">
+                <div class="eng-pills">${pillsHtml}</div>
+                <div class="toolbar-right">
+                  <input class="search-input" data-lib-search="1" placeholder="Filter folder tracks..." value="${state.libSearch.replace(/"/g, "&quot;")}" />
+                  <span class="lazy-badge" title="Reads directory entries on demand">⚡ LAZY FS</span>
+                </div>
+              </div>
+              <div class="scroll-list" data-exp-items="1"></div>
+            </section>
+          </div>
+        `;
+
+        const treeEl = wrap.querySelector("[data-ftree-list]");
+        renderFolderOnlyTree(LIBRARY_TREE, 0, treeEl);
+
+        const itemsEl = wrap.querySelector("[data-exp-items]");
+        for (const sf of subFolders) {
+          const isArch = sf.type === "archive";
+          const nTracks = collectFiles(sf, []).length;
+          const row = document.createElement("div");
+          row.className = "exp-row folder-item";
+          row.dataset.drillId = sf.id;
+          row.innerHTML = `
+            <span class="exp-icon">${isArch ? "📦" : "📁"}</span>
+            <span class="exp-name">${sf.name}</span>
+            <span class="exp-fmt ${isArch ? "arch" : ""}">${isArch ? "ARCHIVE" : "FOLDER"}</span>
+            <span class="exp-dur">${nTracks} tr</span>
+            <span class="row-actions">
+              <button class="mini-act" data-dir-play="${sf.id}" title="Play All">▶</button>
+              <button class="mini-act" data-dir-add="${sf.id}" title="Enqueue All">+</button>
+            </span>
+          `;
+          itemsEl.appendChild(row);
+        }
+
+        for (const tr of tracks) {
+          const active = currentTrack() && currentTrack().id === tr.id && !state.isStopped;
+          const row = document.createElement("div");
+          row.className = "exp-row" + (active ? " playing" : "");
+          row.dataset.trackId = tr.id;
+          row.innerHTML = `
+            <span class="exp-icon">${active ? "▶" : "♪"}</span>
+            <span class="exp-name">${tr.name} <span style="color:var(--metro-dim)">— ${tr.title} (${tr.author})</span></span>
+            <span class="exp-fmt">${tr.fmt}</span>
+            <span class="exp-dur">${fmtTime(tr.durSec)}</span>
+            <span class="row-actions">
+              <button class="mini-act" data-lib-play="${tr.id}" title="Append & Play">▶</button>
+              <button class="mini-act" data-lib-add="${tr.id}" title="Enqueue without interrupting">+</button>
+            </span>
+          `;
+          itemsEl.appendChild(row);
+        }
+
+        if (subFolders.length === 0 && tracks.length === 0) {
+          itemsEl.innerHTML = `<div style="padding:18px;color:var(--metro-dim);font-family:var(--metro-font-mono);font-size:11px;">No playable items match the current filter in ${selectedNode.name}.</div>`;
+        }
+
+        return wrap;
+      }
+
+      /* =======================================================================
+         FULL-WIDTH PLAYLIST MARKUP
+         ======================================================================= */
+      function buildPlaylistMarkup() {
+        const filter = state.plFilter.trim().toLowerCase();
+        const rows = state.playlist
+          .map((t, idx) => ({ t, idx }))
+          .filter(({ t }) => !filter || t.title.toLowerCase().includes(filter) || t.author.toLowerCase().includes(filter) || t.fmt.toLowerCase().includes(filter));
+
+        const wrap = document.createElement("div");
+        wrap.style.display = "flex";
+        wrap.style.flexDirection = "column";
+        wrap.style.height = "100%";
+
+        wrap.innerHTML = `
+          <div class="pane-toolbar">
+            <div class="toolbar-left">
+              <span class="pane-title">QUEUE (${state.playlist.length})</span>
+              <button class="tool-btn" data-pl-act="add-demo">+ ADD</button>
+              <button class="tool-btn" data-pl-act="add-dir">+ DIR</button>
+              <button class="tool-btn" data-pl-act="rem">− REM</button>
+              <button class="tool-btn danger" data-pl-act="clr">CLR</button>
+              <button class="tool-btn" data-pl-act="shuffle" title="Shuffle Queue">⇄</button>
+            </div>
+            <div class="toolbar-right">
+              <input class="search-input" data-pl-filter="1" placeholder="Filter queue..." value="${state.plFilter.replace(/"/g, "&quot;")}" />
+            </div>
+          </div>
+          <div class="list-header">
+            <span style="width:24px">#</span>
+            <span style="flex:1">TRACK / ARTIST</span>
+            <span style="width:52px;text-align:center">FMT</span>
+            <span class="col-sub-hdr" style="width:42px;text-align:center">SUB</span>
+            <span style="width:44px;text-align:right">TIME</span>
+            <span style="width:48px;text-align:right">ACT</span>
+          </div>
+          <div class="scroll-list" data-pl-list="1"></div>
+        `;
+
+        const listEl = wrap.querySelector("[data-pl-list]");
+        if (rows.length === 0) {
+          listEl.innerHTML = `<div style="padding:18px;color:var(--metro-dim);font-family:var(--metro-font-mono);font-size:11px;">Queue empty or no filter match. Use Explorer Library (+ / ▶) to enqueue tracks.</div>`;
+        } else {
+          for (const { t, idx } of rows) {
+            const r = document.createElement("div");
+            const isPlay = idx === state.playingIndex && !state.isStopped;
+            const isSel = idx === state.selectedPlIndex;
+            r.className = "pl-row" + (isPlay ? " playing" : "") + (isSel ? " selected" : "");
+            r.dataset.plIdx = String(idx);
+            r.innerHTML = `
+              <span class="pl-idx">${isPlay ? "▶" : String(idx + 1).padStart(2, "0")}</span>
+              <span class="pl-title">${t.title} <span style="color:var(--metro-dim)">— ${t.author}</span></span>
+              <span class="pl-fmt">${t.fmt}</span>
+              <span class="pl-sub">${t.subsongs} SUB</span>
+              <span class="pl-dur">${fmtTime(t.durSec)}</span>
+              <span class="row-actions">
+                <button class="mini-act" data-pl-row-play="${idx}" title="Play Now">▶</button>
+                <button class="mini-act danger" data-pl-row-del="${idx}" title="Remove">×</button>
+              </span>
+            `;
+            listEl.appendChild(r);
+          }
+        }
+        return wrap;
+      }
+
+      function renderWorkspaceLists() {
+        const activeFilterFocus = document.activeElement && document.activeElement.dataset.plFilter ? document.activeElement.selectionStart : null;
+        const activeLibFocus = document.activeElement && document.activeElement.dataset.libSearch ? document.activeElement.selectionStart : null;
+
+        if (state.activeView === "playlist") {
+          viewPlaylist.innerHTML = "";
+          viewPlaylist.appendChild(buildPlaylistMarkup());
+          if (activeFilterFocus !== null) {
+            const inp = viewPlaylist.querySelector("[data-pl-filter]");
+            if (inp) { inp.focus(); inp.setSelectionRange(activeFilterFocus, activeFilterFocus); }
+          }
+        } else if (state.activeView === "library") {
+          viewLibrary.innerHTML = "";
+          viewLibrary.appendChild(buildExplorerLibraryMarkup());
+          if (activeLibFocus !== null) {
+            const inp = viewLibrary.querySelector("[data-lib-search]");
+            if (inp) { inp.focus(); inp.setSelectionRange(activeLibFocus, activeLibFocus); }
+          }
+        } else if (state.activeView === "split") {
+          splitLibSlot.innerHTML = "";
+          splitLibSlot.appendChild(buildExplorerLibraryMarkup());
+          splitPlSlot.innerHTML = "";
+          splitPlSlot.appendChild(buildPlaylistMarkup());
+          if (activeLibFocus !== null) {
+            const inp = splitLibSlot.querySelector("[data-lib-search]");
+            if (inp) { inp.focus(); inp.setSelectionRange(activeLibFocus, activeLibFocus); }
+          }
+          if (activeFilterFocus !== null) {
+            const inp = splitPlSlot.querySelector("[data-pl-filter]");
+            if (inp) { inp.focus(); inp.setSelectionRange(activeFilterFocus, activeFilterFocus); }
+          }
+        }
+      }
+
+      /* =======================================================================
+         ACTIONS: PLAYBACK, APPEND & PLAY, ENQUEUE, EXPLORER NAVIGATION
+         ======================================================================= */
+      function playPlaylistIndex(idx) {
+        if (idx < 0 || idx >= state.playlist.length) return;
+        state.playingIndex = idx;
+        state.selectedPlIndex = idx;
+        state.isPlaying = true;
+        state.isStopped = false;
+        state.elapsedSec = 0;
+        state.subsong = 1;
+        const tr = currentTrack();
+        setStatus(`Playing [${idx + 1}/${state.playlist.length}]: ${tr.title} (${tr.engine})`);
+        renderTransport();
+        renderWorkspaceLists();
+      }
+
+      function appendAndPlayTrack(track) {
+        let idx = state.playlist.findIndex((t) => t.id === track.id);
+        if (idx === -1) {
+          state.playlist.push(track);
+          idx = state.playlist.length - 1;
+          setStatus(`Appended & playing: ${track.title}`);
+        } else {
+          setStatus(`Jumping to queued track & playing: ${track.title}`);
+        }
+        playPlaylistIndex(idx);
+      }
+
+      function enqueueTrack(track) {
+        if (state.playlist.some((t) => t.id === track.id)) {
+          setStatus(`Already in queue: ${track.title}`);
+          return;
+        }
+        state.playlist.push(track);
+        setStatus(`Enqueued without interrupting playback: ${track.title}`);
+        renderTransport();
+        renderWorkspaceLists();
+      }
+
+      function appendDirOrArchive(nodeId, autoPlay) {
+        const node = NODE_BY_ID.get(nodeId);
+        if (!node) return;
+        const files = collectFiles(node, []);
+        if (files.length === 0) return;
+
+        let firstIdx = -1;
+        let added = 0;
+        for (const f of files) {
+          let idx = state.playlist.findIndex((t) => t.id === f.id);
+          if (idx === -1) {
+            state.playlist.push(f);
+            idx = state.playlist.length - 1;
+            added++;
+          }
+          if (firstIdx === -1) firstIdx = idx;
+        }
+
+        if (autoPlay && firstIdx !== -1) {
+          playPlaylistIndex(firstIdx);
+          setStatus(`Loaded ${files.length} tracks from ${node.name} (${added} added) — playing first`);
+        } else {
+          setStatus(`Enqueued ${added} new track(s) from ${node.name}`);
+          renderTransport();
+          renderWorkspaceLists();
+        }
+      }
+
+      function selectExplorerFolder(nodeId) {
+        const node = NODE_BY_ID.get(nodeId);
+        if (!node) return;
+        state.selectedFolderId = node.id;
+        expandAncestors(node.id);
+        setStatus(`Explorer folder: ${node.path}`);
+        renderWorkspaceLists();
+      }
+
+      function togglePlayPause() {
+        if (state.playlist.length === 0) return;
+        if (state.playingIndex === -1) state.playingIndex = 0;
+        if (state.isStopped) {
+          state.isStopped = false;
+          state.isPlaying = true;
+          state.elapsedSec = 0;
+        } else {
+          state.isPlaying = !state.isPlaying;
+        }
+        const tr = currentTrack();
+        setStatus(`${state.isPlaying ? "Playing" : "Paused"}: ${tr ? tr.title : "—"}`);
+        renderTransport();
+      }
+
+      function stepTrack(delta) {
+        if (state.playlist.length === 0) return;
+        const nextIdx = (state.playingIndex + delta + state.playlist.length) % state.playlist.length;
+        playPlaylistIndex(nextIdx);
+      }
+
+      function stepSubsong(delta) {
+        const tr = currentTrack();
+        if (!tr) return;
+        const next = ((state.subsong - 1 + delta + tr.subsongs) % tr.subsongs) + 1;
+        state.subsong = next;
+        state.elapsedSec = 0;
+        setStatus(`Subsong ${state.subsong}/${tr.subsongs} — ${tr.title}`);
+        renderTransport();
+      }
+
+      /* =======================================================================
+         DELEGATED EVENTS & RESIZERS
+         ======================================================================= */
+      document.querySelectorAll(".sim-btn[data-width]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          document.querySelectorAll(".sim-btn[data-width]").forEach((b) => b.classList.remove("active"));
+          btn.classList.add("active");
+          applyLayoutWidth(Number(btn.dataset.width), btn.dataset.label);
+        });
+      });
+
+      const btnHeightMode = document.getElementById("btnHeightMode");
+      btnHeightMode.addEventListener("click", () => {
+        state.heightMode = state.heightMode === "laptop" ? "full" : "laptop";
+        modWindow.classList.toggle("full-vh", state.heightMode === "full");
+        btnHeightMode.textContent = state.heightMode === "laptop" ? "Laptop 900px (856px)" : "Full Browser (100vh)";
+        applyLayoutWidth(state.windowWidth);
+      });
+
+      document.querySelectorAll(".swatch-btn").forEach((sw) => {
+        sw.addEventListener("click", () => {
+          document.querySelectorAll(".swatch-btn").forEach((s) => s.classList.remove("active"));
+          sw.classList.add("active");
+          document.documentElement.style.setProperty("--metro-accent", sw.dataset.accent);
+          setStatus(`Accent switched to ${sw.title} (${sw.dataset.accent})`);
+        });
+      });
+
+      document.querySelectorAll(".mode-tab").forEach((tab) => {
+        tab.addEventListener("click", () => switchView(tab.dataset.view));
+      });
+
+      document.getElementById("btnFloatTile").addEventListener("click", (e) => {
+        state.floating = !state.floating;
+        e.currentTarget.classList.toggle("floating-on", state.floating);
+        setStatus(state.floating ? "Window state: FLOATING (simulated)" : "Window state: TILED column");
+      });
+
+      document.getElementById("btnCloseWin").addEventListener("click", () => {
+        setStatus("Close requested (mockup stays open for inspection)");
+      });
+
+      document.getElementById("btnPlayPause").addEventListener("click", togglePlayPause);
+      document.getElementById("btnStop").addEventListener("click", () => {
+        state.isPlaying = false;
+        state.isStopped = true;
+        state.elapsedSec = 0;
+        setStatus("Playback stopped");
+        renderTransport();
+        renderWorkspaceLists();
+      });
+      document.getElementById("btnPrev").addEventListener("click", () => stepTrack(-1));
+      document.getElementById("btnNext").addEventListener("click", () => stepTrack(1));
+      document.getElementById("btnSubPrev").addEventListener("click", () => stepSubsong(-1));
+      document.getElementById("btnSubNext").addEventListener("click", () => stepSubsong(1));
+
+      btnLoopMode.addEventListener("click", () => {
+        const order = ["ADVANCE", "LOOP", "NEXT MOD"];
+        state.loopMode = order[(order.indexOf(state.loopMode) + 1) % order.length];
+        setStatus(`Loop mode: ${state.loopMode}`);
+        renderTransport();
+      });
+
+      document.getElementById("btnMicroVu").addEventListener("click", () => switchView("deck"));
+      btnDspSummary.addEventListener("click", () => switchView("deck"));
+
+      /* Horizontal Resizer (Explorer Top vs Playlist Bottom in Vertical Split) */
+      let draggingH = false;
+      let draggingV = false;
+
+      hResizer.addEventListener("mousedown", () => {
+        draggingH = true;
+        hResizer.classList.add("dragging");
+      });
+
+      let seeking = false;
+      function seekFromEvent(ev) {
+        const tr = currentTrack();
+        if (!tr) return;
+        const rect = seekWrap.getBoundingClientRect();
+        const ratio = Math.max(0, Math.min(1, (ev.clientX - rect.left) / rect.width));
+        state.elapsedSec = Math.round(ratio * tr.durSec);
+        renderTransport();
+      }
+      seekWrap.addEventListener("mousedown", (e) => { seeking = true; seekFromEvent(e); });
+
+      window.addEventListener("mousemove", (e) => {
+        if (seeking) seekFromEvent(e);
+        if (draggingH) {
+          const rect = vsplitContainer.getBoundingClientRect();
+          const relY = e.clientY - rect.top;
+          const pct = Math.max(25, Math.min(78, (relY / rect.height) * 100));
+          state.splitTopPct = Math.round(pct);
+          splitLibSlot.style.height = state.splitTopPct + "%";
+        }
+        if (draggingV) {
+          const shell = document.querySelector(".view-panel.active .explorer-split");
+          if (shell) {
+            const rect = shell.getBoundingClientRect();
+            const w = Math.max(150, Math.min(420, Math.round(e.clientX - rect.left)));
+            state.treeWidthPx = w;
+            const pane = shell.querySelector(".explorer-tree-pane");
+            if (pane) pane.style.width = w + "px";
+          }
+        }
+      });
+
+      window.addEventListener("mouseup", () => {
+        if (seeking) { seeking = false; setStatus(`Seeked to ${fmtTime(state.elapsedSec)}`); }
+        if (draggingH) { draggingH = false; hResizer.classList.remove("dragging"); }
+        if (draggingV) { draggingV = false; document.querySelectorAll(".v-resizer").forEach((r) => r.classList.remove("dragging")); }
+      });
+
+      volSlider.addEventListener("input", () => {
+        state.volume = Number(volSlider.value);
+        if (state.volume > 0 && state.muted) state.muted = false;
+        renderTransport();
+      });
+      btnMute.addEventListener("click", () => {
+        state.muted = !state.muted;
+        setStatus(state.muted ? "Audio muted" : `Volume ${state.volume}%`);
+        renderTransport();
+      });
+
+      channelStrip.addEventListener("click", (e) => {
+        const btn = e.target.closest(".ch-btn");
+        if (!btn) return;
+        const ch = state.channels.find((c) => c.id === Number(btn.dataset.ch));
+        if (!ch) return;
+        if (btn.dataset.act === "mute") ch.muted = !ch.muted;
+        if (btn.dataset.act === "solo") ch.solo = !ch.solo;
+        renderDeck();
+      });
+
+      document.querySelectorAll(".seg-group").forEach((grp) => {
+        grp.addEventListener("click", (e) => {
+          const btn = e.target.closest(".seg-btn");
+          if (!btn) return;
+          grp.querySelectorAll(".seg-btn").forEach((b) => b.classList.remove("active"));
+          btn.classList.add("active");
+          state.dsp[grp.dataset.dsp] = btn.dataset.val;
+          setStatus(`DSP ${grp.dataset.dsp.toUpperCase()} set to ${btn.dataset.val}`);
+          renderTransport();
+        });
+      });
+
+      document.getElementById("sepSlider").addEventListener("input", (e) => {
+        state.dsp.sep = Number(e.target.value);
+        document.getElementById("sepVal").textContent = state.dsp.sep + "%";
+        renderTransport();
+      });
+
+      document.getElementById("tempoSlider").addEventListener("input", (e) => {
+        state.dsp.tempo = Number(e.target.value);
+        document.getElementById("tempoVal").textContent = (state.dsp.tempo / 100).toFixed(2) + "×";
+      });
+
+      document.querySelectorAll(".insp-tab").forEach((tab) => {
+        tab.addEventListener("click", () => {
+          document.querySelectorAll(".insp-tab").forEach((t) => t.classList.remove("active"));
+          tab.classList.add("active");
+          state.inspTab = tab.dataset.insp;
+          renderDeck();
+        });
+      });
+
+      /* Workspace Delegated Events (Explorer + Playlist) */
+      document.querySelector(".workspace-body").addEventListener("mousedown", (e) => {
+        const vr = e.target.closest("[data-vresizer]");
+        if (vr) {
+          draggingV = true;
+          vr.classList.add("dragging");
+        }
+      });
+
+      document.querySelector(".workspace-body").addEventListener("click", (e) => {
+        /* Explorer tree twisty toggle */
+        const twist = e.target.closest("[data-ftree-toggle]");
+        if (twist && twist.textContent.trim()) {
+          const node = NODE_BY_ID.get(twist.dataset.ftreeToggle);
+          if (node) {
+            node.expanded = !node.expanded;
+            renderWorkspaceLists();
+          }
+          return;
+        }
+
+        /* Explorer tree folder selection */
+        const frow = e.target.closest("[data-ftree-select]");
+        if (frow) {
+          selectExplorerFolder(frow.dataset.ftreeSelect);
+          return;
+        }
+
+        /* Root jump chip */
+        const rootJump = e.target.closest("[data-root-jump]");
+        if (rootJump) {
+          selectExplorerFolder(rootJump.dataset.rootJump);
+          return;
+        }
+
+        if (e.target.closest("[data-lib-act='add-root']")) {
+          setStatus("Opens 40%×70% Folder Picker portal to pin a music root into mod.toml");
+          return;
+        }
+
+        /* Breadcrumb click */
+        const crumb = e.target.closest("[data-crumb-id]");
+        if (crumb) {
+          selectExplorerFolder(crumb.dataset.crumbId);
+          return;
+        }
+
+        /* Narrow tree toggle */
+        if (e.target.closest("[data-toggle-tree]")) {
+          state.showNarrowTree = !state.showNarrowTree;
+          renderWorkspaceLists();
+          return;
+        }
+
+        /* Engine filter pill */
+        const engPill = e.target.closest("[data-eng]");
+        if (engPill) {
+          state.libEngine = engPill.dataset.eng;
+          setStatus(`Library engine filter: ${state.libEngine}`);
+          renderWorkspaceLists();
+          return;
+        }
+
+        /* Batch dir/archive play or add */
+        const dPlay = e.target.closest("[data-dir-play]");
+        if (dPlay) { appendDirOrArchive(dPlay.dataset.dirPlay, true); return; }
+
+        const dAdd = e.target.closest("[data-dir-add]");
+        if (dAdd) { appendDirOrArchive(dAdd.dataset.dirAdd, false); return; }
+
+        /* Flat track play / add */
+        const lPlay = e.target.closest("[data-lib-play]");
+        if (lPlay) {
+          const tr = TRACK_BY_ID.get(lPlay.dataset.libPlay);
+          if (tr) appendAndPlayTrack(tr);
+          return;
+        }
+
+        const lAdd = e.target.closest("[data-lib-add]");
+        if (lAdd) {
+          const tr = TRACK_BY_ID.get(lAdd.dataset.libAdd);
+          if (tr) enqueueTrack(tr);
+          return;
+        }
+
+        /* Playlist toolbar actions */
+        const plAct = e.target.closest("[data-pl-act]");
+        if (plAct) {
+          const act = plAct.dataset.plAct;
+          if (act === "add-demo") {
+            const unqueued = Array.from(TRACK_BY_ID.values()).find((t) => !state.playlist.some((p) => p.id === t.id));
+            if (unqueued) enqueueTrack(unqueued);
+            else setStatus("All sample tracks are already queued");
+          } else if (act === "add-dir") {
+            appendDirOrArchive(state.selectedFolderId, false);
+          } else if (act === "rem") {
+            if (state.playlist.length > 0 && state.selectedPlIndex >= 0 && state.selectedPlIndex < state.playlist.length) {
+              const removed = state.playlist.splice(state.selectedPlIndex, 1)[0];
+              if (state.playingIndex === state.selectedPlIndex) state.playingIndex = Math.min(0, state.playlist.length - 1);
+              else if (state.playingIndex > state.selectedPlIndex) state.playingIndex--;
+              state.selectedPlIndex = Math.max(0, Math.min(state.selectedPlIndex, state.playlist.length - 1));
+              setStatus(`Removed from queue: ${removed.title}`);
+              renderTransport();
+              renderWorkspaceLists();
+            }
+          } else if (act === "clr") {
+            state.playlist = [];
+            state.playingIndex = -1;
+            state.selectedPlIndex = -1;
+            state.isPlaying = false;
+            state.isStopped = true;
+            setStatus("Playlist cleared");
+            renderTransport();
+            renderWorkspaceLists();
+          } else if (act === "shuffle") {
+            const cur = currentTrack();
+            for (let i = state.playlist.length - 1; i > 0; i--) {
+              const j = Math.floor(Math.random() * (i + 1));
+              [state.playlist[i], state.playlist[j]] = [state.playlist[j], state.playlist[i]];
+            }
+            if (cur) state.playingIndex = state.playlist.findIndex((t) => t.id === cur.id);
+            setStatus("Playlist shuffled");
+            renderTransport();
+            renderWorkspaceLists();
+          }
+          return;
+        }
+
+        const plPlay = e.target.closest("[data-pl-row-play]");
+        if (plPlay) { playPlaylistIndex(Number(plPlay.dataset.plRowPlay)); return; }
+
+        const plDel = e.target.closest("[data-pl-row-del]");
+        if (plDel) {
+          const idx = Number(plDel.dataset.plRowDel);
+          const removed = state.playlist.splice(idx, 1)[0];
+          if (state.playingIndex === idx) state.playingIndex = state.playlist.length ? Math.min(idx, state.playlist.length - 1) : -1;
+          else if (state.playingIndex > idx) state.playingIndex--;
+          state.selectedPlIndex = Math.max(0, Math.min(state.selectedPlIndex, state.playlist.length - 1));
+          setStatus(`Removed: ${removed.title}`);
+          renderTransport();
+          renderWorkspaceLists();
+          return;
+        }
+
+        const plRow = e.target.closest(".pl-row");
+        if (plRow) {
+          state.selectedPlIndex = Number(plRow.dataset.plIdx);
+          renderWorkspaceLists();
+        }
+      });
+
+      document.querySelector(".workspace-body").addEventListener("dblclick", (e) => {
+        const drill = e.target.closest("[data-drill-id]");
+        if (drill) {
+          selectExplorerFolder(drill.dataset.drillId);
+          return;
+        }
+        const trackRow = e.target.closest(".exp-row[data-track-id]");
+        if (trackRow) {
+          const tr = TRACK_BY_ID.get(trackRow.dataset.trackId);
+          if (tr) appendAndPlayTrack(tr);
+          return;
+        }
+        const plRow = e.target.closest(".pl-row");
+        if (plRow) {
+          playPlaylistIndex(Number(plRow.dataset.plIdx));
+        }
+      });
+
+      document.querySelector(".workspace-body").addEventListener("input", (e) => {
+        if (e.target.matches("[data-pl-filter]")) {
+          state.plFilter = e.target.value;
+          renderWorkspaceLists();
+        } else if (e.target.matches("[data-lib-search]")) {
+          state.libSearch = e.target.value;
+          renderWorkspaceLists();
+        }
+      });
+
+      window.addEventListener("keydown", (e) => {
+        const tag = document.activeElement ? document.activeElement.tagName : "";
+        if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+
+        if (e.key === "1") { switchView("deck"); }
+        else if (e.key === "2") { switchView("playlist"); }
+        else if (e.key === "3") { switchView("library"); }
+        else if (e.key === "4") { switchView("split"); }
+        else if (e.key === " ") {
+          e.preventDefault();
+          togglePlayPause();
+        } else if (e.altKey && e.key === "ArrowLeft") {
+          e.preventDefault();
+          stepSubsong(-1);
+        } else if (e.altKey && e.key === "ArrowRight") {
+          e.preventDefault();
+          stepSubsong(1);
+        }
+      });
+
+      /* =======================================================================
+         ANIMATION LOOP
+         ======================================================================= */
+      setInterval(() => {
+        if (!state.isPlaying || state.isStopped) return;
+        const tr = currentTrack();
+        if (!tr) return;
+        state.elapsedSec++;
+        if (state.elapsedSec >= tr.durSec) {
+          if (state.loopMode === "LOOP") state.elapsedSec = 0;
+          else { stepTrack(1); return; }
+        }
+        npTime.innerHTML = `${fmtTime(state.elapsedSec)} <span>/ ${fmtTime(tr.durSec)}</span>`;
+        const pct = tr.durSec > 0 ? Math.min(100, (state.elapsedSec / tr.durSec) * 100) : 0;
+        seekFill.style.width = pct.toFixed(1) + "%";
+      }, 1000);
+
+      let phase = 0;
+      const fftHeights = new Array(16).fill(0.08);
+
+      function drawVisuals() {
+        const active = state.isPlaying && !state.isStopped && !state.muted;
+        const speedMul = state.dsp.tempo / 100;
+        const accent = getComputedStyle(document.documentElement).getPropertyValue("--metro-accent").trim() || "#0078d4";
+        if (active) phase += 0.085 * speedMul;
+
+        state.channels.forEach((ch, idx) => {
+          const audible = active && isChannelAudible(ch);
+          const raw = audible
+            ? 0.28 + 0.52 * Math.abs(Math.sin(phase * (1.2 + idx * 0.43) + idx * 1.7)) * (state.volume / 100)
+            : 0.04;
+          ch.level = ch.level * 0.72 + raw * 0.28;
+          const pct = Math.min(100, Math.round(ch.level * 100)) + "%";
+          const mvu = document.getElementById("mvu" + idx);
+          if (mvu) mvu.style.height = pct;
+          const chFill = document.getElementById("chFill" + ch.id);
+          if (chFill) chFill.style.width = pct;
+        });
+
+        if (state.activeView === "deck") {
+          const sw = scopeCanvas.clientWidth || 400;
+          const sh = scopeCanvas.clientHeight || 120;
+          if (scopeCanvas.width !== sw) scopeCanvas.width = sw;
+          if (scopeCanvas.height !== sh) scopeCanvas.height = sh;
+
+          const sctx = scopeCanvas.getContext("2d");
+          sctx.fillStyle = "#0a0a0a";
+          sctx.fillRect(0, 0, sw, sh);
+          sctx.strokeStyle = "#181818";
+          sctx.lineWidth = 1;
+          sctx.beginPath();
+          sctx.moveTo(0, sh / 2);
+          sctx.lineTo(sw, sh / 2);
+          sctx.stroke();
+
+          const ampGain = active ? (state.volume / 100) : 0.02;
+          sctx.strokeStyle = "#00d8f0";
+          sctx.lineWidth = 1.6;
+          sctx.beginPath();
+          for (let x = 0; x < sw; x++) {
+            const t = (x / sw) * Math.PI * 6;
+            const yNorm = Math.sin(t * 2 + phase * 3.1) * 0.48 + Math.sin(t * 5.2 - phase * 2.0) * 0.25;
+            const y = sh / 2 + yNorm * (sh * 0.38) * ampGain;
+            if (x === 0) sctx.moveTo(x, y);
+            else sctx.lineTo(x, y);
+          }
+          sctx.stroke();
+
+          const fw = fftCanvas.clientWidth || 400;
+          const fh = fftCanvas.clientHeight || 120;
+          if (fftCanvas.width !== fw) fftCanvas.width = fw;
+          if (fftCanvas.height !== fh) fftCanvas.height = fh;
+
+          const fctx = fftCanvas.getContext("2d");
+          fctx.fillStyle = "#0a0a0a";
+          fctx.fillRect(0, 0, fw, fh);
+
+          const bands = 16;
+          const gap = 4;
+          const bw = Math.max(4, Math.floor((fw - gap * (bands + 1)) / bands));
+          for (let i = 0; i < bands; i++) {
+            const target = active
+              ? Math.max(0.08, Math.min(0.95, (0.78 - i * 0.032) * Math.abs(Math.sin(phase * 1.4 + i * 0.65)) + 0.18 * Math.cos(phase * 2.7 + i)))
+              : 0.04;
+            fftHeights[i] = fftHeights[i] * 0.78 + target * 0.22;
+            const barH = Math.round(fftHeights[i] * (fh - 14));
+            const x = gap + i * (bw + gap);
+            const y = fh - barH - 6;
+            fctx.fillStyle = fftHeights[i] > 0.72 ? "#00d8f0" : accent;
+            fctx.fillRect(x, y, bw, barH);
+          }
+        }
+
+        requestAnimationFrame(drawVisuals);
+      }
+
+      /* =======================================================================
+         INITIAL BOOT
+         ======================================================================= */
+      applyLayoutWidth(1070, "75% VERTICAL SPLIT");
+      renderTransport();
+      renderWorkspaceLists();
+      requestAnimationFrame(drawVisuals);
+    })();
+  </script>
+</body>
+</html>

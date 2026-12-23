@@ -8,6 +8,7 @@
 #include "../src/mod/mod_audio.h"
 #include "../src/mod/mod_archive.h"
 #include "../src/mod/mod_playlist.h"
+#include "../src/mod/mod_library_model.h"
 
 /* Build a minimal valid 4-channel ProTracker M.K. module in memory */
 static GBytes *
@@ -1396,6 +1397,137 @@ test_audio_shutdown_under_load(void)
     kajo_mod_audio_free(audio);
     g_assert_cmpint(g_atomic_int_get(&ctx.destroy_count), ==, 2);
 }
+static void
+test_library_lazy_dir_and_archive(void)
+{
+    gchar *tmp_dir = g_dir_make_tmp("kajo-mod-libmodel-XXXXXX", NULL);
+    g_assert_nonnull(tmp_dir);
+
+    g_autofree gchar *sub_dir = g_build_filename(tmp_dir, "SubFolder", NULL);
+    g_assert_cmpint(g_mkdir_with_parents(sub_dir, 0755), ==, 0);
+
+    /* Nested file inside SubFolder must NOT appear in non-recursive root scan */
+    g_autofree gchar *nested_mod = g_build_filename(sub_dir, "mod.nested_ignored", NULL);
+    g_assert_true(g_file_set_contents(nested_mod, "M.K.", 4, NULL));
+
+    g_autofree gchar *nfo_file = g_build_filename(tmp_dir, "PACK.NFO", NULL);
+    g_autofree gchar *comp_file = g_build_filename(tmp_dir, "smpl.turrican2", NULL);
+    g_autofree gchar *unknown_file = g_build_filename(tmp_dir, "notes.bin", NULL);
+    g_autofree gchar *mod_file = g_build_filename(tmp_dir, "mod.doskpop", NULL);
+    g_autofree gchar *sid_file = g_build_filename(tmp_dir, "Monty.sid", NULL);
+    g_autofree gchar *cus_file = g_build_filename(tmp_dir, "turrican.cus", NULL);
+    g_autofree gchar *cust_file = g_build_filename(tmp_dir, "beast.cust", NULL);
+    g_autofree gchar *custom_file = g_build_filename(tmp_dir, "wings.custom", NULL);
+    g_assert_true(g_file_set_contents(nfo_file, "info", 4, NULL));
+    g_assert_true(g_file_set_contents(comp_file, "pcm", 3, NULL));
+    g_assert_true(g_file_set_contents(unknown_file, "raw", 3, NULL));
+    g_assert_true(g_file_set_contents(mod_file, "mod", 3, NULL));
+    g_assert_true(g_file_set_contents(sid_file, "PSID", 4, NULL));
+    g_assert_true(g_file_set_contents(cus_file, "CUS", 3, NULL));
+    g_assert_true(g_file_set_contents(cust_file, "CUST", 4, NULL));
+    g_assert_true(g_file_set_contents(custom_file, "CUSTOM", 6, NULL));
+
+    g_assert_cmpint(kajo_mod_probe_filename("turrican.cus", NULL), ==, KAJO_MOD_ENGINE_UADE);
+    g_assert_cmpint(kajo_mod_probe_filename("turrican.cust", NULL), ==, KAJO_MOD_ENGINE_UADE);
+    g_assert_cmpint(kajo_mod_probe_filename("turrican.custom", NULL), ==, KAJO_MOD_ENGINE_UADE);
+    g_assert_cmpint(kajo_mod_probe_filename("custom.turrican", NULL), ==, KAJO_MOD_ENGINE_UADE);
+    g_assert_cmpint(kajo_mod_probe_filename("SONG.CUS", NULL), ==, KAJO_MOD_ENGINE_UADE);
+    g_assert_cmpint(kajo_mod_probe_filename("Monty_on_the_Run.sid", NULL), ==, KAJO_MOD_ENGINE_SIDPLAYFP);
+    g_assert_cmpint(kajo_mod_probe_filename("sid.amiga_tune", NULL), ==, KAJO_MOD_ENGINE_UADE);
+    g_assert_cmpint(kajo_mod_probe_filename("song.mus", NULL), ==, KAJO_MOD_ENGINE_SIDPLAYFP);
+    if (g_file_test("/usr/share/uade/eagleplayer.conf", G_FILE_TEST_EXISTS)) {
+        g_assert_cmpint(kajo_mod_probe_filename("deltamusic.dm2", NULL), ==, KAJO_MOD_ENGINE_UADE);
+        g_assert_cmpint(kajo_mod_probe_filename("future.fp", NULL), ==, KAJO_MOD_ENGINE_UADE);
+    }
+
+    const char diz[] = "Archive NFO Notes";
+    g_autofree gchar *arch_path = create_test_tar_gz(
+        tmp_dir, "pack.tar.gz",
+        "dir/mdat.track1", "dir/mdat.track2",
+        "dir/smpl.track1", "dir/README.NFO", diz, strlen(diz));
+
+    g_autoptr(GError) err = NULL;
+    g_autoptr(GPtrArray) entries = kajo_mod_library_list_dir(tmp_dir, NULL, &err);
+    g_assert_no_error(err);
+    g_assert_nonnull(entries);
+    /* Expect: SubFolder (DIR), pack.tar.gz (ARCHIVE), then 5 files sorted case-insensitively */
+    g_assert_cmpuint(entries->len, ==, 7);
+
+    KajoModLibEntry *e0 = g_ptr_array_index(entries, 0);
+    KajoModLibEntry *e1 = g_ptr_array_index(entries, 1);
+    g_assert_cmpint(e0->kind, ==, KAJO_MOD_LIB_DIR);
+    g_assert_cmpstr(e0->name, ==, "SubFolder");
+    g_assert_cmpint(e1->kind, ==, KAJO_MOD_LIB_ARCHIVE);
+    g_assert_cmpstr(e1->name, ==, "pack.tar.gz");
+    g_assert_cmpint(((KajoModLibEntry *)g_ptr_array_index(entries, 2))->kind, ==, KAJO_MOD_LIB_FILE);
+
+    /* Container-only listing for Explorer left tree: strictly DIR + ARCHIVE */
+    g_autoptr(GPtrArray) containers = kajo_mod_library_list_containers(tmp_dir, NULL, &err);
+    g_assert_no_error(err);
+    g_assert_nonnull(containers);
+    g_assert_cmpuint(containers->len, ==, 2);
+    g_assert_cmpint(((KajoModLibEntry *)g_ptr_array_index(containers, 0))->kind, ==, KAJO_MOD_LIB_DIR);
+    g_assert_cmpstr(((KajoModLibEntry *)g_ptr_array_index(containers, 0))->name, ==, "SubFolder");
+    g_assert_cmpint(((KajoModLibEntry *)g_ptr_array_index(containers, 1))->kind, ==, KAJO_MOD_LIB_ARCHIVE);
+    g_assert_cmpstr(((KajoModLibEntry *)g_ptr_array_index(containers, 1))->name, ==, "pack.tar.gz");
+
+    /* Header-only archive member listing */
+    g_autoptr(GPtrArray) members = kajo_mod_library_list_archive(arch_path, NULL, &err);
+    g_assert_no_error(err);
+    g_assert_nonnull(members);
+    g_assert_cmpuint(members->len, ==, 2);
+
+    KajoModLibEntry *m0 = g_ptr_array_index(members, 0);
+    KajoModLibEntry *m1 = g_ptr_array_index(members, 1);
+    g_assert_cmpint(m0->kind, ==, KAJO_MOD_LIB_ARCHIVE_MEMBER);
+    g_assert_cmpint(m1->kind, ==, KAJO_MOD_LIB_ARCHIVE_MEMBER);
+    g_assert_cmpstr(m0->path, ==, arch_path);
+    g_assert_nonnull(m0->nfo);
+    g_assert_true(m0->nfo == m1->nfo);
+    g_assert_cmpstr(m0->nfo->text, ==, diz);
+
+    g_unlink(nested_mod);
+    g_rmdir(sub_dir);
+    g_unlink(nfo_file);
+    g_unlink(comp_file);
+    g_unlink(unknown_file);
+    g_unlink(mod_file);
+    g_unlink(sid_file);
+    g_unlink(cus_file);
+    g_unlink(cust_file);
+    g_unlink(custom_file);
+    g_unlink(arch_path);
+    g_rmdir(tmp_dir);
+    g_free(tmp_dir);
+}
+
+static void
+test_playlist_shuffle_and_find(void)
+{
+    g_autoptr(KajoModPlaylist) pl = kajo_mod_playlist_new();
+    g_autoptr(KajoModNfo) nfo = kajo_mod_nfo_new("INFO.NFO", "Shared text");
+
+    kajo_mod_playlist_append_item(pl,
+        kajo_mod_playlist_item_new_file("/music/a.mod", KAJO_MOD_ENGINE_UADE, NULL));
+    kajo_mod_playlist_append_item(pl,
+        kajo_mod_playlist_item_new_file("/music/b.sid", KAJO_MOD_ENGINE_SIDPLAYFP, NULL));
+    kajo_mod_playlist_append_item(pl,
+        kajo_mod_playlist_item_new_archive_member("/music/pack.lha", "mdat.t1", KAJO_MOD_ENGINE_UADE, nfo));
+    kajo_mod_playlist_append_item(pl,
+        kajo_mod_playlist_item_new_file("/music/c.xm", KAJO_MOD_ENGINE_OPENMPT, NULL));
+
+    g_assert_cmpint(kajo_mod_playlist_find_file(pl, "/music/b.sid"), ==, 1);
+    g_assert_cmpint(kajo_mod_playlist_find_file(pl, "/music/missing.mod"), ==, -1);
+    g_assert_cmpint(kajo_mod_playlist_find_archive_member(pl, "/music/pack.lha", "mdat.t1"), ==, 2);
+
+    const KajoModPlaylistItem *active_item = g_ptr_array_index(pl->items, 2);
+    int active_idx = 2;
+    kajo_mod_playlist_shuffle(pl, &active_idx);
+    g_assert_cmpint(active_idx, >=, 0);
+    g_assert_cmpint(active_idx, <, (int)pl->items->len);
+    g_assert_true(g_ptr_array_index(pl->items, (guint)active_idx) == active_item);
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -1414,5 +1546,7 @@ main(int argc, char *argv[])
     g_test_add_func("/mod/audio/seek-and-dsp-coalescing", test_audio_seek_and_dsp_coalescing);
     g_test_add_func("/mod/audio/async-open-and-subsong-generation-filtering", test_audio_async_open_and_subsong_generation_filtering);
     g_test_add_func("/mod/audio/shutdown-under-load", test_audio_shutdown_under_load);
+    g_test_add_func("/mod/library/lazy-dir-and-archive-listing", test_library_lazy_dir_and_archive);
+    g_test_add_func("/mod/playlist/shuffle-and-find", test_playlist_shuffle_and_find);
     return g_test_run();
 }
