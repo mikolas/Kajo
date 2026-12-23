@@ -2556,6 +2556,7 @@
         <a class="gallery-nav-link" href="#sec-mod-player"><span>13</span>RETRO MUSIC DECK</a>
         <a class="gallery-nav-link" href="#sec-web-browser"><span>14</span>KAJO WEB BROWSER</a>
         <a class="gallery-nav-link" href="#sec-viewer"><span>15</span>KAJO VIEWER</a>
+        <a class="gallery-nav-link" href="#sec-amiga"><span>16</span>KAJO AMIGA</a>
       </div>
     </nav>
   </header>
@@ -2637,8 +2638,8 @@
             <!-- Canvas (Tier 0) -->
             <div style="padding:14px 16px; background:var(--metro-surface-0); display:grid; grid-template-columns:repeat(auto-fit, minmax(220px, 1fr)); gap:12px;">
               <div style="background:var(--metro-surface-3); border:1px solid var(--metro-border); border-left:3px solid var(--metro-accent); padding:8px 12px; font-size:11px;">
-                <strong style="font-family:var(--font-mono);">3 BREAKPOINTS (min-width &lt;= 460px)</strong><br/>
-                <span style="color:var(--metro-fg-secondary);">&ge;960px Wide · 640–959px .compact-hdr · &lt;640px .narrow-col</span>
+                <strong style="font-family:var(--font-mono);">4 WIDTH TIERS (S / M / L / XL · P0–P4 REFLOW)</strong><br/>
+                <span style="color:var(--metro-fg-secondary);">S 460–639 (.col-s) · M 640–959 (.col-m) · L 960–1399 (.col-l) · XL &ge;1400 (.col-xl)</span>
               </div>
               <div style="background:var(--metro-urgent-bg); border:1px solid var(--metro-urgent-border); border-left:3px solid var(--metro-urgent); padding:8px 12px; font-size:11px;">
                 <strong style="font-family:var(--font-mono); color:var(--metro-urgent-text);">GLOBAL KEYS</strong><br/>
@@ -2655,6 +2656,114 @@
 
           <div class="specimen-note">
             Reference rules: <code>docs/design_system.md §2.2, §4–§8</code> and <code>data/defaults/styles/05-chrome.css</code>. Verify manifest/GResource/radius parity with <code>./scripts/audit.sh design</code>.
+          </div>
+        </div>
+
+        <!-- SPECIMEN 00-B: INTERACTIVE 4-TIER COLUMN-WIDTH SCALABILITY & P0-P4 PRIORITY SIMULATOR -->
+        <div class="specimen-box">
+          <div class="specimen-box-header">
+            <span class="specimen-box-title">COLUMN-WIDTH SCALABILITY (S / M / L / XL) &amp; P0–P4 PRIORITY REFLOW SIMULATOR</span>
+            <div class="tag-cluster">
+              <span class="gtk-class-tag" data-copy=".col-s">.col-s</span>
+              <span class="gtk-class-tag" data-copy=".col-m">.col-m</span>
+              <span class="gtk-class-tag" data-copy=".col-l">.col-l</span>
+              <span class="gtk-class-tag" data-copy=".col-xl">.col-xl</span>
+              <span class="gtk-class-tag" data-copy=".kajo-overflow-btn">.kajo-overflow-btn</span>
+            </div>
+          </div>
+
+          <div style="display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px;">
+            <div id="dsTierGroup" class="segmented-group" style="margin:0;">
+              <button class="kajo-btn" data-tier="xl">XL &ge;1400 (UW 1/2 · Full)</button>
+              <button class="kajo-btn active" data-tier="l">L 960–1399 (2/3 · UW 1/3)</button>
+              <button class="kajo-btn" data-tier="m">M 640–959 (1/2 Laptop)</button>
+              <button class="kajo-btn" data-tier="s">S 460–639 (1/3 Laptop)</button>
+            </div>
+            <div id="dsClassGroup" class="segmented-group" style="margin:0;">
+              <button class="kajo-btn active" data-appclass="A">CLASS A: SIDEKICK (Files/Mod/Settings)</button>
+              <button class="kajo-btn" data-appclass="C">CLASS C: STUDIO (IDE/Amiga)</button>
+            </div>
+          </div>
+
+          <div style="overflow-x:auto; padding:8px; background:#0b0b0b; border:1px solid var(--metro-border);">
+            <div id="dsScaleFrame" style="width:960px; max-width:100%; margin:0 auto; border:1px solid var(--metro-accent); background:var(--metro-surface-bg); transition:width 120ms linear;">
+              <!-- Header Bar (36px single row across ALL tiers) -->
+              <div id="dsHdrBar" style="min-height:36px; padding:4px 10px; background:var(--metro-surface-3); border-bottom:1px solid var(--metro-border); display:flex; align-items:center; justify-content:space-between; gap:6px; overflow:hidden;">
+                <div style="display:flex; align-items:center; gap:6px; min-width:0;">
+                  <button class="kajo-btn files-nav-btn active" id="dsBtnSidebar" style="min-width:26px; min-height:26px; padding:2px 8px;" title="[P1] Sidebar (Ctrl+B)">☰</button>
+                  <span id="dsTitle" style="font-family:var(--font-mono); font-size:13px; font-weight:700; letter-spacing:1.2px; color:var(--metro-fg-primary); white-space:nowrap;">KAJO APP</span>
+                  <span id="dsTierBadge" class="shell-popover-badge accent">L · .col-l · 1070px</span>
+                  <button class="kajo-btn files-nav-btn" style="min-width:26px; min-height:26px; padding:2px 6px;" title="[P1] Back">←</button>
+                  <button class="kajo-btn files-nav-btn" style="min-width:26px; min-height:26px; padding:2px 6px;" title="[P1] Forward">→</button>
+                </div>
+                <div style="display:flex; align-items:center; gap:4px; min-width:0;">
+                  <input id="dsSearchInput" type="text" readonly placeholder="[P1] Filter (Ctrl+F)…" style="width:180px; min-height:26px; padding:2px 8px; background:var(--metro-surface-1); border:1px solid var(--metro-border-strong); color:var(--metro-fg-primary); font-family:var(--font-mono); font-size:11px;" />
+                  <button id="dsSearchIconBtn" class="kajo-btn files-nav-btn" style="display:none; min-width:26px; min-height:26px; padding:2px 8px;" title="[P1] Open Find Bar (Ctrl+F)">⌕</button>
+                </div>
+                <div style="display:flex; align-items:center; gap:5px; flex-shrink:0;">
+                  <button id="dsSecondaryBtn" class="kajo-btn files-nav-btn" style="min-height:26px; padding:2px 8px;" title="[P3] Secondary tool">⇄ SORT</button>
+                  <button id="dsInspectorBtn" class="kajo-btn files-nav-btn" style="min-height:26px; padding:2px 8px;" title="[P2] Inspector (Ctrl+I)">ⓘ INSPECT</button>
+                  <button id="dsOverflowBtn" class="kajo-btn files-nav-btn" style="display:none; min-width:26px; min-height:26px; padding:2px 6px;" title="[P3] Overflow Menu (P3 controls)">⋯</button>
+                  <button id="dsFloatBtn" class="kajo-btn files-nav-btn" style="min-height:26px; padding:2px 8px;" title="[P0] Float / Tile">🗗 FLOAT / TILE</button>
+                  <button class="kajo-btn settings-close-btn" style="min-width:26px; min-height:26px; padding:0 6px;" title="[P0] Close (Ctrl+Q)">✕</button>
+                </div>
+              </div>
+
+              <!-- Workspace Body -->
+              <div id="dsWorkspace" style="min-height:175px; background:var(--metro-surface-0); display:flex;">
+                <div id="dsSidebarPane" style="width:170px; flex-shrink:0; background:var(--metro-surface-bg); border-right:1px solid var(--metro-border); padding:10px; font-family:var(--font-mono); font-size:11px;">
+                  <div style="color:var(--metro-fg-dim); margin-bottom:6px;">[P2] SIDEBAR (Ctrl+B)</div>
+                  <div style="padding:3px 6px; background:rgba(0,120,212,0.22); border-left:3px solid var(--metro-accent); color:#fff;">Places / Project Tree</div>
+                  <div style="padding:3px 6px; color:var(--metro-fg-secondary);">Pinned Roots</div>
+                </div>
+                <div id="dsMainCol" style="flex:1; min-width:0; display:flex; flex-direction:column;">
+                  <div id="dsPrimaryPane" style="flex:1; padding:10px 12px; font-family:var(--font-mono); font-size:11px;">
+                    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+                      <span style="color:#fff; font-weight:700;">[P0] PRIMARY WORKSPACE CANVAS</span>
+                      <span id="dsModeNote" class="shell-popover-badge accent">2-PANE HORIZONTAL</span>
+                    </div>
+                    <div style="border:1px solid var(--metro-border); background:var(--metro-surface-1);">
+                      <div style="display:flex; gap:10px; padding:4px 8px; background:var(--metro-surface-3); border-bottom:1px solid var(--metro-border); font-size:10px; color:var(--metro-fg-dim);">
+                        <span style="flex:1;">NAME (P0)</span>
+                        <span style="width:62px;">SIZE (P2)</span>
+                        <span id="dsColType" style="width:68px;">TYPE (P3)</span>
+                        <span id="dsColMod" style="width:82px;">MODIFIED (P3)</span>
+                      </div>
+                      <div style="display:flex; gap:10px; padding:5px 8px; font-size:11px; color:var(--metro-fg-bright);">
+                        <span style="flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">src/common/kajo_chrome.c</span>
+                        <span style="width:62px; color:var(--metro-fg-secondary);">18.4 KB</span>
+                        <span id="dsCellType" style="width:68px; color:var(--metro-fg-secondary);">C Source</span>
+                        <span id="dsCellMod" style="width:82px; color:var(--metro-fg-dim);">2m ago</span>
+                      </div>
+                    </div>
+                  </div>
+                  <div id="dsSecondaryStackPane" style="display:none; border-top:2px solid var(--metro-border-subtle); background:var(--metro-surface-1); padding:8px 12px; font-family:var(--font-mono); font-size:11px; color:var(--metro-fg-secondary);">
+                    <strong style="color:var(--metro-fg-primary);">[P2] VERTICAL SPLIT SECONDARY PANE</strong> — Queued list / drawer stacked below at <code>.col-m</code> (&ge; 600px).
+                  </div>
+                </div>
+                <div id="dsInspectorPane" style="width:190px; flex-shrink:0; background:var(--metro-surface-bg); border-left:1px solid var(--metro-border); padding:10px; font-family:var(--font-mono); font-size:11px;">
+                  <div style="color:var(--metro-fg-dim); margin-bottom:6px;">[P2] INSPECTOR (Ctrl+I)</div>
+                  <div style="color:var(--metro-fg-secondary);">Properties / Chips / Diff</div>
+                </div>
+              </div>
+
+              <!-- Footer Status Bar (24px) -->
+              <div style="min-height:24px; padding:2px 10px; background:var(--metro-surface-2); border-top:1px solid var(--metro-border); display:flex; align-items:center; justify-content:space-between; font-family:var(--font-mono); font-size:11px; color:var(--metro-fg-secondary);">
+                <span id="dsStatusLeft">[P0] READY · 1 item</span>
+                <span id="dsStatusHints" style="color:var(--metro-fg-dim);">[P4] Ctrl+Q Quit · Ctrl+B Sidebar · F1 Shortcuts</span>
+              </div>
+            </div>
+          </div>
+
+          <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(220px, 1fr)); gap:10px; font-family:var(--font-mono); font-size:11px;">
+            <div style="background:var(--metro-surface-3); border:1px solid var(--metro-border); padding:8px 10px;">
+              <strong>PRIORITY SHEDDING ORDER</strong><br/>
+              <span style="color:var(--metro-fg-secondary);">P4 Hints (&lt;960) &rarr; P3 Columns/⋯ Overflow (&lt;960/&lt;640) &rarr; P2 Panes/Splits &rarr; P1 Compact Nav &rarr; P0 Survival</span>
+            </div>
+            <div style="background:var(--metro-surface-3); border:1px solid var(--metro-border); padding:8px 10px;">
+              <strong>FOOTPRINT CLASSES (rules.toml)</strong><br/>
+              <span style="color:var(--metro-fg-secondary);">Class A: &ge;460px · Class B (Web): &ge;640px · Class C (IDE/Amiga): min_width_px=960 (Focus Mode at M)</span>
+            </div>
           </div>
         </div>
       </div>
@@ -6018,6 +6127,78 @@
           document.getElementById('modSpeedGroupWrap').classList.toggle('disabled', !p.speedOn);
         });
       });
+    })();
+
+    // Column-Width Scalability (S / M / L / XL) & P0-P4 Simulator (Section 00)
+    (() => {
+      const frame = document.getElementById('dsScaleFrame');
+      if (!frame) return;
+      let curTier = 'l';
+      let curClass = 'A';
+
+      const tiers = {
+        xl: { w: '100%', label: 'XL · .col-xl · 1440px+', compactTitle: false, floatLbl: '🗗 FLOAT / TILE', searchFull: true, overflow: false, p4: true,  sidebar: true,  inspector: true,  vsplit: false, cols: [true, true] },
+        l:  { w: '960px', label: 'L · .col-l · 1070px',   compactTitle: false, floatLbl: '🗗 FLOAT / TILE', searchFull: true, overflow: false, p4: true,  sidebar: true,  inspector: false, vsplit: false, cols: [true, false] },
+        m:  { w: '710px', label: 'M · .col-m · 710px',    compactTitle: false, floatLbl: '🗗',              searchFull: true, overflow: false, p4: false, sidebar: false, inspector: false, vsplit: true,  cols: [false, false] },
+        s:  { w: '480px', label: 'S · .col-s · 480px',    compactTitle: true,  floatLbl: '🗗',              searchFull: false, overflow: true, p4: false, sidebar: false, inspector: false, vsplit: false, cols: [false, false] },
+      };
+
+      function renderScalability() {
+        const t = tiers[curTier];
+        frame.style.width = t.w;
+        document.getElementById('dsHdrBar').style.padding = (curTier === 'm' || curTier === 's') ? '4px 6px' : '4px 10px';
+        document.getElementById('dsTitle').textContent = t.compactTitle ? 'APP' : 'KAJO APP';
+        document.getElementById('dsTierBadge').textContent = t.label;
+        document.getElementById('dsFloatBtn').textContent = t.floatLbl;
+
+        document.getElementById('dsSearchInput').style.display = t.searchFull ? '' : 'none';
+        document.getElementById('dsSearchIconBtn').style.display = t.searchFull ? 'none' : '';
+        document.getElementById('dsSecondaryBtn').style.display = t.overflow ? 'none' : '';
+        document.getElementById('dsInspectorBtn').style.display = (curTier === 's') ? 'none' : '';
+        document.getElementById('dsOverflowBtn').style.display = t.overflow ? '' : 'none';
+
+        const showSidebar = (curClass === 'A') ? t.sidebar : (curTier === 'xl' || curTier === 'l');
+        const showInsp = (curClass === 'A') ? t.inspector : (curTier === 'xl');
+        const showVSplit = (curClass === 'A') && t.vsplit;
+        document.getElementById('dsSidebarPane').style.display = showSidebar ? '' : 'none';
+        document.getElementById('dsInspectorPane').style.display = showInsp ? '' : 'none';
+        document.getElementById('dsSecondaryStackPane').style.display = showVSplit ? '' : 'none';
+        document.getElementById('dsBtnSidebar').classList.toggle('active', showSidebar);
+
+        document.getElementById('dsColType').style.display = t.cols[0] ? '' : 'none';
+        document.getElementById('dsCellType').style.display = t.cols[0] ? '' : 'none';
+        document.getElementById('dsColMod').style.display = t.cols[1] ? '' : 'none';
+        document.getElementById('dsCellMod').style.display = t.cols[1] ? '' : 'none';
+
+        document.getElementById('dsStatusHints').style.display = t.p4 ? '' : 'none';
+        const note = document.getElementById('dsModeNote');
+        if (curClass === 'C' && curTier === 'm') note.textContent = 'FOCUS EDITOR MODE · M (P2 COLLAPSED)';
+        else if (curClass === 'C' && curTier === 's') note.textContent = 'SINGLE PANE · STUDIO MIN RECOMMENDED L (>=960px)';
+        else if (curTier === 'xl') note.textContent = '3-PANE HORIZONTAL STUDIO';
+        else if (curTier === 'l') note.textContent = '2-PANE HORIZONTAL';
+        else if (curTier === 'm') note.textContent = 'VERTICAL SPLIT (>=600px)';
+        else note.textContent = '1-PANE SIDEKICK + ⋯ OVERFLOW';
+      }
+
+      document.querySelectorAll('#dsTierGroup .kajo-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          document.querySelectorAll('#dsTierGroup .kajo-btn').forEach((b) => b.classList.remove('active'));
+          btn.classList.add('active');
+          curTier = btn.dataset.tier;
+          renderScalability();
+        });
+      });
+
+      document.querySelectorAll('#dsClassGroup .kajo-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          document.querySelectorAll('#dsClassGroup .kajo-btn').forEach((b) => b.classList.remove('active'));
+          btn.classList.add('active');
+          curClass = btn.dataset.appclass;
+          renderScalability();
+        });
+      });
+
+      renderScalability();
     })();
   </script>
 </body>

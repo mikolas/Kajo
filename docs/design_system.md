@@ -71,8 +71,8 @@ The Kajo Desktop Suite blends **Windows 8/10 Metro** (sharp `0px` geometry, high
 | Element | Canonical Class | Height / Size | Padding | Surface / Border |
 | :--- | :--- | :--- | :--- | :--- |
 | **Window Frame** | `window.kajo-window` | `border-radius: 0px` | `0` | `@metro-surface-bg` / `1px solid @metro-accent` (symmetric) |
-| **Header Bar** | `.kajo-header-bar` | `min-height: 36px` | `4px 10px` (`4px 6px` compact) | `@metro-surface-3` / `border-bottom: 1px solid @metro-border` |
-| **Action Ribbon / Find Bar** | `.kajo-ribbon`, `.kajo-find-bar` | `min-height: 32px` | `4px 10px` | `@metro-surface-2` / `border-bottom: 1px solid @metro-border` |
+| **Header Bar** | `.kajo-header-bar` | `min-height: 36px` | `4px 10px` (`4px 6px` on `.col-m`/`.col-s`) | `@metro-surface-3` / `border-bottom: 1px solid @metro-border` |
+| **Action Ribbon / Find Bar** | `.kajo-ribbon`, `.kajo-find-bar` | `min-height: 32px` | `4px 10px` (`4px 6px` on `.col-m`/`.col-s`) | `@metro-surface-2` / `border-bottom: 1px solid @metro-border` |
 | **Footer Status Bar** | `.kajo-status-bar` | `min-height: 24px` | `2px 10px` | `@metro-surface-2` / `border-top: 1px solid @metro-border` |
 | **Toolbar Button** | `button.kajo-tool-btn` | `min-width: 26px; min-height: 26px` | `2px 8px` | `@metro-surface-4` / `1px solid @metro-border` |
 | **Dense Toolbar Button** | `button.kajo-tool-btn.compact` | `min-width: 22px; min-height: 22px` | `1px 6px` | `@metro-surface-4` / `1px solid @metro-border` |
@@ -80,7 +80,8 @@ The Kajo Desktop Suite blends **Windows 8/10 Metro** (sharp `0px` geometry, high
 | **Danger Button** | `button.kajo-btn-danger` | `min-height: 26px` | `2px 10px` | `@metro-surface-4` / `1px solid @metro-urgent` (`@metro-urgent` fill on `:hover`) |
 | **Window Close Button** | `button.kajo-close-btn` | `min-width: 26px; min-height: 26px` | `0 6px` | Transparent / borderless (`@metro-urgent` bg + `#ffffff` on `:hover`) |
 | **Segmented Toggle** | `.kajo-seg-group` + `button.kajo-seg-btn` | `min-height: 22px` | `2px 8px` | `@metro-surface-0` / `1px solid @metro-border-strong` (`@metro-accent` active) |
-| **Mode Tab** | `.kajo-mode-tabs` + `button.kajo-mode-tab` | `min-height: 32px` | `0 10px` (`0 6px` compact) | `@metro-surface-3` + `2px solid @metro-accent` bottom bar when active |
+| **Overflow Menu Trigger** | `menubutton.kajo-overflow-btn` | `min-width: 26px; min-height: 26px` | `2px 6px` | `@metro-surface-4` / `1px solid @metro-border` (`⋯`, reveals `P3` overflow on `.col-s`) |
+| **Mode Tab** | `.kajo-mode-tabs` + `button.kajo-mode-tab` | `min-height: 32px` | `0 10px` (`0 6px` on `.col-m`/`.col-s`) | `@metro-surface-3` + `2px solid @metro-accent` bottom bar when active |
 | **Header / Ribbon Search Entry** | `searchentry.kajo-search-entry` | `min-height: 26px` | `2px 8px` | `@metro-surface-1` / `1px solid @metro-border-strong` (`@metro-accent` focus) |
 | **Form Entry** | `window.kajo-window entry` | `min-height: 30px` | `5px 10px` | `@metro-surface-4` / `1px solid @metro-border-strong` |
 | **Sidebar** | `.kajo-sidebar` | `220px` full / `46px` rail | `0` | `@metro-surface-bg` / `border-right: 1px solid @metro-border` |
@@ -118,16 +119,41 @@ Every standalone Kajo window (`window.kajo-window`) uses the exact 3-zone vertic
 3. **Zone 3 — Footer Status Bar (`.kajo-status-bar`):**
    - Docked `24px` bottom telemetry bar (`@metro-surface-2`, `border-top: 1px solid @metro-border`) holding left state/mode badge, center transient status / active operation progress, and right cursor/selection/time metrics.
 
-#### Standard 3-Tier Column Responsive Breakpoints
-Every desktop app MUST guarantee **`min-width <= 460px`** so Niri `1/3` (`480px`), `1/2` (`710px`), and `2/3` (`1070px`) laptop columns **never clip or add horizontal scrollbars to the window header bar**:
+#### 4.1.1 Column-Width Scalability, Footprint Classes & Priority Reflow (`S` / `M` / `L` / `XL`, `P0`–`P4`)
 
-| Tier | Condition | Window Class | Mandatory Header & Layout Adaptation |
+Breakpoints anchor directly to `comp.toml` tiling column presets (`[0.33333, 0.5, 0.66667]` + `1.0`) across both laptop (`1440px` / `1920px`) and ultrawide (`3440px` / `3840px`) displays. Every GTK app MUST guarantee **`min-width <= 460px`** so transient shrinks never clip headers or add horizontal header scrollbars:
+
+| Tier | Window Class | Width Range | Typical Compositor Column Context | Mandatory Structural Layout |
+| :--- | :--- | :--- | :--- | :--- |
+| **`S` (Narrow)** | `.col-s` *(+ legacy `.narrow-col`)* | `460px – 639px` | `1/3` laptop (`~474px`), `1/3` FHD (`~632px`) | Single-pane canvas; `P2` sidebars behind `☰`/`46px` rail; wide `P1` search collapses to `⌕`; `P3` extras move into `.kajo-overflow-btn` (`⋯`); horizontal splits forbidden. |
+| **`M` (Half / Companion)** | `.col-m` *(+ legacy `.compact-hdr`)* | `640px – 959px` | `1/2` laptop (`~714px`), `1/2` FHD (`~952px`) | Compact `4px 6px` header (`🗗 FLOAT / TILE` → `🗗`); max 2 panes; splits use **vertical** stacking (`>= 600px`); Class C apps enter **Focus Editor Mode**; `P4` hints & secondary table columns shed. |
+| **`L` (Primary Work)** | `.col-l` *(default)* | `960px – 1399px` | `2/3`–`3/4` laptop (`~954–1074px`), `1/3` UW (`~1140px`), `2/3` FHD (`~1272px`) | Full `.kajo-header-title` and full button labels; horizontal 2-pane splits + docked sidebar enabled; inspector drawer available on demand (`Ctrl+I`). |
+| **`XL` (Studio / Wide)** | `.col-xl` | `>= 1400px` | Fullscreen laptop (`1440px+`), `1/2`–`2/3` ultrawide (`~1712–2286px`) | Full multi-pane studio layout (3-pane IDE + inspector, 2-column Bento grid, all metadata columns). |
+
+##### Application Footprint Classes (`rules.toml` Defaults)
+Not every app expects its full workstation layout in a `1/3` laptop column:
+
+| Footprint Class | `min-usable` | `optimal` | Suite Apps | `rules.toml` & Reflow Contract |
+| :--- | :--- | :--- | :--- | :--- |
+| **Class A — Sidekick-Capable** | `S` (`460px`) | `M`–`L` | `kajo-settings`, `kajo-files`, `kajo-files --portal`, `kajo-mod`, `kajo-viewer`, `kajo-player` | 100% of primary workflows stay ergonomic down to `480px`. |
+| **Class B — Browser / Multi-Pane** | `M` (`640px`) | `L`–`XL` | `kajo-web` | Full chrome at `M`/`L`/`XL`; at `S`, tab rail auto-hides and secondary toolbar chips fold into overflow while back/fwd/reload + omnibar + close remain usable. |
+| **Class C — Studio / Workstation** | `L` (`960px`) | `XL` (`>= 1400px`) | `kajo-ide`, `kajo-amiga` | Configured with `min_width_px = 960` in `rules.toml` (half ultrawide or `2/3`–fullscreen laptop). When shrunk to `M`, auto-collapses into **Focus Editor Mode** (code canvas + toggles, zero clipping); below `M` stays single-pane and non-clipping. |
+
+##### Deterministic Priority Hierarchy (`P0` → `P4`)
+Every widget belongs to one priority level so every app sheds and rearranges content in the **exact same order**:
+
+| Priority | Role | Examples | Canonical Reflow Action |
 | :--- | :--- | :--- | :--- |
-| **Wide** | `width >= 960px` | *(default)* | Full `.kajo-header-title` (`KAJO <APP>`), full button labels including `🗗 FLOAT / TILE`, full sidebar (`220px`), multi-column inspectors/split enabled. |
-| **Compact** | `640px <= width < 960px` | `.compact-hdr` | Compact padding (`4px 6px`), `btn_float` collapses to `🗗`, non-critical status hints hide, mode tab / ribbon padding tightens while keeping all primary actions single-row. |
-| **Narrow** | `width < 640px` | `.narrow-col` | Short title (`<APP>` without `KAJO` prefix when space requires), left sidebar collapses to icon rail (`46px`) or toggle drawer (`☰`), secondary inspector columns switch to tabs, multi-pane splits degrade to single view unless width `>= 600px`. |
+| **`P0` (Survival)** | Never hidden, never clipped | Short title, active path/filename (ellipsized), primary canvas, `🗗`, `✕`, core transport | Always visible; text compacts at `M`/`S` (`KAJO MOD` → `MOD`, `🗗 FLOAT / TILE` → `🗗`). |
+| **`P1` (Primary Nav & Search)** | Always 1 click or 1 hotkey away | `☰`, mode tabs, `Ctrl+F` search/filter, `←` / `→` | Compact tab labels at `M`/`S`; wide header search collapses to `⌕` toggle opening `.kajo-find-bar` at `S` (never 2-row header reparenting). |
+| **`P2` (Secondary Panes)** | Spatial workspace panes | Places/Tree sidebar, Right Inspector, horizontal splits | `XL`: 3-pane; `L`: 2-pane horizontal; `M`: **vertical split** (`>= 600px`) or Focus Mode; `S`: single-pane + drawer/`46px` rail. |
+| **`P3` (Secondary Controls & Columns)** | Extra metadata & ribbon tools | `TYPE`/`MODIFIED`/`SUB` table columns, volume `%`, extra toolbar actions | Dropped at `M`; excess toolbar/ribbon buttons move into **`.kajo-overflow-btn` (`⋯`)** at `S`. |
+| **`P4` (Ambient Hints)** | Zero functional loss when hidden | Status-bar shortcut hints, `⚡ LAZY FS`, `KAJO` prefix, decorative badges | Shed first at `M` (`< 960px`). |
 
-*Deprecated:* Wrapping `.kajo-header-bar` in a horizontal `GtkScrolledWindow` (`kajo-amiga`) or having zero narrow adaptation (`kajo-ide`).
+##### Non-Negotiable Architecture Rules
+1. **Single-Row `36px` Header Invariant:** Wrap excessive `P3` buttons into `.kajo-overflow-btn` (`⋯`). Horizontal `GtkScrolledWindow` header bars (`kajo-amiga`) and multi-row header reparenting (`kajo-files`) are deprecated.
+2. **Vertical Splits for Tall `M` Columns:** Tiling at `50%` laptop is tall and narrow — horizontal splits require `L` (`>= 960px`), while `M` uses vertical splits (`>= 600px`) or Focus tabs, and `S` stays single-pane.
+3. **One Shared `KajoResponsiveController` (`src/common/kajo_chrome.[ch]`):** Centralizes `GdkSurface::notify::width`, tier hysteresis (`.col-s`/`.col-m`/`.col-l`/`.col-xl`), float/title label compaction, auto-collapsed vs user-toggled pane state memory (so cycling narrow → wide restores auto-collapsed panes), and `--column-width` CLI testing (`480`/`710`/`1070`/`1440` `ui-shot.sh` matrix).
 
 ### 4.2 Buttons
 1. **Standard Action / Nav Button (`button.kajo-tool-btn`):** `#1a1a1a` (`@metro-surface-4`), `1px solid @metro-border`, `min-height: 26px`, `padding: 2px 8px`. `:hover` -> `@metro-surface-hover` + `@metro-accent` border; `.active` / `:checked` -> `@metro-accent` fill. Use `.compact` (`22px`) inside dense telemetry strips.

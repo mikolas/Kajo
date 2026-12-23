@@ -20,8 +20,15 @@ window.kajo-window .kajo-header-bar {
     min-height: 36px;
 }
 
+window.kajo-window.col-m .kajo-header-bar,
+window.kajo-window.col-s .kajo-header-bar,
 window.kajo-window.compact-hdr .kajo-header-bar,
 window.kajo-window.narrow-col .kajo-header-bar {
+    padding: 4px 6px;
+}
+
+window.kajo-window.col-m .kajo-ribbon,
+window.kajo-window.col-s .kajo-ribbon {
     padding: 4px 6px;
 }
 
@@ -52,7 +59,8 @@ window.kajo-window .kajo-status-bar {
 /* ─── 2. Canonical Chrome & Toolbar Buttons ─── */
 window.kajo-window button.kajo-tool-btn,
 window.kajo-window togglebutton.kajo-tool-btn,
-window.kajo-window menubutton.kajo-tool-btn > button {
+window.kajo-window menubutton.kajo-tool-btn > button,
+window.kajo-window menubutton.kajo-overflow-btn > button {
     background: none;
     background-image: none;
     background-color: @metro-surface-4;
@@ -68,9 +76,14 @@ window.kajo-window menubutton.kajo-tool-btn > button {
     color: @metro-fg-soft;
 }
 
+window.kajo-window menubutton.kajo-overflow-btn > button {
+    padding: 2px 6px;
+}
+
 window.kajo-window button.kajo-tool-btn:hover,
 window.kajo-window togglebutton.kajo-tool-btn:hover,
-window.kajo-window menubutton.kajo-tool-btn > button:hover {
+window.kajo-window menubutton.kajo-tool-btn > button:hover,
+window.kajo-window menubutton.kajo-overflow-btn > button:hover {
     background-color: @metro-surface-hover;
     border-color: @metro-accent;
     color: @metro-fg-primary;
@@ -78,7 +91,8 @@ window.kajo-window menubutton.kajo-tool-btn > button:hover {
 
 window.kajo-window button.kajo-tool-btn.active,
 window.kajo-window togglebutton.kajo-tool-btn:checked,
-window.kajo-window menubutton.kajo-tool-btn > button:checked {
+window.kajo-window menubutton.kajo-tool-btn > button:checked,
+window.kajo-window menubutton.kajo-overflow-btn > button:checked {
     background-color: @metro-accent;
     border-color: @metro-accent;
     color: @metro-fg-primary;
@@ -226,6 +240,8 @@ window.kajo-window button.kajo-mode-tab.active {
     color: @metro-fg-primary;
 }
 
+window.kajo-window.col-m button.kajo-mode-tab,
+window.kajo-window.col-s button.kajo-mode-tab,
 window.kajo-window.compact-hdr button.kajo-mode-tab,
 window.kajo-window.narrow-col button.kajo-mode-tab {
     padding: 0 6px;

@@ -24,7 +24,7 @@ From the `./scripts/audit.sh design` and static source audit on `1e34d94`:
   - **`9` CSS token value divergences** exist between `kajo-web` ([`cef_chrome_state.cc`](file:///home/mikolas/src/Kajo/src/web_cef/cef_chrome_state.cc)) and `00-tokens.css`, plus **`1,049` lines of dead legacy GTK CSS** ([`80-web.css`](file:///home/mikolas/src/Kajo/data/defaults/styles/80-web.css)) and dead `window.shell-web-window` / `window.shell-web-picker` font-scaling rules in [`src/theme.c`](file:///home/mikolas/src/Kajo/src/theme.c).
   - **`kajo-files` lacks real recursive search:** `search_entry` filters only the active folder, ignores `Esc`, and wears a translucent glass `.shell-launcher-input` class on an opaque header bar.
   - **`Ctrl+Q`, `Ctrl+W`, `Ctrl+F`, `Ctrl+B`, `Ctrl+,`, and `F1` collide or are absent** across multiple apps (`Ctrl+B` is Sidebar in Viewer/Web, Build in Amiga, Page Up in IDE, and unbound in Settings/Files/Mod; `Alt+Left/Right` is History everywhere except Mod where it steps subsongs).
-  - **`8` incompatible responsive breakpoint schemes** (`< 720`, `< 768`, `< 980`, `< 1020`, `< 860`/`< 640`, `< 900`/`< 1200`, header `GtkScrolledWindow`, or none at all in `kajo-ide`).
+  - **`8` incompatible responsive breakpoint schemes** (`< 720`, `< 768`, `< 980`, `< 1020`, `< 860`/`< 640`, `< 900`/`< 1200`, header `GtkScrolledWindow`, or none at all in `kajo-ide`) instead of the canonical 4-tier `.col-s` (`460–639px`) / `.col-m` (`640–959px`) / `.col-l` (`960–1399px`) / `.col-xl` (`>= 1400px`) + `P0–P4` priority reflow model (`design_system.md` §4.1.1).
   - **Compositor / Greeter Visual Bugs:** `comp_switcher.c` falls back to `#ff3366` instead of `#0078d4`, and `src/greeter/main.c:625` applies misspelled `"greeter-Top-meta"`.
 
 ---
@@ -203,7 +203,7 @@ From the `./scripts/audit.sh design` and static source audit on `1e34d94`:
 Execute app migrations in 5 bounded, verified waves (each compiled cleanly, tested via `meson test` + `asan-test.sh`, and visually inspected with `scripts/ui-shot.sh`):
 
 1. **Wave 1 — Shared Foundation, Dead CSS Removal & Token Sync:**
-   - Extract shared GTK4 chrome helpers (`src/common/kajo_chrome.[ch]`: `KajoChromeHeader`, `KajoChromeStatusBar`, shared shortcut dispatcher + `F1` shortcut sheet dialog).
+   - Extract shared GTK4 chrome helpers (`src/common/kajo_chrome.[ch]`: `KajoChromeHeader`, `KajoChromeStatusBar`, **`KajoResponsiveController`** implementing `.col-s`/`.col-m`/`.col-l`/`.col-xl`, Footprint Class A/B/C, `P0–P4` priority shedding, `⋯` overflow menu & universal `--column-width`, plus shared shortcut dispatcher & `F1` shortcut sheet dialog) and add `min_width_px = 960` compositor hints in `rules.toml` for Class C studios.
    - Sync `cef_chrome_state.cc` and `cef_chrome_pages.cc` tokens 1-to-1 with `00-tokens.css` (plus `@metro-magenta` `#b4009e`), remove dead `80-web.css` and `shell-web-*` rules in `src/theme.c`, fix `comp_switcher.c` `#ff3366` fallback -> `#0078d4`, and fix `src/greeter/main.c:625` `greeter-Top-meta` typo.
 2. **Wave 2 — Daily Browsers & Audio (`kajo-files` + Portal Chooser, `kajo-mod`, `kajo-settings`):**
    - **`kajo-files`:** Implement async recursive subfolder search (`Ctrl+Shift+F` + `[ THIS FOLDER | SUBFOLDERS ]` scope pills), wire `Esc` filter clear + blur, `Ctrl+Q`/`Ctrl+W`/`Ctrl+B`/`Ctrl+,`/`F1`, remove `.shell-launcher-input` glass class in favor of opaque `.kajo-search-entry`, and adopt `.kajo-*` header/status/3-tier breakpoints (and align `files_chooser.c`).
