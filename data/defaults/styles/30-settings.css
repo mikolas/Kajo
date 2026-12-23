@@ -300,42 +300,8 @@ window.shell-settings-window popover .widget-row-card.active {
  * Isolated from other .shell-settings-window apps (Files, IDE, Player, Mod).
  * ═══════════════════════════════════════════════════════════════════════════ */
 
-window.shell-settings-app .settings-header-bar {
-    background-color: @metro-surface-2;
-    border-bottom: 1px solid @metro-border;
-    padding: 4px 8px;
-    min-height: 36px;
-}
-
-window.shell-settings-app .settings-header-title {
+window.shell-settings-app .kajo-header-bar searchentry.kajo-search-entry {
     font-size: 12px;
-    font-weight: 700;
-    letter-spacing: 1.2px;
-    color: @metro-fg-primary;
-}
-
-window.shell-settings-app searchentry.settings-header-search,
-window.shell-settings-app searchentry.settings-header-search > text {
-    background: none;
-    background-image: none;
-    background-color: @metro-surface-1;
-    color: @metro-fg-bright;
-    font-family: "Fira Code", "FiraCode Nerd Font", monospace;
-    font-size: 12px;
-    border-radius: 0px;
-    box-shadow: none;
-    outline: none;
-}
-
-window.shell-settings-app searchentry.settings-header-search {
-    border: 1px solid @metro-border-strong;
-    min-height: 26px;
-    padding: 1px 8px;
-}
-
-window.shell-settings-app searchentry.settings-header-search:focus-within {
-    border-color: @metro-accent;
-    background-color: @metro-surface-3;
 }
 
 /* Left Navigation Sidebar & 46px Compact Icon Rail */
@@ -403,6 +369,7 @@ window.shell-settings-app .sidebar-nav-icon {
     font-family: "Fira Code", "FiraCode Nerd Font", monospace;
     font-size: 13px;
     min-width: 18px;
+    min-height: 18px;
     color: inherit;
 }
 
@@ -609,7 +576,7 @@ window.shell-settings-app .widget-row-card.widget-item-row {
     min-height: 34px;
 }
 
-window.shell-settings-app .widget-row-card.widget-item-row .segmented-group button {
+window.shell-settings-app .widget-row-card.widget-item-row .kajo-seg-group togglebutton.kajo-seg-btn {
     padding: 2px 6px;
     min-height: 24px;
     font-size: 10px;
@@ -649,7 +616,11 @@ window.shell-settings-app .row-subtitle {
 
 /* Live Glass & Panel Preview Stage inside Theme Settings Card 3 */
 window.shell-settings-app .theme-glass-preview-stage {
-    background-image: linear-gradient(135deg, #1b3a5c 0%, #2a1d42 42%, #114348 76%, #2e2518 100%);
+    background-image: linear-gradient(135deg,
+        mix(@metro-surface-bg, @metro-accent, 0.36) 0%,
+        mix(@metro-surface-bg, @metro-magenta, 0.28) 42%,
+        mix(@metro-surface-bg, @metro-telemetry, 0.24) 76%,
+        mix(@metro-surface-bg, @metro-warning, 0.22) 100%);
     border: 1px solid @metro-border;
     padding: 10px;
 }
@@ -728,13 +699,14 @@ window.shell-settings-app dropdown > button {
     padding: 3px 8px;
 }
 
-window.shell-settings-app .segmented-group button {
+window.shell-settings-app .kajo-seg-group togglebutton.kajo-seg-btn {
     min-height: 26px;
     padding: 2px 7px;
     font-size: 11px;
 }
 
-window.shell-settings-app.narrow-col .segmented-group button {
+window.shell-settings-app.col-s .kajo-seg-group togglebutton.kajo-seg-btn,
+window.shell-settings-app.narrow-col .kajo-seg-group togglebutton.kajo-seg-btn {
     padding: 2px 6px;
     font-size: 10px;
 }

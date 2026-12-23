@@ -427,12 +427,10 @@ append_bluez_device_row(SettingsPageBluetooth *self,
             connected ? "DISCONNECT" : "CONNECT", "dev-path", obj_path,
             G_CALLBACK(connected ? on_bt_device_disconnect_clicked : on_bt_device_connect_clicked),
             self);
-        gtk_widget_add_css_class(btn_conn, "files-nav-btn");
 
         GtkWidget *btn_forget = create_action_button(
             "FORGET", "dev-path", obj_path,
             G_CALLBACK(on_bt_device_forget_clicked), self);
-        gtk_widget_add_css_class(btn_forget, "files-nav-btn");
         gtk_widget_add_css_class(btn_forget, "action-btn-danger");
 
         gtk_box_append(GTK_BOX(btn_box), btn_conn);
@@ -450,8 +448,8 @@ append_bluez_device_row(SettingsPageBluetooth *self,
         GtkWidget *btn_pair = create_action_button(
             "PAIR DEVICE", "dev-path", obj_path,
             G_CALLBACK(on_bt_device_pair_clicked), self);
-        gtk_widget_add_css_class(btn_pair, "files-nav-btn");
-        gtk_widget_add_css_class(btn_pair, "action-btn-primary");
+        gtk_widget_remove_css_class(btn_pair, "kajo-tool-btn");
+        gtk_widget_add_css_class(btn_pair, "kajo-btn-primary");
 
         g_autofree gchar *sub = g_strdup_printf("Discovered Nearby • %s", addr_s);
         gtk_box_append(GTK_BOX(self->list_disc),
@@ -683,7 +681,8 @@ build_page_bluetooth(void)
 
     /* ─── Right Card: Nearby Discoverable Devices ─── */
     self->btn_scan = gtk_button_new_with_label("🔍 SCAN NEARBY");
-    gtk_widget_add_css_class(self->btn_scan, "files-nav-btn");
+    gtk_widget_add_css_class(self->btn_scan, "flat");
+    gtk_widget_add_css_class(self->btn_scan, "kajo-tool-btn");
     gtk_widget_set_valign(self->btn_scan, GTK_ALIGN_CENTER);
     g_signal_connect(self->btn_scan, "clicked", G_CALLBACK(on_bt_scan_clicked), self);
 

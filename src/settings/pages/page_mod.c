@@ -570,7 +570,8 @@ build_page_mod(void)
     g_signal_connect(self->entry_hvsc, "changed", G_CALLBACK(on_mod_entry_changed), self);
 
     self->btn_browse_hvsc = gtk_button_new_with_label("📂 BROWSE");
-    gtk_widget_add_css_class(self->btn_browse_hvsc, "files-nav-btn");
+    gtk_widget_add_css_class(self->btn_browse_hvsc, "flat");
+    gtk_widget_add_css_class(self->btn_browse_hvsc, "kajo-tool-btn");
     gtk_widget_set_valign(self->btn_browse_hvsc, GTK_ALIGN_CENTER);
     g_signal_connect(self->btn_browse_hvsc, "clicked", G_CALLBACK(on_browse_hvsc_clicked), self);
 

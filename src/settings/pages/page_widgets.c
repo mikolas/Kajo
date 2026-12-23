@@ -300,25 +300,29 @@ create_widget_item_row(SettingsPageWidgets     *self,
     gtk_widget_set_valign(btn_bar, GTK_ALIGN_CENTER);
 
     GtkWidget *btn_up = gtk_button_new_with_label("↑");
-    gtk_widget_add_css_class(btn_up, "files-nav-btn");
+    gtk_widget_add_css_class(btn_up, "flat");
+    gtk_widget_add_css_class(btn_up, "kajo-tool-btn");
     gtk_widget_add_css_class(btn_up, "widget-item-btn");
     gtk_widget_set_tooltip_text(btn_up, "Move Widget Up");
     g_signal_connect(btn_up, "clicked", G_CALLBACK(on_widget_up_clicked), row);
 
     GtkWidget *btn_down = gtk_button_new_with_label("↓");
-    gtk_widget_add_css_class(btn_down, "files-nav-btn");
+    gtk_widget_add_css_class(btn_down, "flat");
+    gtk_widget_add_css_class(btn_down, "kajo-tool-btn");
     gtk_widget_add_css_class(btn_down, "widget-item-btn");
     gtk_widget_set_tooltip_text(btn_down, "Move Widget Down");
     g_signal_connect(btn_down, "clicked", G_CALLBACK(on_widget_down_clicked), row);
 
     GtkWidget *btn_move = gtk_button_new_with_label("⇄");
-    gtk_widget_add_css_class(btn_move, "files-nav-btn");
+    gtk_widget_add_css_class(btn_move, "flat");
+    gtk_widget_add_css_class(btn_move, "kajo-tool-btn");
     gtk_widget_add_css_class(btn_move, "widget-item-btn");
     gtk_widget_set_tooltip_text(btn_move, "Transfer to Next Section (Left → Center → Right)");
     g_signal_connect(btn_move, "clicked", G_CALLBACK(on_widget_move_clicked), row);
 
     GtkWidget *btn_rem = gtk_button_new_with_label("✕");
-    gtk_widget_add_css_class(btn_rem, "files-nav-btn");
+    gtk_widget_add_css_class(btn_rem, "flat");
+    gtk_widget_add_css_class(btn_rem, "kajo-tool-btn");
     gtk_widget_add_css_class(btn_rem, "widget-item-btn");
     gtk_widget_add_css_class(btn_rem, "action-btn-danger");
     gtk_widget_set_tooltip_text(btn_rem, "Remove Widget from Panel");
@@ -526,8 +530,8 @@ build_page_widgets(void)
     gtk_widget_set_valign(add_mod_box, GTK_ALIGN_CENTER);
 
     GtkWidget *btn_add = gtk_button_new_with_label("+ ADD");
-    gtk_widget_add_css_class(btn_add, "files-nav-btn");
-    gtk_widget_add_css_class(btn_add, "action-btn-primary");
+    gtk_widget_add_css_class(btn_add, "flat");
+    gtk_widget_add_css_class(btn_add, "kajo-btn-primary");
     gtk_widget_set_valign(btn_add, GTK_ALIGN_CENTER);
     g_signal_connect(btn_add, "clicked", G_CALLBACK(on_add_widget_clicked), self);
 

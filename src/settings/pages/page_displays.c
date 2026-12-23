@@ -1411,7 +1411,6 @@ build_page_displays(void)
 
     /* ─── Card 2: Idle Screensaver, DPMS & Session Lock ─── */
     GtkWidget *btn_lock_now = create_action_button("🔒 LOCK NOW", NULL, NULL, G_CALLBACK(on_lock_now_clicked), self);
-    gtk_widget_add_css_class(btn_lock_now, "files-nav-btn");
     GtkWidget *card_idle = create_section_card(
         SETTINGS_CARD_CENTER, "2. IDLE SCREENSAVER, DPMS & SESSION LOCK",
         NULL, NULL, btn_lock_now);

@@ -304,7 +304,8 @@ rebuild_remap_rows(SettingsPageIde *self)
         gtk_widget_set_tooltip_text(lbl, map_txt);
 
         GtkWidget *btn_rem = gtk_button_new_with_label("✕");
-        gtk_widget_add_css_class(btn_rem, "files-nav-btn");
+        gtk_widget_add_css_class(btn_rem, "flat");
+        gtk_widget_add_css_class(btn_rem, "kajo-tool-btn");
         gtk_widget_add_css_class(btn_rem, "widget-item-btn");
         gtk_widget_add_css_class(btn_rem, "action-btn-danger");
         gtk_widget_set_hexpand(btn_rem, FALSE);
@@ -868,7 +869,8 @@ ide_build_card_typography(SettingsPageIde *self, KajoIdeCfgRef *config,
 {
     /* ─── Card 2: Editor Typography & Indentation ─── */
     GtkWidget *btn_card_reset = gtk_button_new_with_label("↺ DEFAULTS");
-    gtk_widget_add_css_class(btn_card_reset, "files-nav-btn");
+    gtk_widget_add_css_class(btn_card_reset, "flat");
+    gtk_widget_add_css_class(btn_card_reset, "kajo-tool-btn");
     gtk_widget_set_valign(btn_card_reset, GTK_ALIGN_CENTER);
     g_signal_connect(btn_card_reset, "clicked", G_CALLBACK(on_card_reset_typo_clicked), self);
 
@@ -1057,7 +1059,8 @@ ide_build_card_remaps(SettingsPageIde *self)
     gtk_widget_set_valign(self->entry_remap_action, GTK_ALIGN_CENTER);
 
     self->btn_remap_add = gtk_button_new_with_label("+ ADD");
-    gtk_widget_add_css_class(self->btn_remap_add, "files-nav-btn");
+    gtk_widget_add_css_class(self->btn_remap_add, "flat");
+    gtk_widget_add_css_class(self->btn_remap_add, "kajo-tool-btn");
     gtk_widget_set_hexpand(self->btn_remap_add, FALSE);
     gtk_widget_set_valign(self->btn_remap_add, GTK_ALIGN_CENTER);
 

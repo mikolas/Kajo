@@ -392,7 +392,8 @@ make_path_row(SettingsPageAmiga *self G_GNUC_UNUSED,
     gtk_box_append(GTK_BOX(hb), ed);
     if (browse_cb) {
         GtkWidget *btn = gtk_button_new_with_label("📂");
-        gtk_widget_add_css_class(btn, "files-nav-btn");
+        gtk_widget_add_css_class(btn, "flat");
+        gtk_widget_add_css_class(btn, "kajo-tool-btn");
         gtk_widget_set_valign(btn, GTK_ALIGN_CENTER);
         g_signal_connect(btn, "clicked", browse_cb, ud);
         gtk_box_append(GTK_BOX(hb), btn);

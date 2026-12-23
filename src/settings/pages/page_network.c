@@ -507,7 +507,6 @@ append_active_conn_row(SettingsPageNetwork *self,
 
     GtkWidget *btn_disc = create_action_button("DISCONNECT", "conn-path", conn_path,
                                                G_CALLBACK(on_net_disconnect_clicked), self);
-    gtk_widget_add_css_class(btn_disc, "files-nav-btn");
 
     GtkWidget *row = create_boxed_row(glyph, title, sub, btn_disc);
     gtk_widget_add_css_class(row, "active");
@@ -651,7 +650,6 @@ render_access_point_rows(SettingsPageNetwork *self, GPtrArray *aps)
         GtkWidget *btn_conn = create_action_button(
             ap->active ? "CONNECTED" : "CONNECT", "ap-path", ap->path,
             G_CALLBACK(on_net_ap_connect_clicked), self);
-        gtk_widget_add_css_class(btn_conn, "files-nav-btn");
         g_object_set_data_full(G_OBJECT(btn_conn), "ap-ssid", g_strdup(ap->ssid), g_free);
         g_object_set_data(G_OBJECT(btn_conn), "ap-security", GUINT_TO_POINTER((guint)ap->security));
         if (ap->active)
@@ -916,12 +914,13 @@ build_inline_auth_revealer(SettingsPageNetwork *self)
     gtk_widget_set_valign(self->auth_entry, GTK_ALIGN_CENTER);
 
     self->btn_auth_connect = gtk_button_new_with_label("CONNECT");
-    gtk_widget_add_css_class(self->btn_auth_connect, "files-nav-btn");
-    gtk_widget_add_css_class(self->btn_auth_connect, "action-btn-primary");
+    gtk_widget_add_css_class(self->btn_auth_connect, "flat");
+    gtk_widget_add_css_class(self->btn_auth_connect, "kajo-btn-primary");
     gtk_widget_set_valign(self->btn_auth_connect, GTK_ALIGN_CENTER);
 
     self->btn_auth_cancel = gtk_button_new_with_label("CANCEL");
-    gtk_widget_add_css_class(self->btn_auth_cancel, "files-nav-btn");
+    gtk_widget_add_css_class(self->btn_auth_cancel, "flat");
+    gtk_widget_add_css_class(self->btn_auth_cancel, "kajo-tool-btn");
     gtk_widget_set_valign(self->btn_auth_cancel, GTK_ALIGN_CENTER);
 
     gtk_box_append(GTK_BOX(entry_row), self->auth_entry);
@@ -965,7 +964,8 @@ build_page_network(void)
 
     /* ─── Card 2: Available Wi-Fi Access Points + Inline Auth ─── */
     self->btn_scan = gtk_button_new_with_label("🔍 REFRESH SCAN");
-    gtk_widget_add_css_class(self->btn_scan, "files-nav-btn");
+    gtk_widget_add_css_class(self->btn_scan, "flat");
+    gtk_widget_add_css_class(self->btn_scan, "kajo-tool-btn");
     gtk_widget_set_valign(self->btn_scan, GTK_ALIGN_CENTER);
     g_signal_connect(self->btn_scan, "clicked", G_CALLBACK(on_net_scan_clicked), self);
 

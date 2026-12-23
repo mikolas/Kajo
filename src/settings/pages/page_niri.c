@@ -884,8 +884,7 @@ spawn_shader_preview_window(gpointer user_data)
     GtkWidget *win = gtk_window_new();
     gtk_window_set_title(GTK_WINDOW(win), "KAJO SHADER PREVIEW");
     gtk_window_set_default_size(GTK_WINDOW(win), 420, 240);
-    gtk_window_set_decorated(GTK_WINDOW(win), FALSE);
-    gtk_widget_add_css_class(win, "shell-settings-window");
+    kajo_chrome_window_init(GTK_WINDOW(win), NULL);
 
     GtkWidget *vbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
     gtk_widget_set_valign(vbox, GTK_ALIGN_CENTER);
@@ -896,6 +895,7 @@ spawn_shader_preview_window(gpointer user_data)
     gtk_widget_set_margin_end(vbox, 24);
 
     GtkWidget *title = gtk_label_new("✦ WINDOW TRANSITION TEST");
+    gtk_widget_add_css_class(title, "kajo-header-title");
     gtk_widget_add_css_class(title, "settings-header-title");
 
     guint open_idx   = self->open_preset_idx < N_OPEN_PRESETS ? self->open_preset_idx : 0;

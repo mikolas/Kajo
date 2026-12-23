@@ -80,11 +80,17 @@ create_settings_nav_row(const gchar *glyph,
     if (tooltip_text && tooltip_text[0] != '\0')
         gtk_widget_set_tooltip_text(row, tooltip_text);
 
-    GtkWidget *icon_lbl = gtk_label_new(glyph ? glyph : "•");
-    gtk_widget_add_css_class(icon_lbl, "sidebar-nav-icon");
-    gtk_widget_set_valign(icon_lbl, GTK_ALIGN_CENTER);
-    gtk_widget_set_halign(icon_lbl, GTK_ALIGN_CENTER);
-    gtk_label_set_xalign(GTK_LABEL(icon_lbl), 0.5f);
+    GtkWidget *icon_w = NULL;
+    if (glyph && g_str_has_suffix(glyph, "-symbolic")) {
+        icon_w = gtk_image_new_from_icon_name(glyph);
+        gtk_image_set_pixel_size(GTK_IMAGE(icon_w), 16);
+    } else {
+        icon_w = gtk_label_new(glyph ? glyph : "•");
+        gtk_label_set_xalign(GTK_LABEL(icon_w), 0.5f);
+    }
+    gtk_widget_add_css_class(icon_w, "sidebar-nav-icon");
+    gtk_widget_set_valign(icon_w, GTK_ALIGN_CENTER);
+    gtk_widget_set_halign(icon_w, GTK_ALIGN_CENTER);
 
     GtkWidget *label = gtk_label_new(label_text ? label_text : "");
     gtk_widget_add_css_class(label, "sidebar-label");
@@ -103,11 +109,11 @@ create_settings_nav_row(const gchar *glyph,
     gtk_widget_set_halign(badge, GTK_ALIGN_END);
     gtk_widget_set_visible(badge, badge_text != NULL && badge_text[0] != '\0');
 
-    gtk_box_append(GTK_BOX(row), icon_lbl);
+    gtk_box_append(GTK_BOX(row), icon_w);
     gtk_box_append(GTK_BOX(row), label);
     gtk_box_append(GTK_BOX(row), badge);
 
-    g_object_set_data(G_OBJECT(row), "nav-icon", icon_lbl);
+    g_object_set_data(G_OBJECT(row), "nav-icon", icon_w);
     g_object_set_data(G_OBJECT(row), "nav-label", label);
     g_object_set_data(G_OBJECT(row), "nav-badge", badge);
 
@@ -744,7 +750,7 @@ GtkWidget *
 create_segmented_group(const char *const labels[], guint selected)
 {
     GtkWidget *group = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
-    gtk_widget_add_css_class(group, "segmented-group");
+    gtk_widget_add_css_class(group, "kajo-seg-group");
     gtk_widget_set_valign(group, GTK_ALIGN_CENTER);
     gtk_widget_set_halign(group, GTK_ALIGN_END);
 
@@ -755,7 +761,8 @@ create_segmented_group(const char *const labels[], guint selected)
     GtkWidget *first = NULL;
     for (guint i = 0; labels && labels[i]; i++) {
         GtkWidget *btn = gtk_toggle_button_new_with_label(labels[i]);
-        gtk_widget_add_css_class(btn, "files-nav-btn");
+        gtk_widget_add_css_class(btn, "flat");
+        gtk_widget_add_css_class(btn, "kajo-seg-btn");
         gtk_widget_set_focus_on_click(btn, FALSE);
         g_object_set_data(G_OBJECT(btn), "segment-index", GUINT_TO_POINTER(i));
         if (first)
@@ -816,7 +823,8 @@ create_action_button(const char *label,
                      gpointer    user_data)
 {
     GtkWidget *btn = gtk_button_new_with_label(label);
-    gtk_widget_add_css_class(btn, "files-nav-btn");
+    gtk_widget_add_css_class(btn, "flat");
+    gtk_widget_add_css_class(btn, "kajo-tool-btn");
     gtk_widget_set_valign(btn, GTK_ALIGN_CENTER);
 
     if (payload_key && payload_val) {
