@@ -87,6 +87,20 @@ typedef enum {
     LIB_ENG_MPT,
 } KajoModLibEngineFilter;
 
+typedef struct {
+    gchar               *path;
+    KajoModLibEntryKind  kind;
+} ModNavHistEntry;
+
+static void
+mod_nav_hist_entry_free(gpointer data)
+{
+    ModNavHistEntry *e = (ModNavHistEntry *)data;
+    if (!e) return;
+    g_free(e->path);
+    g_free(e);
+}
+
 struct _KajoModLibraryView {
     GtkWidget             *pane_vbox;
     GtkWidget             *roots_flow;
@@ -97,6 +111,9 @@ struct _KajoModLibraryView {
     GtkWidget             *tree_list;
     GtkWidget             *right_pane;
     GtkWidget             *btn_tree_toggle;
+    GtkWidget             *btn_nav_back;
+    GtkWidget             *btn_nav_fwd;
+    GtkWidget             *btn_nav_up;
     GtkWidget             *crumb_box;
     GtkWidget             *btn_play_all;
     GtkWidget             *btn_add_all;
@@ -123,13 +140,16 @@ struct _KajoModLibraryView {
     guint64                content_gen;
     gboolean               content_pending;
 
-    KajoModLibEngineFilter eng_filter;
-    gchar                 *search_low;
-    gchar                 *selected_path;
-    KajoModLibEntryKind    selected_kind;
-    GPtrArray             *loaded_root_paths;
-    int                    eff_w;
-    gboolean               narrow_tree_open;
+    KajoModLibEngineFilter  eng_filter;
+    gchar                  *search_low;
+    gchar                  *selected_path;
+    KajoModLibEntryKind     selected_kind;
+    GPtrArray              *loaded_root_paths;
+    GPtrArray              *nav_history;
+    int                     nav_history_pos;
+    gboolean                nav_from_history;
+    KajoResponsivePaneState tree_pane_state;
+    int                     eff_w;
 };
 
 static const gchar *
@@ -183,10 +203,10 @@ update_lazy_badge(KajoModLibraryView *lv)
         return;
     gboolean busy = (lv->tree_pending > 0 || lv->content_pending);
     if (busy) {
-        gtk_label_set_text(GTK_LABEL(lv->badge_lazy), "SCANNING…");
+        gtk_label_set_text(GTK_LABEL(lv->badge_lazy), "SCANNING...");
         gtk_widget_add_css_class(lv->badge_lazy, "scanning");
     } else {
-        gtk_label_set_text(GTK_LABEL(lv->badge_lazy), "⚡ LAZY FS");
+        gtk_label_set_text(GTK_LABEL(lv->badge_lazy), "LAZY FS");
         gtk_widget_remove_css_class(lv->badge_lazy, "scanning");
     }
 }
@@ -557,6 +577,55 @@ sync_tree_selection_to_path(KajoModWindow *self, const gchar *path)
     lv->syncing_tree_selection = FALSE;
 }
 
+static gboolean
+compute_parent_container(KajoModLibraryView  *lv,
+                         gchar              **out_parent,
+                         KajoModLibEntryKind *out_kind)
+{
+    if (out_parent) *out_parent = NULL;
+    if (out_kind)   *out_kind = KAJO_MOD_LIB_DIR;
+    if (!lv || !lv->selected_path || *lv->selected_path == '\0')
+        return FALSE;
+
+    const gchar *root = find_matching_root_prefix(lv->loaded_root_paths, lv->selected_path);
+    if (!root)
+        return FALSE;
+    if (lv->selected_kind != KAJO_MOD_LIB_ARCHIVE && g_strcmp0(lv->selected_path, root) == 0)
+        return FALSE;
+
+    gchar *parent = g_path_get_dirname(lv->selected_path);
+    if (!parent || g_strcmp0(parent, ".") == 0 || g_strcmp0(parent, lv->selected_path) == 0) {
+        g_free(parent);
+        return FALSE;
+    }
+    gsize rlen = strlen(root);
+    if (g_strcmp0(parent, root) != 0 &&
+        !(g_str_has_prefix(parent, root) && (parent[rlen] == '/' || (rlen == 1 && root[0] == '/')))) {
+        g_free(parent);
+        return FALSE;
+    }
+    if (out_parent) *out_parent = parent;
+    else g_free(parent);
+    if (out_kind) *out_kind = KAJO_MOD_LIB_DIR;
+    return TRUE;
+}
+
+static void
+sync_explorer_nav_buttons(KajoModWindow *self)
+{
+    KajoModLibraryView *lv = self ? self->lib_view : NULL;
+    if (!lv) return;
+
+    gboolean can_back = (lv->nav_history && lv->nav_history_pos > 0);
+    gboolean can_fwd  = (lv->nav_history && lv->nav_history_pos >= 0 &&
+                         lv->nav_history_pos + 1 < (int)lv->nav_history->len);
+    gboolean can_up   = compute_parent_container(lv, NULL, NULL);
+
+    if (lv->btn_nav_back) gtk_widget_set_sensitive(lv->btn_nav_back, can_back);
+    if (lv->btn_nav_fwd)  gtk_widget_set_sensitive(lv->btn_nav_fwd, can_fwd);
+    if (lv->btn_nav_up)   gtk_widget_set_sensitive(lv->btn_nav_up, can_up);
+}
+
 static void
 select_container(KajoModWindow       *self,
                  const gchar         *path,
@@ -575,6 +644,23 @@ select_container(KajoModWindow       *self,
     lv->content_gen++;
     lv->content_pending = TRUE;
 
+    if (!lv->nav_from_history && lv->nav_history) {
+        gboolean same_top = FALSE;
+        if (lv->nav_history_pos >= 0 && lv->nav_history_pos < (int)lv->nav_history->len) {
+            const ModNavHistEntry *top = g_ptr_array_index(lv->nav_history, (guint)lv->nav_history_pos);
+            same_top = (top && top->kind == kind && g_strcmp0(top->path, path) == 0);
+        }
+        if (!same_top) {
+            if (lv->nav_history_pos + 1 < (int)lv->nav_history->len)
+                g_ptr_array_set_size(lv->nav_history, (guint)(lv->nav_history_pos + 1));
+            ModNavHistEntry *he = g_new0(ModNavHistEntry, 1);
+            he->path = g_strdup(path);
+            he->kind = kind;
+            g_ptr_array_add(lv->nav_history, he);
+            lv->nav_history_pos = (int)lv->nav_history->len - 1;
+        }
+    }
+
     if (lv->selected_path != path) {
         g_free(lv->selected_path);
         lv->selected_path = g_strdup(path);
@@ -582,6 +668,7 @@ select_container(KajoModWindow       *self,
     lv->selected_kind = kind;
 
     rebuild_breadcrumbs(self);
+    sync_explorer_nav_buttons(self);
     update_lazy_badge(lv);
     gtk_widget_set_visible(lv->lbl_content_empty, FALSE);
 
@@ -734,7 +821,7 @@ on_add_all_clicked(GtkButton *b G_GNUC_UNUSED, gpointer user_data)
 
 typedef struct {
     GtkWidget *expander;
-    GtkWidget *lbl_icon;
+    GtkWidget *img_icon;
     GtkWidget *lbl_name;
 } TreeRowWidgets;
 
@@ -750,7 +837,8 @@ on_tree_factory_setup(GtkSignalListItemFactory *factory G_GNUC_UNUSED,
     gtk_widget_add_css_class(hbox, "mod-exp-tree-row");
     gtk_widget_set_valign(hbox, GTK_ALIGN_CENTER);
 
-    GtkWidget *icon = gtk_label_new("📁");
+    GtkWidget *icon = gtk_image_new_from_icon_name("folder-symbolic");
+    gtk_image_set_pixel_size(GTK_IMAGE(icon), 14);
     gtk_widget_add_css_class(icon, "mod-lib-icon");
     gtk_widget_set_valign(icon, GTK_ALIGN_CENTER);
 
@@ -768,7 +856,7 @@ on_tree_factory_setup(GtkSignalListItemFactory *factory G_GNUC_UNUSED,
 
     TreeRowWidgets *rw = g_new0(TreeRowWidgets, 1);
     rw->expander = exp;
-    rw->lbl_icon = icon;
+    rw->img_icon = icon;
     rw->lbl_name = name;
     g_object_set_data_full(G_OBJECT(item), "tree-rw", rw, g_free);
 }
@@ -786,8 +874,10 @@ on_tree_factory_bind(GtkSignalListItemFactory *factory G_GNUC_UNUSED,
     g_autoptr(KajoModLibNode) node = KAJO_MOD_LIB_NODE(gtk_tree_list_row_get_item(trow));
     if (!node) return;
 
-    gtk_label_set_text(GTK_LABEL(rw->lbl_icon),
-                       (node->kind == KAJO_MOD_LIB_ARCHIVE) ? "📦" : "📁");
+    gtk_image_set_from_icon_name(GTK_IMAGE(rw->img_icon),
+                                 (node->kind == KAJO_MOD_LIB_ARCHIVE)
+                                     ? "package-x-generic-symbolic"
+                                     : "folder-symbolic");
     gtk_label_set_text(GTK_LABEL(rw->lbl_name), node->name ? node->name : "");
 }
 
@@ -802,7 +892,7 @@ on_tree_factory_unbind(GtkSignalListItemFactory *factory G_GNUC_UNUSED,
 
 typedef struct {
     GtkWidget *hbox;
-    GtkWidget *lbl_icon;
+    GtkWidget *img_icon;
     GtkWidget *lbl_name;
     GtkWidget *lbl_badge;
     GtkWidget *btn_play;
@@ -821,7 +911,8 @@ on_content_factory_setup(GtkSignalListItemFactory *factory G_GNUC_UNUSED,
     gtk_widget_set_hexpand(hbox, TRUE);
     gtk_widget_set_valign(hbox, GTK_ALIGN_CENTER);
 
-    GtkWidget *icon = gtk_label_new("♪");
+    GtkWidget *icon = gtk_image_new_from_icon_name("audio-x-generic-symbolic");
+    gtk_image_set_pixel_size(GTK_IMAGE(icon), 14);
     gtk_widget_add_css_class(icon, "mod-lib-icon");
     gtk_widget_set_valign(icon, GTK_ALIGN_CENTER);
 
@@ -857,7 +948,7 @@ on_content_factory_setup(GtkSignalListItemFactory *factory G_GNUC_UNUSED,
 
     ContentRowWidgets *rw = g_new0(ContentRowWidgets, 1);
     rw->hbox      = hbox;
-    rw->lbl_icon  = icon;
+    rw->img_icon  = icon;
     rw->lbl_name  = name;
     rw->lbl_badge = badge;
     rw->btn_play  = btn_play;
@@ -877,10 +968,10 @@ on_content_factory_bind(GtkSignalListItemFactory *factory G_GNUC_UNUSED,
     g_object_set_data_full(G_OBJECT(rw->hbox), "bound-node",
                            g_object_ref(node), g_object_unref);
 
-    const gchar *icon_txt = "♪";
-    if (node->kind == KAJO_MOD_LIB_DIR)          icon_txt = "📁";
-    else if (node->kind == KAJO_MOD_LIB_ARCHIVE) icon_txt = "📦";
-    gtk_label_set_text(GTK_LABEL(rw->lbl_icon), icon_txt);
+    const gchar *icon_name = "audio-x-generic-symbolic";
+    if (node->kind == KAJO_MOD_LIB_DIR)          icon_name = "folder-symbolic";
+    else if (node->kind == KAJO_MOD_LIB_ARCHIVE) icon_name = "package-x-generic-symbolic";
+    gtk_image_set_from_icon_name(GTK_IMAGE(rw->img_icon), icon_name);
     gtk_label_set_text(GTK_LABEL(rw->lbl_name), node->name ? node->name : "");
 
     const gchar *bdg = badge_for_lib_node(node);
@@ -1125,6 +1216,7 @@ mod_library_view_refresh_roots(KajoModWindow *self)
             g_clear_pointer(&lv->selected_path, g_free);
             g_list_store_remove_all(lv->content_store);
             rebuild_breadcrumbs(self);
+            sync_explorer_nav_buttons(self);
         } else {
             const gchar *keep_root = find_matching_root_prefix(desired, lv->selected_path);
             if (!keep_root) {
@@ -1132,6 +1224,7 @@ mod_library_view_refresh_roots(KajoModWindow *self)
                 select_container(self, first, KAJO_MOD_LIB_DIR, TRUE);
             } else {
                 rebuild_breadcrumbs(self);
+                sync_explorer_nav_buttons(self);
             }
         }
     }
@@ -1141,34 +1234,165 @@ mod_library_view_refresh_roots(KajoModWindow *self)
 }
 
 /* =========================================================================
- * Responsive Tree Toggle, Engine Pills & Search
+ * Responsive Tree Toggle, Navigation History, Engine Pills & Search
  * ========================================================================= */
 
 void
-mod_library_view_apply_width(KajoModWindow *self, int eff_w)
+mod_library_view_apply_tier(KajoModWindow *self, KajoColTier tier, int eff_w)
 {
     if (!self || !self->lib_view) return;
     KajoModLibraryView *lv = self->lib_view;
     lv->eff_w = eff_w;
 
-    gboolean narrow = (eff_w > 0 && eff_w < 560);
-    gtk_widget_set_visible(lv->btn_tree_toggle, narrow);
-    gtk_widget_set_visible(lv->tree_pane, !narrow || lv->narrow_tree_open);
+    gboolean is_s = (tier == KAJO_COL_S);
+    gboolean tree_vis = kajo_responsive_pane_sync(&lv->tree_pane_state, lv->tree_pane, is_s);
+
+    gtk_widget_set_visible(lv->btn_tree_toggle, is_s);
+    if (is_s && tree_vis)
+        gtk_widget_add_css_class(lv->btn_tree_toggle, "active");
+    else
+        gtk_widget_remove_css_class(lv->btn_tree_toggle, "active");
+
+    if (lv->btn_nav_fwd)
+        gtk_widget_set_visible(lv->btn_nav_fwd, !is_s);
     if (lv->badge_lazy)
-        gtk_widget_set_visible(lv->badge_lazy, !narrow);
-    if (narrow && lv->narrow_tree_open)
+        gtk_widget_set_visible(lv->badge_lazy, tier >= KAJO_COL_L);
+}
+
+void
+mod_library_view_apply_width(KajoModWindow *self, int eff_w)
+{
+    mod_library_view_apply_tier(self, kajo_col_tier_for_width(eff_w), eff_w);
+}
+
+void
+mod_library_view_toggle_tree(KajoModWindow *self)
+{
+    if (!self || !self->lib_view) return;
+    KajoModLibraryView *lv = self->lib_view;
+    gboolean vis = kajo_responsive_pane_toggle(
+        &lv->tree_pane_state, lv->tree_pane, self->col_tier == KAJO_COL_S
+    );
+    if (self->col_tier == KAJO_COL_S && vis)
         gtk_widget_add_css_class(lv->btn_tree_toggle, "active");
     else
         gtk_widget_remove_css_class(lv->btn_tree_toggle, "active");
 }
 
+void
+mod_library_view_focus_search(KajoModWindow *self)
+{
+    if (!self || !self->lib_view || !self->lib_view->entry_search)
+        return;
+    gtk_widget_grab_focus(self->lib_view->entry_search);
+    gtk_editable_select_region(GTK_EDITABLE(self->lib_view->entry_search), 0, -1);
+}
+
+gboolean
+mod_library_view_handle_escape(KajoModWindow *self)
+{
+    if (!self || !self->lib_view)
+        return FALSE;
+    KajoModLibraryView *lv = self->lib_view;
+
+    if (lv->entry_search) {
+        const char *q = gtk_editable_get_text(GTK_EDITABLE(lv->entry_search));
+        if (q && q[0] != '\0') {
+            gtk_editable_set_text(GTK_EDITABLE(lv->entry_search), "");
+            if (lv->content_list)
+                gtk_widget_grab_focus(lv->content_list);
+            return TRUE;
+        }
+        GtkWidget *focus = gtk_window_get_focus(GTK_WINDOW(self));
+        if (focus && (focus == lv->entry_search ||
+                      gtk_widget_is_ancestor(focus, lv->entry_search))) {
+            if (lv->content_list)
+                gtk_widget_grab_focus(lv->content_list);
+            return TRUE;
+        }
+    }
+
+    if (self->col_tier == KAJO_COL_S && lv->tree_pane && gtk_widget_get_visible(lv->tree_pane)) {
+        mod_library_view_toggle_tree(self);
+        return TRUE;
+    }
+    return FALSE;
+}
+
+gboolean
+mod_library_view_go_back(KajoModWindow *self)
+{
+    KajoModLibraryView *lv = self ? self->lib_view : NULL;
+    if (!lv || !lv->nav_history || lv->nav_history_pos <= 0)
+        return FALSE;
+    lv->nav_history_pos--;
+    const ModNavHistEntry *e = g_ptr_array_index(lv->nav_history, (guint)lv->nav_history_pos);
+    lv->nav_from_history = TRUE;
+    select_container(self, e->path, e->kind, TRUE);
+    lv->nav_from_history = FALSE;
+    return TRUE;
+}
+
+gboolean
+mod_library_view_go_forward(KajoModWindow *self)
+{
+    KajoModLibraryView *lv = self ? self->lib_view : NULL;
+    if (!lv || !lv->nav_history || lv->nav_history_pos < 0 ||
+        lv->nav_history_pos + 1 >= (int)lv->nav_history->len) {
+        return FALSE;
+    }
+    lv->nav_history_pos++;
+    const ModNavHistEntry *e = g_ptr_array_index(lv->nav_history, (guint)lv->nav_history_pos);
+    lv->nav_from_history = TRUE;
+    select_container(self, e->path, e->kind, TRUE);
+    lv->nav_from_history = FALSE;
+    return TRUE;
+}
+
+gboolean
+mod_library_view_go_up(KajoModWindow *self)
+{
+    KajoModLibraryView *lv = self ? self->lib_view : NULL;
+    if (!lv) return FALSE;
+    g_autofree gchar *parent = NULL;
+    KajoModLibEntryKind kind = KAJO_MOD_LIB_DIR;
+    if (!compute_parent_container(lv, &parent, &kind) || !parent)
+        return FALSE;
+    select_container(self, parent, kind, TRUE);
+    return TRUE;
+}
+
+void
+mod_library_view_reload_current(KajoModWindow *self)
+{
+    KajoModLibraryView *lv = self ? self->lib_view : NULL;
+    if (!lv || !lv->selected_path || *lv->selected_path == '\0')
+        return;
+    select_container(self, lv->selected_path, lv->selected_kind, FALSE);
+}
+
+static void
+on_nav_back_clicked(GtkButton *b G_GNUC_UNUSED, gpointer user_data)
+{
+    mod_library_view_go_back(KAJO_MOD_WINDOW(user_data));
+}
+
+static void
+on_nav_fwd_clicked(GtkButton *b G_GNUC_UNUSED, gpointer user_data)
+{
+    mod_library_view_go_forward(KAJO_MOD_WINDOW(user_data));
+}
+
+static void
+on_nav_up_clicked(GtkButton *b G_GNUC_UNUSED, gpointer user_data)
+{
+    mod_library_view_go_up(KAJO_MOD_WINDOW(user_data));
+}
+
 static void
 on_tree_toggle_clicked(GtkButton *b G_GNUC_UNUSED, gpointer user_data)
 {
-    KajoModWindow *self = KAJO_MOD_WINDOW(user_data);
-    if (!self || !self->lib_view) return;
-    self->lib_view->narrow_tree_open = !self->lib_view->narrow_tree_open;
-    mod_library_view_apply_width(self, self->lib_view->eff_w);
+    mod_library_view_toggle_tree(KAJO_MOD_WINDOW(user_data));
 }
 
 static void
@@ -1189,13 +1413,13 @@ on_eng_pill_clicked(GtkButton *btn, gpointer user_data)
 }
 
 static void
-on_lib_search_changed(GtkEditable *editable, gpointer user_data)
+on_lib_search_changed(GtkSearchEntry *entry, gpointer user_data)
 {
     KajoModWindow *self = KAJO_MOD_WINDOW(user_data);
     if (!self || !self->lib_view) return;
     KajoModLibraryView *lv = self->lib_view;
 
-    const gchar *q = gtk_editable_get_text(editable);
+    const gchar *q = gtk_editable_get_text(GTK_EDITABLE(entry));
     g_free(lv->search_low);
     lv->search_low = g_strstrip(g_ascii_strdown(q ? q : "", -1));
     gtk_filter_changed(GTK_FILTER(lv->content_filter), GTK_FILTER_CHANGE_DIFFERENT);
@@ -1229,6 +1453,7 @@ mod_library_view_dispose(KajoModWindow *self)
     g_clear_pointer(&lv->search_low, g_free);
     g_clear_pointer(&lv->selected_path, g_free);
     g_clear_pointer(&lv->loaded_root_paths, g_ptr_array_unref);
+    g_clear_pointer(&lv->nav_history, g_ptr_array_unref);
     g_clear_pointer(&self->lib_view, g_free);
 }
 
@@ -1242,7 +1467,10 @@ mod_library_view_build(KajoModWindow *self)
     lv->eng_filter          = LIB_ENG_ALL;
     lv->search_low          = g_strdup("");
     lv->loaded_root_paths   = g_ptr_array_new_with_free_func(g_free);
+    lv->nav_history         = g_ptr_array_new_with_free_func(mod_nav_hist_entry_free);
+    lv->nav_history_pos     = -1;
     lv->eff_w               = 1070;
+    kajo_responsive_pane_init(&lv->tree_pane_state, TRUE);
 
     GtkWidget *vbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
     lv->pane_vbox = vbox;
@@ -1314,14 +1542,27 @@ mod_library_view_build(KajoModWindow *self)
     gtk_widget_set_hexpand(lv->right_pane, TRUE);
     gtk_widget_set_vexpand(lv->right_pane, TRUE);
 
-    GtkWidget *crumb_bar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    GtkWidget *crumb_bar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
     gtk_widget_add_css_class(crumb_bar, "mod-crumb-bar");
 
-    lv->btn_tree_toggle = gtk_button_new_with_label("📁 TREE");
+    lv->btn_tree_toggle = gtk_button_new_with_label("☰ TREE");
     gtk_widget_add_css_class(lv->btn_tree_toggle, "mod-tree-toggle");
+    gtk_widget_set_tooltip_text(lv->btn_tree_toggle, "Toggle Folder Tree (Ctrl+B)");
     gtk_widget_set_valign(lv->btn_tree_toggle, GTK_ALIGN_CENTER);
     gtk_widget_set_visible(lv->btn_tree_toggle, FALSE);
     g_signal_connect(lv->btn_tree_toggle, "clicked", G_CALLBACK(on_tree_toggle_clicked), self);
+
+    lv->btn_nav_back = mod_window_create_nav_button("←", G_CALLBACK(on_nav_back_clicked), self);
+    gtk_widget_set_tooltip_text(lv->btn_nav_back, "Back (Alt+Left)");
+    gtk_widget_set_sensitive(lv->btn_nav_back, FALSE);
+
+    lv->btn_nav_fwd = mod_window_create_nav_button("→", G_CALLBACK(on_nav_fwd_clicked), self);
+    gtk_widget_set_tooltip_text(lv->btn_nav_fwd, "Forward (Alt+Right)");
+    gtk_widget_set_sensitive(lv->btn_nav_fwd, FALSE);
+
+    lv->btn_nav_up = mod_window_create_nav_button("↑", G_CALLBACK(on_nav_up_clicked), self);
+    gtk_widget_set_tooltip_text(lv->btn_nav_up, "Parent Folder (Alt+Up / Backspace)");
+    gtk_widget_set_sensitive(lv->btn_nav_up, FALSE);
 
     lv->crumb_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 3);
     gtk_widget_set_valign(lv->crumb_box, GTK_ALIGN_CENTER);
@@ -1335,11 +1576,17 @@ mod_library_view_build(KajoModWindow *self)
     gtk_widget_set_valign(crumb_scroll, GTK_ALIGN_CENTER);
     gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(crumb_scroll), lv->crumb_box);
 
-    lv->btn_play_all = mod_window_create_nav_button("▶ PLAY ALL", G_CALLBACK(on_play_all_clicked), self);
-    gtk_widget_add_css_class(lv->btn_play_all, "action-btn-primary");
+    lv->btn_play_all = gtk_button_new_with_label("▶ PLAY ALL");
+    gtk_widget_add_css_class(lv->btn_play_all, "kajo-btn-primary");
+    gtk_widget_add_css_class(lv->btn_play_all, "compact");
+    gtk_widget_set_valign(lv->btn_play_all, GTK_ALIGN_CENTER);
+    g_signal_connect(lv->btn_play_all, "clicked", G_CALLBACK(on_play_all_clicked), self);
     lv->btn_add_all = mod_window_create_nav_button("+ ALL", G_CALLBACK(on_add_all_clicked), self);
 
     gtk_box_append(GTK_BOX(crumb_bar), lv->btn_tree_toggle);
+    gtk_box_append(GTK_BOX(crumb_bar), lv->btn_nav_back);
+    gtk_box_append(GTK_BOX(crumb_bar), lv->btn_nav_fwd);
+    gtk_box_append(GTK_BOX(crumb_bar), lv->btn_nav_up);
     gtk_box_append(GTK_BOX(crumb_bar), crumb_scroll);
     gtk_box_append(GTK_BOX(crumb_bar), lv->btn_play_all);
     gtk_box_append(GTK_BOX(crumb_bar), lv->btn_add_all);
@@ -1364,14 +1611,15 @@ mod_library_view_build(KajoModWindow *self)
     GtkWidget *spacer = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
     gtk_widget_set_hexpand(spacer, TRUE);
 
-    lv->entry_search = gtk_entry_new();
-    gtk_entry_set_placeholder_text(GTK_ENTRY(lv->entry_search), "Filter folder tracks...");
-    gtk_editable_set_width_chars(GTK_EDITABLE(lv->entry_search), 5);
+    lv->entry_search = gtk_search_entry_new();
+    gtk_widget_add_css_class(lv->entry_search, "kajo-search-entry");
+    gtk_search_entry_set_placeholder_text(GTK_SEARCH_ENTRY(lv->entry_search), "Filter folder (Ctrl+F)...");
+    gtk_editable_set_width_chars(GTK_EDITABLE(lv->entry_search), 6);
     gtk_editable_set_max_width_chars(GTK_EDITABLE(lv->entry_search), 20);
     gtk_widget_set_valign(lv->entry_search, GTK_ALIGN_CENTER);
-    g_signal_connect(lv->entry_search, "changed", G_CALLBACK(on_lib_search_changed), self);
+    g_signal_connect(lv->entry_search, "search-changed", G_CALLBACK(on_lib_search_changed), self);
 
-    lv->badge_lazy = gtk_label_new("⚡ LAZY FS");
+    lv->badge_lazy = gtk_label_new("LAZY FS");
     gtk_widget_add_css_class(lv->badge_lazy, "mod-lazy-badge");
     gtk_widget_set_tooltip_text(lv->badge_lazy,
                                 "Directories and .lha/.zip archives scan lazily on selection");
@@ -1454,8 +1702,7 @@ mod_library_view_build(KajoModWindow *self)
     gtk_label_set_wrap(GTK_LABEL(empty_desc), TRUE);
     gtk_label_set_max_width_chars(GTK_LABEL(empty_desc), 44);
     GtkWidget *btn_empty_pin = gtk_button_new_with_label("+ PIN MUSIC FOLDER");
-    gtk_widget_add_css_class(btn_empty_pin, "files-nav-btn");
-    gtk_widget_add_css_class(btn_empty_pin, "action-btn-primary");
+    gtk_widget_add_css_class(btn_empty_pin, "kajo-btn-primary");
     gtk_widget_set_halign(btn_empty_pin, GTK_ALIGN_CENTER);
     g_signal_connect(btn_empty_pin, "clicked", G_CALLBACK(on_add_root_clicked), self);
 

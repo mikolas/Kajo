@@ -11,6 +11,7 @@
 #include "mod_playlist.h"
 #include "../config.h"
 #include "../compositor/compositor.h"
+#include "../common/kajo_chrome.h"
 #include <string.h>
 
 G_BEGIN_DECLS
@@ -28,6 +29,8 @@ struct _KajoModWindow {
     GtkApplicationWindow parent_instance;
 
     GtkWidget *root_vbox;
+    KajoResponsiveController *responsive_ctrl;
+    KajoColTier col_tier;
     int        sim_col_width;
     int        effective_width;
 
@@ -51,6 +54,8 @@ struct _KajoModWindow {
     /* 1. Frameless Header Bar & Mode Tabs */
     GtkWidget *hdr_bar;
     GtkWidget *lbl_app_title;
+    GtkWidget *btn_overflow;
+    GtkWidget *overflow_menu_box;
     GtkWidget *btn_float;
     GtkWidget *hdr_engine_badge;
     GtkWidget *btn_tab_deck;
@@ -79,6 +84,7 @@ struct _KajoModWindow {
     GtkWidget *btn_loop_mode;
     GtkWidget *seek_scale;
     GtkWidget *btn_mute;
+    GtkWidget *mute_icon;
     GtkWidget *vol_scale;
     GtkWidget *lbl_vol_readout;
     gboolean   vol_muted;
@@ -188,6 +194,7 @@ void       mod_window_remember_browse_dir(KajoModWindow *self, const char *path)
 void       mod_window_set_view_mode(KajoModWindow *self, KajoModViewMode mode);
 void       mod_window_set_status(KajoModWindow *self, const char *text);
 void       mod_window_update_tab_counts(KajoModWindow *self);
+void       mod_window_show_shortcuts_dialog(KajoModWindow *self);
 void       mod_window_request_add_files(KajoModWindow *self);
 void       mod_window_request_add_dir(KajoModWindow *self);
 void       mod_window_remove_playlist_index(KajoModWindow *self, int idx);
@@ -221,6 +228,14 @@ void       mod_playlist_view_set_show_sub(KajoModWindow *self, gboolean show_sub
 GtkWidget *mod_library_view_build(KajoModWindow *self);
 void       mod_library_view_refresh_roots(KajoModWindow *self);
 void       mod_library_view_apply_width(KajoModWindow *self, int eff_w);
+void       mod_library_view_apply_tier(KajoModWindow *self, KajoColTier tier, int eff_w);
+void       mod_library_view_toggle_tree(KajoModWindow *self);
+void       mod_library_view_focus_search(KajoModWindow *self);
+gboolean   mod_library_view_handle_escape(KajoModWindow *self);
+gboolean   mod_library_view_go_back(KajoModWindow *self);
+gboolean   mod_library_view_go_forward(KajoModWindow *self);
+gboolean   mod_library_view_go_up(KajoModWindow *self);
+void       mod_library_view_reload_current(KajoModWindow *self);
 void       mod_library_view_dispose(KajoModWindow *self);
 
 G_END_DECLS

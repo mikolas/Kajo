@@ -42,7 +42,7 @@ on_pl_row_del_clicked(GtkButton *btn, gpointer user_data)
 }
 
 static void
-on_filter_changed(GtkEditable *editable G_GNUC_UNUSED, gpointer user_data)
+on_filter_changed(GtkSearchEntry *entry G_GNUC_UNUSED, gpointer user_data)
 {
     mod_playlist_view_rebuild(KAJO_MOD_WINDOW(user_data));
 }
@@ -248,12 +248,13 @@ mod_playlist_view_build(KajoModWindow *self)
     gtk_widget_set_hexpand(self->lbl_pl_title, TRUE);
     gtk_widget_set_valign(self->lbl_pl_title, GTK_ALIGN_CENTER);
 
-    self->entry_filter = gtk_entry_new();
-    gtk_entry_set_placeholder_text(GTK_ENTRY(self->entry_filter), "Filter...");
-    gtk_editable_set_width_chars(GTK_EDITABLE(self->entry_filter), 4);
-    gtk_editable_set_max_width_chars(GTK_EDITABLE(self->entry_filter), 12);
+    self->entry_filter = gtk_search_entry_new();
+    gtk_widget_add_css_class(self->entry_filter, "kajo-search-entry");
+    gtk_search_entry_set_placeholder_text(GTK_SEARCH_ENTRY(self->entry_filter), "Filter queue (Ctrl+F)...");
+    gtk_editable_set_width_chars(GTK_EDITABLE(self->entry_filter), 8);
+    gtk_editable_set_max_width_chars(GTK_EDITABLE(self->entry_filter), 16);
     gtk_widget_set_valign(self->entry_filter, GTK_ALIGN_CENTER);
-    g_signal_connect(self->entry_filter, "changed", G_CALLBACK(on_filter_changed), self);
+    g_signal_connect(self->entry_filter, "search-changed", G_CALLBACK(on_filter_changed), self);
 
     gtk_box_append(GTK_BOX(tb), self->lbl_pl_title);
     gtk_box_append(GTK_BOX(tb), mod_window_create_nav_button("+ ADD", G_CALLBACK(on_add_clicked), self));
