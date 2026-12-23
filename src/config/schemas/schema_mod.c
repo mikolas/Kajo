@@ -31,6 +31,12 @@ static const KajoEnumMap k_mod_sid_map[] = {
     { NULL, 0 }
 };
 
+static const KajoEnumMap k_mod_ext_open_map[] = {
+    { "append-play", KAJO_MOD_EXT_OPEN_APPEND_PLAY },
+    { "replace",     KAJO_MOD_EXT_OPEN_REPLACE },
+    { NULL, 0 }
+};
+
 static gint
 normalize_uade_timeout(gint val, gint def_val G_GNUC_UNUSED)
 {
@@ -102,6 +108,14 @@ static const KajoFieldSpec k_mod_fields[] = {
         .type    = KAJO_FIELD_STRING,
         .offset  = offsetof(KajoModCfg, hvsc_path),
         .def.s   = "",
+    },
+    {
+        .section  = NULL,
+        .key      = KAJO_CFG_KEY_MOD_EXTERNAL_OPEN,
+        .type     = KAJO_FIELD_ENUM,
+        .offset   = offsetof(KajoModCfg, external_open_mode),
+        .def.e    = KAJO_MOD_EXT_OPEN_APPEND_PLAY,
+        .enum_map = k_mod_ext_open_map,
     },
 };
 

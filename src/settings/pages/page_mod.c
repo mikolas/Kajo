@@ -6,7 +6,8 @@
 static const char *const MOD_FILTER_LABELS[] = { "A500", "A1200", "NEAR", "LIN", "SINC", NULL };
 static const char *const MOD_LED_LABELS[]    = { "AUTO", "ON", "OFF", NULL };
 static const char *const MOD_SID_LABELS[]    = { "AUTO", "6581", "8580", NULL };
-static const char *const MOD_END_LABELS[]    = { "ADVANCE", "LOOP", "NEXT MOD", NULL };
+static const char *const MOD_END_LABELS[]      = { "ADVANCE", "LOOP", "NEXT MOD", NULL };
+static const char *const MOD_EXT_OPEN_LABELS[] = { "APPEND & PLAY", "REPLACE", NULL };
 
 typedef struct _SettingsPageMod {
     GtkBox parent_instance;
@@ -16,6 +17,7 @@ typedef struct _SettingsPageMod {
     GtkWidget    *scale_stereo;
     GtkWidget    *lbl_stereo_badge;
     GtkWidget    *seg_end_action;
+    GtkWidget    *seg_ext_open;
 
     GtkWidget    *seg_sid_model;
     GtkWidget    *scale_timeout;
@@ -31,6 +33,7 @@ typedef struct _SettingsPageMod {
     guint         saved_led_idx;
     int           saved_stereo_pct;
     guint         saved_end_idx;
+    guint         saved_ext_open_idx;
     guint         saved_sid_idx;
     int           saved_timeout_sec;
     gboolean      saved_auto_extract;
@@ -76,8 +79,9 @@ mod_page_compute_dirty(SettingsPageMod *self)
     guint flt_idx = segmented_group_get_selected(self->seg_filter);
     guint led_idx = segmented_group_get_selected(self->seg_led);
     int   stereo  = CLAMP((int)(gtk_range_get_value(GTK_RANGE(self->scale_stereo)) + 0.5), 0, 100);
-    guint end_idx = segmented_group_get_selected(self->seg_end_action);
-    guint sid_idx = segmented_group_get_selected(self->seg_sid_model);
+    guint end_idx     = segmented_group_get_selected(self->seg_end_action);
+    guint ext_open    = segmented_group_get_selected(self->seg_ext_open);
+    guint sid_idx     = segmented_group_get_selected(self->seg_sid_model);
     int   timeout = mod_normalize_timeout_sec(gtk_range_get_value(GTK_RANGE(self->scale_timeout)));
     gboolean ext  = gtk_switch_get_active(GTK_SWITCH(self->sw_auto_extract));
     const char *hvsc = gtk_editable_get_text(GTK_EDITABLE(self->entry_hvsc));
@@ -85,8 +89,9 @@ mod_page_compute_dirty(SettingsPageMod *self)
     if (flt_idx != self->saved_filter_idx) return TRUE;
     if (led_idx != self->saved_led_idx) return TRUE;
     if (stereo  != self->saved_stereo_pct) return TRUE;
-    if (end_idx != self->saved_end_idx) return TRUE;
-    if (sid_idx != self->saved_sid_idx) return TRUE;
+    if (end_idx  != self->saved_end_idx) return TRUE;
+    if (ext_open != self->saved_ext_open_idx) return TRUE;
+    if (sid_idx  != self->saved_sid_idx) return TRUE;
     if (timeout != self->saved_timeout_sec) return TRUE;
     if (ext     != self->saved_auto_extract) return TRUE;
     if (g_strcmp0(hvsc ? hvsc : "", self->saved_hvsc_path ? self->saved_hvsc_path : "") != 0)
@@ -239,6 +244,7 @@ action_reset_mod_defaults(gpointer user_data)
     segmented_group_set_selected(self->seg_led, 0);        /* auto */
     gtk_range_set_value(GTK_RANGE(self->scale_stereo), 70.0);
     segmented_group_set_selected(self->seg_end_action, 0); /* next-sub */
+    segmented_group_set_selected(self->seg_ext_open, 0);   /* append-play */
     segmented_group_set_selected(self->seg_sid_model, 0);  /* auto */
     gtk_range_set_value(GTK_RANGE(self->scale_timeout), 180.0);
     gtk_switch_set_active(GTK_SWITCH(self->sw_auto_extract), TRUE);
@@ -261,6 +267,7 @@ action_revert_mod(gpointer user_data)
     segmented_group_set_selected(self->seg_led, self->saved_led_idx);
     gtk_range_set_value(GTK_RANGE(self->scale_stereo), (double)self->saved_stereo_pct);
     segmented_group_set_selected(self->seg_end_action, self->saved_end_idx);
+    segmented_group_set_selected(self->seg_ext_open, self->saved_ext_open_idx);
     segmented_group_set_selected(self->seg_sid_model, self->saved_sid_idx);
     gtk_range_set_value(GTK_RANGE(self->scale_timeout), (double)self->saved_timeout_sec);
     gtk_switch_set_active(GTK_SWITCH(self->sw_auto_extract), self->saved_auto_extract);
@@ -277,6 +284,7 @@ typedef struct {
     guint        led_idx;
     int          stereo;
     guint        end_idx;
+    guint        ext_open_idx;
     guint        sid_idx;
     int          timeout;
     gboolean     ext;
@@ -291,6 +299,7 @@ mutate_save_mod(KajoModCfg *cfg, gpointer user_data)
     cfg->led_mode              = (KajoModLedMode)ctx->led_idx;
     cfg->stereo_sep_pct        = ctx->stereo;
     cfg->end_action            = (KajoModEndAction)ctx->end_idx;
+    cfg->external_open_mode    = (KajoModExternalOpenMode)ctx->ext_open_idx;
     cfg->sid_model             = (KajoModSidModel)ctx->sid_idx;
     cfg->uade_timeout_sec      = ctx->timeout;
     cfg->auto_extract_archives = ctx->ext;
@@ -308,8 +317,9 @@ action_save_mod(gpointer user_data)
     guint flt_idx = MIN(segmented_group_get_selected(self->seg_filter), 4u);
     guint led_idx = MIN(segmented_group_get_selected(self->seg_led), 2u);
     int   stereo  = CLAMP((int)(gtk_range_get_value(GTK_RANGE(self->scale_stereo)) + 0.5), 0, 100);
-    guint end_idx = MIN(segmented_group_get_selected(self->seg_end_action), 2u);
-    guint sid_idx = MIN(segmented_group_get_selected(self->seg_sid_model), 2u);
+    guint end_idx  = MIN(segmented_group_get_selected(self->seg_end_action), 2u);
+    guint ext_open = MIN(segmented_group_get_selected(self->seg_ext_open),   1u);
+    guint sid_idx  = MIN(segmented_group_get_selected(self->seg_sid_model),  2u);
     int   timeout = mod_normalize_timeout_sec(gtk_range_get_value(GTK_RANGE(self->scale_timeout)));
     gboolean ext  = gtk_switch_get_active(GTK_SWITCH(self->sw_auto_extract));
 
@@ -322,6 +332,7 @@ action_save_mod(gpointer user_data)
         led_idx,
         stereo,
         end_idx,
+        ext_open,
         sid_idx,
         timeout,
         ext,
@@ -339,6 +350,7 @@ action_save_mod(gpointer user_data)
     self->saved_led_idx      = led_idx;
     self->saved_stereo_pct   = stereo;
     self->saved_end_idx      = end_idx;
+    self->saved_ext_open_idx = ext_open;
     self->saved_sid_idx      = sid_idx;
     self->saved_timeout_sec  = timeout;
     self->saved_auto_extract = ext;
@@ -429,8 +441,9 @@ build_page_mod(void)
     guint flt_idx = cfg ? MIN((guint)cfg->filter_mode, 4u) : 0u;
     guint led_idx = cfg ? MIN((guint)cfg->led_mode,    2u) : 0u;
     int   stereo  = cfg ? CLAMP(cfg->stereo_sep_pct, 0, 100) : 70;
-    guint end_idx = cfg ? MIN((guint)cfg->end_action,  2u) : 0u;
-    guint sid_idx = cfg ? MIN((guint)cfg->sid_model,   2u) : 0u;
+    guint end_idx  = cfg ? MIN((guint)cfg->end_action,         2u) : 0u;
+    guint ext_open = cfg ? MIN((guint)cfg->external_open_mode, 1u) : 0u;
+    guint sid_idx  = cfg ? MIN((guint)cfg->sid_model,          2u) : 0u;
     int   timeout = cfg ? ((cfg->uade_timeout_sec == 0) ? 0 : CLAMP(cfg->uade_timeout_sec, 60, 600)) : 180;
     gboolean ext  = cfg ? cfg->auto_extract_archives : TRUE;
     gchar *hvsc   = g_strdup((cfg && cfg->hvsc_path) ? cfg->hvsc_path : "");
@@ -439,6 +452,7 @@ build_page_mod(void)
     self->saved_led_idx      = led_idx;
     self->saved_stereo_pct   = stereo;
     self->saved_end_idx      = end_idx;
+    self->saved_ext_open_idx = ext_open;
     self->saved_sid_idx      = sid_idx;
     self->saved_timeout_sec  = timeout;
     self->saved_auto_extract = ext;
@@ -487,6 +501,14 @@ build_page_mod(void)
         "Default Track & Subsong End Action",
         "Behavior when a subsong or module reaches its end boundary",
         self->seg_end_action));
+
+    self->seg_ext_open = create_segmented_group(MOD_EXT_OPEN_LABELS, ext_open);
+    segmented_group_connect(self->seg_ext_open, on_mod_segmented_changed, self);
+    gtk_box_append(GTK_BOX(card_paula), create_boxed_row(
+        "📂",
+        "External File Open Behavior",
+        "When opening modules from Kajo Files or CLI while Kajo Mod is running",
+        self->seg_ext_open));
 
     /* ─── Card 2: C64 SID (reSIDfp), Timing & Module Archives ─── */
     GtkWidget *card_sid = create_section_card(

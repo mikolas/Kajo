@@ -915,14 +915,16 @@ mod_window_activate_playlist_index(KajoModWindow *self, int idx)
 
 typedef struct {
     gatomicrefcount ref_count;
+    gboolean        autoplay_new;
     gboolean        activated_first; /* Main-thread only */
 } ScanOpenState;
 
 static ScanOpenState *
-scan_open_state_new(void)
+scan_open_state_new(gboolean autoplay_new)
 {
     ScanOpenState *st = g_new0(ScanOpenState, 1);
     g_atomic_ref_count_init(&st->ref_count);
+    st->autoplay_new = autoplay_new;
     return st;
 }
 
@@ -976,7 +978,8 @@ on_scan_batch_idle(gpointer user_data)
     guint added = kajo_mod_playlist_append_items(self->playlist, ctx->items);
     if (added > 0) {
         mod_inspector_append_playlist_rows(self, start_idx);
-        if (!ctx->open_state->activated_first) {
+        if (!ctx->open_state->activated_first &&
+            (ctx->open_state->autoplay_new || (!self->playing && self->active_pl_index < 0))) {
             ctx->open_state->activated_first = TRUE;
             mod_window_activate_playlist_index(self, (int)start_idx);
         }
@@ -1109,7 +1112,31 @@ on_scan_paths_done(GObject      *source_object G_GNUC_UNUSED,
 }
 
 void
-kajo_mod_window_open_paths(KajoModWindow *self, const char * const *paths, int n_paths)
+mod_window_remember_browse_dir(KajoModWindow *self, const char *path)
+{
+    if (!self || !path || *path == '\0')
+        return;
+
+    gchar *dir = NULL;
+    if (g_file_test(path, G_FILE_TEST_IS_DIR)) {
+        dir = g_strdup(path);
+    } else {
+        g_autofree gchar *parent = g_path_get_dirname(path);
+        if (parent && g_strcmp0(parent, ".") != 0 && g_file_test(parent, G_FILE_TEST_IS_DIR))
+            dir = g_steal_pointer(&parent);
+    }
+    if (!dir)
+        return;
+
+    g_free(self->last_browse_dir);
+    self->last_browse_dir = dir;
+}
+
+void
+kajo_mod_window_open_paths_mode(KajoModWindow      *self,
+                                const char * const *paths,
+                                int                 n_paths,
+                                KajoModOpenMode     mode)
 {
     g_return_if_fail(KAJO_IS_MOD_WINDOW(self));
     if (!paths || n_paths <= 0) return;
@@ -1124,6 +1151,20 @@ kajo_mod_window_open_paths(KajoModWindow *self, const char * const *paths, int n
         return;
     }
 
+    mod_window_remember_browse_dir(self, (const char *)g_ptr_array_index(copied, 0));
+
+    if (mode == KAJO_MOD_OPEN_REPLACE) {
+        mod_window_cancel_pending_scans(self);
+        self->active_scans = 0;
+        mod_window_cancel_pending_activation(self);
+        self->audio_gen = kajo_mod_audio_set_engine(self->audio, NULL, FALSE);
+        self->playing = FALSE;
+        self->active_pl_index = -1;
+        kajo_mod_playlist_clear(self->playlist);
+        mod_inspector_rebuild_playlist_rows(self);
+        mod_window_reset_ui_to_idle(self);
+    }
+
     if (!self->scan_cancellable)
         self->scan_cancellable = g_cancellable_new();
 
@@ -1136,11 +1177,17 @@ kajo_mod_window_open_paths(KajoModWindow *self, const char * const *paths, int n
     ScanTaskData *td = g_new0(ScanTaskData, 1);
     g_weak_ref_init(&td->win_ref, self);
     td->paths      = copied;
-    td->open_state = scan_open_state_new();
+    td->open_state = scan_open_state_new(mode != KAJO_MOD_OPEN_ENQUEUE);
 
     g_autoptr(GTask) task = g_task_new(NULL, self->scan_cancellable, on_scan_paths_done, NULL);
     g_task_set_task_data(task, td, scan_task_data_free);
     g_task_run_in_thread(task, scan_paths_task_thread);
+}
+
+void
+kajo_mod_window_open_paths(KajoModWindow *self, const char * const *paths, int n_paths)
+{
+    kajo_mod_window_open_paths_mode(self, paths, n_paths, KAJO_MOD_OPEN_APPEND_PLAY);
 }
 
 void
@@ -1531,6 +1578,7 @@ kajo_mod_window_dispose(GObject *object)
     }
     g_clear_pointer(&self->audio, kajo_mod_audio_free);
     g_clear_pointer(&self->playlist, kajo_mod_playlist_free);
+    g_clear_pointer(&self->last_browse_dir, g_free);
     kajo_mod_uade_probe_shutdown();
     G_OBJECT_CLASS(kajo_mod_window_parent_class)->dispose(object);
 }

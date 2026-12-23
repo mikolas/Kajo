@@ -156,6 +156,7 @@
 #define KAJO_CFG_KEY_MOD_UADE_TIMEOUT_SEC "uade_timeout_sec"
 #define KAJO_CFG_KEY_MOD_AUTO_EXTRACT     "auto_extract_archives"
 #define KAJO_CFG_KEY_MOD_HVSC_PATH        "hvsc_path"
+#define KAJO_CFG_KEY_MOD_EXTERNAL_OPEN    "external_open_mode"
 
 /* web.toml */
 #define KAJO_CFG_KEY_WEB_RAIL_MODE        "rail_mode"

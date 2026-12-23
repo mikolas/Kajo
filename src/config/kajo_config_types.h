@@ -122,6 +122,11 @@ typedef enum {
 
 #endif /* KAJO_MOD_DSP_ENUMS_DEFINED */
 
+typedef enum {
+    KAJO_MOD_EXT_OPEN_APPEND_PLAY = 0,
+    KAJO_MOD_EXT_OPEN_REPLACE     = 1,
+} KajoModExternalOpenMode;
+
 /* ─── Web Browser Enums (web.toml) ─── */
 
 typedef enum {
@@ -342,14 +347,15 @@ typedef struct {
 /* ─── 5. Tracker & Synth Workstation Domain (mod.toml) ─── */
 
 typedef struct {
-    KajoModFilterMode filter_mode;
-    KajoModLedMode    led_mode;
-    gint              stereo_sep_pct;        /* [0..100], default 70 */
-    KajoModEndAction  end_action;
-    KajoModSidModel   sid_model;
-    gint              uade_timeout_sec;      /* 0 or [60..600], default 180 */
-    gboolean          auto_extract_archives;
-    gchar            *hvsc_path;             /* "" */
+    KajoModFilterMode       filter_mode;
+    KajoModLedMode          led_mode;
+    gint                    stereo_sep_pct;        /* [0..100], default 70 */
+    KajoModEndAction        end_action;
+    KajoModSidModel         sid_model;
+    gint                    uade_timeout_sec;      /* 0 or [60..600], default 180 */
+    gboolean                auto_extract_archives;
+    gchar                  *hvsc_path;             /* "" */
+    KajoModExternalOpenMode external_open_mode;
 } KajoModCfg;
 
 /* ─── 6. Web Browser Domain (web.toml) ─── */
