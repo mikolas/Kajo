@@ -224,16 +224,37 @@ test_domain_ide_files_mod(void)
 
     /* Mod */
     KajoModCfg *mod = kajo_mod_cfg_new_default();
+    g_assert_nonnull(mod->library_roots);
+    g_assert_cmpuint(mod->library_roots->len, ==, 0);
     g_assert_cmpint(mod->external_open_mode, ==, KAJO_MOD_EXT_OPEN_APPEND_PLAY);
     mod->filter_mode = KAJO_MOD_FILTER_A1200;
     mod->sid_model = KAJO_MOD_SID_8580;
     mod->stereo_sep_pct = 50;
     mod->external_open_mode = KAJO_MOD_EXT_OPEN_REPLACE;
+    g_ptr_array_add(mod->library_roots, g_strdup("/music/Modland"));
+    g_ptr_array_add(mod->library_roots, g_strdup("/music/Amiga_Packs"));
     g_autofree gchar *mod_str = kajo_cfg_domain_serialize_toml(s_mod, mod);
+    g_assert_nonnull(strstr(mod_str, "[library]"));
     KajoModCfg *mod2 = kajo_mod_cfg_new_default();
     g_assert_true(kajo_cfg_domain_parse_toml_str(s_mod, mod2, mod_str, -1, FALSE, "mod.toml"));
     g_assert_true(kajo_cfg_domain_equal(s_mod, mod, mod2));
     g_assert_cmpint(mod2->external_open_mode, ==, KAJO_MOD_EXT_OPEN_REPLACE);
+    g_assert_cmpuint(mod2->library_roots->len, ==, 2);
+    g_assert_cmpstr(g_ptr_array_index(mod2->library_roots, 0), ==, "/music/Modland");
+    g_assert_cmpstr(g_ptr_array_index(mod2->library_roots, 1), ==, "/music/Amiga_Packs");
+    /* Deduplication & clearing library roots via in-place TOML patch */
+    g_assert_true(kajo_cfg_domain_parse_toml_str(
+        s_mod, mod2,
+        "[library]\nroots = [\"/music/a\", \"/music/a\", \"\", \"/music/b\"]\n",
+        -1, FALSE, "mod.toml"));
+    g_assert_cmpuint(mod2->library_roots->len, ==, 2);
+    KajoModCfg *mod_empty = kajo_mod_cfg_new_default();
+    g_autofree gchar *mod_patched_clear = kajo_cfg_domain_patch_toml(s_mod, mod, mod_empty, mod_str);
+    KajoModCfg *mod3 = kajo_mod_cfg_new_default();
+    g_assert_true(kajo_cfg_domain_parse_toml_str(s_mod, mod3, mod_patched_clear, -1, FALSE, "mod.toml"));
+    g_assert_cmpuint(mod3->library_roots->len, ==, 0);
+    kajo_mod_cfg_free(mod3);
+    kajo_mod_cfg_free(mod_empty);
     kajo_mod_cfg_free(mod2);
     kajo_mod_cfg_free(mod);
 

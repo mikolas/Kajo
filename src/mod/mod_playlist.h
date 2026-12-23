@@ -56,6 +56,21 @@ void                 kajo_mod_playlist_append_item(KajoModPlaylist     *pl,
 guint                kajo_mod_playlist_append_items(KajoModPlaylist *pl,
                                                     GPtrArray       *items);
 
+KajoModPlaylistItem *kajo_mod_playlist_item_new_file(const gchar      *file_path,
+                                                     KajoModEngineKind kind,
+                                                     KajoModNfo       *shared_nfo);
+KajoModPlaylistItem *kajo_mod_playlist_item_new_archive_member(const gchar      *archive_path,
+                                                               const gchar      *archive_member,
+                                                               KajoModEngineKind kind,
+                                                               KajoModNfo       *shared_nfo);
+int                  kajo_mod_playlist_find_file(const KajoModPlaylist *pl,
+                                                 const gchar           *file_path);
+int                  kajo_mod_playlist_find_archive_member(const KajoModPlaylist *pl,
+                                                           const gchar           *archive_path,
+                                                           const gchar           *archive_member);
+void                 kajo_mod_playlist_shuffle(KajoModPlaylist *pl,
+                                               int             *io_active_index);
+
 /* Adds a file, archive (.lha/.zip/.7z/...), or directory recursively.
  * Archives are indexed from headers only without upfront extraction.
  * Returns number of playable items added. */

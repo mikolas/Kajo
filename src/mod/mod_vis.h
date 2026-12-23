@@ -32,6 +32,9 @@ GtkWidget *kajo_mod_fft_new(void);
 void       kajo_mod_fft_clear(GtkWidget *fft);
 void       kajo_mod_fft_set_bands(GtkWidget *fft, const float bands[KAJO_MOD_FFT_BANDS], const float peaks[KAJO_MOD_FFT_BANDS]);
 
+GtkWidget *kajo_mod_micro_vu_new(void);
+void       kajo_mod_micro_vu_set_levels(GtkWidget *vu, const double levels[4]);
+
 #ifdef __cplusplus
 }
 #endif

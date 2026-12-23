@@ -119,13 +119,137 @@ static const KajoFieldSpec k_mod_fields[] = {
     },
 };
 
+static GPtrArray *
+clone_string_array(const GPtrArray *src)
+{
+    GPtrArray *dst = g_ptr_array_new_with_free_func(g_free);
+    if (!src)
+        return dst;
+    for (guint i = 0; i < src->len; i++) {
+        const char *s = (const char *)g_ptr_array_index(src, i);
+        if (s && *s)
+            g_ptr_array_add(dst, g_strdup(s));
+    }
+    return dst;
+}
+
+static gboolean
+string_array_contains(const GPtrArray *arr, const char *needle)
+{
+    if (!arr || !needle)
+        return FALSE;
+    for (guint i = 0; i < arr->len; i++) {
+        const char *s = (const char *)g_ptr_array_index(arr, i);
+        if (g_strcmp0(s, needle) == 0)
+            return TRUE;
+    }
+    return FALSE;
+}
+
+static void
+mod_init_custom_defaults(void *struct_ptr)
+{
+    KajoModCfg *cfg = (KajoModCfg *)struct_ptr;
+    if (!cfg->library_roots)
+        cfg->library_roots = g_ptr_array_new_with_free_func(g_free);
+}
+
+static void
+mod_parse_custom_toml(void *struct_ptr, toml_datum_t root_table, gboolean is_overlay G_GNUC_UNUSED)
+{
+    KajoModCfg *cfg = (KajoModCfg *)struct_ptr;
+    toml_datum_t lib_tab = toml_get(root_table, KAJO_CFG_SEC_MOD_LIBRARY);
+    if (lib_tab.type != TOML_TABLE)
+        return;
+
+    toml_datum_t roots_d = toml_get(lib_tab, KAJO_CFG_KEY_MOD_LIBRARY_ROOTS);
+    if (roots_d.type != TOML_ARRAY)
+        return;
+
+    GPtrArray *parsed = g_ptr_array_new_with_free_func(g_free);
+    for (int i = 0; i < roots_d.u.arr.size; i++) {
+        toml_datum_t elem = roots_d.u.arr.elem[i];
+        if (elem.type == TOML_STRING && elem.u.s && elem.u.s[0] != '\0') {
+            if (!string_array_contains(parsed, elem.u.s))
+                g_ptr_array_add(parsed, g_strdup(elem.u.s));
+        }
+    }
+
+    if (cfg->library_roots)
+        g_ptr_array_free(cfg->library_roots, TRUE);
+    cfg->library_roots = parsed;
+}
+
+static void
+mod_write_custom_toml(const void *struct_ptr, GString *out)
+{
+    const KajoModCfg *cfg = (const KajoModCfg *)struct_ptr;
+    g_string_append(out, "\n[" KAJO_CFG_SEC_MOD_LIBRARY "]\n");
+    if (!cfg->library_roots || cfg->library_roots->len == 0) {
+        g_string_append(out, KAJO_CFG_KEY_MOD_LIBRARY_ROOTS " = []\n");
+        return;
+    }
+    g_string_append(out, KAJO_CFG_KEY_MOD_LIBRARY_ROOTS " = [\n");
+    for (guint i = 0; i < cfg->library_roots->len; i++) {
+        const char *path = (const char *)g_ptr_array_index(cfg->library_roots, i);
+        if (!path || !*path)
+            continue;
+        g_string_append(out, "    ");
+        kajo_toml_append_quoted_string(out, path);
+        g_string_append(out, ",\n");
+    }
+    g_string_append(out, "]\n");
+}
+
+static void
+mod_copy_custom_fields(void *dst_ptr, const void *src_ptr)
+{
+    KajoModCfg *dst = (KajoModCfg *)dst_ptr;
+    const KajoModCfg *src = (const KajoModCfg *)src_ptr;
+    dst->library_roots = clone_string_array(src->library_roots);
+}
+
+static gboolean
+mod_equal_custom_fields(const void *a_ptr, const void *b_ptr)
+{
+    const KajoModCfg *a = (const KajoModCfg *)a_ptr;
+    const KajoModCfg *b = (const KajoModCfg *)b_ptr;
+    guint na = a->library_roots ? a->library_roots->len : 0;
+    guint nb = b->library_roots ? b->library_roots->len : 0;
+    if (na != nb)
+        return FALSE;
+    for (guint i = 0; i < na; i++) {
+        const char *sa = (const char *)g_ptr_array_index(a->library_roots, i);
+        const char *sb = (const char *)g_ptr_array_index(b->library_roots, i);
+        if (g_strcmp0(sa, sb) != 0)
+            return FALSE;
+    }
+    return TRUE;
+}
+
+static void
+mod_free_custom_fields(void *struct_ptr)
+{
+    KajoModCfg *cfg = (KajoModCfg *)struct_ptr;
+    if (cfg->library_roots) {
+        g_ptr_array_free(cfg->library_roots, TRUE);
+        cfg->library_roots = NULL;
+    }
+}
+
 static const KajoDomainSchema k_mod_schema = {
-    .domain            = KAJO_CONFIG_DOMAIN_MOD,
-    .filename          = KAJO_CFG_FILE_MOD,
-    .domain_table_name = KAJO_CFG_DOMAIN_MOD,
-    .struct_size       = sizeof(KajoModCfg),
-    .fields            = k_mod_fields,
-    .n_fields          = G_N_ELEMENTS(k_mod_fields),
+    .domain               = KAJO_CONFIG_DOMAIN_MOD,
+    .filename             = KAJO_CFG_FILE_MOD,
+    .domain_table_name    = KAJO_CFG_DOMAIN_MOD,
+    .struct_size          = sizeof(KajoModCfg),
+    .fields               = k_mod_fields,
+    .n_fields             = G_N_ELEMENTS(k_mod_fields),
+    .init_custom_defaults = mod_init_custom_defaults,
+    .parse_custom_toml    = mod_parse_custom_toml,
+    .write_custom_toml    = mod_write_custom_toml,
+    .copy_custom_fields   = mod_copy_custom_fields,
+    .equal_custom_fields  = mod_equal_custom_fields,
+    .free_custom_fields   = mod_free_custom_fields,
 };
 
 const KajoDomainSchema *

@@ -203,30 +203,13 @@ Never fake an on/off setting with a dropdown, and never ship a toggle that is no
 - **Cairo Vector Mermaid Diagram Card (`.ide-mermaid-card`, `.ide-mermaid-canvas`):**
   - Anti-aliased vector graph canvas (`#101010` background, `1px solid #2b2b2b`) with a top `.ide-mermaid-toolbar` (`[ 🔍− ] [ 100% ] [ 🔍+ ] [ ⛶ FIT ] [ 💾 EXPORT SVG ] [ 📷 EXPORT PNG ]`). Nodes render as crisp Metro boxes (`#181818` fill, `1.5px` `@metro-accent` or semantic stroke) connected by Cubic Bézier vector paths; clicking any node jumps the editor cursor to its source line.
 
-### 4.8 Retro Amiga, C64 SID & Tracker Music Player (`kajo-mod`) Components
-- **Niri Column Geometry & Controlled Reflow Rules (`0.33333` / `0.5` / `0.66667`):**
-  - In Niri (`default-column-width { proportion 0.5; }`, `preset-column-widths { 0.33333; 0.5; 0.66667; }`, `gaps 6`, `clip-to-geometry true`), column widths on `2880×1800 @ 1.75x` (`1646×1028` logical) are **`~540px`** (`1/3`), **`~814px`** (`1/2` default), and **`~1088px`** (`2/3`).
-  - Every top fixed-height zone (`Zones 1–5`) is engineered with a **minimum width $\le 480\text{px}$** and **zero `flex-wrap` height changes** so cycling `Mod+R` across `1/3`, `1/2`, and `2/3` columns never clips the right edge and never shifts vertical widget positions.
-- **LCD Telemetry Readout Deck (`.mod-telemetry-deck`, `.mod-counter-strip`):**
-  - `#141414` card framed by `1px solid #2b2b2b` and `border-left: 3px solid @metro-accent`.
-  - Top row displays `.mod-track-title` and `.mod-track-sub` with `PANGO_ELLIPSIZE_END` (`min-width: 0`) alongside fixed right-aligned engine/hardware badges (`.shell-popover-badge.accent` `[ UADE 3.05 ]` / `[ RESIDFP 3.1 ]` / `[ LIBGME ]` / `[ OPENMPT ]`, format badge `[ TFMX-PRO 7V ]`, and filter state `[ LED: ON ]`).
-  - Bottom `.mod-counter-strip` (`#101010` recessed well, `1px solid #242424`) uses a **6-column homogeneous grid (`column-homogeneous: TRUE`)** with tabular numerals (`SUB │ VOICES │ TIMING │ CLOCK │ OUT │ TIME`) so counters divide column width evenly from `480px` to `1920px` without wrapping.
-- **2-Row Deterministic Transport & Subsong Deck (`.mod-transport-deck`, `.mod-subsong-box`):**
-  - Split into two fixed sub-rows (`min-width ~440px`) so controls never overflow in a `540px` `1/3` Niri column:
-    - **Row 1:** Full-width seek slider (`hexpand: TRUE`) + first-class subsong stepper (`[ ◀ SUB ]`, `.mod-subsong-readout` `SUB 01 / 09`, `[ SUB ▶ ]`).
-    - **Row 2:** Transport buttons (`⏮`, `▶ PLAY`, `⏸`, `⏹`, `⏭`), loop-mode `.segmented-group` (`ADVANCE` / `LOOP` / `FADE`), and volume slider.
-- **2-Row Deterministic Hardware & DSP Matrix (`.mod-dsp-strip`):**
-  - `#181818` control deck with `1px solid #2b2b2b` organized into two fixed rows (never `flex-wrap`):
-    - **Row 1 (`~480px` min-width):** `FILTER` (`A500` / `A1200` / `NEAR` / `LIN` / `SINC`), `LED` (`AUTO` / `ON` / `OFF`), and `SID` (`AUTO` / `6581` / `8580`).
-    - **Row 2 (`1fr 1fr` equal grid):** `STEREO SEP` (`0%..100%`) and `TEMPO` (`50%..200%` + `[1:1]`). Controls unsupported by the active backend are set insensitive (`opacity: 0.38`).
-- **Full-Height Niri Tiled Layout & `< 760px` Inspector Reflow (`.mod-scope-deck`, `.mod-paned`, `.mod-info-pane`, `.mod-playlist-pane`):**
-  - **Zone 5 (`vexpand: FALSE`, fixed `118px` height):** Per-Channel / Voice `[M]/[S]` Header Strip (`.mod-channel-header`, `4-col` homogeneous grid) + `1fr 1fr` Stereo Oscilloscope & 16-Band FFT Spectrum cards (`88px`).
-  - **Zone 6 (`vexpand: TRUE`, vertical `GtkPaned` absorbing 100% of remaining column height):**
-    - **Upper Expanding Pane (`.mod-info-pane` — Module, Samples/Voices & STIL/.NFO Inspector):** Uses controlled responsive reflow at the **`760px` width breakpoint** (`GdkSurface` `notify::width`, matching `SettingsApp`):
-      - **Wide Column ($\ge 760\text{px}$ — Niri `1/2` `0.5` and `2/3` `0.667` columns):** Displays the scrollable **Samples / Instruments / Hardware Voices Table** (`Fira Code`, preserving 22–32 char Amiga ASCII liner notes) and the scrollable **HVSC STIL / Archive `.NFO` / Song Message** well **side-by-side in a `1.2fr 1fr` split**.
-      - **Narrow Column ($< 760\text{px}$ — Niri `1/3` `0.333` column at `~540px`):** Automatically collapses to a **1-column full-width view** with a compact `[ SAMPLES / VOICES │ STIL / .NFO / MSG ]` `.segmented-group` in the pane header so 32-char ASCII sample tables are never clipped.
-    - **Lower Expanding Pane (`.mod-playlist-pane` — Always-Docked Playlist & Archive Queue):** Toolbar (`[+ ADD]`, `[+ DIR]`, `[− REM]`, `[CLR]`, filter entry) + scrollable track queue where the track title column (`hexpand: TRUE`, `PANGO_ELLIPSIZE_END`) absorbs horizontal resize smoothly.
-  - **Zone 7 (`vexpand: FALSE`, `24px`):** Bottom Status Bar (`.mod-status-bar`).
+### 4.8 Retro Amiga, C64 SID & Tracker Music Player (`kajo-mod`) Components (v2 Clean-Slate Workspace)
+- **Zero-Overlay Persistent Transport + Multi-View Architecture:**
+  - **Window & Column Breakpoints:** Default `1070×856` (`75%` column on `1440×900` displays). Below `980px` (`50%` `710px` / `33%` `480px`), `◫ LIB + PL` hides and falls back to the last selected single-pane view (`LIBRARY` or `PLAYLIST`). Below `760px`, the `DECK` inspector collapses from 2 columns to segmented tabs. Below `640px`, `.narrow-col` hides DSP summary & status hints and compacts the float button.
+  - **Header Mode Tabs (`.mod-mode-tabs`, `.mod-mode-tab`):** Frameless `34px` title bar hosting `📊 DECK 1`, `📋 PLAYLIST [N] 2`, `🗂 LIBRARY 3`, and `◫ LIB + PL 4` (active bottom border `2px solid @metro-accent`), switching cleanly via clicks or keys `1`–`4`.
+  - **Slim Persistent Now-Playing & Transport Strip (`.mod-transport-strip`):** Always visible (~`90px`) above the active workspace body: `.mod-np-dot` state square (playing/paused/stopped), ellipsized title/path, timecode, clickable `kajo_mod_micro_vu_new()` 4-bar meter (`.mod-micro-vu-btn`, jumps to `DECK`), clickable `.mod-dsp-summary-btn` (`A500 · LED AUTO · 70%`, jumps to `DECK`), `⏮`/`▶⏸`/`⏹`/`⏭` transport, `.mod-subsong-box` stepper, `.mod-loop-btn` cycler (`ADVANCE` / `LOOP` / `NEXT MOD`), seek scale, and mute + volume scale.
+  - **Full-Height `DECK` View (`.mod-deck-view`):** 6-column telemetry grid (`.mod-counter-strip`), gated 60 FPS Oscilloscope + 16-Band FFT (`.mod-scope-deck`, `.mod-channel-pill` `[M]`/`[S]` pills), `.mod-dsp-strip` (`FLT`, `LED`, `SID`, `SEP%`, `TEMPO×`), and `.mod-pane-card` Samples/`$D400` + STIL/`.NFO` inspector.
+  - **Full-Height `PLAYLIST` (`.mod-pl-listbox`) & Lazy `LIBRARY` (`.mod-roots-strip`, `listview.mod-lib-listview`):** Single-click selects rows without interrupting playback; double-click/`Enter` activates or **Append & Play**s; inline `▶` (**Append & Play**) and `+` (**Enqueue**) per file/archive member plus `▶ ALL` / `+ ALL` per directory/archive. Pinned library roots persist in `mod.toml` `[library] roots = [...]`, and folders / `.lha`/`.zip` archives scan lazily on expand via async `GTask` (`⚡ LAZY FS`). At `≥ 980px`, `◫ LIB + PL` (`.mod-split-paned`) docks Library (`54%`) and Playlist (`46%`) side by side.
 
 ### 4.9 System & Suite Settings (`kajo-settings`) Scalable Niri Column Architecture
 - **Interactive Reference:** [`docs/kajo-settings-mockup.html`](file:///home/mikolas/src/Kajo/docs/kajo-settings-mockup.html)

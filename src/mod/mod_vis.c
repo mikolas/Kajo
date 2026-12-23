@@ -317,3 +317,64 @@ kajo_mod_fft_set_bands(GtkWidget *fft, const float bands[KAJO_MOD_FFT_BANDS], co
     if (gtk_widget_get_mapped(fft))
         gtk_widget_queue_draw(fft);
 }
+
+typedef struct {
+    double levels[4];
+} KajoModMicroVuState;
+
+static void
+on_draw_micro_vu(GtkDrawingArea *area G_GNUC_UNUSED,
+                 cairo_t        *cr,
+                 int             width,
+                 int             height,
+                 gpointer        user_data)
+{
+    const KajoModMicroVuState *st = (const KajoModMicroVuState *)user_data;
+    if (!st || width <= 4 || height <= 4)
+        return;
+
+    const int n_bars = 4;
+    const double gap = 2.0;
+    const double bar_w = MAX(2.0, ((double)width - gap * (n_bars - 1)) / (double)n_bars);
+
+    for (int i = 0; i < n_bars; i++) {
+        double x = (double)i * (bar_w + gap);
+        cairo_set_source_rgb(cr, 0.11, 0.11, 0.11);
+        cairo_rectangle(cr, x, 0.0, bar_w, (double)height);
+        cairo_fill(cr);
+
+        double lv = CLAMP(st->levels[i], 0.0, 1.0);
+        double fill_h = MAX(1.0, lv * (double)height);
+        cairo_set_source_rgb(cr, 0.0, 0.847, 0.941);
+        cairo_rectangle(cr, x, (double)height - fill_h, bar_w, fill_h);
+        cairo_fill(cr);
+    }
+}
+
+GtkWidget *
+kajo_mod_micro_vu_new(void)
+{
+    GtkWidget *area = gtk_drawing_area_new();
+    gtk_drawing_area_set_content_width(GTK_DRAWING_AREA(area), 24);
+    gtk_drawing_area_set_content_height(GTK_DRAWING_AREA(area), 16);
+    gtk_widget_set_valign(area, GTK_ALIGN_CENTER);
+
+    KajoModMicroVuState *st = g_new0(KajoModMicroVuState, 1);
+    g_object_set_data_full(G_OBJECT(area), "micro-vu-state", st, g_free);
+    gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(area), on_draw_micro_vu, st, NULL);
+    return area;
+}
+
+void
+kajo_mod_micro_vu_set_levels(GtkWidget *vu, const double levels[4])
+{
+    if (!GTK_IS_DRAWING_AREA(vu)) return;
+    KajoModMicroVuState *st = g_object_get_data(G_OBJECT(vu), "micro-vu-state");
+    if (!st) return;
+
+    for (int i = 0; i < 4; i++) {
+        st->levels[i] = levels ? CLAMP(levels[i], 0.0, 1.0) : 0.0;
+    }
+    if (gtk_widget_get_mapped(vu))
+        gtk_widget_queue_draw(vu);
+}
