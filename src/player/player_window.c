@@ -167,7 +167,7 @@ on_pointer_motion(GtkEventControllerMotion *ctrl G_GNUC_UNUSED,
 static void
 set_fullscreen_mode(KajoPlayerWindow *self, gboolean fullscreen)
 {
-    if (self->is_fullscreen == fullscreen)
+    if (!self || self->template_disposed || self->is_fullscreen == fullscreen)
         return;
 
     self->is_fullscreen = fullscreen;
@@ -1037,6 +1037,9 @@ sync_transport_status_visibility(KajoPlayerWindow *self)
 static void
 sync_queue_drawer_mode(KajoPlayerWindow *self)
 {
+    if (!self || self->template_disposed)
+        return;
+
     gboolean show = self->queue_visible && !self->is_fullscreen;
     int stage_margin_end = (!self->is_narrow && show) ? 240 : 0;
 
@@ -1229,18 +1232,12 @@ kajo_player_window_dispose(GObject *object)
     /* Phase 2: dispose template widgets and chain up to parent dispose. */
     if (!self->template_disposed) {
         self->template_disposed = TRUE;
-        if (self->btn_speed) {
+        if (self->btn_speed)
             gtk_menu_button_set_popover(GTK_MENU_BUTTON(self->btn_speed), NULL);
-            gtk_menu_button_set_child(GTK_MENU_BUTTON(self->btn_speed), NULL);
-        }
-        if (self->btn_subs) {
+        if (self->btn_subs)
             gtk_menu_button_set_popover(GTK_MENU_BUTTON(self->btn_subs), NULL);
-            gtk_menu_button_set_child(GTK_MENU_BUTTON(self->btn_subs), NULL);
-        }
-        if (self->btn_audio) {
+        if (self->btn_audio)
             gtk_menu_button_set_popover(GTK_MENU_BUTTON(self->btn_audio), NULL);
-            gtk_menu_button_set_child(GTK_MENU_BUTTON(self->btn_audio), NULL);
-        }
         gtk_window_set_child(GTK_WINDOW(self), NULL);
         gtk_widget_dispose_template(GTK_WIDGET(self), KAJO_TYPE_PLAYER_WINDOW);
     }

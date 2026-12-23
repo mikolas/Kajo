@@ -1276,6 +1276,7 @@ def set_title(w, title):
 def collect_cfgs(target_win, duration_s, start_pos=None):
     synth_xs = []
     pos_transitions = []
+    total_cfgs = 0
     last_pos = start_pos
     ev = XEvent()
     deadline = time.monotonic() + duration_s
@@ -1284,6 +1285,7 @@ def collect_cfgs(target_win, duration_s, start_pos=None):
         while x11.XPending(dpy) > 0:
             x11.XNextEvent(dpy, ctypes.byref(ev))
             if ev.type == ConfigureNotify and ev.xconfigure.window == target_win:
+                total_cfgs += 1
                 c = ev.xconfigure
                 pos = (c.x, c.y)
                 if c.send_event != 0:
@@ -1294,7 +1296,7 @@ def collect_cfgs(target_win, duration_s, start_pos=None):
         if time.monotonic() >= deadline:
             break
         time.sleep(0.01)
-    return synth_xs, pos_transitions, last_pos
+    return synth_xs, pos_transitions, total_cfgs, last_pos
 
 w1 = x11.XCreateSimpleWindow(dpy, root, 0, 0, 600, 500, 0, 0, 0)
 x11.XSelectInput(dpy, w1, StructureNotifyMask)
@@ -1312,25 +1314,27 @@ for _ in range(150):
     time.sleep(0.02)
 assert len(wins) == 2, f"expected 2 mapped windows, got {wins}"
 
-_, init_pos, last_pos = collect_cfgs(w1, 1.0)
+_, init_pos, _, last_pos = collect_cfgs(w1, 1.0)
 assert len(init_pos) >= 1 and last_pos is not None, f"expected initial ConfigureNotify on w1, got {init_pos}"
 x_col2_focused = last_pos[0]
 
 # Scroll left to column 1; animation configures must coalesce and flush final settled x.
 res = ipc({"cmd": "action", "name": "focus-column-left"})
 assert "ok" in res, res
-synth_left, pos_left, last_pos = collect_cfgs(w1, 1.0, last_pos)
+synth_left, pos_left, total_left, last_pos = collect_cfgs(w1, 1.0, last_pos)
 assert len(synth_left) == 1, f"expected 1 synthetic ConfigureNotify on scroll left, got {len(synth_left)}: {synth_left}"
 assert len(pos_left) == 1, f"expected 1 position transition on scroll left, got {len(pos_left)}: {pos_left}"
+assert 1 <= total_left <= 2, f"expected 1-2 total ConfigureNotify on scroll left (no per-frame restack noise), got {total_left}"
 assert pos_left[-1][0] != x_col2_focused and synth_left[-1] == pos_left[-1][0], \
     f"unexpected scroll-left coords: synth={synth_left}, pos={pos_left}, prev={x_col2_focused}"
 
 # Scroll back right to column 2; w1 must return cleanly to x_col2_focused with coalesced configures.
 res = ipc({"cmd": "action", "name": "focus-column-right"})
 assert "ok" in res, res
-synth_right, pos_right, last_pos = collect_cfgs(w1, 1.0, last_pos)
+synth_right, pos_right, total_right, last_pos = collect_cfgs(w1, 1.0, last_pos)
 assert len(synth_right) == 1, f"expected 1 synthetic ConfigureNotify on scroll right, got {len(synth_right)}: {synth_right}"
 assert len(pos_right) == 1, f"expected 1 position transition on scroll right, got {len(pos_right)}: {pos_right}"
+assert 1 <= total_right <= 2, f"expected 1-2 total ConfigureNotify on scroll right (no per-frame restack noise), got {total_right}"
 assert pos_right[-1][0] == x_col2_focused and synth_right[-1] == x_col2_focused, \
     f"expected w1 x to return to {x_col2_focused}, got synth={synth_right}, pos={pos_right}"
 PY
