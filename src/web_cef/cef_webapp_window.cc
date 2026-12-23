@@ -342,6 +342,7 @@ void KajoWebAppWindow::OnWindowCreated(CefRefPtr<CefWindow> window) {
   if (ctxmenu_ctrl_) ctxmenu_ctrl_->SetVisible(false);
 
   window_->SetAccelerator(WA_ACCEL_CLOSE, 'W', false, true, false, false);
+  window_->SetAccelerator(WA_ACCEL_CLOSE, 'Q', false, true, false, false);
   window_->SetAccelerator(WA_ACCEL_FULLSCREEN, 0x7A /*F11*/, false, false, false, false);
   window_->SetAccelerator(WA_ACCEL_DEVTOOLS, 0x7B /*F12*/, false, false, false, false);
 
@@ -456,7 +457,9 @@ bool KajoWebAppWindow::HandleShortcut(const CefKeyEvent& event) {
     return true;
   }
 
-  if (ctrl && !alt && !shift && vk == 'W') return OnAccelerator(window_, WA_ACCEL_CLOSE);
+  if (ctrl && !alt && !shift && (vk == 'W' || vk == 'Q')) {
+    return OnAccelerator(window_, WA_ACCEL_CLOSE);
+  }
   if (!ctrl && !alt && !shift && vk == 0x7A) return OnAccelerator(window_, WA_ACCEL_FULLSCREEN);
   if (!ctrl && !alt && !shift && vk == 0x7B) return OnAccelerator(window_, WA_ACCEL_DEVTOOLS);
   return false;

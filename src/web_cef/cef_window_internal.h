@@ -49,6 +49,7 @@ enum WindowAccelId {
   ACCEL_VIEW_SOURCE,
   ACCEL_MEDIA,
   ACCEL_PRINT,
+  ACCEL_QUIT,
 };
 
 inline std::string ExtractUrlPathKey(const std::string& url) {

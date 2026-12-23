@@ -45,14 +45,14 @@ static std::string BuildKajoShellPage(const ChromeStateSnapshot& s,
                                       const std::string& active_nav,
                                       const std::string& title,
                                       const std::string& body_html) {
-  std::string accent = s.private_mode ? "#b146c2" :
+  std::string accent = s.private_mode ? "#b4009e" :
                        (!s.profile_accent.empty() ? s.profile_accent : s.accent_color);
   accent = SanitizeHexColor(accent, "#0078d4");
   const std::string font = s.ui_font_family.empty() ? "Fira Code" : s.ui_font_family;
   std::ostringstream h;
   h << "<!doctype html><html><head><meta charset='utf-8'><title>" << HtmlEscape(title)
     << "</title><style>"
-    << ":root{--accent:" << accent << ";--bg0:#111111;--bg1:#141414;--bg2:#181818;--bg3:#1e1e1e;--b:#2b2b2b;--fg:#ececec;--dim:#999999;--ok:#2ea043;--warn:#d97706;--err:#e81123;"
+    << ":root{--accent:" << accent << ";--bg0:#101010;--bg1:#141414;--bg2:#181818;--bg3:#1a1a1a;--hover:#222222;--b:#2b2b2b;--b-strong:#333333;--fg:#ffffff;--dim:#888888;--ok:#10893e;--warn:#ff8c00;--err:#e81123;"
     << "--font:\"" << JsonEscape(font) << "\",\"Fira Code\",monospace;"
     << "--fs:" << s.ui_font_size_px << "px;"
     << "--fs-head:" << s.heading_size_px << "px;"
@@ -60,27 +60,27 @@ static std::string BuildKajoShellPage(const ChromeStateSnapshot& s,
     << "--fs-badge:" << s.badge_size_px << "px;}"
     << "*{box-sizing:border-box;border-radius:0;}"
     << "html,body{margin:0;padding:0;background:var(--bg1);color:var(--fg);font-family:var(--font);font-size:var(--fs);}"
-    << ".nav{display:flex;gap:4px;padding:10px 24px;background:var(--bg0);border-bottom:1px solid var(--b);align-items:center;flex-wrap:wrap;}"
+    << ".nav{display:flex;gap:4px;padding:10px 24px;background:var(--bg2);border-bottom:1px solid var(--b);align-items:center;flex-wrap:wrap;}"
     << ".brand{color:var(--accent);font-weight:700;letter-spacing:1.2px;margin-right:16px;font-size:var(--fs-head);}"
     << ".nav a{color:var(--dim);text-decoration:none;padding:5px 10px;border:1px solid transparent;font-size:var(--fs-sub);}"
-    << ".nav a:hover{color:#fff;background:var(--bg2);border-color:var(--b);}"
-    << ".nav a.act{color:#fff;border-color:var(--accent);background:var(--bg2);}"
+    << ".nav a:hover{color:var(--fg);background:var(--hover);border-color:var(--b);}"
+    << ".nav a.act{color:var(--fg);border-color:var(--accent);background:var(--bg3);}"
     << ".wrap{max-width:1040px;margin:0 auto;padding:24px;}"
     << "h1{margin:0 0 16px 0;font-size:calc(var(--fs-head) + 5px);letter-spacing:0.8px;text-transform:uppercase;border-left:4px solid var(--accent);padding-left:10px;}"
     << "h2{margin:20px 0 10px 0;font-size:var(--fs-head);color:var(--dim);letter-spacing:0.8px;text-transform:uppercase;}"
     << ".grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:10px;}"
     << ".card{background:var(--bg2);border:1px solid var(--b);padding:12px;display:block;color:inherit;text-decoration:none;}"
-    << ".card:hover{border-color:var(--accent);background:var(--bg3);}"
+    << ".card:hover{border-color:var(--accent);background:var(--hover);}"
     << ".k{font-size:calc(var(--fs) + 6px);font-weight:700;color:#fff;}"
     << ".lbl{font-size:var(--fs-badge);color:var(--dim);margin-top:4px;text-transform:uppercase;}"
     << "table{width:100%;border-collapse:collapse;background:var(--bg2);border:1px solid var(--b);}"
     << "th,td{padding:8px 10px;border-bottom:1px solid var(--b);text-align:left;vertical-align:middle;}"
     << "th{background:var(--bg0);color:var(--dim);font-size:var(--fs-badge);text-transform:uppercase;}"
-    << ".btn{display:inline-block;padding:6px 12px;background:var(--bg3);border:1px solid #3c3c3c;color:#fff;text-decoration:none;cursor:pointer;font-family:inherit;font-size:var(--fs-sub);}"
-    << ".btn:hover{border-color:var(--accent);}"
+    << ".btn{display:inline-block;padding:6px 12px;background:var(--bg3);border:1px solid var(--b-strong);color:var(--fg);text-decoration:none;cursor:pointer;font-family:inherit;font-size:var(--fs-sub);}"
+    << ".btn:hover{background:var(--hover);border-color:var(--accent);}"
     << ".btn.pri{background:var(--accent);border-color:var(--accent);}"
     << ".btn.bad:hover{background:var(--err);border-color:var(--err);}"
-    << "input[type=text]{padding:7px 10px;background:#0c0c0c;border:1px solid #3c3c3c;color:#fff;font-family:inherit;font-size:var(--fs);}"
+    << "input[type=text]{padding:7px 10px;background:#121212;border:1px solid var(--b-strong);color:var(--fg);font-family:inherit;font-size:var(--fs);}"
     << "input[type=text]:focus{border-color:var(--accent);outline:none;}"
     << "</style></head><body>"
     << "<div class='nav'><span class='brand'>❖ KAJO // WEB</span>"

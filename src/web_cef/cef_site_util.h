@@ -273,9 +273,10 @@ inline ShortcutDispatchPhase ClassifyTabShortcutPhase(int vk,
                                                       int ch = 0,
                                                       int unmod_ch = 0) {
   if (ctrl && !alt) {
-    if (vk == 'T' || (vk == 'W' && !shift) || (vk == 'L' && !shift) ||
-        (vk == 'N' && shift) || (vk == 'U' && shift) ||
-        (vk == 0xBC /*VK_OEM_COMMA*/ && !shift) || vk == 0x09 /*VK_TAB*/) {
+    if (vk == 'T' || (vk == 'W' && !shift) || (vk == 'Q' && !shift) ||
+        (vk == 'L' && !shift) || (vk == 'N' && shift) ||
+        (vk == 'U' && shift) || (vk == 0xBC /*VK_OEM_COMMA*/ && !shift) ||
+        vk == 0x09 /*VK_TAB*/) {
       return ShortcutDispatchPhase::kPreKeyReserved;
     }
     if ((vk == 'K' && !shift) || (vk == 'F' && !shift) || vk == 'R' ||
@@ -296,7 +297,7 @@ inline ShortcutDispatchPhase ClassifyTabShortcutPhase(int vk,
     }
   }
   if (!ctrl && !alt && !shift) {
-    if (vk == 0x7A /*F11*/ || vk == 0x7B /*F12*/) {
+    if (vk == 0x70 /*F1*/ || vk == 0x7A /*F11*/ || vk == 0x7B /*F12*/) {
       return ShortcutDispatchPhase::kPreKeyReserved;
     }
     if (vk == 0x74 /*F5*/) {

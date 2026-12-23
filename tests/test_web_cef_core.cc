@@ -1846,6 +1846,8 @@ static void test_shortcut_dispatch_phase_parity(void) {
                 ShortcutDispatchPhase::kPreKeyReserved);
   g_assert_true(ClassifyTabShortcutPhase('W', true, false, false) ==
                 ShortcutDispatchPhase::kPreKeyReserved);
+  g_assert_true(ClassifyTabShortcutPhase('Q', true, false, false) ==
+                ShortcutDispatchPhase::kPreKeyReserved);
   g_assert_true(ClassifyTabShortcutPhase('L', true, false, false) ==
                 ShortcutDispatchPhase::kPreKeyReserved);
   g_assert_true(ClassifyTabShortcutPhase('D', false, false, true) ==
@@ -1859,6 +1861,8 @@ static void test_shortcut_dispatch_phase_parity(void) {
   g_assert_true(ClassifyTabShortcutPhase('N', true, true, false) ==
                 ShortcutDispatchPhase::kPreKeyReserved);
   g_assert_true(ClassifyTabShortcutPhase(0xBC, true, false, false) ==
+                ShortcutDispatchPhase::kPreKeyReserved);
+  g_assert_true(ClassifyTabShortcutPhase(0x70, false, false, false) ==
                 ShortcutDispatchPhase::kPreKeyReserved);
   g_assert_true(ClassifyTabShortcutPhase(0x7A, false, false, false) ==
                 ShortcutDispatchPhase::kPreKeyReserved);
@@ -2648,6 +2652,48 @@ static void test_media_proxy_ssrf_protection(void) {
   }
 }
 
+static void test_chrome_theme_token_parity(void) {
+  ChromeStateStore store;
+  ChromeStateSnapshot snap;
+  snap.accent_color = "#0078d4";
+  snap.ui_font_family = "Fira Code";
+  snap.private_mode = false;
+  store.Update(snap);
+
+  const std::string css = store.RenderThemeCss();
+  static const char* const kExpectedTokens[] = {
+      "--metro-surface-0: #101010;",
+      "--metro-surface-1: #121212;",
+      "--metro-surface-bg: #141414;",
+      "--metro-surface-2: #161616;",
+      "--metro-surface-3: #181818;",
+      "--metro-surface-4: #1a1a1a;",
+      "--metro-surface-hover: #222222;",
+      "--metro-border: #2b2b2b;",
+      "--metro-border-strong: #333333;",
+      "--metro-fg: #ffffff;",
+      "--metro-fg-dim: #888888;",
+      "--metro-success: #10893e;",
+      "--metro-warning: #ff8c00;",
+      "--metro-urgent: #e81123;",
+      "--metro-magenta: #b4009e;",
+  };
+  for (const char* tok : kExpectedTokens) {
+    g_assert_nonnull(strstr(css.c_str(), tok));
+  }
+
+  snap.private_mode = true;
+  store.Update(snap);
+  const std::string priv_css = store.RenderThemeCss();
+  g_assert_nonnull(strstr(priv_css.c_str(), "--metro-accent: #b4009e;"));
+
+  std::string body, mime;
+  g_assert_true(store.RenderKajoPage("kajo://newtab", &body, &mime));
+  g_assert_nonnull(strstr(body.c_str(), "--accent:#b4009e;"));
+  g_assert_nonnull(strstr(body.c_str(), "--ok:#10893e;"));
+  g_assert_nonnull(strstr(body.c_str(), "--warn:#ff8c00;"));
+}
+
 int main(int argc, char** argv) {
   /* Never contact the user's live desktop notification daemon during unit tests. */
   g_setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent-kajo-test-dbus", TRUE);
@@ -2681,5 +2727,6 @@ int main(int argc, char** argv) {
   g_test_add_func("/web_cef/core/chrome_state_concurrency", test_chrome_state_store_concurrency);
   g_test_add_func("/web_cef/core/chrome_state_serialize_parity", test_chrome_state_serialize_snapshot_json_parity);
   g_test_add_func("/web_cef/core/chrome_state_download_cap", test_chrome_state_download_retention_cap);
+  g_test_add_func("/web_cef/core/chrome_theme_token_parity", test_chrome_theme_token_parity);
   return g_test_run();
 }

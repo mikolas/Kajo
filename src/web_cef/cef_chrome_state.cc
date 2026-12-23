@@ -153,7 +153,7 @@ std::string ChromeStateStore::RenderThemeCss() const {
   const auto sp = SnapshotPtr();
   static const ChromeStateSnapshot kEmpty;
   const ChromeStateSnapshot& s = sp ? *sp : kEmpty;
-  std::string accent = s.private_mode ? "#b146c2" :
+  std::string accent = s.private_mode ? "#b4009e" :
                        (!s.profile_accent.empty() ? s.profile_accent : s.accent_color);
   accent = SanitizeHexColor(accent, "#0078d4");
   const std::string theme_accent = SanitizeHexColor(s.accent_color, "#0078d4");
@@ -163,18 +163,30 @@ std::string ChromeStateStore::RenderThemeCss() const {
   css << ":root {\n"
       << "  --metro-accent: " << accent << ";\n"
       << "  --metro-theme-accent: " << theme_accent << ";\n"
-      << "  --metro-surface-0: #111111;\n"
-      << "  --metro-surface-1: #141414;\n"
-      << "  --metro-surface-2: #181818;\n"
-      << "  --metro-surface-3: #1a1a1a;\n"
-      << "  --metro-surface-4: #222222;\n"
+      << "  --metro-surface-0: #101010;\n"
+      << "  --metro-surface-1: #121212;\n"
+      << "  --metro-surface-bg: #141414;\n"
+      << "  --metro-surface-2: #161616;\n"
+      << "  --metro-surface-3: #181818;\n"
+      << "  --metro-surface-4: #1a1a1a;\n"
+      << "  --metro-surface-hover: #222222;\n"
+      << "  --metro-surface-active: #282828;\n"
+      << "  --metro-border-subtle: #242424;\n"
       << "  --metro-border: #2b2b2b;\n"
-      << "  --metro-border-strong: #3c3c3c;\n"
-      << "  --metro-fg: #ececec;\n"
-      << "  --metro-fg-dim: #9a9a9a;\n"
-      << "  --metro-success: #2ea043;\n"
-      << "  --metro-warning: #d97706;\n"
+      << "  --metro-border-strong: #333333;\n"
+      << "  --metro-fg-primary: #ffffff;\n"
+      << "  --metro-fg-bright: #f0f0f0;\n"
+      << "  --metro-fg-soft: #e0e0e0;\n"
+      << "  --metro-fg-secondary: #a0a0a0;\n"
+      << "  --metro-fg: #ffffff;\n"
+      << "  --metro-fg-dim: #888888;\n"
+      << "  --metro-success: #10893e;\n"
+      << "  --metro-success-text: #73c991;\n"
+      << "  --metro-warning: #ff8c00;\n"
       << "  --metro-urgent: #e81123;\n"
+      << "  --metro-urgent-text: #ff6b6b;\n"
+      << "  --metro-telemetry: #00d8f0;\n"
+      << "  --metro-magenta: #b4009e;\n"
       << "  --metro-font: \"" << JsonEscape(font) << "\", \"Fira Code\", monospace;\n"
       << "  --metro-font-size: " << s.ui_font_size_px << "px;\n"
       << "  --metro-heading-size: " << s.heading_size_px << "px;\n"
@@ -187,7 +199,7 @@ std::string ChromeStateStore::RenderThemeCss() const {
       << "* { box-sizing: border-box; border-radius: 0 !important; }\n"
       << "html, body {\n"
       << "  margin: 0; padding: 0;\n"
-      << "  background: var(--metro-surface-1);\n"
+      << "  background: var(--metro-surface-bg);\n"
       << "  color: var(--metro-fg);\n"
       << "  font-family: var(--metro-font);\n"
       << "  font-size: var(--metro-font-size);\n"
@@ -203,7 +215,7 @@ std::string ChromeStateStore::RenderThemeCss() const {
       << "}\n"
       << "::-webkit-scrollbar { width: 6px; height: 6px; }\n"
       << "::-webkit-scrollbar-track { background: var(--metro-surface-0); }\n"
-      << "::-webkit-scrollbar-thumb { background: #333333; }\n"
+      << "::-webkit-scrollbar-thumb { background: var(--metro-border-strong); }\n"
       << "::-webkit-scrollbar-thumb:hover { background: var(--metro-accent); }\n";
   return css.str();
 }

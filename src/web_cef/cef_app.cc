@@ -718,7 +718,7 @@ void KajoCefApp::OnContextInitialized() {
     const cef_color_variant_t variant =
         ResolveWebColorSchemeVariant(color_scheme, is_light_surface);
     const cef_color_t tint = ParseHexColorArgb(
-        cfg_.private_mode ? "#b146c2" : accent_hex,
+        cfg_.private_mode ? "#b4009e" : accent_hex,
         CefColorSetARGB(255, 0x00, 0x78, 0xd4));
     request_context_->SetChromeColorScheme(variant, tint);
   }

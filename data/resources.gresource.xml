@@ -27,7 +27,6 @@
     <file compressed="true" alias="defaults/styles/55-viewer.css">defaults/styles/55-viewer.css</file>
     <file compressed="true" alias="defaults/styles/60-ide.css">defaults/styles/60-ide.css</file>
     <file compressed="true" alias="defaults/styles/70-mod.css">defaults/styles/70-mod.css</file>
-    <file compressed="true" alias="defaults/styles/80-web.css">defaults/styles/80-web.css</file>
     <file compressed="true" alias="defaults/styles/85-amiga.css">defaults/styles/85-amiga.css</file>
     <file compressed="true" alias="defaults/web-adblock.json">defaults/web-adblock.json</file>
   </gresource>
