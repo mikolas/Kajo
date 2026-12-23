@@ -14,7 +14,7 @@
 ## 🧩 Suite Highlights & CLI Commands
 
 ### `kajo-comp` (`org.kajo.comp`) — Wayland Compositor
-Scrollable-tiling Wayland compositor (`wlroots-0.20` + Vulkan `kajo-0.20.2-fx13`) with analytical springs, tabbed columns, 3-finger touch/touchpad strip drags, Vulkan SDF shadows, 7 glass backdrop shaders, window transitions, bounded KFX target pool + idle eviction, 10-bit PQ HDR10 (`off`/`auto`/`on`), `Mod+O` zoomed overview, `Alt+Tab` live switcher, and screenshot UI ([Spec](docs/spec_kajo_comp.md) • **[Full CLI & IPC Reference](docs/kajo_comp_cli.md)**).
+Scrollable-tiling Wayland compositor (`wlroots-0.20` + Vulkan `kajo-0.20.2-fx18`) with analytical springs, tabbed columns, 3-finger touch/touchpad strip drags, Vulkan SDF shadows, 7 glass backdrop shaders, window transitions, bounded KFX target pool + idle eviction, 10-bit PQ HDR10 (`off`/`auto`/`on`), `Mod+O` zoomed overview, `Alt+Tab` live switcher, and screenshot UI ([Spec](docs/spec_kajo_comp.md) • **[Full CLI & IPC Reference](docs/kajo_comp_cli.md)**).
 
 ```bash
 kajo-comp [--session] [--greeter-mode] [-c|--config PATH] [--mod alt|super] \
