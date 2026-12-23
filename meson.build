@@ -971,7 +971,6 @@ test_screensaver_lifecycle_exe = executable(
   dependencies: [gtk4_dep, layer_shell_dep, gio_dep, m_dep],
   build_by_default: false,
 )
-test('screensaver-lifecycle', test_screensaver_lifecycle_exe)
 
 test_notification_daemon_exe = executable(
   'test-notification-daemon',
@@ -979,7 +978,6 @@ test_notification_daemon_exe = executable(
   dependencies: [gtk4_dep, layer_shell_dep, gio_dep, m_dep],
   build_by_default: false,
 )
-test('notification-daemon', test_notification_daemon_exe)
 
 test_ipc_exe = executable(
   'test-ipc',
@@ -1012,7 +1010,6 @@ test_greeter_lifecycle_exe = executable(
   dependencies: [gtk4_dep, layer_shell_dep, gio_dep, json_glib_dep],
   build_by_default: false,
 )
-test('greeter-lifecycle', test_greeter_lifecycle_exe)
 
 widget_sources = kajo_config_sources + files(
   'src/audio/pa_conn.c',
@@ -1068,7 +1065,6 @@ test_registry_exe = executable(
   link_with: kajo_toml_lib,
   build_by_default: false,
 )
-test('widget-registry', test_registry_exe)
 
 test_icon_cache_and_widgets_exe = executable(
   'test-icon-cache-and-widgets',
@@ -1093,7 +1089,6 @@ test_icon_cache_and_widgets_exe = executable(
   ],
   build_by_default: false,
 )
-test('icon-cache-and-widgets', test_icon_cache_and_widgets_exe)
 
 test_cpu_mem_exe = executable(
   'test-cpu-mem',
@@ -1109,7 +1104,6 @@ test_cpu_mem_exe = executable(
   dependencies: [gtk4_dep, gio_dep, gio_unix_dep, json_glib_dep, m_dep],
   build_by_default: false,
 )
-test('cpu-mem', test_cpu_mem_exe)
 
 test_osk_xkb_exe = executable(
   'test-osk-xkb',
@@ -1221,8 +1215,6 @@ test_ide_buffer_exe = executable(
   dependencies: [gtk4_dep, gtksourceview_dep, gio_dep, json_glib_dep, m_dep, ide_ts_dep],
   build_by_default: false,
 )
-test('ide-buffer', test_ide_buffer_exe,
-  env: {'KAJO_SOURCE_ROOT': meson.project_source_root()})
 
 test_ide_session_exe = executable(
   'test-ide-session',
@@ -1254,8 +1246,6 @@ test_ide_session_exe = executable(
   link_with: kajo_core,
   build_by_default: false,
 )
-test('ide-session', test_ide_session_exe,
-  env: {'KAJO_SOURCE_ROOT': meson.project_source_root()})
 
 test_dap_client_exe = executable(
   'test-dap-client',
@@ -1388,7 +1378,6 @@ test_ide_ipc_exe = executable(
   dependencies: [gtk4_dep, gtksourceview_dep, json_glib_dep, gio_dep, gio_unix_dep, poppler_dep, archive_dep, m_dep, ide_ts_dep],
   build_by_default: false,
 )
-test('ide-ipc', test_ide_ipc_exe)
 
 test_ide_strip_exe = executable(
   'test-ide-strip',
@@ -1466,7 +1455,6 @@ test_viewer_pdf_exe = executable(
   dependencies: [gtk4_dep, gio_dep, poppler_dep, m_dep],
   build_by_default: false,
 )
-test('viewer-pdf', test_viewer_pdf_exe, timeout: 60)
 
 test_window_lifecycle_exe = executable(
   'test-window-lifecycle',
@@ -1545,7 +1533,6 @@ test_window_lifecycle_exe = executable(
   link_with: kajo_core,
   build_by_default: false,
 )
-test('window-lifecycle', test_window_lifecycle_exe, timeout: 60)
 
 test_amiga_lifecycle_exe = executable(
   'test-amiga-lifecycle',
@@ -1555,7 +1542,6 @@ test_amiga_lifecycle_exe = executable(
   link_with: kajo_core,
   build_by_default: false,
 )
-test('amiga-lifecycle', test_amiga_lifecycle_exe, timeout: 60)
 
 test_web_model_exe = executable(
   'test-web-model',
@@ -2005,6 +1991,65 @@ test('comp-headless', find_program('tests/comp/comp_headless_smoke.sh'),
   args: [kajo_comp_exe, comp_test_client_exe],
   depends: [kajo_comp_exe, comp_test_client_exe],
   timeout: 180,
+)
+
+# GTK/Wayland unit tests run inside an isolated headless kajo-comp session
+# with D-Bus/portals disabled so they neither touch the live desktop nor
+# silently skip GTK paths when invoked without a session display.
+headless_gtk_runner = find_program('tests/run_headless_gtk_test.sh')
+test('screensaver-lifecycle', headless_gtk_runner,
+  args: [kajo_comp_exe, test_screensaver_lifecycle_exe],
+  depends: [kajo_comp_exe, test_screensaver_lifecycle_exe],
+)
+test('notification-daemon', headless_gtk_runner,
+  args: [kajo_comp_exe, test_notification_daemon_exe],
+  depends: [kajo_comp_exe, test_notification_daemon_exe],
+)
+test('greeter-lifecycle', headless_gtk_runner,
+  args: [kajo_comp_exe, test_greeter_lifecycle_exe],
+  depends: [kajo_comp_exe, test_greeter_lifecycle_exe],
+)
+test('widget-registry', headless_gtk_runner,
+  args: [kajo_comp_exe, test_registry_exe],
+  depends: [kajo_comp_exe, test_registry_exe],
+)
+test('icon-cache-and-widgets', headless_gtk_runner,
+  args: [kajo_comp_exe, test_icon_cache_and_widgets_exe],
+  depends: [kajo_comp_exe, test_icon_cache_and_widgets_exe],
+)
+test('cpu-mem', headless_gtk_runner,
+  args: [kajo_comp_exe, test_cpu_mem_exe],
+  depends: [kajo_comp_exe, test_cpu_mem_exe],
+)
+test('ide-buffer', headless_gtk_runner,
+  args: [kajo_comp_exe, test_ide_buffer_exe],
+  depends: [kajo_comp_exe, test_ide_buffer_exe],
+  env: {'KAJO_SOURCE_ROOT': meson.project_source_root()},
+)
+test('ide-session', headless_gtk_runner,
+  args: [kajo_comp_exe, test_ide_session_exe],
+  depends: [kajo_comp_exe, test_ide_session_exe],
+  env: {'KAJO_SOURCE_ROOT': meson.project_source_root()},
+)
+test('ide-ipc', headless_gtk_runner,
+  args: [kajo_comp_exe, test_ide_ipc_exe],
+  depends: [kajo_comp_exe, test_ide_ipc_exe],
+  timeout: 60,
+)
+test('viewer-pdf', headless_gtk_runner,
+  args: [kajo_comp_exe, test_viewer_pdf_exe],
+  depends: [kajo_comp_exe, test_viewer_pdf_exe],
+  timeout: 60,
+)
+test('window-lifecycle', headless_gtk_runner,
+  args: [kajo_comp_exe, test_window_lifecycle_exe],
+  depends: [kajo_comp_exe, test_window_lifecycle_exe],
+  timeout: 60,
+)
+test('amiga-lifecycle', headless_gtk_runner,
+  args: [kajo_comp_exe, test_amiga_lifecycle_exe],
+  depends: [kajo_comp_exe, test_amiga_lifecycle_exe],
+  timeout: 60,
 )
 if comp_have_kfx == 'true'
   test('comp-fx-shadow', find_program('tests/comp/comp_fx_shadow_test.sh'),
