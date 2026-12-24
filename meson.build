@@ -272,6 +272,30 @@ kajo_config_sources = files(
   'src/config/schemas/schema_mod.c',
   'src/config/schemas/schema_web.c',
   'src/config/schemas/schema_amiga.c',
+  'src/config/schemas/schema_search.c',
+)
+
+kajo_search_lib = static_library(
+  'kajo-search',
+  files('src/common/kajo_search_db.c'),
+  dependencies: [gio_dep, gio_unix_dep, json_glib_dep, sqlite3_dep],
+)
+kajo_search_dep = declare_dependency(
+  link_with: kajo_search_lib,
+  dependencies: [gio_dep, gio_unix_dep, json_glib_dep, sqlite3_dep],
+)
+
+kajo_indexd_exe = executable(
+  'kajo-indexd',
+  files(
+    'src/index/main.c',
+    'src/index/index_ignore.c',
+    'src/index/index_watcher.c',
+    'src/index/index_server.c',
+  ) + kajo_config_sources,
+  dependencies: [kajo_search_dep, m_dep],
+  link_with: kajo_toml_lib,
+  install: true,
 )
 
 # Sources shared by every executable are compiled once instead of once per binary.
@@ -316,6 +340,7 @@ executable(
     pulse_glib_dep,
     pam_dep,
     m_dep,
+    kajo_search_dep,
   ],
   link_with: kajo_core,
   install: true,
@@ -365,6 +390,7 @@ settings_sources = files(
   'src/settings/pages/page_mod.c',
   'src/settings/pages/page_web.c',
   'src/settings/pages/page_amiga.c',
+  'src/settings/pages/page_search.c',
   'src/settings/pages/page_about.c',
   'src/dbus_helpers.c',
   'src/hardware/hw_caps.c',
@@ -386,6 +412,7 @@ executable(
     pulse_glib_dep,
     m_dep,
     amiga_core_dep,
+    kajo_search_dep,
   ],
   link_with: kajo_core,
   install: true,
@@ -884,6 +911,14 @@ configure_file(
   install_dir: systemd_user_unit_dir,
 )
 
+configure_file(
+  input: 'data/systemd/kajo-indexd.service.in',
+  output: 'kajo-indexd.service',
+  configuration: portal_service_conf,
+  install: true,
+  install_dir: systemd_user_unit_dir,
+)
+
 install_data(
   'data/systemd/kajo-comp.service',
   'data/systemd/kajo.service',
@@ -1092,6 +1127,7 @@ test_icon_cache_and_widgets_exe = executable(
     gio_dep,
     gio_unix_dep,
     m_dep,
+    kajo_search_dep,
   ],
   build_by_default: false,
 )
@@ -1169,6 +1205,17 @@ test_kajo_match_exe = executable(
   build_by_default: false,
 )
 test('kajo-match', test_kajo_match_exe)
+
+test_search_db_exe = executable(
+  'test-search-db',
+  files('tests/test_search_db.c'),
+  dependencies: [kajo_search_dep],
+  build_by_default: false,
+)
+test('search-db', test_search_db_exe,
+  depends: [kajo_indexd_exe],
+  env: {'KAJO_INDEXD_BIN': kajo_indexd_exe.full_path()},
+  timeout: 30)
 
 test_spawn_detached_exe = executable(
   'test-spawn-detached',

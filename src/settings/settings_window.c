@@ -94,7 +94,7 @@ static const SettingsPageMeta k_page_meta[] = {
         { "OFF", "5000MS (5S)", "50 ITEMS", "FOCUS WINDOW" }
     },
     {
-        "niri", "10 / 15", "10 / 15 • COMPOSITOR & EFFECTS",
+        "niri", "10 / 16", "10 / 16 • COMPOSITOR & EFFECTS",
         "COMPOSITOR LAYOUT, EFFECTS & TRANSITIONS",
         "Unified compositor settings (comp.toml / rules.toml + Niri KDL compatibility)",
         "COMP.TOML", "RULES.TOML",
@@ -102,7 +102,15 @@ static const SettingsPageMeta k_page_meta[] = {
         { "kajo (85%)", "12PX", "DEFAULT", "DEFAULT" }
     },
     {
-        "ide", "11 / 15", "11 / 15 • KAJO IDE",
+        "search", "11 / 16", "11 / 16 • SEARCH & INDEX",
+        "UNIFIED FILE INDEX (KAJO-INDEXD) & SEARCH",
+        "Event-driven inotify file index (~/.cache/kajo/index.db), exclusions & Launcher '/' search",
+        "INOTIFY + FTS5", "SEARCH.TOML",
+        { "DAEMON", "FILES INDEXED", "DOMAIN ENTRIES", "WATCHES" },
+        { "Checking...", "—", "—", "—" }
+    },
+    {
+        "ide", "12 / 16", "12 / 16 • KAJO IDE",
         "KAJO IDE — MODAL CODE EDITOR & CAIRO GUTTER",
         "GtkSourceView-5 color schemes, Tree-sitter queries, 6-column gutter & live preview",
         "ORG.KAJO.IDE", "TREE-SITTER",
@@ -110,7 +118,7 @@ static const SettingsPageMeta k_page_meta[] = {
         { "METRO DARK", "FIRA CODE 13PX", "4 SPACES", "6-COL CAIRO" }
     },
     {
-        "mod", "12 / 15", "12 / 15 • KAJO MOD",
+        "mod", "13 / 16", "13 / 16 • KAJO MOD",
         "KAJO MOD — RETRO AMIGA, C64 SID & TRACKER ENGINE",
         "Persistent global defaults in ~/.config/kajo/mod.toml • Live monitor in org.kajo.Mod",
         "LIBUADE + RESIDFP", "MOD.TOML",
@@ -118,7 +126,7 @@ static const SettingsPageMeta k_page_meta[] = {
         { "A500 + AUTO", "AUTO (PSID)", "70% SEP", "180S" }
     },
     {
-        "web", "13 / 15", "13 / 15 • KAJO WEB",
+        "web", "14 / 16", "14 / 16 • KAJO WEB",
         "KAJO WEB — CHROMIUM BROWSER, PRIVACY & PERFORMANCE",
         "Persistent browser defaults in ~/.config/kajo/web.toml • Live hot-reload in org.kajo.Web",
         "CHROMIUM / CEF", "WEB.TOML",
@@ -126,7 +134,7 @@ static const SettingsPageMeta k_page_meta[] = {
         { "AUTOHIDE", "VA-API GPU", "SHIELD ON", "DDG" }
     },
     {
-        "amiga", "14 / 15", "14 / 15 • KAJO AMIGA",
+        "amiga", "15 / 16", "15 / 16 • KAJO AMIGA",
         "KAJO AMIGA — 68000 / C / OCS-AGA STUDIO",
         "Amiberry >= 8.5.0 GDB RSP, Option D toolchain & in-process ADFlib (~/.config/kajo/amiga.toml)",
         "AMIBERRY RSP", "AMIGA.TOML",
@@ -134,7 +142,7 @@ static const SettingsPageMeta k_page_meta[] = {
         { "A500_OCS", "ELF2HUNK", "0.10.7", "127.0.0.1:2345" }
     },
     {
-        "about", "15 / 15", "15 / 15 • ABOUT",
+        "about", "16 / 16", "16 / 16 • ABOUT",
         "ABOUT KAJO // OS & DESKTOP SUITE INVENTORY",
         "System kernel, CPU, memory & native C17 / GTK4 / Wayland application suite",
         "KAJO SUITE 0.1", "GTK4 WAYLAND",
@@ -246,6 +254,12 @@ populate_live_config_telemetry_defaults(const gchar *page_name,
         out_vals[1] = g_strdup_printf("%dMS (%dS)", tout, MAX(1, tout / 1000));
         out_vals[2] = g_strdup_printf("%d ITEMS", scfg ? scfg->max_notification_history : 50);
         out_vals[3] = g_strdup((scfg && scfg->toast_click_action == TOAST_CLICK_DISMISS) ? "DISMISS ONLY" : "FOCUS WINDOW");
+    } else if (g_strcmp0(page_name, "search") == 0) {
+        g_autoptr(KajoSearchCfgRef) scfg = kajo_config_store_acquire_search(NULL);
+        out_vals[0] = g_strdup((!scfg || scfg->enabled) ? "ENABLED" : "DISABLED");
+        out_vals[1] = g_strdup_printf("%u ROOTS", (scfg && scfg->roots) ? scfg->roots->len : 0);
+        out_vals[2] = g_strdup((scfg && scfg->index_sid_stil) ? "SID STIL ON" : "SID STIL OFF");
+        out_vals[3] = g_strdup_printf("%d MAX", scfg ? scfg->max_watches : 32768);
     } else if (g_strcmp0(page_name, "ide") == 0) {
         g_autoptr(KajoIdeCfgRef) icfg = kajo_config_store_acquire_ide(NULL);
         out_vals[0] = g_ascii_strup((icfg && icfg->color_scheme) ? icfg->color_scheme : "kajo-dark", -1);
@@ -480,6 +494,8 @@ ensure_settings_page(SettingsApp *app_ctx, const gchar *page_name)
         page = build_page_notifications();
     else if (g_strcmp0(page_name, "niri") == 0)
         page = build_page_niri();
+    else if (g_strcmp0(page_name, "search") == 0)
+        page = build_page_search();
     else if (g_strcmp0(page_name, "ide") == 0)
         page = build_page_ide();
     else if (g_strcmp0(page_name, "mod") == 0)
@@ -1271,6 +1287,9 @@ desktop_settings_window_new_with_page(GtkApplication *app, const char *initial_p
     append_nav_item(nav, "view-paged-symbolic", "Compositor & Effects", "COMP", NULL,
                     "Compositor Layout, Glass, Shadows, Color Filters & Transitions", "niri",
                     "compositor niri kajo-comp rules layout gaps border blur glass shadow dim xray color filter night light window floating tiling kdl toml shader shaders glsl animation transitions overview spring bounce zoom");
+    append_nav_item(nav, "system-search-symbolic", "Search & Indexing", "IDX", NULL,
+                    "Real-Time File Indexer (kajo-indexd), Exclusions & Launcher '/' Search", "search",
+                    "search index files inotify sqlite fts5 launcher roots exclude kajo-indexd sid stil search.toml");
 
     /* Category 3: KAJO SUITE APPS */
     add_sidebar_category(nav, "KAJO SUITE APPS");

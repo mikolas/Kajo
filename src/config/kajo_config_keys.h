@@ -11,6 +11,7 @@
 #define KAJO_CFG_FILE_MOD                 "mod.toml"
 #define KAJO_CFG_FILE_WEB                 "web.toml"
 #define KAJO_CFG_FILE_AMIGA               "amiga.toml"
+#define KAJO_CFG_FILE_SEARCH              "search.toml"
 #define KAJO_CFG_FILE_COMP                COMP_CFG_FILE_COMP
 #define KAJO_CFG_FILE_OUTPUTS             COMP_CFG_FILE_OUTPUTS
 #define KAJO_CFG_FILE_BINDS               COMP_CFG_FILE_BINDS
@@ -27,6 +28,7 @@
 #define KAJO_CFG_DOMAIN_MOD               "mod"
 #define KAJO_CFG_DOMAIN_WEB               "web"
 #define KAJO_CFG_DOMAIN_AMIGA             "amiga"
+#define KAJO_CFG_DOMAIN_SEARCH            "search"
 #define KAJO_CFG_DOMAIN_COMP              COMP_SEC_COMP
 
 /* theme.toml */
@@ -243,5 +245,12 @@
 #define KAJO_CFG_KEY_AMIGA_HEX_GROUPING      "default_hex_grouping"
 #define KAJO_CFG_KEY_AMIGA_BPL_GRID_16PX     "bitplane_grid_16px"
 #define KAJO_CFG_KEY_AMIGA_INSPECTOR_VISIBLE "inspector_visible"
+
+/* search.toml */
+#define KAJO_CFG_KEY_SEARCH_ENABLED        "enabled"
+#define KAJO_CFG_KEY_SEARCH_MAX_WATCHES    "max_watches"
+#define KAJO_CFG_KEY_SEARCH_INDEX_SID_STIL "index_sid_stil"
+#define KAJO_CFG_KEY_SEARCH_ROOTS          "roots"
+#define KAJO_CFG_KEY_SEARCH_EXCLUDES       "exclude_patterns"
 
 #endif /* KAJO_CONFIG_KEYS_H */
