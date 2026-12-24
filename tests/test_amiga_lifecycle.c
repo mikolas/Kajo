@@ -103,6 +103,12 @@ test_amiga_window_project_dir_lifecycle(void)
   for (int cycle = 0; cycle < 2; cycle++) {
     KajoAmigaWindow *win = kajo_amiga_window_new(NULL);
     kajo_amiga_window_open_project_dir(win, tmp_dir);
+    if (cycle == 1) {
+      kajo_amiga_window_set_simulated_column_width(win, 710);
+      drain_main_context();
+      kajo_amiga_window_set_simulated_column_width(win, 480);
+      drain_main_context();
+    }
     dispose_twice_and_unref(GTK_WIDGET(win));
   }
 

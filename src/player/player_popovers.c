@@ -3,9 +3,13 @@
 gboolean
 player_popovers_any_open(KajoPlayerWindow *self)
 {
+    GtkPopover *overflow_pop = self->btn_overflow
+        ? gtk_menu_button_get_popover(GTK_MENU_BUTTON(self->btn_overflow))
+        : NULL;
     return (self->speed_popover && gtk_widget_get_visible(GTK_WIDGET(self->speed_popover))) ||
            (self->subs_popover && gtk_widget_get_visible(GTK_WIDGET(self->subs_popover))) ||
-           (self->audio_popover && gtk_widget_get_visible(GTK_WIDGET(self->audio_popover)));
+           (self->audio_popover && gtk_widget_get_visible(GTK_WIDGET(self->audio_popover))) ||
+           (overflow_pop && gtk_widget_get_visible(GTK_WIDGET(overflow_pop)));
 }
 
 /* --- Subtitle & Audio Track Popover Builders --- */
@@ -49,7 +53,7 @@ create_track_row(const char *label_text, gboolean selected, int track_id, KajoMp
 
     GtkWidget *chk = gtk_label_new(selected ? "✔" : " ");
     gtk_widget_set_valign(chk, GTK_ALIGN_CENTER);
-    gtk_widget_add_css_class(chk, "shell-popover-badge");
+    gtk_widget_add_css_class(chk, "kajo-badge");
 
     GtkWidget *lbl = gtk_label_new(label_text);
     gtk_label_set_xalign(GTK_LABEL(lbl), 0.0f);
@@ -326,7 +330,7 @@ on_sub_file_dialog_opened(GObject *source_object, GAsyncResult *res, gpointer us
     if (path) {
         kajo_player_mpv_add_subtitle_file(self->mpv, path);
         g_autofree char *base = g_path_get_basename(path);
-        g_autofree char *msg = g_strdup_printf("💬 SUBTITLE LOADED: %s", base);
+        g_autofree char *msg = g_strdup_printf("SUBTITLE LOADED: %s", base);
         player_window_show_status_toast(self, msg);
     }
 }
@@ -396,7 +400,7 @@ on_btn_ab_loop_clicked(GtkButton *b G_GNUC_UNUSED, gpointer d)
 {
     KajoPlayerWindow *self = KAJO_PLAYER_WINDOW(d);
     kajo_player_mpv_cycle_ab_loop(self->mpv);
-    player_window_show_status_toast(self, "🔁 A–B LOOP CYCLED");
+    player_window_show_status_toast(self, "A–B LOOP CYCLED");
 }
 
 /* Subtitle & Audio Delay / Scale Handlers */
@@ -452,6 +456,12 @@ static void
 on_btn_audio_delay_reset(GtkButton *b G_GNUC_UNUSED, gpointer d)
 {
     kajo_player_mpv_set_audio_delay(KAJO_PLAYER_WINDOW(d)->mpv, 0.0);
+}
+
+void
+player_popovers_open_subtitle_chooser(KajoPlayerWindow *self)
+{
+    open_subtitle_chooser(self);
 }
 
 void

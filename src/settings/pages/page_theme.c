@@ -243,6 +243,7 @@ apply_live_window_preview_css(SettingsPageTheme *self, gboolean enable_preview)
         "window.shell-settings-app dropdown > button {\n"
         "    font-size: %dpx;\n"
         "}\n"
+        "window.shell-settings-app .kajo-header-title,\n"
         "window.shell-settings-app .settings-header-title,\n"
         "window.shell-settings-app .shell-popover-title,\n"
         "window.shell-settings-app .heading {\n"
@@ -251,6 +252,7 @@ apply_live_window_preview_css(SettingsPageTheme *self, gboolean enable_preview)
         "window.shell-settings-app .row-subtitle,\n"
         "window.shell-settings-app .dim-label,\n"
         "window.shell-settings-app .shell-popover-subtitle,\n"
+        "window.shell-settings-app button.kajo-tool-btn,\n"
         "window.shell-settings-app button.files-nav-btn {\n"
         "    font-size: %dpx;\n"
         "}\n"
@@ -993,7 +995,8 @@ theme_build_card_typography(SettingsPageTheme *self)
 {
     /* ─── Card 2: Typography & Font Scale ─── */
     GtkWidget *btn_reset_hdr = gtk_button_new_with_label("↺ RESET DEFAULTS");
-    gtk_widget_add_css_class(btn_reset_hdr, "files-nav-btn");
+    gtk_widget_add_css_class(btn_reset_hdr, "flat");
+    gtk_widget_add_css_class(btn_reset_hdr, "kajo-tool-btn");
     g_signal_connect(btn_reset_hdr, "clicked", G_CALLBACK(on_reset_fonts_btn_clicked), self);
 
     GtkWidget *card_typo = create_section_card(
@@ -1124,7 +1127,8 @@ theme_build_card_glass(SettingsPageTheme *self)
 {
     /* ─── Card 3: Frosted Glass & Panel Surfaces ─── */
     GtkWidget *btn_reset_surf = gtk_button_new_with_label("↺ RESET SURFACES");
-    gtk_widget_add_css_class(btn_reset_surf, "files-nav-btn");
+    gtk_widget_add_css_class(btn_reset_surf, "flat");
+    gtk_widget_add_css_class(btn_reset_surf, "kajo-tool-btn");
     g_signal_connect(btn_reset_surf, "clicked", G_CALLBACK(on_reset_surfaces_btn_clicked), self);
 
     GtkWidget *card_glass = create_section_card(
@@ -1384,7 +1388,8 @@ static GtkWidget *
 theme_build_card_external(SettingsPageTheme *self)
 {
     self->btn_restore_ext = gtk_button_new_with_label("↺ RESTORE ORIGINAL DEFAULTS");
-    gtk_widget_add_css_class(self->btn_restore_ext, "files-nav-btn");
+    gtk_widget_add_css_class(self->btn_restore_ext, "flat");
+    gtk_widget_add_css_class(self->btn_restore_ext, "kajo-tool-btn");
     g_signal_connect(self->btn_restore_ext, "clicked",
                      G_CALLBACK(on_restore_external_defaults_clicked), self);
 

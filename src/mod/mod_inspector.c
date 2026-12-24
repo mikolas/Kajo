@@ -74,7 +74,7 @@ mod_inspector_apply_deck_reflow(KajoModWindow *self, int width)
 {
     if (!self || !self->col_samples || !self->col_stil) return;
 
-    int effective_w = (self->sim_col_width >= 480) ? self->sim_col_width : width;
+    int effective_w = (self->sim_col_width >= 460) ? self->sim_col_width : width;
     gboolean narrow = (effective_w > 0 && effective_w < 760);
     self->is_narrow_column = narrow;
 
@@ -134,12 +134,22 @@ mod_inspector_build_card(KajoModWindow *self)
     self->bdg_col_mode = mod_window_create_badge_label("2-COL SPLIT (≥760px)", NULL);
 
     self->box_narrow_tabs = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
-    gtk_widget_add_css_class(self->box_narrow_tabs, "segmented-group");
-    self->btn_tab_samples = mod_window_create_nav_button(
-        "SAMPLES / $D400", G_CALLBACK(on_narrow_tab_samples_clicked), self);
+    gtk_widget_add_css_class(self->box_narrow_tabs, "kajo-seg-group");
+    gtk_widget_set_valign(self->box_narrow_tabs, GTK_ALIGN_CENTER);
+
+    self->btn_tab_samples = gtk_button_new_with_label("SAMPLES / $D400");
+    gtk_widget_add_css_class(self->btn_tab_samples, "flat");
+    gtk_widget_add_css_class(self->btn_tab_samples, "kajo-seg-btn");
     gtk_widget_add_css_class(self->btn_tab_samples, "active");
-    self->btn_tab_stil = mod_window_create_nav_button(
-        "STIL / .NFO", G_CALLBACK(on_narrow_tab_stil_clicked), self);
+    gtk_widget_set_valign(self->btn_tab_samples, GTK_ALIGN_CENTER);
+    g_signal_connect(self->btn_tab_samples, "clicked", G_CALLBACK(on_narrow_tab_samples_clicked), self);
+
+    self->btn_tab_stil = gtk_button_new_with_label("STIL / .NFO");
+    gtk_widget_add_css_class(self->btn_tab_stil, "flat");
+    gtk_widget_add_css_class(self->btn_tab_stil, "kajo-seg-btn");
+    gtk_widget_set_valign(self->btn_tab_stil, GTK_ALIGN_CENTER);
+    g_signal_connect(self->btn_tab_stil, "clicked", G_CALLBACK(on_narrow_tab_stil_clicked), self);
+
     gtk_box_append(GTK_BOX(self->box_narrow_tabs), self->btn_tab_samples);
     gtk_box_append(GTK_BOX(self->box_narrow_tabs), self->btn_tab_stil);
     gtk_widget_set_visible(self->box_narrow_tabs, FALSE);

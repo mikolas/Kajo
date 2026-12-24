@@ -5,7 +5,6 @@
 window.shell-ide-window {
     background-color: @metro-surface-0;
     border: 1px solid @metro-accent;
-    border-top: 3px solid @metro-accent;
 }
 
 window.shell-ide-window .ide-header-breadcrumb {
@@ -29,7 +28,7 @@ window.shell-ide-window .ide-header-breadcrumb {
 
 .shell-popover-badge.success {
     border-color: @metro-success;
-    color: #73c991;
+    color: @metro-success-text;
     background-color: rgba(16, 137, 62, 0.16);
 }
 
@@ -37,15 +36,15 @@ window.shell-ide-window button.ide-toolbar-btn,
 window.shell-viewer-window button.ide-toolbar-btn {
     background: none;
     background-image: none;
-    background-color: #1c1c1c;
-    border: 1px solid #2e2e2e;
+    background-color: @metro-surface-4;
+    border: 1px solid @metro-border;
     border-radius: 0px;
     padding: 2px 10px;
     min-height: 22px;
     font-family: "Fira Code", "FiraCode Nerd Font", monospace;
     font-size: 11px;
     font-weight: 700;
-    color: #dcdcdc;
+    color: @metro-fg-soft;
 }
 
 window.shell-ide-window button.ide-toolbar-btn:hover,
@@ -116,7 +115,7 @@ window.shell-ide-window .ide-tab-pill.active .ide-tab-title {
 window.shell-ide-window .ide-tab-idx {
     font-family: "Fira Code", "FiraCode Nerd Font", monospace;
     font-size: 11px;
-    color: #666666;
+    color: @metro-fg-disabled;
 }
 
 window.shell-ide-window .ide-tab-mod {
@@ -145,7 +144,7 @@ window.shell-ide-window button.ide-tab-close {
     font-family: "Fira Code", "FiraCode Nerd Font", monospace;
     font-size: 13px;
     font-weight: 700;
-    color: #666666;
+    color: @metro-fg-disabled;
 }
 
 window.shell-ide-window button.ide-tab-close:hover {
@@ -217,7 +216,7 @@ window.shell-ide-window .ide-tree-row {
     min-height: 26px;
     font-family: "Fira Code", "FiraCode Nerd Font", monospace;
     font-size: 12px;
-    color: #f2f2f2;
+    color: @metro-fg-bright;
     outline: none;
     box-shadow: none;
 }
@@ -225,7 +224,7 @@ window.shell-ide-window .ide-tree-row {
 window.shell-ide-window list > row:hover,
 window.shell-ide-window .ide-tree-listbox > row:hover,
 window.shell-ide-window .ide-tree-row:hover {
-    background-color: #1e1e1e;
+    background-color: @metro-surface-hover;
     color: @metro-fg-primary;
 }
 
@@ -254,11 +253,11 @@ window.shell-ide-window .ide-tree-arrow {
 }
 
 window.shell-ide-window .ide-tree-icon {
-    color: #98a2b3;
+    color: @metro-ide-tree-icon;
 }
 
 window.shell-ide-window .ide-tree-icon-folder {
-    color: #e8a838;
+    color: @metro-ide-tree-folder;
 }
 
 window.shell-ide-window .ide-tree-icon-folder-open {
@@ -266,11 +265,11 @@ window.shell-ide-window .ide-tree-icon-folder-open {
 }
 
 window.shell-ide-window .ide-tree-icon-code {
-    color: #569cd6;
+    color: @metro-ide-tree-code;
 }
 
 window.shell-ide-window .ide-tree-icon-header {
-    color: #c586c0;
+    color: @metro-ide-tree-header;
 }
 
 window.shell-ide-window .ide-tree-icon-markdown {
@@ -278,25 +277,25 @@ window.shell-ide-window .ide-tree-icon-markdown {
 }
 
 window.shell-ide-window .ide-tree-icon-config {
-    color: #dcdcaa;
+    color: @metro-ide-tree-config;
 }
 
 window.shell-ide-window .ide-tree-icon-git {
-    color: #f14c28;
+    color: @metro-ide-tree-git;
 }
 
 window.shell-ide-window .ide-tree-name-modified {
-    color: #ff8080;
+    color: @metro-urgent-text;
     font-weight: 600;
 }
 
 window.shell-ide-window .ide-tree-name-added {
-    color: #73c991;
+    color: @metro-success-text;
     font-weight: 600;
 }
 
 window.shell-ide-window .ide-tree-name-untracked {
-    color: #75beff;
+    color: @metro-ide-tree-untracked;
 }
 
 window.shell-ide-window .ide-tree-name-deleted {
@@ -413,13 +412,13 @@ window.shell-ide-window .ide-drawer-header {
     font-size: 10.5px;
     font-weight: 700;
     letter-spacing: 0.8px;
-    color: #dcdcdc;
+    color: @metro-fg-soft;
 }
 
 window.shell-ide-window .ide-picker-card {
     background-color: @metro-surface-bg;
     border: 1px solid @metro-accent;
-    border-top: 3px solid @metro-accent;
+    border-top: 2px solid @metro-accent;
     box-shadow: 0 16px 48px rgba(0, 0, 0, 0.85);
 }
 
@@ -518,7 +517,7 @@ window.shell-ide-window .ide-confirm-scrim {
 window.shell-ide-window .ide-confirm-card {
     background-color: @metro-surface-bg;
     border: 1px solid @metro-border-strong;
-    border-top: 3px solid @metro-warning;
+    border-top: 2px solid @metro-warning;
     border-radius: 0px;
     padding: 16px 20px;
     min-width: 440px;
@@ -602,9 +601,9 @@ window.shell-ide-window .ide-status-chord {
 
 /* Agent badge in the status bar: magenta, matching the gallery AGENT chip. */
 window.shell-ide-window .shell-popover-badge.agent {
-    background-color: #2a0d26;
+    background-color: @metro-ide-agent-bg;
     border-color: @metro-magenta;
-    color: #e580ff;
+    color: @metro-ide-agent-fg;
 }
 
 window.shell-ide-window .ide-mode-pill {
@@ -629,7 +628,7 @@ window.shell-ide-window .ide-mode-pill.mode-insert {
 
 window.shell-ide-window .ide-mode-pill.mode-select {
     background-color: @metro-warning;
-    color: #000000;
+    color: rgb(0, 0, 0);
 }
 
 window.shell-ide-window .ide-mode-pill.mode-search {
@@ -639,16 +638,16 @@ window.shell-ide-window .ide-mode-pill.mode-search {
 
 window.shell-ide-window .ide-mode-pill.mode-leader {
     background-color: @metro-telemetry;
-    color: #000000;
+    color: rgb(0, 0, 0);
 }
 
 window.shell-ide-window button.ide-btn-accept {
     background: none;
     background-image: none;
-    background-color: #0d3324;
+    background-color: @metro-ide-accept-bg;
     border: 1px solid @metro-success;
     border-radius: 0px;
-    color: #73c991;
+    color: @metro-success-text;
     font-family: "Fira Code", "FiraCode Nerd Font", monospace;
     font-size: 11px;
     font-weight: 700;
@@ -663,7 +662,7 @@ window.shell-ide-window button.ide-btn-accept:hover {
 window.shell-ide-window button.ide-btn-reject {
     background: none;
     background-image: none;
-    background-color: #381014;
+    background-color: @metro-urgent-bg;
     border: 1px solid @metro-urgent;
     border-radius: 0px;
     color: @metro-urgent-text;
@@ -722,7 +721,7 @@ window.shell-ide-window .ide-md-h5,
 window.shell-viewer-window .ide-md-h5 {
     font-size: 11px;
     font-weight: 700;
-    color: #9e9e9e;
+    color: @metro-fg-muted;
     letter-spacing: 0.8px;
 }
 
@@ -736,7 +735,7 @@ window.shell-viewer-window .ide-md-list-bullet {
 
 window.shell-ide-window .ide-md-figure-card,
 window.shell-viewer-window .ide-md-figure-card {
-    background-color: #0d0d0d;
+    background-color: @metro-surface-0;
 }
 
 window.shell-ide-window .ide-md-alert,
@@ -793,7 +792,7 @@ window.shell-viewer-window .ide-mermaid-toolbar {
 
 window.shell-ide-window .ide-md-table,
 window.shell-viewer-window .ide-md-table {
-    background-color: #151515;
+    background-color: @metro-surface-2;
     border: 1px solid @metro-border;
     padding: 8px 12px;
 }
@@ -807,7 +806,7 @@ window.shell-ide-window .ide-picker-modal {
 }
 
 window.shell-ide-window .ide-picker-search-strip {
-    background-color: #1c1c1c;
+    background-color: @metro-surface-4;
     border: 1px solid @metro-border;
     border-left: 3px solid @metro-accent;
     border-radius: 0px;
@@ -820,12 +819,12 @@ window.shell-ide-window .ide-help-col-header {
 
 window.shell-ide-window .ide-picker-row {
     min-height: 28px;
-    border-bottom: 1px solid #1e1e1e;
+    border-bottom: 1px solid @metro-border-subtle;
 }
 
 window.shell-ide-window .ide-help-chord {
-    background-color: #1c1c1c;
-    border: 1px solid #383838;
+    background-color: @metro-surface-4;
+    border: 1px solid @metro-border-strong;
     border-left: 2px solid @metro-telemetry;
     color: @metro-telemetry;
     font-family: "Fira Code", "FiraCode Nerd Font", monospace;
@@ -838,7 +837,7 @@ window.shell-ide-window .ide-help-chord {
 window.shell-ide-window .ide-tree-listbox row:selected .ide-help-chord {
     background-color: @metro-surface-0;
     border-color: @metro-telemetry;
-    color: #50e6ff;
+    color: @metro-telemetry;
 }
 
 window.shell-ide-window .ide-help-title {
@@ -925,7 +924,7 @@ window.shell-ide-window .ide-strip-tile-title {
     font-family: "Fira Code", "FiraCode Nerd Font", monospace;
     font-size: 11px;
     font-weight: 600;
-    color: #ececec;
+    color: @metro-fg-bright;
 }
 
 window.shell-ide-window .ide-strip-tile-loc {
@@ -1061,7 +1060,7 @@ window.shell-ide-window .ide-strip-micro-row {
 window.shell-ide-window button.ide-strip-resync-btn {
     background: none;
     background-image: none;
-    background-color: #2e2000;
+    background-color: @metro-ide-warning-bg;
     border: 1px solid @metro-warning;
     border-radius: 0px;
     color: @metro-warning;
@@ -1078,7 +1077,7 @@ window.shell-ide-window button.ide-strip-zen-rail {
     border: 0px;
     border-left: 1px solid @metro-border;
     border-radius: 0px;
-    color: #aaaaaa;
+    color: @metro-fg-secondary;
     font-family: "Fira Code", "FiraCode Nerd Font", monospace;
     font-size: 10px;
     font-weight: 700;
@@ -1099,13 +1098,13 @@ window.shell-ide-window button.ide-strip-lens-btn.active.lens-calls {
 window.shell-ide-window button.ide-strip-lens-btn.active.lens-types {
     background-color: @metro-telemetry;
     border-color: @metro-telemetry;
-    color: #000000;
+    color: rgb(0, 0, 0);
 }
 
 window.shell-ide-window button.ide-strip-lens-btn.active.lens-impact {
     background-color: @metro-warning;
     border-color: @metro-warning;
-    color: #000000;
+    color: rgb(0, 0, 0);
 }
 
 window.shell-ide-window button.ide-strip-lens-btn.active.lens-diff {
@@ -1119,7 +1118,7 @@ window.shell-ide-window .ide-tree-listbox row:selected .ide-help-title {
 }
 
 window.shell-ide-window .ide-help-desc {
-    color: #a8a8a8;
+    color: @metro-fg-secondary;
     font-family: "Fira Code", "FiraCode Nerd Font", monospace;
     font-size: 11.5px;
 }
@@ -1131,7 +1130,7 @@ window.shell-ide-window .ide-tree-listbox row:selected .ide-help-desc {
 window.shell-ide-window .ide-picker-preview,
 window.shell-ide-window .ide-picker-preview text {
     background-color: @metro-surface-0;
-    color: #d4d4d4;
+    color: @metro-fg-body;
     font-family: "Fira Code", "FiraCode Nerd Font", monospace;
     font-size: 12px;
 }
@@ -1143,5 +1142,15 @@ window.shell-ide-window .ide-picker-footer {
     font-family: "Fira Code", "FiraCode Nerd Font", monospace;
     font-size: 10.5px;
     color: @metro-fg-dim;
+}
+
+/* Responsive compactness at M (<960px) and S (<640px) Focus Editor widths */
+window.shell-ide-window.col-s .kajo-header-bar {
+    padding: 4px 6px;
+}
+
+window.shell-ide-window.col-s .ide-status-bar {
+    padding: 0px 6px 0px 0px;
+    font-size: 10px;
 }
 

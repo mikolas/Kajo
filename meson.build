@@ -283,6 +283,7 @@ kajo_core = static_library(
     'src/icons.c',
     'src/common/alive_token.c',
     'src/common/spawn_detached.c',
+    'src/common/kajo_chrome.c',
     'src/compositor/niri.c',
     'src/compositor/kajo_comp_ipc.c',
     'src/app_init.c',
@@ -1546,6 +1547,14 @@ test_amiga_lifecycle_exe = executable(
   build_by_default: false,
 )
 
+test_kajo_chrome_exe = executable(
+  'test-kajo-chrome',
+  files('tests/test_kajo_chrome.c'),
+  dependencies: [gtk4_dep, gio_dep],
+  link_with: kajo_core,
+  build_by_default: false,
+)
+
 test_web_model_exe = executable(
   'test-web-model',
   files('tests/test_web_model.c', 'src/web/web_storage.c') + web_core_sources + kajo_config_sources,
@@ -2053,6 +2062,11 @@ test('window-lifecycle', headless_gtk_runner,
 test('amiga-lifecycle', headless_gtk_runner,
   args: [kajo_comp_exe, test_amiga_lifecycle_exe],
   depends: [kajo_comp_exe, test_amiga_lifecycle_exe],
+  timeout: 60,
+)
+test('kajo-chrome', headless_gtk_runner,
+  args: [kajo_comp_exe, test_kajo_chrome_exe],
+  depends: [kajo_comp_exe, test_kajo_chrome_exe],
   timeout: 60,
 )
 if comp_have_kfx == 'true'

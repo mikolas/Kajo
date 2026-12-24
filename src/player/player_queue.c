@@ -5,6 +5,7 @@ struct _KajoPlayerQueue {
     GtkListBox *list_box;
     GtkWidget *count_badge_lbl;
     GPtrArray *tracks; /* KajoMediaTrack* */
+    char *filter_query;
     int current_index;
     gboolean suppress_row_signal;
 
@@ -143,15 +144,60 @@ compare_tracks_by_name(gconstpointer a, gconstpointer b)
     );
 }
 
+static gboolean
+track_matches_filter(const KajoMediaTrack *t, const char *lower_query)
+{
+    if (!lower_query || !*lower_query)
+        return TRUE;
+    if (!t || !t->display_name)
+        return FALSE;
+    g_autofree char *lower_name = g_ascii_strdown(t->display_name, -1);
+    return strstr(lower_name, lower_query) != NULL;
+}
+
+static void
+update_queue_count_badge(KajoPlayerQueue *self)
+{
+    if (!self || !self->count_badge_lbl)
+        return;
+
+    guint total = self->tracks ? self->tracks->len : 0;
+    if (self->filter_query && *self->filter_query && total > 0) {
+        guint shown = 0;
+        for (guint i = 0; i < total; i++) {
+            const KajoMediaTrack *t = g_ptr_array_index(self->tracks, i);
+            if (track_matches_filter(t, self->filter_query))
+                shown++;
+        }
+        g_autofree char *cnt = g_strdup_printf("[ %u / %u ]", shown, total);
+        gtk_label_set_text(GTK_LABEL(self->count_badge_lbl), cnt);
+    } else {
+        g_autofree char *cnt = g_strdup_printf("[ %u ]", total);
+        gtk_label_set_text(GTK_LABEL(self->count_badge_lbl), cnt);
+    }
+}
+
+static gboolean
+queue_filter_func(GtkListBoxRow *row, gpointer user_data)
+{
+    KajoPlayerQueue *self = user_data;
+    if (!self || !self->filter_query || !*self->filter_query)
+        return TRUE;
+
+    int idx = gtk_list_box_row_get_index(row);
+    if (!self->tracks || idx < 0 || idx >= (int)self->tracks->len)
+        return FALSE;
+
+    const KajoMediaTrack *t = g_ptr_array_index(self->tracks, (guint)idx);
+    return track_matches_filter(t, self->filter_query);
+}
+
 static void
 rebuild_queue_listbox(KajoPlayerQueue *self)
 {
     if (!self) return;
 
-    if (self->count_badge_lbl) {
-        g_autofree char *cnt = g_strdup_printf("[ %u ]", self->tracks ? self->tracks->len : 0);
-        gtk_label_set_text(GTK_LABEL(self->count_badge_lbl), cnt);
-    }
+    update_queue_count_badge(self);
 
     if (!self->list_box) return;
 
@@ -168,7 +214,7 @@ rebuild_queue_listbox(KajoPlayerQueue *self)
         GtkWidget *hbox = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
         gtk_widget_set_valign(hbox, GTK_ALIGN_CENTER);
 
-        const char *ic_name = t->is_audio_only ? "audio-x-generic" : "video-x-generic";
+        const char *ic_name = t->is_audio_only ? "audio-x-generic-symbolic" : "video-x-generic-symbolic";
         GtkWidget *icon = gtk_image_new_from_icon_name(ic_name);
         gtk_image_set_pixel_size(GTK_IMAGE(icon), 18);
         gtk_widget_set_valign(icon, GTK_ALIGN_CENTER);
@@ -429,6 +475,7 @@ kajo_player_queue_new(GtkListBox *list_box,
     self->user_data = user_data;
 
     if (self->list_box) {
+        gtk_list_box_set_filter_func(self->list_box, queue_filter_func, self, NULL);
         g_signal_connect(self->list_box, "row-selected", G_CALLBACK(on_queue_row_selected), self);
     }
 
@@ -436,10 +483,29 @@ kajo_player_queue_new(GtkListBox *list_box,
 }
 
 void
+kajo_player_queue_set_filter(KajoPlayerQueue *self, const char *query)
+{
+    if (!self)
+        return;
+
+    g_clear_pointer(&self->filter_query, g_free);
+    if (query && *query) {
+        g_autofree char *trimmed = g_strstrip(g_strdup(query));
+        if (trimmed && *trimmed)
+            self->filter_query = g_ascii_strdown(trimmed, -1);
+    }
+
+    if (self->list_box)
+        gtk_list_box_invalidate_filter(self->list_box);
+    update_queue_count_badge(self);
+}
+
+void
 kajo_player_queue_detach(KajoPlayerQueue *self)
 {
     if (!self) return;
     if (self->list_box) {
+        gtk_list_box_set_filter_func(self->list_box, NULL, NULL, NULL);
         g_signal_handlers_disconnect_by_data(self->list_box, self);
         self->list_box = NULL;
     }
@@ -453,6 +519,7 @@ kajo_player_queue_free(KajoPlayerQueue *self)
 {
     if (!self) return;
     kajo_player_queue_detach(self);
+    g_clear_pointer(&self->filter_query, g_free);
     if (self->tracks)
         g_ptr_array_unref(self->tracks);
     g_free(self);

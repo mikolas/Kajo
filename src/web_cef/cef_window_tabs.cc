@@ -1013,6 +1013,7 @@ void KajoBrowserWindow::BuildPalette(const std::string& query) {
       {"Open Web Settings", "Ctrl+, · kajo-settings", "open_settings", ""},
       {"Toggle Niri Float / Tile", "Compositor", "toggle_float", ""},
       {"Open Private Window", "Ctrl+Shift+N", "launch_private", ""},
+      {"Close Browser Window", "Ctrl+Q", "close_window", ""},
   };
   for (const auto& c : cmds) {
     if (ContainsInsensitive(c.label, query) || ContainsInsensitive(c.sub, query)) {

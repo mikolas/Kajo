@@ -155,7 +155,7 @@ lookup_page_meta(const gchar *page_name)
 }
 
 static void select_sidebar_row_by_name(SettingsApp *app_ctx, const gchar *target_page);
-static void update_responsive_layout(SettingsApp *app_ctx, int width);
+static void apply_responsive_state(SettingsApp *app_ctx, KajoColTier tier, int width);
 static void apply_sidebar_visibility_and_filter(SettingsApp *app_ctx);
 
 static void
@@ -164,6 +164,9 @@ settings_app_free(gpointer data)
     SettingsApp *app_ctx = data;
     if (!app_ctx)
         return;
+    kajo_responsive_detach(app_ctx->responsive_ctrl);
+    app_ctx->responsive_ctrl = NULL;
+    g_clear_pointer(&app_ctx->nav_history, g_ptr_array_unref);
     g_free(app_ctx->active_page);
     g_free(app_ctx);
 }
@@ -317,7 +320,8 @@ settings_window_sync_active_page_chrome(SettingsApp *app_ctx)
     /* Zone 1: Active Page Index Badge */
     if (app_ctx->hdr_page_badge) {
         gtk_label_set_text(GTK_LABEL(app_ctx->hdr_page_badge),
-                           app_ctx->is_narrow_mode ? meta->num_short : meta->hdr_badge);
+                           (app_ctx->col_tier == KAJO_COL_M) ? meta->num_short : meta->hdr_badge);
+        gtk_widget_set_visible(app_ctx->hdr_page_badge, app_ctx->col_tier >= KAJO_COL_M);
     }
 
     /* Zone 2: Pinned Page Header & 4-Cell Live Telemetry Strip */
@@ -331,7 +335,7 @@ settings_window_sync_active_page_chrome(SettingsApp *app_ctx)
     if (app_ctx->deck_badge2_lbl) {
         gtk_label_set_text(GTK_LABEL(app_ctx->deck_badge2_lbl),
                            (st && st->deck_badge2) ? st->deck_badge2 : meta->badge2);
-        gtk_widget_set_visible(app_ctx->deck_badge2_lbl, app_ctx->current_width >= 600);
+        gtk_widget_set_visible(app_ctx->deck_badge2_lbl, app_ctx->col_tier >= KAJO_COL_M);
     }
 
     gchar *dyn_vals[4] = { NULL, NULL, NULL, NULL };
@@ -367,6 +371,10 @@ settings_window_sync_active_page_chrome(SettingsApp *app_ctx)
         gtk_label_set_text(GTK_LABEL(app_ctx->footer_status_lbl),
                            "~/.config/kajo/*.toml • Live IPC ready");
         gtk_widget_set_visible(app_ctx->footer_actions_box, FALSE);
+        if (app_ctx->ov_btn_save)
+            gtk_widget_set_sensitive(app_ctx->ov_btn_save, FALSE);
+        if (app_ctx->ov_btn_revert)
+            gtk_widget_set_sensitive(app_ctx->ov_btn_revert, FALSE);
         return;
     }
 
@@ -408,9 +416,13 @@ settings_window_sync_active_page_chrome(SettingsApp *app_ctx)
         set_shrinkable_button_label(
             app_ctx->btn_save,
             app_ctx->is_narrow_mode
-                ? (st->is_dirty ? "[ ✓ SAVE ]" : "[ ✓ SAVED ]")
-                : (st->is_dirty ? "[ ✓ SAVE & APPLY ]" : "[ ✓ SAVED ]"),
+                ? (st->is_dirty ? "✓ SAVE" : "✓ SAVED")
+                : (st->is_dirty ? "✓ SAVE & APPLY" : "✓ SAVED"),
             6);
+        if (app_ctx->ov_btn_save)
+            gtk_widget_set_sensitive(app_ctx->ov_btn_save, st->on_save != NULL);
+        if (app_ctx->ov_btn_revert)
+            gtk_widget_set_sensitive(app_ctx->ov_btn_revert, st->on_revert != NULL && st->is_dirty);
     } else {
         gtk_widget_add_css_class(app_ctx->footer_state_badge, "success");
         gtk_label_set_text(GTK_LABEL(app_ctx->footer_state_badge),
@@ -423,6 +435,10 @@ settings_window_sync_active_page_chrome(SettingsApp *app_ctx)
                                : "Changes apply immediately via system daemon");
         gtk_widget_set_visible(app_ctx->btn_revert, FALSE);
         gtk_widget_set_visible(app_ctx->btn_save, FALSE);
+        if (app_ctx->ov_btn_save)
+            gtk_widget_set_sensitive(app_ctx->ov_btn_save, FALSE);
+        if (app_ctx->ov_btn_revert)
+            gtk_widget_set_sensitive(app_ctx->ov_btn_revert, FALSE);
     }
 
     if (st->secondary_label && st->on_secondary) {
@@ -514,6 +530,14 @@ rearrange_counter_grid(SettingsApp *app_ctx, gboolean use_2x2)
                       GINT_TO_POINTER(use_2x2 ? 2 : 1));
 }
 
+static int
+sidebar_width_for_state(const SettingsApp *app_ctx)
+{
+    if (!app_ctx || app_ctx->is_compact_rail)
+        return 46;
+    return (app_ctx->col_tier == KAJO_COL_M) ? 196 : 224;
+}
+
 static void
 sync_active_page_bento(SettingsApp *app_ctx)
 {
@@ -524,7 +548,7 @@ sync_active_page_bento(SettingsApp *app_ctx)
     if (!vis)
         return;
 
-    int sidebar_w = app_ctx->is_compact_rail ? 46 : 224;
+    int sidebar_w = sidebar_width_for_state(app_ctx);
     int avail_w = MAX(0, app_ctx->current_width - sidebar_w - 28);
 
     if (g_object_get_data(G_OBJECT(vis), "is-bento-canvas"))
@@ -617,66 +641,30 @@ apply_sidebar_visibility_and_filter(SettingsApp *app_ctx)
 }
 
 static void
-update_responsive_layout(SettingsApp *app_ctx, int width)
+apply_rail_ui_and_layout(SettingsApp *app_ctx)
 {
-    if (!app_ctx || !app_ctx->window || width <= 0)
+    if (!app_ctx || !app_ctx->window)
         return;
-
-    int eff_w = (app_ctx->sim_col_width >= 480) ? app_ctx->sim_col_width : width;
-    app_ctx->current_width   = eff_w;
-    app_ctx->is_narrow_mode  = (eff_w < 720);
-    app_ctx->is_wide_mode    = (eff_w >= 960);
-    app_ctx->is_compact_rail = app_ctx->is_narrow_mode
-        ? !app_ctx->rail_force_expanded
-        : app_ctx->rail_force_compact;
-
-    if (app_ctx->is_narrow_mode)
-        gtk_widget_add_css_class(app_ctx->window, "narrow-col");
-    else
-        gtk_widget_remove_css_class(app_ctx->window, "narrow-col");
-
-    if (app_ctx->is_wide_mode)
-        gtk_widget_add_css_class(app_ctx->window, "wide-col");
-    else
-        gtk_widget_remove_css_class(app_ctx->window, "wide-col");
 
     if (app_ctx->is_compact_rail)
         gtk_widget_add_css_class(app_ctx->window, "compact-rail");
     else
         gtk_widget_remove_css_class(app_ctx->window, "compact-rail");
 
-    if (app_ctx->main_paned) {
-        gtk_paned_set_position(GTK_PANED(app_ctx->main_paned),
-                               app_ctx->is_compact_rail ? 46 : 224);
+    if (app_ctx->btn_rail) {
+        if (!app_ctx->is_compact_rail)
+            gtk_widget_add_css_class(app_ctx->btn_rail, "active");
+        else
+            gtk_widget_remove_css_class(app_ctx->btn_rail, "active");
     }
 
-    /* Zone 1 responsive chrome */
-    if (app_ctx->hdr_title_lbl) {
-        gtk_label_set_text(GTK_LABEL(app_ctx->hdr_title_lbl),
-                           (eff_w < 640) ? "⚙ SETTINGS" : "⚙ SYSTEM SETTINGS");
-    }
-    if (app_ctx->btn_float) {
-        GtkWidget *fl_lbl = gtk_button_get_child(GTK_BUTTON(app_ctx->btn_float));
-        if (fl_lbl && GTK_IS_LABEL(fl_lbl)) {
-            gtk_label_set_text(GTK_LABEL(fl_lbl),
-                               app_ctx->is_narrow_mode ? "🗗" : "🗗 FLOAT / TILE");
-        }
-    }
-    if (app_ctx->search_entry) {
-        g_object_set(app_ctx->search_entry,
-                     "placeholder-text",
-                     app_ctx->is_narrow_mode
-                         ? "Filter..."
-                         : "Filter settings (Ctrl+F)...",
-                     NULL);
-    }
+    int sidebar_w = sidebar_width_for_state(app_ctx);
+    if (app_ctx->main_paned)
+        gtk_paned_set_position(GTK_PANED(app_ctx->main_paned), sidebar_w);
 
-    /* Zone 2 counter strip (2x2 < 720px, 4x1 >= 720px) */
-    rearrange_counter_grid(app_ctx, app_ctx->is_narrow_mode);
-
-    /* Zone 4 status text visibility */
-    if (app_ctx->footer_status_lbl)
-        gtk_widget_set_visible(app_ctx->footer_status_lbl, eff_w >= 760);
+    /* Zone 2 counter strip: 4x1 on L/XL, 2x2 on M/S so telemetry never truncates */
+    int avail_w = MAX(0, app_ctx->current_width - sidebar_w - 28);
+    rearrange_counter_grid(app_ctx, avail_w < 660);
 
     apply_sidebar_visibility_and_filter(app_ctx);
     settings_window_sync_active_page_chrome(app_ctx);
@@ -684,28 +672,60 @@ update_responsive_layout(SettingsApp *app_ctx, int width)
 }
 
 static void
-on_surface_width_changed(GdkSurface *surface, GParamSpec *pspec G_GNUC_UNUSED, gpointer user_data)
+apply_responsive_state(SettingsApp *app_ctx, KajoColTier tier, int width)
 {
-    GtkWidget *window = GTK_WIDGET(user_data);
-    SettingsApp *app_ctx = g_object_get_data(G_OBJECT(window), "app-ctx");
-    if (!app_ctx)
+    if (!app_ctx || !app_ctx->window || width <= 0)
         return;
-    int width = gdk_surface_get_width(surface);
-    if (width > 0)
-        update_responsive_layout(app_ctx, width);
+
+    app_ctx->col_tier       = tier;
+    app_ctx->current_width  = width;
+    app_ctx->is_narrow_mode = (tier == KAJO_COL_S);
+    app_ctx->is_wide_mode   = (tier >= KAJO_COL_L);
+
+    if (!app_ctx->rail_state_init) {
+        app_ctx->rail_user_expanded  = TRUE;
+        app_ctx->rail_auto_compacted = FALSE;
+        app_ctx->rail_state_init     = TRUE;
+    }
+
+    gboolean should_auto_compact = (tier == KAJO_COL_S);
+    if (should_auto_compact) {
+        if (!app_ctx->is_compact_rail) {
+            app_ctx->is_compact_rail = TRUE;
+            app_ctx->rail_auto_compacted = TRUE;
+        }
+    } else if (app_ctx->rail_auto_compacted) {
+        app_ctx->is_compact_rail = !app_ctx->rail_user_expanded;
+        app_ctx->rail_auto_compacted = FALSE;
+    } else {
+        app_ctx->is_compact_rail = !app_ctx->rail_user_expanded;
+    }
+
+    if (app_ctx->is_wide_mode)
+        gtk_widget_add_css_class(app_ctx->window, "wide-col");
+    else
+        gtk_widget_remove_css_class(app_ctx->window, "wide-col");
+
+    /* Zone 1 responsive chrome */
+    if (app_ctx->hdr_icon)
+        gtk_widget_set_visible(app_ctx->hdr_icon, tier >= KAJO_COL_M);
+    if (app_ctx->search_entry) {
+        gtk_search_entry_set_placeholder_text(
+            GTK_SEARCH_ENTRY(app_ctx->search_entry),
+            (tier >= KAJO_COL_L) ? "Filter settings (Ctrl+F)…" : "Filter…");
+    }
+
+    /* Zone 4 status text visibility */
+    if (app_ctx->footer_status_lbl)
+        gtk_widget_set_visible(app_ctx->footer_status_lbl, tier >= KAJO_COL_L);
+
+    apply_rail_ui_and_layout(app_ctx);
 }
 
 static void
-on_window_realize(GtkWidget *widget, gpointer user_data)
+on_responsive_tier_changed(KajoColTier tier, int width, gpointer user_data)
 {
-    SettingsApp *app_ctx = user_data;
-    GdkSurface *surface = gtk_native_get_surface(GTK_NATIVE(widget));
-    if (surface) {
-        g_signal_connect_object(surface, "notify::width", G_CALLBACK(on_surface_width_changed), widget, 0);
-        int width = gdk_surface_get_width(surface);
-        if (width > 0)
-            update_responsive_layout(app_ctx, width);
-    }
+    apply_responsive_state((SettingsApp *)user_data, tier, width);
 }
 
 typedef struct {
@@ -726,7 +746,7 @@ on_window_close_request(GtkWindow *win, gpointer user_data G_GNUC_UNUSED)
 {
     int w = gtk_widget_get_width(GTK_WIDGET(win));
     int h = gtk_widget_get_height(GTK_WIDGET(win));
-    if (w >= 480 && w <= 3840 && h >= 360 && h <= 2160) {
+    if (w >= 460 && w <= 3840 && h >= 360 && h <= 2160) {
         g_autoptr(KajoThemeCfgRef) tcfg = kajo_config_store_acquire_theme(NULL);
         int cur_w = tcfg ? tcfg->settings_width : 900;
         int cur_h = tcfg ? tcfg->settings_height : 640;
@@ -739,23 +759,25 @@ on_window_close_request(GtkWindow *win, gpointer user_data G_GNUC_UNUSED)
 }
 
 static void
-on_window_size_changed(GtkWindow *win G_GNUC_UNUSED, GParamSpec *pspec G_GNUC_UNUSED, gpointer user_data)
+toggle_sidebar_rail(SettingsApp *app_ctx)
 {
-    SettingsApp *app_ctx = user_data;
-    int width = gtk_widget_get_width(GTK_WIDGET(app_ctx->window));
-    if (width > 0)
-        update_responsive_layout(app_ctx, width);
+    if (!app_ctx)
+        return;
+    gboolean next_expanded = app_ctx->is_compact_rail;
+    app_ctx->is_compact_rail = !next_expanded;
+    if (app_ctx->col_tier == KAJO_COL_S) {
+        app_ctx->rail_auto_compacted = !next_expanded;
+    } else {
+        app_ctx->rail_user_expanded  = next_expanded;
+        app_ctx->rail_auto_compacted = FALSE;
+    }
+    apply_rail_ui_and_layout(app_ctx);
 }
 
 static void
 on_rail_toggle_clicked(GtkButton *btn G_GNUC_UNUSED, gpointer user_data)
 {
-    SettingsApp *app_ctx = user_data;
-    if (app_ctx->is_narrow_mode)
-        app_ctx->rail_force_expanded = !app_ctx->rail_force_expanded;
-    else
-        app_ctx->rail_force_compact = !app_ctx->rail_force_compact;
-    update_responsive_layout(app_ctx, app_ctx->current_width > 0 ? app_ctx->current_width : 814);
+    toggle_sidebar_rail((SettingsApp *)user_data);
 }
 
 static void
@@ -778,6 +800,23 @@ on_sidebar_row_selected(GtkListBox *box G_GNUC_UNUSED, GtkListBoxRow *row, gpoin
 
     g_free(app_ctx->active_page);
     app_ctx->active_page = g_strdup(page_name);
+
+    if (!app_ctx->nav_suppress_history && app_ctx->nav_history) {
+        const char *cur = (app_ctx->nav_pos >= 0 &&
+                           app_ctx->nav_pos < (int)app_ctx->nav_history->len)
+            ? g_ptr_array_index(app_ctx->nav_history, (guint)app_ctx->nav_pos)
+            : NULL;
+        if (g_strcmp0(cur, page_name) != 0) {
+            if (app_ctx->nav_pos >= 0 &&
+                app_ctx->nav_pos + 1 < (int)app_ctx->nav_history->len) {
+                g_ptr_array_set_size(app_ctx->nav_history, (guint)(app_ctx->nav_pos + 1));
+            }
+            g_ptr_array_add(app_ctx->nav_history, g_strdup(page_name));
+            if (app_ctx->nav_history->len > 64)
+                g_ptr_array_remove_index(app_ctx->nav_history, 0);
+            app_ctx->nav_pos = (int)app_ctx->nav_history->len - 1;
+        }
+    }
 
     gtk_stack_set_visible_child_name(GTK_STACK(app_ctx->stack), page_name);
     if (app_ctx->stack_scroll) {
@@ -828,17 +867,85 @@ on_footer_save_clicked(GtkButton *btn G_GNUC_UNUSED, gpointer user_data)
 }
 
 static void
-on_toggle_float_clicked(GtkButton *btn G_GNUC_UNUSED, gpointer user_data G_GNUC_UNUSED)
+focus_settings_filter(SettingsApp *app_ctx)
 {
-    niri_toggle_window_floating();
+    if (!app_ctx || !app_ctx->search_entry)
+        return;
+    gtk_widget_grab_focus(app_ctx->search_entry);
+    gtk_editable_select_region(GTK_EDITABLE(app_ctx->search_entry), 0, -1);
 }
 
 static void
-on_close_btn_clicked(GtkButton *btn G_GNUC_UNUSED, gpointer user_data)
+navigate_history(SettingsApp *app_ctx, int delta)
 {
-    GtkWindow *win = GTK_WINDOW(user_data);
-    gtk_window_close(win);
+    if (!app_ctx || !app_ctx->nav_history || app_ctx->nav_history->len == 0)
+        return;
+    int next = app_ctx->nav_pos + delta;
+    if (next < 0 || next >= (int)app_ctx->nav_history->len)
+        return;
+
+    const char *target = g_ptr_array_index(app_ctx->nav_history, (guint)next);
+    if (!target)
+        return;
+
+    app_ctx->nav_pos = next;
+    app_ctx->nav_suppress_history = TRUE;
+    select_sidebar_row_by_name(app_ctx, target);
+    app_ctx->nav_suppress_history = FALSE;
 }
+
+static void
+navigate_adjacent_page(SettingsApp *app_ctx, int delta)
+{
+    if (!app_ctx || !app_ctx->sidebar_list)
+        return;
+    GtkListBox *lb = GTK_LIST_BOX(app_ctx->sidebar_list);
+    GtkListBoxRow *cur = gtk_list_box_get_selected_row(lb);
+    GtkWidget *w = cur ? GTK_WIDGET(cur) : gtk_widget_get_first_child(app_ctx->sidebar_list);
+    if (!w)
+        return;
+
+    for (GtkWidget *step = cur
+             ? ((delta < 0) ? gtk_widget_get_prev_sibling(w) : gtk_widget_get_next_sibling(w))
+             : w;
+         step != NULL;
+         step = (delta < 0) ? gtk_widget_get_prev_sibling(step) : gtk_widget_get_next_sibling(step)) {
+        if (GTK_IS_LIST_BOX_ROW(step) &&
+            gtk_widget_get_visible(step) &&
+            gtk_list_box_row_get_selectable(GTK_LIST_BOX_ROW(step))) {
+            gtk_list_box_select_row(lb, GTK_LIST_BOX_ROW(step));
+            return;
+        }
+    }
+}
+
+static void
+show_shortcuts_dialog(SettingsApp *app_ctx)
+{
+    if (!app_ctx || !app_ctx->window)
+        return;
+    static const KajoShortcutEntry shortcuts[] = {
+        { "NAVIGATION", "Ctrl+B",            "Toggle compact icon rail vs full category sidebar" },
+        { "NAVIGATION", "Alt+Left / Right",  "Navigate settings page history Back / Forward" },
+        { "NAVIGATION", "Ctrl+PgUp / PgDn",  "Previous / Next visible settings page" },
+        { "SEARCH",     "Ctrl+F",            "Focus sidebar settings filter" },
+        { "SEARCH",     "Esc",               "Clear filter query / return focus to page" },
+        { "ACTIONS",    "Ctrl+S",            "Save & Apply pending changes on current page" },
+        { "WINDOW",     "F1",                "Show / close this Keyboard Shortcuts reference" },
+        { "WINDOW",     "Ctrl+W / Ctrl+Q",   "Close System Settings window" },
+    };
+    kajo_chrome_show_shortcuts_dialog(
+        GTK_WINDOW(app_ctx->window),
+        "KAJO SETTINGS",
+        shortcuts,
+        G_N_ELEMENTS(shortcuts));
+}
+
+static void on_ov_toggle_rail(GtkButton *b G_GNUC_UNUSED, gpointer ud) { toggle_sidebar_rail((SettingsApp *)ud); }
+static void on_ov_filter(GtkButton *b G_GNUC_UNUSED, gpointer ud)      { focus_settings_filter((SettingsApp *)ud); }
+static void on_ov_nav_back(GtkButton *b G_GNUC_UNUSED, gpointer ud)    { navigate_history((SettingsApp *)ud, -1); }
+static void on_ov_nav_fwd(GtkButton *b G_GNUC_UNUSED, gpointer ud)     { navigate_history((SettingsApp *)ud, +1); }
+static void on_ov_shortcuts(GtkButton *b G_GNUC_UNUSED, gpointer ud)   { show_shortcuts_dialog((SettingsApp *)ud); }
 
 static gboolean
 on_window_key_pressed(GtkEventControllerKey *ctrl G_GNUC_UNUSED,
@@ -850,20 +957,68 @@ on_window_key_pressed(GtkEventControllerKey *ctrl G_GNUC_UNUSED,
     SettingsApp *app_ctx = user_data;
     GdkModifierType mods = state & gtk_accelerator_get_default_mod_mask();
 
-    if ((mods == GDK_CONTROL_MASK) && (keyval == GDK_KEY_f || keyval == GDK_KEY_F)) {
-        if (app_ctx->search_entry) {
-            gtk_widget_grab_focus(app_ctx->search_entry);
+    if (mods == GDK_CONTROL_MASK) {
+        if (keyval == GDK_KEY_f || keyval == GDK_KEY_F) {
+            focus_settings_filter(app_ctx);
+            return TRUE;
+        }
+        if (keyval == GDK_KEY_b || keyval == GDK_KEY_B) {
+            toggle_sidebar_rail(app_ctx);
+            return TRUE;
+        }
+        if (keyval == GDK_KEY_q || keyval == GDK_KEY_Q ||
+            keyval == GDK_KEY_w || keyval == GDK_KEY_W) {
+            gtk_window_close(GTK_WINDOW(app_ctx->window));
+            return TRUE;
+        }
+        if (keyval == GDK_KEY_s || keyval == GDK_KEY_S) {
+            GtkWidget *vis = app_ctx->stack ? gtk_stack_get_visible_child(GTK_STACK(app_ctx->stack)) : NULL;
+            SettingsPageState *st = vis ? g_object_get_data(G_OBJECT(vis), "settings-page-state") : NULL;
+            if (st && st->has_save_revert && st->on_save) {
+                st->on_save(st->user_data);
+                return TRUE;
+            }
+            return FALSE;
+        }
+        if (keyval == GDK_KEY_Page_Up || keyval == GDK_KEY_KP_Page_Up) {
+            navigate_adjacent_page(app_ctx, -1);
+            return TRUE;
+        }
+        if (keyval == GDK_KEY_Page_Down || keyval == GDK_KEY_KP_Page_Down) {
+            navigate_adjacent_page(app_ctx, +1);
             return TRUE;
         }
     }
-    if ((mods == GDK_CONTROL_MASK) && (keyval == GDK_KEY_q || keyval == GDK_KEY_Q)) {
-        gtk_window_close(GTK_WINDOW(app_ctx->window));
+
+    if (mods == GDK_ALT_MASK &&
+        !kajo_chrome_is_text_input_focused(GTK_WINDOW(app_ctx->window))) {
+        if (keyval == GDK_KEY_Left || keyval == GDK_KEY_KP_Left) {
+            navigate_history(app_ctx, -1);
+            return TRUE;
+        }
+        if (keyval == GDK_KEY_Right || keyval == GDK_KEY_KP_Right) {
+            navigate_history(app_ctx, +1);
+            return TRUE;
+        }
+    }
+
+    if (mods == 0 && keyval == GDK_KEY_F1) {
+        show_shortcuts_dialog(app_ctx);
         return TRUE;
     }
+
     if (mods == 0 && keyval == GDK_KEY_Escape && app_ctx->search_entry) {
         const gchar *txt = gtk_editable_get_text(GTK_EDITABLE(app_ctx->search_entry));
         if (txt && txt[0] != '\0') {
             gtk_editable_set_text(GTK_EDITABLE(app_ctx->search_entry), "");
+            return TRUE;
+        }
+        GtkWidget *focus = gtk_window_get_focus(GTK_WINDOW(app_ctx->window));
+        if (focus && (focus == app_ctx->search_entry ||
+                      gtk_widget_is_ancestor(focus, app_ctx->search_entry))) {
+            GtkWidget *target = app_ctx->stack_scroll ? app_ctx->stack_scroll : app_ctx->sidebar_list;
+            if (target)
+                gtk_widget_grab_focus(target);
             return TRUE;
         }
     }
@@ -967,36 +1122,42 @@ desktop_settings_window_new_with_page(GtkApplication *app, const char *initial_p
     }
 
     app_ctx->current_width = init_w;
+    app_ctx->nav_history   = g_ptr_array_new_with_free_func(g_free);
+    app_ctx->nav_pos       = -1;
     app_ctx->window = gtk_application_window_new(app);
     gtk_window_set_title(GTK_WINDOW(app_ctx->window), "SYSTEM SETTINGS");
     gtk_window_set_default_size(GTK_WINDOW(app_ctx->window), init_w, init_h);
-    gtk_window_set_decorated(GTK_WINDOW(app_ctx->window), FALSE);
-    gtk_widget_add_css_class(app_ctx->window, "shell-settings-window");
-    gtk_widget_add_css_class(app_ctx->window, "shell-settings-app");
+    kajo_chrome_window_init(GTK_WINDOW(app_ctx->window), "shell-settings-app");
 
     app_ctx->root_vbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
     gtk_widget_set_hexpand(app_ctx->root_vbox, TRUE);
     gtk_widget_set_vexpand(app_ctx->root_vbox, TRUE);
 
-    /* ─── ZONE 1: Frameless Window Chrome Header Bar (.settings-header-bar) ─── */
+    /* ─── ZONE 1: Frameless Window Chrome Header Bar (.kajo-header-bar) ─── */
     GtkWidget *window_handle = gtk_window_handle_new();
     GtkWidget *header_bar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
-    gtk_widget_add_css_class(header_bar, "settings-header-bar");
+    gtk_widget_add_css_class(header_bar, "kajo-header-bar");
     gtk_widget_set_valign(header_bar, GTK_ALIGN_CENTER);
 
     app_ctx->btn_rail = gtk_button_new_with_label("☰");
-    gtk_widget_add_css_class(app_ctx->btn_rail, "files-nav-btn");
+    gtk_widget_add_css_class(app_ctx->btn_rail, "flat");
+    gtk_widget_add_css_class(app_ctx->btn_rail, "kajo-tool-btn");
     gtk_widget_set_valign(app_ctx->btn_rail, GTK_ALIGN_CENTER);
-    gtk_widget_set_tooltip_text(app_ctx->btn_rail, "Toggle Compact Icon Rail vs Full Category Sidebar");
+    gtk_widget_set_tooltip_text(app_ctx->btn_rail, "Toggle Compact Icon Rail vs Full Sidebar (Ctrl+B)");
     g_signal_connect(app_ctx->btn_rail, "clicked", G_CALLBACK(on_rail_toggle_clicked), app_ctx);
 
-    app_ctx->hdr_title_lbl = gtk_label_new("⚙ SYSTEM SETTINGS");
+    app_ctx->hdr_icon = gtk_image_new_from_icon_name("emblem-system-symbolic");
+    gtk_image_set_pixel_size(GTK_IMAGE(app_ctx->hdr_icon), 16);
+    gtk_widget_set_valign(app_ctx->hdr_icon, GTK_ALIGN_CENTER);
+
+    app_ctx->hdr_title_lbl = gtk_label_new("SYSTEM SETTINGS");
+    gtk_widget_add_css_class(app_ctx->hdr_title_lbl, "kajo-header-title");
     gtk_widget_add_css_class(app_ctx->hdr_title_lbl, "settings-header-title");
     gtk_widget_set_halign(app_ctx->hdr_title_lbl, GTK_ALIGN_START);
     gtk_widget_set_valign(app_ctx->hdr_title_lbl, GTK_ALIGN_CENTER);
 
     app_ctx->hdr_page_badge = gtk_label_new("01 / 15 • DISPLAYS");
-    gtk_widget_add_css_class(app_ctx->hdr_page_badge, "shell-popover-badge");
+    gtk_widget_add_css_class(app_ctx->hdr_page_badge, "kajo-badge");
     gtk_widget_add_css_class(app_ctx->hdr_page_badge, "accent");
     gtk_widget_set_valign(app_ctx->hdr_page_badge, GTK_ALIGN_CENTER);
     gtk_label_set_ellipsize(GTK_LABEL(app_ctx->hdr_page_badge), PANGO_ELLIPSIZE_END);
@@ -1008,36 +1169,47 @@ desktop_settings_window_new_with_page(GtkApplication *app, const char *initial_p
     gtk_widget_set_valign(search_center_box, GTK_ALIGN_CENTER);
 
     app_ctx->search_entry = gtk_search_entry_new();
-    gtk_widget_add_css_class(app_ctx->search_entry, "settings-header-search");
-    gtk_editable_set_width_chars(GTK_EDITABLE(app_ctx->search_entry), 1);
+    gtk_widget_add_css_class(app_ctx->search_entry, "kajo-search-entry");
+    gtk_editable_set_width_chars(GTK_EDITABLE(app_ctx->search_entry), 4);
     gtk_editable_set_max_width_chars(GTK_EDITABLE(app_ctx->search_entry), 26);
     gtk_widget_set_hexpand(app_ctx->search_entry, TRUE);
     gtk_widget_set_valign(app_ctx->search_entry, GTK_ALIGN_CENTER);
-    g_object_set(app_ctx->search_entry, "placeholder-text", "Filter settings (Ctrl+F)...", NULL);
+    gtk_search_entry_set_placeholder_text(GTK_SEARCH_ENTRY(app_ctx->search_entry),
+                                          "Filter settings (Ctrl+F)…");
     g_signal_connect(app_ctx->search_entry, "search-changed", G_CALLBACK(on_search_changed), app_ctx);
     gtk_box_append(GTK_BOX(search_center_box), app_ctx->search_entry);
 
-    app_ctx->btn_float = gtk_button_new_with_label("🗗 FLOAT / TILE");
-    gtk_widget_add_css_class(app_ctx->btn_float, "files-nav-btn");
-    gtk_widget_set_valign(app_ctx->btn_float, GTK_ALIGN_CENTER);
-    gtk_widget_set_tooltip_text(app_ctx->btn_float, "Toggle Floating / Tiling Window (Compositor IPC)");
-    GtkWidget *fl_lbl = gtk_button_get_child(GTK_BUTTON(app_ctx->btn_float));
-    if (fl_lbl && GTK_IS_LABEL(fl_lbl)) {
-        gtk_label_set_ellipsize(GTK_LABEL(fl_lbl), PANGO_ELLIPSIZE_END);
-        gtk_label_set_width_chars(GTK_LABEL(fl_lbl), 2);
-    }
-    g_signal_connect(app_ctx->btn_float, "clicked", G_CALLBACK(on_toggle_float_clicked), NULL);
+    GtkWidget *ov_box = NULL;
+    app_ctx->btn_overflow = kajo_chrome_overflow_button_new(&ov_box);
+    GtkPopover *ov_pop = gtk_menu_button_get_popover(GTK_MENU_BUTTON(app_ctx->btn_overflow));
+    kajo_chrome_overflow_add_item(ov_box, ov_pop, "Toggle Sidebar Rail", "Ctrl+B",
+                                  G_CALLBACK(on_ov_toggle_rail), app_ctx);
+    kajo_chrome_overflow_add_item(ov_box, ov_pop, "Filter Settings", "Ctrl+F",
+                                  G_CALLBACK(on_ov_filter), app_ctx);
+    kajo_chrome_overflow_add_item(ov_box, ov_pop, "Previous Page", "Alt+Left",
+                                  G_CALLBACK(on_ov_nav_back), app_ctx);
+    kajo_chrome_overflow_add_item(ov_box, ov_pop, "Next Page", "Alt+Right",
+                                  G_CALLBACK(on_ov_nav_fwd), app_ctx);
+    gtk_box_append(GTK_BOX(ov_box), gtk_separator_new(GTK_ORIENTATION_HORIZONTAL));
+    app_ctx->ov_btn_save = kajo_chrome_overflow_add_item(
+        ov_box, ov_pop, "Save & Apply", "Ctrl+S",
+        G_CALLBACK(on_footer_save_clicked), app_ctx);
+    app_ctx->ov_btn_revert = kajo_chrome_overflow_add_item(
+        ov_box, ov_pop, "Revert Changes", NULL,
+        G_CALLBACK(on_footer_revert_clicked), app_ctx);
+    gtk_box_append(GTK_BOX(ov_box), gtk_separator_new(GTK_ORIENTATION_HORIZONTAL));
+    kajo_chrome_overflow_add_item(ov_box, ov_pop, "Keyboard Shortcuts", "F1",
+                                  G_CALLBACK(on_ov_shortcuts), app_ctx);
 
-    app_ctx->btn_close = gtk_button_new_with_label("✕");
-    gtk_widget_add_css_class(app_ctx->btn_close, "settings-close-btn");
-    gtk_widget_set_valign(app_ctx->btn_close, GTK_ALIGN_CENTER);
-    gtk_widget_set_tooltip_text(app_ctx->btn_close, "Close Window (Ctrl+Q)");
-    g_signal_connect(app_ctx->btn_close, "clicked", G_CALLBACK(on_close_btn_clicked), app_ctx->window);
+    app_ctx->btn_float = kajo_chrome_float_button_new();
+    app_ctx->btn_close = kajo_chrome_close_button_new(GTK_WINDOW(app_ctx->window));
 
     gtk_box_append(GTK_BOX(header_bar), app_ctx->btn_rail);
+    gtk_box_append(GTK_BOX(header_bar), app_ctx->hdr_icon);
     gtk_box_append(GTK_BOX(header_bar), app_ctx->hdr_title_lbl);
     gtk_box_append(GTK_BOX(header_bar), app_ctx->hdr_page_badge);
     gtk_box_append(GTK_BOX(header_bar), search_center_box);
+    gtk_box_append(GTK_BOX(header_bar), app_ctx->btn_overflow);
     gtk_box_append(GTK_BOX(header_bar), app_ctx->btn_float);
     gtk_box_append(GTK_BOX(header_bar), app_ctx->btn_close);
 
@@ -1046,6 +1218,7 @@ desktop_settings_window_new_with_page(GtkApplication *app, const char *initial_p
 
     /* ─── MAIN SPLIT: Adaptive Navigation Sidebar + Right Page Viewport ─── */
     app_ctx->main_paned = gtk_paned_new(GTK_ORIENTATION_HORIZONTAL);
+    gtk_widget_add_css_class(app_ctx->main_paned, "kajo-paned");
     gtk_paned_set_resize_start_child(GTK_PANED(app_ctx->main_paned), FALSE);
     gtk_paned_set_shrink_start_child(GTK_PANED(app_ctx->main_paned), TRUE);
     gtk_paned_set_shrink_end_child(GTK_PANED(app_ctx->main_paned), TRUE);
@@ -1053,8 +1226,9 @@ desktop_settings_window_new_with_page(GtkApplication *app, const char *initial_p
     gtk_widget_set_hexpand(app_ctx->main_paned, TRUE);
     gtk_widget_set_vexpand(app_ctx->main_paned, TRUE);
 
-    /* Left Sidebar VBox (224px normal via paned position, 46px minimum icon rail) */
+    /* Left Sidebar VBox (224px/196px normal via paned position, 46px minimum icon rail) */
     app_ctx->sidebar_vbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_widget_add_css_class(app_ctx->sidebar_vbox, "kajo-sidebar");
     gtk_widget_add_css_class(app_ctx->sidebar_vbox, "settings-sidebar-vbox");
     gtk_widget_set_size_request(app_ctx->sidebar_vbox, 46, -1);
 
@@ -1066,58 +1240,58 @@ desktop_settings_window_new_with_page(GtkApplication *app, const char *initial_p
 
     /* Category 1: HARDWARE & SYSTEM */
     add_sidebar_category(nav, "HARDWARE & SYSTEM");
-    append_nav_item(nav, "🖥", "Displays & Posture", "OUT", NULL,
+    append_nav_item(nav, "video-display-symbolic", "Displays & Posture", "OUT", NULL,
                     "Displays, Idle & Foldable Posture", "displays",
                     "display monitor screen resolution refresh scale scaling vrr orientation idle screensaver hinge posture foldable");
-    append_nav_item(nav, "🌐", "Network & Wi-Fi", "NM", NULL,
+    append_nav_item(nav, "network-wireless-symbolic", "Network & Wi-Fi", "NM", NULL,
                     "Network & Wi-Fi (NetworkManager)", "network",
                     "network wifi wireless ethernet connection access point ssid internet ip wpa");
-    append_nav_item(nav, "ᛒ", "Bluetooth", "BT", NULL,
+    append_nav_item(nav, "bluetooth-active-symbolic", "Bluetooth", "BT", NULL,
                     "Bluetooth Adapter & Devices (BlueZ 5)", "bluetooth",
                     "bluetooth devices paired pairing discovery scan controller connect bluez");
-    append_nav_item(nav, "🔊", "Audio & PipeWire", "PW", NULL,
+    append_nav_item(nav, "audio-volume-high-symbolic", "Audio & PipeWire", "PW", NULL,
                     "Audio Routing & PipeWire", "audio",
                     "audio sound volume speaker microphone mic headset pipewire pulse sink source mixer channels");
-    append_nav_item(nav, "⌨", "Input", "XKB", NULL,
+    append_nav_item(nav, "input-keyboard-symbolic", "Input", "XKB", NULL,
                     "Keyboard Layouts, Key Repeat, Touchpad & Mouse (comp.toml)", "input",
                     "input keyboard layout xkb options shortcut repeat rate delay numlock touchpad tap natural scroll dwt palm mouse pointer speed accel flat adaptive libinput");
 
     /* Category 2: SHELL & COMPOSITOR */
     add_sidebar_category(nav, "SHELL & COMPOSITOR");
-    append_nav_item(nav, "🎨", "Theme & Surfaces", theme_badge, "accent",
+    append_nav_item(nav, "preferences-desktop-appearance-symbolic", "Theme & Surfaces", theme_badge, "accent",
                     "Accent Palette, Glass Surfaces & Typography", "theme",
                     "theme accent color palette font typography css metro aero style appearance glass opacity surface darkness tint border preset");
-    append_nav_item(nav, "▬", "Panel, Touch & OSK", panel_badge, NULL,
+    append_nav_item(nav, "view-continuous-symbolic", "Panel, Touch & OSK", panel_badge, NULL,
                     "Panel Geometry, Touch Gestures & Virtual Keyboard", "panel",
                     "panel geometry autohide height position top bottom edge bar touch gesture swipe osk keyboard virtual");
-    append_nav_item(nav, "🧩", "Panel Widgets", widgets_badge, NULL,
+    append_nav_item(nav, "view-grid-symbolic", "Panel Widgets", widgets_badge, NULL,
                     "Panel Bar Widgets (Left / Center / Right)", "widgets",
                     "widgets layout ordering panel left center right items modules add remove");
-    append_nav_item(nav, "🔔", "Notifications", notif_badge, dnd_on ? "peak-warn" : NULL,
+    append_nav_item(nav, "preferences-system-notifications-symbolic", "Notifications", notif_badge, dnd_on ? "peak-warn" : NULL,
                     "Notification Daemon & Toast Popups", "notifications",
                     "notifications toast banner timeout history dnd do not disturb alert daemon focus");
-    append_nav_item(nav, "❖", "Compositor & Effects", "COMP", NULL,
+    append_nav_item(nav, "view-paged-symbolic", "Compositor & Effects", "COMP", NULL,
                     "Compositor Layout, Glass, Shadows, Color Filters & Transitions", "niri",
                     "compositor niri kajo-comp rules layout gaps border blur glass shadow dim xray color filter night light window floating tiling kdl toml shader shaders glsl animation transitions overview spring bounce zoom");
 
     /* Category 3: KAJO SUITE APPS */
     add_sidebar_category(nav, "KAJO SUITE APPS");
-    append_nav_item(nav, "🮖", "Kajo IDE", ide_badge, NULL,
+    append_nav_item(nav, "utilities-terminal-symbolic", "Kajo IDE", ide_badge, NULL,
                     "Kajo IDE Modal Code Editor, Gutter & Color Schemes", "ide",
                     "ide editor code syntax color scheme theme font size monospace tab indent minimap gutter kajo-ide");
-    append_nav_item(nav, "🎹", "Kajo Mod", mod_badge, NULL,
+    append_nav_item(nav, "audio-x-generic-symbolic", "Kajo Mod", mod_badge, NULL,
                     "Kajo Mod — Amiga UADE, C64 SID & Tracker Defaults", "mod",
                     "mod uade amiga paula sid c64 residfp openmpt tracker hvsc stereo archive kajo-mod");
-    append_nav_item(nav, "🌐", "Kajo Web", "WEB", NULL,
+    append_nav_item(nav, "web-browser-symbolic", "Kajo Web", "WEB", NULL,
                     "Kajo Web — Browser Rail, GPU, Ad Blocker, Permissions & Downloads", "web",
                     "web browser chromium cef tabs rail autohide gpu vaapi hardware acceleration adblock privacy webrtc permissions downloads cookies user-agent kajo-web");
-    append_nav_item(nav, "🕹", "Kajo Amiga", "68K", NULL,
+    append_nav_item(nav, "input-gaming-symbolic", "Kajo Amiga", "68K", NULL,
                     "Kajo Amiga — Amiberry 8.5+ RSP, 68000/C Toolchain & adflib", "amiga",
                     "amiga 68000 68020 amiberry vasmm68k elf2hunk vlink adflib kickstart hrm ocs aga gdb rsp kajo-amiga");
 
     /* Category 4: SYSTEM INFO */
     add_sidebar_category(nav, "SYSTEM INFO");
-    append_nav_item(nav, "ℹ", "About Kajo // OS", "v0.1", NULL,
+    append_nav_item(nav, "dialog-information-symbolic", "About Kajo // OS", "v0.1", NULL,
                     "About Kajo // OS & Suite Inventory", "about",
                     "about system hardware specs cpu memory ram kernel version os linux desktop suite");
 
@@ -1277,22 +1451,24 @@ desktop_settings_window_new_with_page(GtkApplication *app, const char *initial_p
     gtk_widget_set_valign(app_ctx->footer_actions_box, GTK_ALIGN_CENTER);
 
     app_ctx->btn_secondary = gtk_button_new_with_label("↺ RESET DEFAULTS");
-    gtk_widget_add_css_class(app_ctx->btn_secondary, "files-nav-btn");
+    gtk_widget_add_css_class(app_ctx->btn_secondary, "flat");
+    gtk_widget_add_css_class(app_ctx->btn_secondary, "kajo-tool-btn");
     gtk_widget_set_valign(app_ctx->btn_secondary, GTK_ALIGN_CENTER);
     set_shrinkable_button_label(app_ctx->btn_secondary, "↺ RESET DEFAULTS", 4);
     g_signal_connect(app_ctx->btn_secondary, "clicked", G_CALLBACK(on_footer_secondary_clicked), app_ctx);
 
     app_ctx->btn_revert = gtk_button_new_with_label("↺ REVERT");
-    gtk_widget_add_css_class(app_ctx->btn_revert, "files-nav-btn");
+    gtk_widget_add_css_class(app_ctx->btn_revert, "flat");
+    gtk_widget_add_css_class(app_ctx->btn_revert, "kajo-tool-btn");
     gtk_widget_set_valign(app_ctx->btn_revert, GTK_ALIGN_CENTER);
     set_shrinkable_button_label(app_ctx->btn_revert, "↺ REVERT", 3);
     g_signal_connect(app_ctx->btn_revert, "clicked", G_CALLBACK(on_footer_revert_clicked), app_ctx);
 
-    app_ctx->btn_save = gtk_button_new_with_label("[ ✓ SAVE & APPLY ]");
-    gtk_widget_add_css_class(app_ctx->btn_save, "files-nav-btn");
-    gtk_widget_add_css_class(app_ctx->btn_save, "action-btn-primary");
+    app_ctx->btn_save = gtk_button_new_with_label("✓ SAVE & APPLY");
+    gtk_widget_add_css_class(app_ctx->btn_save, "flat");
+    gtk_widget_add_css_class(app_ctx->btn_save, "kajo-btn-primary");
     gtk_widget_set_valign(app_ctx->btn_save, GTK_ALIGN_CENTER);
-    set_shrinkable_button_label(app_ctx->btn_save, "[ ✓ SAVE & APPLY ]", 6);
+    set_shrinkable_button_label(app_ctx->btn_save, "✓ SAVE & APPLY", 6);
     g_signal_connect(app_ctx->btn_save, "clicked", G_CALLBACK(on_footer_save_clicked), app_ctx);
 
     gtk_box_append(GTK_BOX(app_ctx->footer_actions_box), app_ctx->btn_secondary);
@@ -1328,11 +1504,16 @@ desktop_settings_window_new_with_page(GtkApplication *app, const char *initial_p
     if (!gtk_list_box_get_selected_row(GTK_LIST_BOX(app_ctx->sidebar_list)))
         select_sidebar_row_by_name(app_ctx, "displays");
 
-    update_responsive_layout(app_ctx, init_w);
+    app_ctx->responsive_ctrl = kajo_responsive_attach(
+        GTK_WINDOW(app_ctx->window),
+        KAJO_FOOTPRINT_A,
+        on_responsive_tier_changed,
+        app_ctx);
+    kajo_responsive_bind_float_button(app_ctx->responsive_ctrl, app_ctx->btn_float);
+    kajo_responsive_bind_title_label(app_ctx->responsive_ctrl, app_ctx->hdr_title_lbl,
+                                     "SYSTEM SETTINGS", "SETTINGS", "SETTINGS");
 
-    g_signal_connect(app_ctx->window, "notify::default-width", G_CALLBACK(on_window_size_changed), app_ctx);
     g_signal_connect(app_ctx->window, "close-request", G_CALLBACK(on_window_close_request), app_ctx);
-    g_signal_connect(app_ctx->window, "realize", G_CALLBACK(on_window_realize), app_ctx);
 
     return app_ctx->window;
 }
@@ -1348,23 +1529,8 @@ desktop_settings_window_set_simulated_column_width(GtkWidget *window, int col_wi
 {
     g_return_if_fail(GTK_IS_WINDOW(window));
     SettingsApp *app_ctx = g_object_get_data(G_OBJECT(window), "app-ctx");
-    if (!app_ctx)
+    if (!app_ctx || !app_ctx->responsive_ctrl)
         return;
 
-    app_ctx->sim_col_width = col_width;
-    if (col_width >= 480 && gtk_window_get_child(GTK_WINDOW(window)) == app_ctx->root_vbox) {
-        g_object_ref(app_ctx->root_vbox);
-        gtk_window_set_child(GTK_WINDOW(window), NULL);
-
-        GtkWidget *hpaned = gtk_paned_new(GTK_ORIENTATION_HORIZONTAL);
-        gtk_paned_set_resize_start_child(GTK_PANED(hpaned), FALSE);
-        gtk_paned_set_shrink_start_child(GTK_PANED(hpaned), TRUE);
-        gtk_paned_set_position(GTK_PANED(hpaned), col_width);
-        gtk_paned_set_start_child(GTK_PANED(hpaned), app_ctx->root_vbox);
-        gtk_paned_set_end_child(GTK_PANED(hpaned), gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0));
-        gtk_window_set_child(GTK_WINDOW(window), hpaned);
-        g_object_unref(app_ctx->root_vbox);
-
-        update_responsive_layout(app_ctx, col_width);
-    }
+    kajo_responsive_set_simulated_width(app_ctx->responsive_ctrl, col_width);
 }

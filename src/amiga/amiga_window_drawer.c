@@ -307,6 +307,8 @@ amiga_window_drawer_build(KajoAmigaWindow *self)
   gtk_box_append(GTK_BOX(self->drawer_box), dtabs);
 
   self->drawer_stack = gtk_stack_new();
+  gtk_stack_set_hhomogeneous(GTK_STACK(self->drawer_stack), FALSE);
+  gtk_stack_set_vhomogeneous(GTK_STACK(self->drawer_stack), FALSE);
   gtk_widget_set_vexpand(self->drawer_stack, TRUE);
 
   /* Page 1: Memory Hex */

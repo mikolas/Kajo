@@ -7,6 +7,7 @@ template $KajoPlayerWindow : ApplicationWindow {
   decorated: false;
 
   styles [
+    "kajo-window",
     "shell-settings-window",
     "shell-player-window",
   ]
@@ -44,8 +45,12 @@ template $KajoPlayerWindow : ApplicationWindow {
           valign: center;
 
           Image {
-            icon-name: "video-x-generic";
-            pixel-size: 64;
+            icon-name: "video-x-generic-symbolic";
+            pixel-size: 56;
+
+            styles [
+              "player-empty-icon",
+            ]
           }
 
           Label {
@@ -69,12 +74,29 @@ template $KajoPlayerWindow : ApplicationWindow {
           }
 
           Button btn_empty_open {
-            label: "📂 OPEN MEDIA FILE (CTRL+O)";
             halign: center;
+            focus-on-click: false;
 
             styles [
-              "files-accent-btn",
+              "kajo-btn-primary",
             ]
+
+            child: Box {
+              orientation: horizontal;
+              spacing: 6;
+              valign: center;
+
+              Image {
+                icon-name: "document-open-symbolic";
+                pixel-size: 14;
+                valign: center;
+              }
+
+              Label {
+                label: "OPEN MEDIA FILE (Ctrl+O)";
+                valign: center;
+              }
+            };
           }
         }
 
@@ -92,8 +114,12 @@ template $KajoPlayerWindow : ApplicationWindow {
           ]
 
           Image {
-            icon-name: "audio-x-generic";
-            pixel-size: 72;
+            icon-name: "audio-x-generic-symbolic";
+            pixel-size: 64;
+
+            styles [
+              "player-empty-icon",
+            ]
           }
 
           Label audio_title_label {
@@ -111,12 +137,12 @@ template $KajoPlayerWindow : ApplicationWindow {
             label: "AUDIO STREAM";
 
             styles [
-              "shell-popover-badge",
+              "kajo-badge",
             ]
           }
         }
 
-        /* Technical Telemetry OSD Overlay (Toggled with I / Ctrl+J / ℹ STATS) */
+        /* Technical Telemetry OSD Overlay (Toggled with I / Ctrl+I / STATS) */
         [overlay]
         Box stats_osd_box {
           orientation: vertical;
@@ -133,13 +159,30 @@ template $KajoPlayerWindow : ApplicationWindow {
             "player-stats-osd",
           ]
 
-          Label {
-            label: "⚡ LIBMPV STREAM TELEMETRY";
-            halign: start;
+          Box {
+            orientation: horizontal;
+            spacing: 6;
+            valign: center;
 
-            styles [
-              "heading",
-            ]
+            Image {
+              icon-name: "dialog-information-symbolic";
+              pixel-size: 14;
+              valign: center;
+
+              styles [
+                "player-hdr-icon",
+              ]
+            }
+
+            Label {
+              label: "LIBMPV STREAM TELEMETRY";
+              halign: start;
+              valign: center;
+
+              styles [
+                "heading",
+              ]
+            }
           }
 
           Label stats_osd_label {
@@ -202,7 +245,7 @@ template $KajoPlayerWindow : ApplicationWindow {
               halign: end;
 
               styles [
-                "shell-popover-badge",
+                "kajo-badge",
               ]
             }
           }
@@ -255,9 +298,21 @@ template $KajoPlayerWindow : ApplicationWindow {
               halign: end;
 
               styles [
-                "shell-popover-badge",
+                "kajo-badge",
               ]
             }
+          }
+
+          SearchEntry queue_search_entry {
+            placeholder-text: "Filter queue (Ctrl+F)…";
+            margin-start: 6;
+            margin-end: 6;
+            margin-top: 6;
+            margin-bottom: 4;
+
+            styles [
+              "kajo-search-entry",
+            ]
           }
 
           ScrolledWindow {
@@ -289,20 +344,31 @@ template $KajoPlayerWindow : ApplicationWindow {
         spacing: 8;
 
         styles [
-          "settings-header-bar",
+          "kajo-header-bar",
           "player-header-bar",
         ]
 
+        Image {
+          icon-name: "video-x-generic-symbolic";
+          pixel-size: 14;
+          valign: center;
+
+          styles [
+            "player-hdr-icon",
+          ]
+        }
+
         Label title_label {
-          label: "🎬 KAJO PLAYER";
+          label: "KAJO PLAYER";
           hexpand: true;
           halign: fill;
           xalign: 0.0;
+          width-chars: 4;
           ellipsize: middle;
           valign: center;
 
           styles [
-            "settings-header-title",
+            "kajo-header-title",
           ]
         }
 
@@ -314,51 +380,102 @@ template $KajoPlayerWindow : ApplicationWindow {
           valign: center;
 
           styles [
-            "shell-popover-badge",
+            "kajo-badge",
           ]
         }
 
         Button btn_stats {
-          label: "ℹ STATS";
-          tooltip-text: "Toggle Technical Stream Telemetry (I / Ctrl+J)";
+          tooltip-text: "Toggle Technical Stream Telemetry (I / Ctrl+I)";
           valign: center;
+          focus-on-click: false;
 
           styles [
-            "flat",
-            "files-nav-btn",
+            "kajo-tool-btn",
           ]
+
+          child: Box {
+            orientation: horizontal;
+            spacing: 5;
+            halign: center;
+            valign: center;
+
+            Image {
+              icon-name: "dialog-information-symbolic";
+              pixel-size: 14;
+              valign: center;
+            }
+
+            Label btn_stats_lbl {
+              label: "STATS";
+              valign: center;
+            }
+          };
         }
 
         Button btn_open {
-          label: "📂 OPEN";
           tooltip-text: "Open Media File (Ctrl+O)";
           valign: center;
+          focus-on-click: false;
 
           styles [
-            "flat",
-            "files-nav-btn",
+            "kajo-tool-btn",
           ]
+
+          child: Box {
+            orientation: horizontal;
+            spacing: 5;
+            halign: center;
+            valign: center;
+
+            Image {
+              icon-name: "document-open-symbolic";
+              pixel-size: 14;
+              valign: center;
+            }
+
+            Label btn_open_lbl {
+              label: "OPEN";
+              valign: center;
+            }
+          };
         }
 
         Button btn_queue {
-          label: "☰ QUEUE";
-          tooltip-text: "Toggle Queue & Chapters Drawer (Ctrl+P)";
+          tooltip-text: "Toggle Queue & Chapters Drawer (Ctrl+B / Ctrl+P)";
           valign: center;
+          focus-on-click: false;
 
           styles [
-            "flat",
-            "files-nav-btn",
+            "kajo-tool-btn",
           ]
+
+          child: Box {
+            orientation: horizontal;
+            spacing: 5;
+            halign: center;
+            valign: center;
+
+            Image {
+              icon-name: "view-list-symbolic";
+              pixel-size: 14;
+              valign: center;
+            }
+
+            Label btn_queue_lbl {
+              label: "QUEUE";
+              valign: center;
+            }
+          };
         }
 
         Button btn_float {
           label: "🗗 FLOAT / TILE";
           tooltip-text: "Toggle Floating / Tiled Window";
           valign: center;
+          focus-on-click: false;
 
           styles [
-            "flat",
-            "files-nav-btn",
+            "kajo-tool-btn",
           ]
         }
 
@@ -366,9 +483,10 @@ template $KajoPlayerWindow : ApplicationWindow {
           label: "✕";
           tooltip-text: "Close (Ctrl+Q)";
           valign: center;
+          focus-on-click: false;
 
           styles [
-            "settings-close-btn",
+            "kajo-close-btn",
           ]
         }
       }
@@ -436,69 +554,114 @@ template $KajoPlayerWindow : ApplicationWindow {
           valign: center;
 
           Button btn_prev {
-          label: "⏮";
           tooltip-text: "Previous in Queue (PageUp)";
           valign: center;
+          focus-on-click: false;
 
           styles [
-            "flat",
-            "files-nav-btn",
+            "kajo-tool-btn",
           ]
+
+          child: Image {
+            icon-name: "media-skip-backward-symbolic";
+            pixel-size: 14;
+            valign: center;
+          };
         }
 
         Button btn_seek_back {
           label: "-10s";
           tooltip-text: "Rewind 10 Seconds (Left)";
           valign: center;
+          focus-on-click: false;
 
           styles [
-            "flat",
-            "files-nav-btn",
+            "kajo-tool-btn",
           ]
         }
 
         Button btn_play_pause {
-          label: "▶ PLAY";
           tooltip-text: "Play / Pause (Space)";
           valign: center;
+          focus-on-click: false;
 
           styles [
-            "files-accent-btn",
+            "kajo-btn-primary",
             "player-play-btn",
           ]
+
+          child: Box {
+            orientation: horizontal;
+            spacing: 5;
+            valign: center;
+            halign: center;
+
+            Image btn_play_pause_icon {
+              icon-name: "media-playback-start-symbolic";
+              pixel-size: 14;
+              valign: center;
+            }
+
+            Label btn_play_pause_lbl {
+              label: "PLAY";
+              valign: center;
+            }
+          };
         }
 
         Button btn_seek_fwd {
           label: "+10s";
           tooltip-text: "Fast-Forward 10 Seconds (Right)";
           valign: center;
+          focus-on-click: false;
 
           styles [
-            "flat",
-            "files-nav-btn",
+            "kajo-tool-btn",
           ]
         }
 
         Button btn_next {
-          label: "⏭";
           tooltip-text: "Next in Queue (PageDown)";
           valign: center;
+          focus-on-click: false;
 
           styles [
-            "flat",
-            "files-nav-btn",
+            "kajo-tool-btn",
           ]
+
+          child: Image {
+            icon-name: "media-skip-forward-symbolic";
+            pixel-size: 14;
+            valign: center;
+          };
         }
 
         Button btn_loop {
-          label: "🔁 LOOP";
           tooltip-text: "Toggle Loop Current Track (L)";
           valign: center;
+          focus-on-click: false;
 
           styles [
-            "flat",
-            "files-nav-btn",
+            "kajo-tool-btn",
           ]
+
+          child: Box {
+            orientation: horizontal;
+            spacing: 5;
+            halign: center;
+            valign: center;
+
+            Image {
+              icon-name: "media-playlist-repeat-symbolic";
+              pixel-size: 14;
+              valign: center;
+            }
+
+            Label btn_loop_lbl {
+              label: "LOOP";
+              valign: center;
+            }
+          };
         }
 
         Label transport_status_lbl {
@@ -527,8 +690,7 @@ template $KajoPlayerWindow : ApplicationWindow {
           direction: up;
 
           styles [
-            "flat",
-            "files-nav-btn",
+            "kajo-tool-btn",
           ]
 
           popover: Popover speed_popover {
@@ -566,7 +728,7 @@ template $KajoPlayerWindow : ApplicationWindow {
                   halign: end;
 
                   styles [
-                    "shell-popover-badge",
+                    "kajo-badge",
                   ]
                 }
               }
@@ -580,8 +742,8 @@ template $KajoPlayerWindow : ApplicationWindow {
                   label: "0.5×";
 
                   styles [
-                    "flat",
-                    "files-nav-btn",
+                    "kajo-tool-btn",
+                    "compact",
                   ]
                 }
 
@@ -589,8 +751,8 @@ template $KajoPlayerWindow : ApplicationWindow {
                   label: "0.75×";
 
                   styles [
-                    "flat",
-                    "files-nav-btn",
+                    "kajo-tool-btn",
+                    "compact",
                   ]
                 }
 
@@ -598,8 +760,8 @@ template $KajoPlayerWindow : ApplicationWindow {
                   label: "1.0×";
 
                   styles [
-                    "flat",
-                    "files-nav-btn",
+                    "kajo-tool-btn",
+                    "compact",
                   ]
                 }
 
@@ -607,8 +769,8 @@ template $KajoPlayerWindow : ApplicationWindow {
                   label: "1.25×";
 
                   styles [
-                    "flat",
-                    "files-nav-btn",
+                    "kajo-tool-btn",
+                    "compact",
                   ]
                 }
 
@@ -616,8 +778,8 @@ template $KajoPlayerWindow : ApplicationWindow {
                   label: "1.5×";
 
                   styles [
-                    "flat",
-                    "files-nav-btn",
+                    "kajo-tool-btn",
+                    "compact",
                   ]
                 }
 
@@ -625,8 +787,8 @@ template $KajoPlayerWindow : ApplicationWindow {
                   label: "2.0×";
 
                   styles [
-                    "flat",
-                    "files-nav-btn",
+                    "kajo-tool-btn",
+                    "compact",
                   ]
                 }
               }
@@ -637,30 +799,30 @@ template $KajoPlayerWindow : ApplicationWindow {
                 homogeneous: true;
 
                 Button btn_frame_prev {
-                  label: "⏮ -1 FRAME (,)";
+                  label: "-1 FRAME (,)";
 
                   styles [
-                    "flat",
-                    "files-nav-btn",
+                    "kajo-tool-btn",
+                    "compact",
                   ]
                 }
 
                 Button btn_frame_next {
-                  label: "+1 FRAME (.) ⏭";
+                  label: "+1 FRAME (.)";
 
                   styles [
-                    "flat",
-                    "files-nav-btn",
+                    "kajo-tool-btn",
+                    "compact",
                   ]
                 }
               }
 
               Button btn_ab_loop {
-                label: "🔁 CYCLE A–B LOOP POINT";
+                label: "CYCLE A–B LOOP POINT";
 
                 styles [
-                  "flat",
-                  "files-nav-btn",
+                  "kajo-tool-btn",
+                  "compact",
                 ]
               }
             }
@@ -669,15 +831,31 @@ template $KajoPlayerWindow : ApplicationWindow {
 
         /* Subtitle Track, External .SRT/.ASS & Sync MenuButton */
         MenuButton btn_subs {
-          label: "💬 SUBS";
           tooltip-text: "Subtitles, External .SRT/.ASS & Sync (J / V / Z / X)";
           valign: center;
           direction: up;
 
           styles [
-            "flat",
-            "files-nav-btn",
+            "kajo-tool-btn",
           ]
+
+          child: Box {
+            orientation: horizontal;
+            spacing: 5;
+            halign: center;
+            valign: center;
+
+            Image {
+              icon-name: "media-view-subtitles-symbolic";
+              pixel-size: 14;
+              valign: center;
+            }
+
+            Label btn_subs_lbl {
+              label: "SUBS";
+              valign: center;
+            }
+          };
 
           popover: Popover subs_popover {
             has-arrow: false;
@@ -714,7 +892,7 @@ template $KajoPlayerWindow : ApplicationWindow {
                   halign: end;
 
                   styles [
-                    "shell-popover-badge",
+                    "kajo-badge",
                   ]
                 }
               }
@@ -734,11 +912,27 @@ template $KajoPlayerWindow : ApplicationWindow {
               }
 
               Button btn_load_sub {
-                label: "📂 LOAD EXTERNAL SUBTITLE (.SRT / .ASS)";
-
                 styles [
-                  "files-accent-btn",
+                  "kajo-btn-primary",
                 ]
+
+                child: Box {
+                  orientation: horizontal;
+                  spacing: 6;
+                  halign: center;
+                  valign: center;
+
+                  Image {
+                    icon-name: "document-open-symbolic";
+                    pixel-size: 14;
+                    valign: center;
+                  }
+
+                  Label {
+                    label: "LOAD EXTERNAL SUBTITLE (.SRT / .ASS)";
+                    valign: center;
+                  }
+                };
               }
 
               /* Subtitle Timing Delay Row */
@@ -763,8 +957,8 @@ template $KajoPlayerWindow : ApplicationWindow {
                   valign: center;
 
                   styles [
-                    "flat",
-                    "files-nav-btn",
+                    "kajo-tool-btn",
+                    "compact",
                   ]
                 }
 
@@ -784,8 +978,8 @@ template $KajoPlayerWindow : ApplicationWindow {
                   valign: center;
 
                   styles [
-                    "flat",
-                    "files-nav-btn",
+                    "kajo-tool-btn",
+                    "compact",
                   ]
                 }
 
@@ -794,8 +988,8 @@ template $KajoPlayerWindow : ApplicationWindow {
                   valign: center;
 
                   styles [
-                    "flat",
-                    "files-nav-btn",
+                    "kajo-tool-btn",
+                    "compact",
                   ]
                 }
               }
@@ -822,8 +1016,8 @@ template $KajoPlayerWindow : ApplicationWindow {
                   valign: center;
 
                   styles [
-                    "flat",
-                    "files-nav-btn",
+                    "kajo-tool-btn",
+                    "compact",
                   ]
                 }
 
@@ -843,8 +1037,8 @@ template $KajoPlayerWindow : ApplicationWindow {
                   valign: center;
 
                   styles [
-                    "flat",
-                    "files-nav-btn",
+                    "kajo-tool-btn",
+                    "compact",
                   ]
                 }
               }
@@ -854,15 +1048,31 @@ template $KajoPlayerWindow : ApplicationWindow {
 
         /* Multi-Language Audio Track & Sync MenuButton */
         MenuButton btn_audio {
-          label: "🎧 AUDIO";
           tooltip-text: "Audio Streams & Sync (#)";
           valign: center;
           direction: up;
 
           styles [
-            "flat",
-            "files-nav-btn",
+            "kajo-tool-btn",
           ]
+
+          child: Box {
+            orientation: horizontal;
+            spacing: 5;
+            halign: center;
+            valign: center;
+
+            Image {
+              icon-name: "audio-headphones-symbolic";
+              pixel-size: 14;
+              valign: center;
+            }
+
+            Label btn_audio_lbl {
+              label: "AUDIO";
+              valign: center;
+            }
+          };
 
           popover: Popover audio_popover {
             has-arrow: false;
@@ -899,7 +1109,7 @@ template $KajoPlayerWindow : ApplicationWindow {
                   halign: end;
 
                   styles [
-                    "shell-popover-badge",
+                    "kajo-badge",
                   ]
                 }
               }
@@ -940,8 +1150,8 @@ template $KajoPlayerWindow : ApplicationWindow {
                   valign: center;
 
                   styles [
-                    "flat",
-                    "files-nav-btn",
+                    "kajo-tool-btn",
+                    "compact",
                   ]
                 }
 
@@ -961,8 +1171,8 @@ template $KajoPlayerWindow : ApplicationWindow {
                   valign: center;
 
                   styles [
-                    "flat",
-                    "files-nav-btn",
+                    "kajo-tool-btn",
+                    "compact",
                   ]
                 }
 
@@ -971,8 +1181,8 @@ template $KajoPlayerWindow : ApplicationWindow {
                   valign: center;
 
                   styles [
-                    "flat",
-                    "files-nav-btn",
+                    "kajo-tool-btn",
+                    "compact",
                   ]
                 }
               }
@@ -981,25 +1191,35 @@ template $KajoPlayerWindow : ApplicationWindow {
         }
 
         Button btn_screenshot {
-          label: "📷";
           tooltip-text: "Save Video Frame Screenshot to ~/Pictures (S)";
           valign: center;
+          focus-on-click: false;
 
           styles [
-            "flat",
-            "files-nav-btn",
+            "kajo-tool-btn",
           ]
+
+          child: Image {
+            icon-name: "camera-photo-symbolic";
+            pixel-size: 14;
+            valign: center;
+          };
         }
 
         Button btn_mute {
-          label: "🔊";
           tooltip-text: "Toggle Mute (M)";
           valign: center;
+          focus-on-click: false;
 
           styles [
-            "flat",
-            "files-nav-btn",
+            "kajo-tool-btn",
           ]
+
+          child: Image btn_mute_icon {
+            icon-name: "audio-volume-high-symbolic";
+            pixel-size: 14;
+            valign: center;
+          };
         }
 
         Scale volume_scale {
@@ -1025,14 +1245,31 @@ template $KajoPlayerWindow : ApplicationWindow {
         }
 
         Button btn_fullscreen {
-          label: "⛶ FULL";
           tooltip-text: "Toggle Fullscreen (F / Double-Click)";
           valign: center;
+          focus-on-click: false;
 
           styles [
-            "flat",
-            "files-nav-btn",
+            "kajo-tool-btn",
           ]
+
+          child: Box {
+            orientation: horizontal;
+            spacing: 5;
+            halign: center;
+            valign: center;
+
+            Image btn_fullscreen_icon {
+              icon-name: "view-fullscreen-symbolic";
+              pixel-size: 14;
+              valign: center;
+            }
+
+            Label btn_fullscreen_lbl {
+              label: "FULL";
+              valign: center;
+            }
+          };
         }
         }
       }

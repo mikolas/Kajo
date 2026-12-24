@@ -150,6 +150,9 @@ bool KajoBrowserWindow::OnAccelerator(CefRefPtr<CefWindow> window, int command_i
     case ACCEL_PRINT:
       PrintActiveTab();
       return true;
+    case ACCEL_QUIT:
+      if (window_) window_->Close();
+      return true;
     default:
       return false;
   }
@@ -166,6 +169,7 @@ bool KajoBrowserWindow::OnTabShortcut(uint64_t /*tab_id*/, const CefKeyEvent& ev
   if (ctrl && !alt) {
     if (vk == 'T') return OnAccelerator(window_, shift ? ACCEL_REOPEN_TAB : ACCEL_NEW_TAB);
     if (vk == 'W' && !shift) return OnAccelerator(window_, ACCEL_CLOSE_TAB);
+    if (vk == 'Q' && !shift) return OnAccelerator(window_, ACCEL_QUIT);
     if (vk == 'L' && !shift) return OnAccelerator(window_, ACCEL_FOCUS_OMNIBAR);
     if (vk == 'U' && shift) return OnAccelerator(window_, ACCEL_TOGGLE_TOPBAR);
     if (vk == 'N' && shift) return OnAccelerator(window_, ACCEL_PRIVATE_WINDOW);
@@ -196,6 +200,7 @@ bool KajoBrowserWindow::OnTabShortcut(uint64_t /*tab_id*/, const CefKeyEvent& ev
     }
   }
   if (!ctrl && !alt && !shift) {
+    if (vk == 0x70 /*F1*/) return OnAccelerator(window_, ACCEL_PALETTE);
     if (vk == 0x7A /*F11*/) return OnAccelerator(window_, ACCEL_FULLSCREEN);
     if (vk == 0x7B /*F12*/) return OnAccelerator(window_, ACCEL_DEVTOOLS);
   }

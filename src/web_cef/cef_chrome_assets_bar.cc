@@ -15,7 +15,7 @@ const char* const kTopbarHtml = R"KAJO(<!doctype html>
   }
   .bar-wrap {
     height: var(--metro-topbar-h);
-    background: var(--metro-surface-0);
+    background: var(--metro-surface-3);
     border-bottom: 1px solid var(--metro-border);
     overflow: hidden;
   }
@@ -51,7 +51,7 @@ const char* const kTopbarHtml = R"KAJO(<!doctype html>
     height: var(--metro-ctrl-h);
     min-width: var(--metro-ctrl-h);
     padding: 0 8px;
-    background: var(--metro-surface-2);
+    background: var(--metro-surface-4);
     border: 1px solid var(--metro-border);
     color: var(--metro-fg);
     display: inline-flex;
@@ -69,7 +69,7 @@ const char* const kTopbarHtml = R"KAJO(<!doctype html>
     flex-shrink: 0;
   }
   .btn:hover:not(:disabled) {
-    background: var(--metro-surface-4);
+    background: var(--metro-surface-hover);
     border-color: var(--metro-accent);
   }
   .btn:disabled {
@@ -78,11 +78,11 @@ const char* const kTopbarHtml = R"KAJO(<!doctype html>
   }
   .btn.active {
     border-color: var(--metro-accent);
-    color: #ffffff;
+    color: var(--metro-fg-primary);
   }
   .btn.sw-chip {
     border-color: var(--metro-warning);
-    color: #ffb347;
+    color: var(--metro-warning);
     font-size: var(--metro-badge-size);
     letter-spacing: 0.4px;
     padding: 0 8px;
@@ -94,7 +94,7 @@ const char* const kTopbarHtml = R"KAJO(<!doctype html>
     align-items: center;
     background: var(--metro-surface-3);
     border: 1px solid var(--metro-accent);
-    color: #ffffff;
+    color: var(--metro-fg-primary);
     font-size: var(--metro-badge-size);
     font-weight: 600;
     letter-spacing: 0.3px;
@@ -102,10 +102,15 @@ const char* const kTopbarHtml = R"KAJO(<!doctype html>
     flex-shrink: 0;
     -webkit-app-region: no-drag;
   }
+  .btn.close {
+    background: transparent;
+    border-color: transparent;
+    color: var(--metro-fg-secondary);
+  }
   .btn.close:hover {
     background: var(--metro-urgent);
     border-color: var(--metro-urgent);
-    color: #ffffff;
+    color: var(--metro-fg-primary);
   }
   .omnibar-wrap {
     flex: 1 1 auto;
@@ -113,13 +118,13 @@ const char* const kTopbarHtml = R"KAJO(<!doctype html>
     height: var(--metro-ctrl-h);
     display: flex;
     align-items: center;
-    background: var(--metro-surface-2);
+    background: var(--metro-surface-1);
     border: 1px solid var(--metro-border-strong);
     -webkit-app-region: no-drag;
   }
   .omnibar-wrap.focused {
     border-color: var(--metro-accent);
-    background: #101010;
+    background: var(--metro-surface-0);
   }
   .sec-badge {
     padding: 0 8px;
@@ -156,7 +161,7 @@ const char* const kTopbarHtml = R"KAJO(<!doctype html>
     overflow: hidden;
   }
   .omni-host {
-    color: #ffffff;
+    color: var(--metro-fg-primary);
     font-weight: 600;
     flex-shrink: 0;
   }
@@ -203,8 +208,8 @@ const char* const kTopbarHtml = R"KAJO(<!doctype html>
     font-weight: 600;
     flex-shrink: 0;
   }
-  .pill:hover { background: var(--metro-surface-4); color: #ffffff; }
-  .pill.shield-on { color: #ff8c38; }
+  .pill:hover { background: var(--metro-surface-hover); color: var(--metro-fg-primary); }
+  .pill.shield-on { color: var(--metro-warning); }
   .pill.shield-paused { color: var(--metro-fg-dim); }
   .pill.star-on { color: #f5b942; }
   .pill.theme-light { color: #f5b942; }
@@ -223,7 +228,7 @@ const char* const kTopbarHtml = R"KAJO(<!doctype html>
   }
   .media-btn.media-has {
     border-color: var(--metro-accent);
-    color: #ffffff;
+    color: var(--metro-fg-primary);
   }
   .media-btn.media-has .media-cnt {
     color: var(--metro-accent);
@@ -231,7 +236,7 @@ const char* const kTopbarHtml = R"KAJO(<!doctype html>
   }
   .dl-btn.dl-busy {
     border-color: var(--metro-accent);
-    color: #ffffff;
+    color: var(--metro-fg-primary);
   }
   .dl-dot {
     width: 6px;
@@ -279,6 +284,19 @@ const char* const kTopbarHtml = R"KAJO(<!doctype html>
     z-index: 5;
   }
   .load-bar.active { width: 72%; opacity: 1; }
+  @media (max-width: 959px) {
+    .bar { padding: 0 6px; gap: 3px; }
+    .drag-spacer { display: none; }
+    #profileLabel { display: none; }
+    .profile-btn { padding: 0 8px; }
+    .omnibar-wrap { min-width: 140px; }
+  }
+  @media (max-width: 639px) {
+    .bar { padding: 0 4px; gap: 2px; }
+    #secBadge, #btnTabTheme, #btnInstallApp, #btnSettings, #blockedNum { display: none; }
+    .omnibar-wrap { min-width: 96px; }
+    .btn { padding: 0 6px; }
+  }
 </style>
 </head>
 <body>
@@ -328,7 +346,7 @@ const char* const kTopbarHtml = R"KAJO(<!doctype html>
       </button>
       <button id="btnSettings" class="btn" title="Web Settings (Ctrl+,)" aria-label="Settings"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="square"><circle cx="8" cy="8" r="2.5"/><path d="M8 1.8v1.6M8 12.6v1.6M1.8 8h1.6M12.6 8h1.6M3.6 3.6l1.1 1.1M11.3 11.3l1.1 1.1M12.4 3.6l-1.1 1.1M4.7 11.3l-1.1 1.1"/></svg></button>
       <button id="btnFloat" class="btn" title="Float / Tile Window" aria-label="Float or Tile"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="square" stroke-linejoin="miter"><rect x="2.5" y="5.5" width="8" height="8"/><path d="M5.5 5.5v-3h8v8h-3"/></svg></button>
-      <button id="btnClose" class="btn close" title="Close Browser" aria-label="Close"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="square"><path d="M3.5 3.5l9 9M12.5 3.5l-9 9"/></svg></button>
+      <button id="btnClose" class="btn close" title="Close Browser (Ctrl+Q)" aria-label="Close"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="square"><path d="M3.5 3.5l9 9M12.5 3.5l-9 9"/></svg></button>
     </div>
   </div>
 </div>
@@ -515,7 +533,7 @@ let lastTabTheme = null;
 window.__kajoApply = (s) => {
   lastState = s;
   const ds = document.documentElement.style;
-  const acc = s.private_mode ? '#b146c2' : (s.profile_accent || s.accent_color || '#0078d4');
+  const acc = s.private_mode ? '#b4009e' : (s.profile_accent || s.accent_color || '#0078d4');
   ds.setProperty('--metro-accent', acc);
   if (s.accent_color) ds.setProperty('--metro-theme-accent', s.accent_color);
   if (s.ui_font_family) ds.setProperty('--metro-font', '"' + s.ui_font_family + '", "Fira Code", monospace');
@@ -658,7 +676,7 @@ window.__kajoApply = (s) => {
   btnZoom.classList.toggle('hidden', (s.zoom_pct || 100) === (s.default_zoom_pct || 100));
   zoomLabel.textContent = (s.zoom_pct || 100) + '%';
 
-  profileDot.style.background = s.private_mode ? '#b146c2' : (s.profile_accent || s.accent_color || '#0078d4');
+  profileDot.style.background = s.private_mode ? '#b4009e' : (s.profile_accent || s.accent_color || '#0078d4');
   profileLabel.textContent = s.private_mode ? 'PRIVATE' : (s.profile_name || 'DEFAULT');
 };
 
@@ -813,42 +831,42 @@ const char* const kPermHtml = R"KAJO(<!doctype html>
     width: 100vw;
     height: 100vh;
     overflow: hidden;
-    background: var(--metro-surface-1);
+    background: var(--metro-surface-bg);
     border: 1px solid var(--metro-accent);
   }
   body {
     width: 100%;
     height: 100%;
     overflow: hidden;
-    background: var(--metro-surface-1);
+    background: var(--metro-surface-bg);
   }
   .panel {
     width: 100%;
     height: 100%;
     display: flex;
     flex-direction: column;
-    background: var(--metro-surface-1);
+    background: var(--metro-surface-bg);
   }
   .xbtn {
-    background: var(--metro-surface-2);
-    border: 1px solid var(--metro-border);
-    color: var(--metro-fg);
+    background: transparent;
+    border: 1px solid transparent;
+    color: var(--metro-fg-secondary);
     padding: 4px 10px;
     cursor: pointer;
     font-size: var(--metro-badge-size);
   }
-  .xbtn:hover { background: var(--metro-urgent); border-color: var(--metro-urgent); }
+  .xbtn:hover { background: var(--metro-urgent); border-color: var(--metro-urgent); color: var(--metro-fg-primary); }
   .btn {
     padding: 5px 10px;
-    background: var(--metro-surface-2);
+    background: var(--metro-surface-4);
     border: 1px solid var(--metro-border-strong);
     color: var(--metro-fg);
     cursor: pointer;
     font-size: var(--metro-sub-size);
   }
-  .btn:hover { background: var(--metro-surface-4); border-color: var(--metro-accent); }
-  .btn.primary { background: var(--metro-accent); border-color: var(--metro-accent); color: #ffffff; }
-  .btn.bad:hover { background: var(--metro-urgent); border-color: var(--metro-urgent); color: #ffffff; }
+  .btn:hover { background: var(--metro-surface-hover); border-color: var(--metro-accent); }
+  .btn.primary { background: var(--metro-accent); border-color: var(--metro-accent); color: var(--metro-fg-primary); }
+  .btn.bad:hover { background: var(--metro-urgent); border-color: var(--metro-urgent); color: var(--metro-fg-primary); }
   .perm-bar {
     height: 100%;
     display: flex;
@@ -856,7 +874,7 @@ const char* const kPermHtml = R"KAJO(<!doctype html>
     justify-content: space-between;
     gap: 8px;
     padding: 0 10px;
-    background: var(--metro-surface-0);
+    background: var(--metro-surface-3);
     border-left: 4px solid var(--metro-warning);
   }
   .perm-msg {
@@ -890,7 +908,7 @@ let renderedInfobarKey = '';
 window.__kajoApply = (s) => {
   if (!s) return;
   const ds = document.documentElement.style;
-  const acc = s.private_mode ? '#b146c2' : (s.profile_accent || s.accent_color || '#0078d4');
+  const acc = s.private_mode ? '#b4009e' : (s.profile_accent || s.accent_color || '#0078d4');
   ds.setProperty('--metro-accent', acc);
   if (s.accent_color) ds.setProperty('--metro-theme-accent', s.accent_color);
   if (s.ui_font_family) ds.setProperty('--metro-font', '"' + s.ui_font_family + '", "Fira Code", monospace');
@@ -963,7 +981,7 @@ window.__kajoApply = (s) => {
     if (dlg.kind === 'prompt') {
       const inp = document.createElement('input');
       inp.value = dlg.default_prompt || '';
-      inp.style.cssText = 'width:180px;height:26px;padding:0 6px;background:#0d0d0d;border:1px solid var(--metro-border-strong);color:var(--metro-fg);';
+      inp.style.cssText = 'width:180px;height:26px;padding:0 6px;background:var(--metro-surface-1);border:1px solid var(--metro-border-strong);color:var(--metro-fg);';
       const bOk = document.createElement('button');
       bOk.className = 'btn primary';
       bOk.textContent = 'OK';
@@ -1069,43 +1087,43 @@ const char* const kAcHtml = R"KAJO(<!doctype html>
     width: 100vw;
     height: 100vh;
     overflow: hidden;
-    background: var(--metro-surface-1);
+    background: var(--metro-surface-bg);
     border: 1px solid var(--metro-accent);
   }
   body {
     width: 100%;
     height: 100%;
     overflow: hidden;
-    background: var(--metro-surface-1);
+    background: var(--metro-surface-bg);
   }
   .panel {
     width: 100%;
     height: 100%;
     display: flex;
     flex-direction: column;
-    background: var(--metro-surface-1);
+    background: var(--metro-surface-bg);
   }
   .hdr {
     display: flex;
     align-items: center;
     justify-content: space-between;
     padding: 8px 12px;
-    background: var(--metro-surface-0);
+    background: var(--metro-surface-3);
     border-bottom: 1px solid var(--metro-border);
     font-size: var(--metro-heading-size);
     letter-spacing: 0.7px;
     text-transform: uppercase;
   }
-  .hdr-title { color: #ffffff; font-weight: 600; }
+  .hdr-title { color: var(--metro-fg-primary); font-weight: 600; }
   .xbtn {
-    background: var(--metro-surface-2);
-    border: 1px solid var(--metro-border);
-    color: var(--metro-fg);
+    background: transparent;
+    border: 1px solid transparent;
+    color: var(--metro-fg-secondary);
     padding: 4px 10px;
     cursor: pointer;
     font-size: var(--metro-badge-size);
   }
-  .xbtn:hover { background: var(--metro-urgent); border-color: var(--metro-urgent); }
+  .xbtn:hover { background: var(--metro-urgent); border-color: var(--metro-urgent); color: var(--metro-fg-primary); }
   .list {
     flex: 1 1 auto;
     overflow-y: auto;
@@ -1119,7 +1137,7 @@ const char* const kAcHtml = R"KAJO(<!doctype html>
     padding: 8px 10px;
     border-left: 3px solid transparent;
     cursor: pointer;
-    border-bottom: 1px solid #1e1e1e;
+    border-bottom: 1px solid var(--metro-border-subtle);
   }
   .item:hover, .item.sel {
     background: var(--metro-surface-3);
@@ -1194,7 +1212,7 @@ function ensureChrome() {
 window.__kajoApply = (s) => {
   if (!s) return;
   const ds = document.documentElement.style;
-  const acc = s.private_mode ? '#b146c2' : (s.profile_accent || s.accent_color || '#0078d4');
+  const acc = s.private_mode ? '#b4009e' : (s.profile_accent || s.accent_color || '#0078d4');
   ds.setProperty('--metro-accent', acc);
   if (s.accent_color) ds.setProperty('--metro-theme-accent', s.accent_color);
   if (s.ui_font_family) ds.setProperty('--metro-font', '"' + s.ui_font_family + '", "Fira Code", monospace');

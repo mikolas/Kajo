@@ -18,7 +18,7 @@ const char* const kRailHtml = R"KAJO(<!doctype html>
     display: flex;
     flex-direction: column;
     border-right: 1px solid var(--metro-border);
-    background: var(--metro-surface-0);
+    background: var(--metro-surface-bg);
   }
   .rail.side-right {
     border-right: none;
@@ -96,7 +96,7 @@ const char* const kRailHtml = R"KAJO(<!doctype html>
     justify-content: center;
     cursor: pointer;
   }
-  .pin-tile:hover { background: var(--metro-surface-3); border-color: var(--metro-border-strong); }
+  .pin-tile:hover { background: var(--metro-surface-hover); border-color: var(--metro-border-strong); }
   .pin-tile.active {
     background: var(--metro-surface-3);
     border-color: var(--metro-accent);
@@ -119,7 +119,7 @@ const char* const kRailHtml = R"KAJO(<!doctype html>
     z-index: 50;
     min-width: 204px;
     max-width: 260px;
-    background: var(--metro-surface-1);
+    background: var(--metro-surface-bg);
     border: 1px solid var(--metro-accent);
     padding: 3px 0;
     box-shadow: 0 4px 16px rgba(0, 0, 0, 0.7);
@@ -139,8 +139,8 @@ const char* const kRailHtml = R"KAJO(<!doctype html>
     cursor: pointer;
   }
   .ctx-item:hover:not(:disabled) {
-    background: var(--metro-surface-4);
-    color: #ffffff;
+    background: var(--metro-surface-hover);
+    color: var(--metro-fg-primary);
   }
   .ctx-item:disabled { opacity: 0.35; cursor: default; }
   .ctx-sep { height: 1px; background: var(--metro-border); margin: 3px 0; }
@@ -182,9 +182,9 @@ const char* const kRailHtml = R"KAJO(<!doctype html>
     flex: 1;
     min-width: 0;
     padding: 2px 5px;
-    background: #0d0d0d;
+    background: var(--metro-surface-1);
     border: 1px solid var(--metro-border-strong);
-    color: #ffffff;
+    color: var(--metro-fg-primary);
     font-size: var(--metro-badge-size);
   }
   .rail-head {
@@ -199,7 +199,7 @@ const char* const kRailHtml = R"KAJO(<!doctype html>
   .newtab-btn {
     flex: 1;
     min-height: var(--metro-ctrl-h);
-    background: var(--metro-surface-2);
+    background: var(--metro-surface-4);
     border: 1px solid var(--metro-border);
     color: var(--metro-fg);
     cursor: pointer;
@@ -211,7 +211,7 @@ const char* const kRailHtml = R"KAJO(<!doctype html>
     align-items: center;
     justify-content: space-between;
   }
-  .newtab-btn:hover { border-color: var(--metro-accent); background: var(--metro-surface-4); }
+  .newtab-btn:hover { border-color: var(--metro-accent); background: var(--metro-surface-hover); }
   .rail.compact .rail-head { padding: 6px 4px; justify-content: center; }
   .rail.compact .newtab-btn { justify-content: center; padding: 0; text-align: center; }
   .tab-list {
@@ -258,7 +258,7 @@ const char* const kRailHtml = R"KAJO(<!doctype html>
     padding: 4px 2px 4px 11px;
     gap: 0;
   }
-  .tab-row:hover { background: var(--metro-surface-3); }
+  .tab-row:hover { background: var(--metro-surface-hover); }
   .tab-row.active {
     background: var(--metro-surface-3);
     border-left-color: var(--metro-accent);
@@ -328,7 +328,7 @@ const char* const kRailHtml = R"KAJO(<!doctype html>
     font-size: var(--metro-sub-size);
     padding: 0;
   }
-  .mini-btn:hover { background: var(--metro-surface-4); color: #ffffff; }
+  .mini-btn:hover { background: var(--metro-surface-hover); color: var(--metro-fg-primary); }
   .mini-btn.close:hover { background: var(--metro-urgent); color: #ffffff; }
   .tab-row:not(:hover) .mini-btn.close { opacity: 0.3; }
   .rail-foot {
@@ -619,7 +619,7 @@ window.__kajoApply = (s) => {
   lastRailSig = railSig;
 
   const ds = document.documentElement.style;
-  const acc = s.private_mode ? '#b146c2' : (s.profile_accent || s.accent_color || '#0078d4');
+  const acc = s.private_mode ? '#b4009e' : (s.profile_accent || s.accent_color || '#0078d4');
   ds.setProperty('--metro-accent', acc);
   if (s.accent_color) ds.setProperty('--metro-theme-accent', s.accent_color);
   if (s.ui_font_family) ds.setProperty('--metro-font', '"' + s.ui_font_family + '", "Fira Code", monospace');
@@ -779,7 +779,7 @@ const char* const kCtxMenuHtml = R"KAJO(<!doctype html>
     width: 100vw;
     height: 100vh;
     overflow: hidden;
-    background: var(--metro-surface-1);
+    background: var(--metro-surface-bg);
     border: 1px solid var(--metro-accent);
     font-family: var(--metro-font);
   }
@@ -787,7 +787,7 @@ const char* const kCtxMenuHtml = R"KAJO(<!doctype html>
     width: 100%;
     height: 100%;
     overflow: hidden;
-    background: var(--metro-surface-1);
+    background: var(--metro-surface-bg);
     font-family: var(--metro-font);
   }
   #ctxScroll {
@@ -795,7 +795,7 @@ const char* const kCtxMenuHtml = R"KAJO(<!doctype html>
     height: 100%;
     overflow-y: auto;
     overflow-x: hidden;
-    background: var(--metro-surface-1);
+    background: var(--metro-surface-bg);
   }
   #ctxList {
     padding: 3px 0;
@@ -839,9 +839,9 @@ const char* const kCtxMenuHtml = R"KAJO(<!doctype html>
     line-height: 1.25;
   }
   .ctx-item.active:not(.disabled) {
-    background: var(--metro-surface-4);
+    background: var(--metro-surface-hover);
     border-left-color: var(--metro-accent);
-    color: #ffffff;
+    color: var(--metro-fg-primary);
   }
   .ctx-item.disabled {
     opacity: 0.36;
@@ -876,7 +876,7 @@ const char* const kCtxMenuHtml = R"KAJO(<!doctype html>
   }
   .ctx-item.active:not(.disabled) .ctx-accel,
   .ctx-item.active:not(.disabled) .ctx-arrow {
-    color: #dcdcdc;
+    color: var(--metro-fg-soft);
   }
   .ctx-sep {
     height: 1px;

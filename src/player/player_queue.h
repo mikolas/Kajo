@@ -45,6 +45,7 @@ void kajo_player_queue_free(KajoPlayerQueue *self);
 
 void                  kajo_player_queue_load_file_and_siblings(KajoPlayerQueue *self, GFile *target_file);
 void                  kajo_player_queue_set_files(KajoPlayerQueue *self, GFile **files, int n_files);
+void                  kajo_player_queue_set_filter(KajoPlayerQueue *self, const char *query);
 const KajoMediaTrack *kajo_player_queue_get_current(const KajoPlayerQueue *self);
 int                   kajo_player_queue_get_current_index(const KajoPlayerQueue *self);
 guint                 kajo_player_queue_get_length(const KajoPlayerQueue *self);

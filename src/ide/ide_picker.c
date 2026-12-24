@@ -125,14 +125,14 @@ static const IdeHelpCommandSpec kHelpCommands[] = {
 
   /* 4. Space Leader Catalog */
   { "LEADER", "Fuzzy Find Files", "Open workspace file picker with syntax preview", "Space Space / Space f f", IDE_ACTION_PICKER_OPEN_FILES },
-  { "LEADER", "Live Ripgrep", "Real-time workspace regex search via ripgrep", "Space / / Space f g", IDE_ACTION_PICKER_OPEN_GREP },
+  { "LEADER", "Live Ripgrep", "Real-time workspace regex search via ripgrep", "Ctrl+Shift+F / Space /", IDE_ACTION_PICKER_OPEN_GREP },
   { "LEADER", "Switch Buffers", "Fuzzy filter across currently open editor buffers", "Space b b / Space ,", IDE_ACTION_PICKER_OPEN_BUFFERS },
   { "LEADER", "Save Buffer", "Atomically save active buffer to disk", "Space w s / Space f s / Ctrl+S", IDE_ACTION_SAVE },
   { "LEADER", "Save All Buffers", "Atomically save all modified open buffers", "Space w a / Space f a", IDE_ACTION_SAVE_ALL },
   { "LEADER", "Close Buffer", "Close active buffer tab", "Space q / Space b d", IDE_ACTION_BUFFER_CLOSE },
   { "LEADER", "Force Close Buffer", "Force close active buffer without saving", "Space Q / Space b D / Space w q", IDE_ACTION_BUFFER_FORCE_CLOSE },
   { "LEADER", "Alternate File", "Switch between .c source, .h header, and unit test", "Space a", IDE_ACTION_ALTERNATE_FILE },
-  { "LEADER", "In-Buffer Search", "Start incremental case-insensitive search in buffer", "/ / Space s f", IDE_ACTION_SEARCH_OPEN },
+  { "LEADER", "In-Buffer Search", "Start incremental case-insensitive search in buffer", "Ctrl+F / / / Space s f", IDE_ACTION_SEARCH_OPEN },
   { "LEADER", "Next / Prev Match", "Jump to next or previous in-buffer search match", "n / N", IDE_ACTION_SEARCH_NEXT },
   { "LEADER", "Replace in Buffer", "Open Search & Replace drawer for active buffer", "Space s r", IDE_ACTION_REPLACE_OPEN },
   { "LEADER", "Replace in Project", "Open project-wide Search & Replace with diff preview", "Space s p", IDE_ACTION_PROJECT_REPLACE_OPEN },
@@ -142,7 +142,7 @@ static const IdeHelpCommandSpec kHelpCommands[] = {
   { "LEADER", "Help & Palette", "Toggle this Help & Keyboard Reference modal", "? / F1 / Space h", IDE_ACTION_HELP_TOGGLE },
 
   /* 5. File Tree Explorer */
-  { "FILE TREE", "Toggle File Tree", "Toggle left workspace File Tree sidebar", "Space e", IDE_ACTION_TOGGLE_FILE_TREE },
+  { "FILE TREE", "Toggle File Tree", "Toggle left workspace File Tree sidebar", "Ctrl+B / Space e", IDE_ACTION_TOGGLE_FILE_TREE },
   { "FILE TREE", "Open / Expand", "Open selected file or toggle folder expansion", "Enter / l / Right", IDE_ACTION_TREE_TOGGLE_OR_OPEN },
   { "FILE TREE", "Collapse / Parent", "Collapse open folder or jump to parent directory", "h / Left / Backspace", IDE_ACTION_TREE_COLLAPSE_OR_PARENT },
   { "FILE TREE", "New File in Tree", "Prompt to create a new file in selected directory", "Tree: a", IDE_ACTION_TREE_CREATE_FILE },

@@ -445,7 +445,7 @@ window.shell-settings-window entry:focus-within,
 window.shell-settings-window passwordentry:focus-within,
 window.shell-settings-window searchentry:focus-within {
     border-color: @metro-accent;
-    background-color: #1e1e1e;
+    background-color: @metro-surface-hover;
     outline: none;
     box-shadow: none;
 }
@@ -525,7 +525,7 @@ window.shell-settings-window button {
     background-color: @metro-surface-4;
     border: 1px solid @metro-border;
     border-radius: 0px;
-    color: #dddddd;
+    color: @metro-fg-soft;
     padding: 6px 12px;
     min-height: 28px;
     font-weight: 600;
@@ -548,7 +548,7 @@ window.shell-settings-window popover button {
     background-color: @metro-glass-control;
     border: 1px solid @metro-glass-border;
     border-radius: 0px;
-    color: #e6e6e6;
+    color: @metro-fg-soft;
     padding: 6px 12px;
     min-height: 28px;
     font-weight: 600;
@@ -632,7 +632,7 @@ window.shell-settings-window popover button.player-transport-btn {
     padding: 2px 8px;
     border: 1px solid @metro-glass-border;
     background-color: @metro-glass-control;
-    color: #e6e6e6;
+    color: @metro-fg-soft;
     font-size: 12px;
     font-weight: 600;
 }
@@ -689,8 +689,8 @@ window.shell-settings-window popover .segmented-group button:checked {
 /* Destructive / Danger Button */
 window.shell-settings-window button.destructive-action,
 window.shell-settings-window button.action-btn-danger {
-    background-color: #2a1215;
-    border: 1px solid #5c1e24;
+    background-color: @metro-urgent-bg;
+    border: 1px solid @metro-urgent-border;
     color: @metro-urgent-text;
     font-weight: 700;
 }
@@ -721,7 +721,7 @@ switch {
     background: none;
     background-image: none;
     background-color: @metro-border-subtle;
-    border: 1px solid #3a3a3a;
+    border: 1px solid @metro-border-strong;
     border-radius: 0px;
     min-width: 44px;
     min-height: 22px;
@@ -756,7 +756,7 @@ switch:disabled {
 switch slider {
     background: none;
     background-image: none;
-    background-color: #aaaaaa;
+    background-color: @metro-fg-secondary;
     border: none;
     border-radius: 0px;
     min-width: 16px;
@@ -934,7 +934,7 @@ window.shell-settings-window checkbutton radio {
     background: none;
     background-image: none;
     background-color: @metro-surface-4;
-    border: 1px solid #444444;
+    border: 1px solid @metro-border-strong;
     border-radius: 0px;
     min-width: 16px;
     min-height: 16px;
@@ -1116,7 +1116,7 @@ dropdown listview row:selected {
 
 /* Metro Album Art Thumbnail */
 .shell-media-art {
-    background-color: #0c0c0c;
+    background-color: @metro-surface-0;
     border: 1px solid @metro-border;
     border-radius: 0px;
     padding: 2px;

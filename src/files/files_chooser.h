@@ -16,6 +16,8 @@ GtkWidget *kajo_files_chooser_new_for_request(GtkApplication          *app,
 /* Create a standalone preview chooser window (for headless ui-shot visual verification). */
 GtkWidget *kajo_files_chooser_new_preview(GtkApplication *app, const char *initial_dir);
 
+void       kajo_files_chooser_set_simulated_column_width(GtkWidget *window, int col_width);
+
 G_END_DECLS
 
 #endif /* KAJO_FILES_CHOOSER_H */

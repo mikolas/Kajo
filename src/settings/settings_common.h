@@ -5,6 +5,7 @@
 #include "../config.h"
 #include "../theme.h"
 #include "../compositor/compositor.h"
+#include "../common/kajo_chrome.h"
 
 G_BEGIN_DECLS
 
@@ -39,9 +40,13 @@ typedef struct {
 
     /* Zone 1: Frameless Header Bar */
     GtkWidget *btn_rail;
+    GtkWidget *hdr_icon;
     GtkWidget *hdr_title_lbl;
     GtkWidget *hdr_page_badge;
     GtkWidget *search_entry;
+    GtkWidget *btn_overflow;
+    GtkWidget *ov_btn_save;
+    GtkWidget *ov_btn_revert;
     GtkWidget *btn_float;
     GtkWidget *btn_close;
 
@@ -66,14 +71,19 @@ typedef struct {
     GtkWidget *btn_save;
 
     /* Responsive Niri Column Reflow State */
+    KajoResponsiveController *responsive_ctrl;
+    KajoColTier col_tier;
     int        current_width;
-    int        sim_col_width;
     gboolean   is_narrow_mode;
     gboolean   is_wide_mode;
     gboolean   is_compact_rail;
-    gboolean   rail_force_expanded;
-    gboolean   rail_force_compact;
+    gboolean   rail_user_expanded;
+    gboolean   rail_auto_compacted;
+    gboolean   rail_state_init;
     char      *active_page;
+    GPtrArray *nav_history;
+    int        nav_pos;
+    gboolean   nav_suppress_history;
 } SettingsApp;
 
 typedef enum {

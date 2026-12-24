@@ -45,7 +45,7 @@ static const float k_card_bg[4]          = { 0.094118f, 0.094118f, 0.094118f, 1.
 static const float k_thumb_bg[4]         = { 0.066667f, 0.066667f, 0.066667f, 1.0f };  /* #111111 */
 static const float k_title_sel[4]        = { 1.0f, 1.0f, 1.0f, 1.0f };                 /* #ffffff */
 static const float k_title_unsel[4]      = { 0.666667f, 0.666667f, 0.666667f, 1.0f };  /* #aaaaaa */
-static const float k_default_active[4]   = { 1.0f, 0.2f, 0.4f, 1.0f };                 /* #ff3366 */
+static const float k_default_active[4]   = { 0.0f, 0.470588f, 0.831373f, 1.0f }; /* #0078d4 */
 static const float k_default_urgent[4]   = { 0.909804f, 0.066667f, 0.137255f, 1.0f };  /* #e81123 */
 
 typedef struct CompSwitcher {

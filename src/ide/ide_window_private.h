@@ -5,6 +5,7 @@
  * between ide_window.c, ide_window_ui.c, and ide_actions.c. Not a public API. */
 
 #include "ide_window.h"
+#include "../common/kajo_chrome.h"
 #include "../compositor/compositor.h"
 #include "../config.h"
 #include "../theme.h"
@@ -60,15 +61,25 @@ struct _KajoIdeWindow {
   IdeStripView    *strip_view;
 
   /* Top Chrome & Tab Ribbon */
+  KajoResponsiveController *resp_ctrl;
+  KajoResponsivePaneState   tree_pane_state;
+  KajoResponsivePaneState   map_pane_state;
+  GtkWidget       *hdr_title_lbl;
   GtkWidget       *btn_hdr_tree;
   GtkWidget       *btn_hdr_map;
   GtkWidget       *btn_hdr_md;
   GtkWidget       *btn_hdr_strip;
+  GtkWidget       *btn_hdr_find;
   GtkWidget       *btn_hdr_help;
+  GtkWidget       *btn_hdr_build;
+  GtkWidget       *btn_hdr_overflow;
+  GtkWidget       *btn_hdr_float;
+  GtkWidget       *btn_hdr_close;
   GtkWidget       *hdr_breadcrumb;
   GtkWidget       *ws_badge;
   GtkWidget       *agent_hdr_badge;
   GtkWidget       *tab_ribbon_box;
+  GtkWidget       *status_bar;
 
   /* Main Editor Stage & Resizable GtkPaned Splitters */
   GtkWidget       *vertical_paned;

@@ -183,7 +183,7 @@ build_auth_banner_ui(KajoFilesSidebar *self)
     gtk_widget_set_valign(actions_box, GTK_ALIGN_CENTER);
 
     GtkWidget *btn_mount = gtk_button_new_with_label("MOUNT / UNLOCK");
-    gtk_widget_add_css_class(btn_mount, "action-btn-primary");
+    gtk_widget_add_css_class(btn_mount, "kajo-btn-primary");
     g_signal_connect(btn_mount, "clicked", G_CALLBACK(on_auth_submit_clicked), self);
 
     GtkWidget *btn_cancel = gtk_button_new_with_label("CANCEL");

@@ -1022,6 +1022,8 @@ bool KajoBrowserWindow::OnQuery(CefRefPtr<CefBrowser> browser,
       niri_toggle_window_floating();
     } else if (act == "launch_private") {
       OnAccelerator(window_, ACCEL_PRIVATE_WINDOW);
+    } else if (act == "close_window") {
+      OnAccelerator(window_, ACCEL_QUIT);
     }
   } else if (cmd == "find_query") {
     find_query_ = get_str("query");

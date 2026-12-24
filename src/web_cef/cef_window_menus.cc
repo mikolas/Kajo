@@ -102,7 +102,7 @@ bool KajoBrowserWindow::OpenContextMenuCommon(
 
   const ContextMenuSize sz = EstimateContextMenuSize(items, sub_size_px_, false);
   const std::string eff_accent =
-      cfg_.private_mode ? std::string("#b146c2")
+      cfg_.private_mode ? std::string("#b4009e")
                         : (!profile_accent_.empty() ? profile_accent_ : accent_color_);
   const std::string payload = SerializeContextMenuPayloadJson(
       ctxmenu_seq_, items, eff_accent, ui_font_family_,

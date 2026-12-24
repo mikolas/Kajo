@@ -20,6 +20,7 @@
 @define-color metro-surface-3     #181818;  /* popover body, list row, table header */
 @define-color metro-surface-4     #1a1a1a;  /* interactive button, tile / section card */
 @define-color metro-surface-hover #222222;  /* hover fill */
+@define-color metro-surface-active #282828; /* pressed / active neutral fill */
 
 /* Border hierarchy */
 @define-color metro-border-subtle #242424;  /* inner divider / low-contrast hairline */
@@ -34,16 +35,37 @@
 @define-color metro-fg-secondary  #a0a0a0;  /* secondary metadata */
 @define-color metro-fg-muted      #999999;  /* muted metadata */
 @define-color metro-fg-dim        #888888;  /* dim captions & line locations */
+@define-color metro-fg-disabled   #666666;  /* disabled labels & controls */
 
 /* Accent & semantic status colors */
 @define-color metro-accent        #0078d4;  /* Windows Cobalt Blue */
 @define-color metro-accent-hover  #1084d8;
 @define-color metro-urgent        #e81123;  /* Metro Crimson */
 @define-color metro-urgent-text   #ff6b6b;  /* error / danger TEXT on dark surfaces */
+@define-color metro-urgent-bg     #1f1214;  /* destructive banner background */
+@define-color metro-urgent-border #4a1c20;  /* destructive banner border */
 @define-color metro-warning       #ff8c00;
 @define-color metro-success       #10893e;
+@define-color metro-success-text  #73c991;  /* success / diff added TEXT on dark surfaces */
 @define-color metro-telemetry     #00d8f0;
 @define-color metro-magenta       #b4009e;  /* SELECT mode / AI agent / DIFF lens */
+
+/* Document paper tones (kajo-viewer PDF sheets) */
+@define-color metro-paper-sepia   #f4ecd8;
+@define-color metro-paper-dark    #17191d;
+
+/* IDE syntax, tree, agent & status tones (60-ide.css) */
+@define-color metro-ide-tree-icon      #98a2b3;
+@define-color metro-ide-tree-folder    #e8a838;
+@define-color metro-ide-tree-code      #569cd6;
+@define-color metro-ide-tree-header    #c586c0;
+@define-color metro-ide-tree-config    #dcdcaa;
+@define-color metro-ide-tree-git       #f14c28;
+@define-color metro-ide-tree-untracked #75beff;
+@define-color metro-ide-agent-bg       #2a0d26;
+@define-color metro-ide-agent-fg       #e580ff;
+@define-color metro-ide-accept-bg      #0d3324;
+@define-color metro-ide-warning-bg     #2e2000;
 
 /* ═══════════════════════════════════════════════ */
 /* ─── Global Font Reset (Fira Code) ─── */

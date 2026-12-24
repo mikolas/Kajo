@@ -397,7 +397,7 @@ viewer_sidebar_new(ViewerSidebarPdfPageCb   pdf_cb,
     sb->md_heading_rows = g_ptr_array_new();
 
     sb->root_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
-    gtk_widget_add_css_class(sb->root_box, "viewer-sidebar");
+    gtk_widget_add_css_class(sb->root_box, "kajo-sidebar");
     gtk_widget_set_size_request(sb->root_box, 240, -1);
     gtk_widget_set_hexpand(sb->root_box, FALSE);
     gtk_widget_set_vexpand(sb->root_box, TRUE);
@@ -416,18 +416,18 @@ viewer_sidebar_new(ViewerSidebarPdfPageCb   pdf_cb,
     GtkWidget *pdf_hdr = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
     gtk_widget_add_css_class(pdf_hdr, "viewer-sidebar-hdr");
     GtkWidget *seg = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
-    gtk_widget_add_css_class(seg, "viewer-seg-group");
+    gtk_widget_add_css_class(seg, "kajo-seg-group");
     gtk_widget_set_hexpand(seg, TRUE);
 
     sb->pdf_outline_btn = gtk_button_new_with_label("OUTLINE");
-    gtk_widget_add_css_class(sb->pdf_outline_btn, "viewer-seg-btn");
+    gtk_widget_add_css_class(sb->pdf_outline_btn, "kajo-seg-btn");
     gtk_widget_add_css_class(sb->pdf_outline_btn, "active");
     gtk_widget_set_can_focus(sb->pdf_outline_btn, FALSE);
     gtk_widget_set_hexpand(sb->pdf_outline_btn, TRUE);
     g_signal_connect(sb->pdf_outline_btn, "clicked", G_CALLBACK(on_pdf_tab_clicked), sb);
 
     sb->pdf_pages_btn = gtk_button_new_with_label("PAGES");
-    gtk_widget_add_css_class(sb->pdf_pages_btn, "viewer-seg-btn");
+    gtk_widget_add_css_class(sb->pdf_pages_btn, "kajo-seg-btn");
     gtk_widget_set_can_focus(sb->pdf_pages_btn, FALSE);
     gtk_widget_set_hexpand(sb->pdf_pages_btn, TRUE);
     g_signal_connect(sb->pdf_pages_btn, "clicked", G_CALLBACK(on_pdf_tab_clicked), sb);
@@ -474,7 +474,7 @@ viewer_sidebar_new(ViewerSidebarPdfPageCb   pdf_cb,
     gtk_label_set_width_chars(GTK_LABEL(md_title), 6);
 
     sb->md_count_badge = gtk_label_new("0");
-    gtk_widget_add_css_class(sb->md_count_badge, "shell-popover-badge");
+    gtk_widget_add_css_class(sb->md_count_badge, "kajo-badge");
     gtk_widget_set_valign(sb->md_count_badge, GTK_ALIGN_CENTER);
     gtk_box_append(GTK_BOX(md_hdr), md_title);
     gtk_box_append(GTK_BOX(md_hdr), sb->md_count_badge);
@@ -509,7 +509,7 @@ viewer_sidebar_new(ViewerSidebarPdfPageCb   pdf_cb,
     gtk_label_set_width_chars(GTK_LABEL(img_title), 6);
 
     sb->img_kind_badge = gtk_label_new("IMAGE");
-    gtk_widget_add_css_class(sb->img_kind_badge, "shell-popover-badge");
+    gtk_widget_add_css_class(sb->img_kind_badge, "kajo-badge");
     gtk_widget_set_valign(sb->img_kind_badge, GTK_ALIGN_CENTER);
     gtk_box_append(GTK_BOX(img_hdr), img_title);
     gtk_box_append(GTK_BOX(img_hdr), sb->img_kind_badge);

@@ -19,6 +19,7 @@
 #include "amiga_symbols.h"
 #include "amiga_window.h"
 
+#include "../common/kajo_chrome.h"
 #include "../config.h"
 #include "../ide/ide_buffer.h"
 #include "../ide/ide_editor_ops.h"
@@ -76,9 +77,7 @@ struct _KajoAmigaWindow {
   bool                  setup_tab_open;
   bool                  disasm_tab_open;
   bool                  narrow_mode;
-  int                   last_alloc_w;
   int                   active_half_pane;
-  guint                 reflow_idle_id;
   guint                 toast_timer_id;
   guint                 leader_timer_id;
   guint                 cfg_sub_id;
@@ -149,8 +148,10 @@ struct _KajoAmigaWindow {
   IdeEditorHost         editor_host;
 
   /* Top 3-Zone Header Bar */
+  KajoResponsiveController *resp_ctrl;
   GtkWidget            *root_stack;       /* "welcome" | "workspace" */
   GtkWidget            *welcome_slot;
+  GtkWidget            *hdr_title_lbl;
   GtkWidget            *btn_proj_menu;
   GtkWidget            *dd_target;
   GtkWidget            *dd_profile;
@@ -178,6 +179,10 @@ struct _KajoAmigaWindow {
   GtkWidget            *btn_tog_left;
   GtkWidget            *btn_tog_bottom;
   GtkWidget            *btn_tog_right;
+  GtkWidget            *btn_hdr_settings;
+  GtkWidget            *btn_hdr_overflow;
+  GtkWidget            *btn_hdr_float;
+  GtkWidget            *btn_hdr_close;
 
   /* Half-screen (<900px) switcher strip */
   GtkWidget            *half_strip_box;
@@ -310,6 +315,7 @@ GtkWidget *amiga_window_chrome_build_header(KajoAmigaWindow *self);
 GtkWidget *amiga_window_chrome_build_sidebar(KajoAmigaWindow *self);
 GtkWidget *amiga_window_chrome_build_half_strip(KajoAmigaWindow *self);
 GtkWidget *amiga_window_chrome_build_status_bar(KajoAmigaWindow *self);
+void       amiga_window_chrome_show_shortcuts(KajoAmigaWindow *self);
 
 /* Search, Outline & Quick-Doc (amiga_window_search.c) */
 GtkWidget *amiga_window_outline_build_box(KajoAmigaWindow *self);

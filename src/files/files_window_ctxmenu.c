@@ -352,19 +352,25 @@ static void
 on_ctx_open_with_app_clicked(GtkButton *btn, gpointer user_data)
 {
     KajoFilesWindow *self = user_data;
-    GAppInfo *app_info = g_object_get_data(G_OBJECT(btn), "app-info");
+    GAppInfo *raw_app = g_object_get_data(G_OBJECT(btn), "app-info");
+    g_autoptr(KajoFileItem) item = (self && self->ctx_ow_item)
+        ? g_object_ref(self->ctx_ow_item)
+        : ((self && self->selected_item) ? g_object_ref(self->selected_item) : NULL);
+    g_autoptr(GAppInfo) app_info = raw_app ? g_object_ref(raw_app) : NULL;
+    gboolean set_default = self ? self->open_with_set_default : FALSE;
+
     close_context_menu(self);
 
-    if (!self->selected_item || !app_info)
+    if (!self || !item || !app_info)
         return;
 
     g_autoptr(GError) err = NULL;
-    if (kajo_files_open_item_with_app(self->selected_item, app_info, self->open_with_set_default, &err)) {
-        if (self->open_with_set_default) {
+    if (kajo_files_open_item_with_app(item, app_info, set_default, &err)) {
+        if (set_default) {
             g_autofree char *msg = g_strdup_printf(
                 "Opened with %s (saved as default for %s)",
                 g_app_info_get_display_name(app_info),
-                kajo_file_item_get_content_type(self->selected_item)
+                kajo_file_item_get_content_type(item)
             );
             files_window_set_status_message(self, msg, FALSE);
         }
@@ -380,9 +386,12 @@ static void
 on_ow_mount_image_clicked(GtkButton *btn G_GNUC_UNUSED, gpointer user_data)
 {
     KajoFilesWindow *self = user_data;
+    g_autoptr(KajoFileItem) item = (self && self->ctx_ow_item)
+        ? g_object_ref(self->ctx_ow_item)
+        : ((self && self->selected_item) ? g_object_ref(self->selected_item) : NULL);
     close_context_menu(self);
-    if (self->selected_item)
-        files_window_open_disk_image(self, kajo_file_item_get_file(self->selected_item), FALSE);
+    if (self && item)
+        files_window_open_disk_image(self, kajo_file_item_get_file(item), FALSE);
 }
 
 static void
@@ -404,11 +413,324 @@ on_ctx_ow_back_clicked(GtkButton *btn G_GNUC_UNUSED, gpointer user_data)
     gtk_stack_set_visible_child_name(GTK_STACK(self->ctx_stack), "main");
 }
 
+static gboolean
+is_retro_mod_candidate(const char *ctype, const char *filename)
+{
+    static const char *const mod_mimes[] = {
+        "audio/x-mod", "audio/x-xm", "audio/x-s3m", "audio/x-it",
+        "audio/x-med", "audio/x-stm", "audio/x-amf", "audio/prs.sid",
+        "audio/x-psf", "audio/x-minipsf", "audio/x-spc", "audio/x-nsf",
+        "audio/x-sc68", NULL
+    };
+    if (ctype) {
+        for (int i = 0; mod_mimes[i]; i++) {
+            if (g_strcmp0(ctype, mod_mimes[i]) == 0)
+                return TRUE;
+        }
+    }
+    if (!filename || filename[0] == '\0')
+        return FALSE;
+
+    g_autofree char *lower = g_ascii_strdown(filename, -1);
+    static const char *const prefixes[] = {
+        "mod.", "cust.", "custom.", "mdat.", "tfx.", "fc.", "fc13.", "fc14.",
+        "ahx.", "hvl.", "med.", "sid.", "okta.", "hip.", "hipc.", "hip7.",
+        "dm.", "dm2.", "bp.", "bp3.", "dw.", "mon.", "rjp.", "sng.",
+        "sfx.", "stp.", "digi.", "dbm.", "sndh.", "sc68.", "ym.", NULL
+    };
+    for (int i = 0; prefixes[i]; i++) {
+        if (g_str_has_prefix(lower, prefixes[i]))
+            return TRUE;
+    }
+
+    static const char *const suffixes[] = {
+        ".mod", ".xm", ".s3m", ".it", ".mptm", ".med", ".mmd0", ".mmd1",
+        ".mmd2", ".mmd3", ".sid", ".mus", ".cust", ".custom", ".fc", ".fc13",
+        ".fc14", ".ahx", ".hvl", ".tfx", ".mdat", ".okta", ".okt", ".hip",
+        ".hipc", ".hip7", ".dm", ".dm2", ".bp", ".bp3", ".dw", ".mon",
+        ".rjp", ".sng", ".sap", ".nsf", ".nsfe", ".spc", ".vgm", ".vgz",
+        ".gym", ".hes", ".kss", ".ay", ".gbs", ".psf", ".minipsf", ".ym",
+        ".sndh", ".sc68", ".stm", ".669", ".mtm", ".ult", ".far", ".psm",
+        ".ptm", ".dbm", ".digi", ".sfx", ".stp", ".symmod", ".mo3", ".umx", NULL
+    };
+    for (int i = 0; suffixes[i]; i++) {
+        if (g_str_has_suffix(lower, suffixes[i]))
+            return TRUE;
+    }
+    return FALSE;
+}
+
+static GAppInfo *
+load_kajo_desktop_app(const char *desktop_id)
+{
+    if (!desktop_id)
+        return NULL;
+    GDesktopAppInfo *dt = g_desktop_app_info_new(desktop_id);
+    if (!dt) {
+        g_autofree char *sys_path = g_build_filename("/usr/local/share/applications", desktop_id, NULL);
+        if (g_file_test(sys_path, G_FILE_TEST_EXISTS))
+            dt = g_desktop_app_info_new_from_filename(sys_path);
+    }
+    return dt ? G_APP_INFO(dt) : NULL;
+}
+
+static gboolean
+app_list_contains(GList *list, GAppInfo *target)
+{
+    if (!target)
+        return FALSE;
+    const char *tid = g_app_info_get_id(target);
+    for (GList *l = list; l != NULL; l = l->next) {
+        GAppInfo *cand = G_APP_INFO(l->data);
+        if (g_app_info_equal(cand, target))
+            return TRUE;
+        const char *cid = g_app_info_get_id(cand);
+        if (tid && cid && g_strcmp0(cid, tid) == 0)
+            return TRUE;
+    }
+    return FALSE;
+}
+
+static gint
+compare_app_info_by_name(gconstpointer a, gconstpointer b)
+{
+    GAppInfo *aa = G_APP_INFO((gpointer)a);
+    GAppInfo *bb = G_APP_INFO((gpointer)b);
+    const char *na = g_app_info_get_display_name(aa);
+    const char *nb = g_app_info_get_display_name(bb);
+    g_autofree char *fa = g_utf8_casefold(na ? na : "", -1);
+    g_autofree char *fb = g_utf8_casefold(nb ? nb : "", -1);
+    return g_strcmp0(fa, fb);
+}
+
+static gboolean
+app_matches_filter(GAppInfo *app, const char *folded_filter)
+{
+    if (!folded_filter || folded_filter[0] == '\0')
+        return TRUE;
+
+    const char *fields[3] = {
+        g_app_info_get_display_name(app),
+        g_app_info_get_name(app),
+        g_app_info_get_executable(app),
+    };
+    for (int i = 0; i < 3; i++) {
+        if (!fields[i] || fields[i][0] == '\0')
+            continue;
+        g_autofree char *f = g_utf8_casefold(fields[i], -1);
+        if (strstr(f, folded_filter) != NULL)
+            return TRUE;
+    }
+    return FALSE;
+}
+
+static GtkWidget *
+create_open_with_app_row(KajoFilesWindow *self, GAppInfo *app, GAppInfo *default_app)
+{
+    GtkWidget *row_btn = gtk_button_new();
+    gtk_widget_add_css_class(row_btn, "flat");
+    gtk_widget_add_css_class(row_btn, "files-menu-row");
+    if (default_app && g_app_info_equal(app, default_app))
+        gtk_widget_add_css_class(row_btn, "active");
+
+    GtkWidget *hbox = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_widget_set_valign(hbox, GTK_ALIGN_CENTER);
+
+    GIcon *gicon = g_app_info_get_icon(app);
+    GtkWidget *ic = gicon
+        ? gtk_image_new_from_gicon(gicon)
+        : gtk_image_new_from_icon_name("application-x-executable");
+    gtk_image_set_pixel_size(GTK_IMAGE(ic), 16);
+    gtk_widget_set_valign(ic, GTK_ALIGN_CENTER);
+
+    GtkWidget *nm = gtk_label_new(g_app_info_get_display_name(app));
+    gtk_widget_set_hexpand(nm, TRUE);
+    gtk_widget_set_halign(nm, GTK_ALIGN_START);
+    gtk_widget_set_valign(nm, GTK_ALIGN_CENTER);
+    gtk_label_set_ellipsize(GTK_LABEL(nm), PANGO_ELLIPSIZE_END);
+
+    gtk_box_append(GTK_BOX(hbox), ic);
+    gtk_box_append(GTK_BOX(hbox), nm);
+
+    if (default_app && g_app_info_equal(app, default_app)) {
+        GtkWidget *def_badge = gtk_label_new("DEFAULT");
+        gtk_widget_add_css_class(def_badge, "files-ctx-shortcut");
+        gtk_widget_set_valign(def_badge, GTK_ALIGN_CENTER);
+        gtk_box_append(GTK_BOX(hbox), def_badge);
+    }
+
+    gtk_button_set_child(GTK_BUTTON(row_btn), hbox);
+    g_object_set_data_full(G_OBJECT(row_btn), "app-info", g_object_ref(app), g_object_unref);
+    g_signal_connect(row_btn, "clicked", G_CALLBACK(on_ctx_open_with_app_clicked), self);
+    return row_btn;
+}
+
+static void
+append_ow_section_header(GtkWidget *list_box, const char *title)
+{
+    GtkWidget *hdr = gtk_label_new(title);
+    gtk_widget_add_css_class(hdr, "shell-popover-subtitle");
+    gtk_widget_set_halign(hdr, GTK_ALIGN_START);
+    gtk_widget_set_margin_top(hdr, 4);
+    gtk_widget_set_margin_start(hdr, 2);
+    gtk_box_append(GTK_BOX(list_box), hdr);
+}
+
+static void
+populate_open_with_list(KajoFilesWindow *self, const char *filter_text)
+{
+    if (!self || !self->ctx_ow_list_box)
+        return;
+
+    GtkWidget *child;
+    while ((child = gtk_widget_get_first_child(self->ctx_ow_list_box)) != NULL) {
+        gtk_box_remove(GTK_BOX(self->ctx_ow_list_box), child);
+    }
+
+    KajoFileItem *item = self->ctx_ow_item ? self->ctx_ow_item : self->selected_item;
+    if (!item)
+        return;
+
+    const char *ctype = kajo_file_item_get_content_type(item);
+    const char *item_name = kajo_file_item_get_name(item);
+    g_autofree char *item_local = g_file_get_path(kajo_file_item_get_file(item));
+    g_autofree char *folded_filter = (filter_text && filter_text[0] != '\0')
+        ? g_utf8_casefold(filter_text, -1)
+        : NULL;
+
+    g_autoptr(GAppInfo) default_app = ctype ? g_app_info_get_default_for_type(ctype, FALSE) : NULL;
+    GList *raw_rec = ctype ? g_app_info_get_all_for_type(ctype) : NULL;
+    GList *recommended = NULL;
+
+    for (GList *l = raw_rec; l != NULL; l = l->next) {
+        GAppInfo *app = G_APP_INFO(l->data);
+        if ((g_app_info_should_show(app) || (default_app && g_app_info_equal(app, default_app))) &&
+            !app_list_contains(recommended, app)) {
+            recommended = g_list_append(recommended, g_object_ref(app));
+        }
+    }
+    g_list_free_full(raw_rec, g_object_unref);
+
+    if (ctype && (g_str_has_prefix(ctype, "video/") ||
+                  g_str_has_prefix(ctype, "audio/") ||
+                  g_strcmp0(ctype, "application/ogg") == 0)) {
+        GAppInfo *kp_info = load_kajo_desktop_app("org.kajo.Player.desktop");
+        if (kp_info) {
+            if (!app_list_contains(recommended, kp_info))
+                recommended = g_list_prepend(recommended, kp_info);
+            else
+                g_object_unref(kp_info);
+        }
+    }
+
+    if (is_retro_mod_candidate(ctype, item_name)) {
+        GAppInfo *km_info = load_kajo_desktop_app("org.kajo.Mod.desktop");
+        if (km_info) {
+            if (!app_list_contains(recommended, km_info))
+                recommended = g_list_prepend(recommended, km_info);
+            else
+                g_object_unref(km_info);
+        }
+    }
+
+    GList *all_apps = g_app_info_get_all();
+    GList *others = NULL;
+    for (GList *l = all_apps; l != NULL; l = l->next) {
+        GAppInfo *app = G_APP_INFO(l->data);
+        if (!g_app_info_should_show(app))
+            continue;
+        if (app_list_contains(recommended, app) || app_list_contains(others, app))
+            continue;
+        others = g_list_prepend(others, g_object_ref(app));
+    }
+    g_list_free_full(all_apps, g_object_unref);
+    others = g_list_sort(others, compare_app_info_by_name);
+
+    guint total_rows = 0;
+
+    if (item_local && kajo_files_is_disk_image(ctype, item_name) &&
+        (!folded_filter || strstr("mount disk image", folded_filter) != NULL)) {
+        gtk_box_append(GTK_BOX(self->ctx_ow_list_box), create_ctx_action_button(
+            "drive-optical-symbolic", "Mount Disk Image", "", FALSE, G_CALLBACK(on_ow_mount_image_clicked), self));
+        total_rows++;
+    }
+
+    guint rec_count = 0;
+    for (GList *l = recommended; l != NULL; l = l->next) {
+        GAppInfo *app = G_APP_INFO(l->data);
+        if (!app_matches_filter(app, folded_filter))
+            continue;
+        if (rec_count == 0)
+            append_ow_section_header(self->ctx_ow_list_box, "RECOMMENDED");
+        gtk_box_append(GTK_BOX(self->ctx_ow_list_box), create_open_with_app_row(self, app, default_app));
+        rec_count++;
+        total_rows++;
+    }
+
+    guint other_count = 0;
+    for (GList *l = others; l != NULL; l = l->next) {
+        GAppInfo *app = G_APP_INFO(l->data);
+        if (!app_matches_filter(app, folded_filter))
+            continue;
+        if (other_count == 0) {
+            append_ow_section_header(
+                self->ctx_ow_list_box,
+                rec_count > 0 ? "OTHER APPLICATIONS" : "ALL APPLICATIONS"
+            );
+        }
+        gtk_box_append(GTK_BOX(self->ctx_ow_list_box), create_open_with_app_row(self, app, default_app));
+        other_count++;
+        total_rows++;
+    }
+
+    if (total_rows == 0) {
+        GtkWidget *empty = gtk_label_new(
+            (folded_filter && folded_filter[0] != '\0')
+                ? "No matching applications"
+                : "No applications installed"
+        );
+        gtk_widget_add_css_class(empty, "shell-popover-subtitle");
+        gtk_label_set_wrap(GTK_LABEL(empty), TRUE);
+        gtk_widget_set_margin_top(empty, 8);
+        gtk_widget_set_margin_bottom(empty, 8);
+        gtk_box_append(GTK_BOX(self->ctx_ow_list_box), empty);
+    }
+
+    g_list_free_full(recommended, g_object_unref);
+    g_list_free_full(others, g_object_unref);
+}
+
+static void
+on_ctx_ow_search_changed(GtkSearchEntry *entry, gpointer user_data)
+{
+    KajoFilesWindow *self = user_data;
+    if (!self || self->disposing || !self->context_popover || !gtk_widget_get_visible(self->context_popover))
+        return;
+    const char *q = gtk_editable_get_text(GTK_EDITABLE(entry));
+    populate_open_with_list(self, q);
+}
+
+static void
+on_context_popover_closed(GtkPopover *popover G_GNUC_UNUSED, gpointer user_data)
+{
+    KajoFilesWindow *self = user_data;
+    if (!self || self->disposing)
+        return;
+    g_clear_object(&self->ctx_ow_item);
+    if (self->ctx_ow_search_entry) {
+        g_signal_handlers_block_by_func(self->ctx_ow_search_entry, on_ctx_ow_search_changed, self);
+        gtk_editable_set_text(GTK_EDITABLE(self->ctx_ow_search_entry), "");
+        g_signal_handlers_unblock_by_func(self->ctx_ow_search_entry, on_ctx_ow_search_changed, self);
+    }
+}
+
 static void
 on_ctx_open_with_clicked(GtkButton *btn G_GNUC_UNUSED, gpointer user_data)
 {
     KajoFilesWindow *self = user_data;
     if (!self->selected_item) return;
+
+    g_set_object(&self->ctx_ow_item, self->selected_item);
 
     const char *ctype = kajo_file_item_get_content_type(self->selected_item);
     gtk_label_set_text(GTK_LABEL(self->ctx_ow_mime_lbl), ctype ? ctype : "application/octet-stream");
@@ -417,99 +739,13 @@ on_ctx_open_with_clicked(GtkButton *btn G_GNUC_UNUSED, gpointer user_data)
     gtk_button_set_label(GTK_BUTTON(self->ctx_ow_default_btn), "☐  Set as Default for this type");
     files_window_set_widget_active_class(self->ctx_ow_default_btn, FALSE);
 
-    GtkWidget *child;
-    while ((child = gtk_widget_get_first_child(self->ctx_ow_list_box)) != NULL) {
-        gtk_box_remove(GTK_BOX(self->ctx_ow_list_box), child);
+    if (self->ctx_ow_search_entry) {
+        g_signal_handlers_block_by_func(self->ctx_ow_search_entry, on_ctx_ow_search_changed, self);
+        gtk_editable_set_text(GTK_EDITABLE(self->ctx_ow_search_entry), "");
+        g_signal_handlers_unblock_by_func(self->ctx_ow_search_entry, on_ctx_ow_search_changed, self);
     }
 
-    const char *item_name = kajo_file_item_get_name(self->selected_item);
-    g_autofree char *item_local = g_file_get_path(kajo_file_item_get_file(self->selected_item));
-    if (item_local && kajo_files_is_disk_image(ctype, item_name)) {
-        gtk_box_append(GTK_BOX(self->ctx_ow_list_box), create_ctx_action_button(
-            "drive-optical-symbolic", "Mount Disk Image", "", FALSE, G_CALLBACK(on_ow_mount_image_clicked), self));
-    }
-
-    g_autoptr(GAppInfo) default_app = ctype ? g_app_info_get_default_for_type(ctype, FALSE) : NULL;
-    GList *apps = ctype ? g_app_info_get_all_for_type(ctype) : NULL;
-
-    /* Always offer Kajo Player at the top of Open With for any video or audio media */
-    if (ctype && (g_str_has_prefix(ctype, "video/") ||
-                  g_str_has_prefix(ctype, "audio/") ||
-                  g_strcmp0(ctype, "application/ogg") == 0)) {
-        GDesktopAppInfo *kajo_player_dt = g_desktop_app_info_new("org.kajo.Player.desktop");
-        if (!kajo_player_dt && g_file_test("/usr/local/share/applications/org.kajo.Player.desktop", G_FILE_TEST_EXISTS)) {
-            kajo_player_dt = g_desktop_app_info_new_from_filename("/usr/local/share/applications/org.kajo.Player.desktop");
-        }
-        if (kajo_player_dt) {
-            GAppInfo *kp_info = G_APP_INFO(kajo_player_dt);
-            gboolean already_listed = FALSE;
-            for (GList *l = apps; l != NULL; l = l->next) {
-                GAppInfo *cand = G_APP_INFO(l->data);
-                if (g_app_info_equal(cand, kp_info) ||
-                    g_strcmp0(g_app_info_get_id(cand), "org.kajo.Player.desktop") == 0) {
-                    already_listed = TRUE;
-                    break;
-                }
-            }
-            if (!already_listed)
-                apps = g_list_prepend(apps, kp_info);
-            else
-                g_object_unref(kp_info);
-        }
-    }
-
-    if (!apps) {
-        GtkWidget *empty = gtk_label_new("No registered applications found for this MIME type");
-        gtk_widget_add_css_class(empty, "shell-popover-subtitle");
-        gtk_widget_set_margin_top(empty, 8);
-        gtk_widget_set_margin_bottom(empty, 8);
-        gtk_box_append(GTK_BOX(self->ctx_ow_list_box), empty);
-    } else {
-        for (GList *l = apps; l != NULL; l = l->next) {
-            GAppInfo *app = G_APP_INFO(l->data);
-            if (!g_app_info_should_show(app) && !(default_app && g_app_info_equal(app, default_app)))
-                continue;
-
-            GtkWidget *row_btn = gtk_button_new();
-            gtk_widget_add_css_class(row_btn, "flat");
-            gtk_widget_add_css_class(row_btn, "files-menu-row");
-            if (default_app && g_app_info_equal(app, default_app))
-                gtk_widget_add_css_class(row_btn, "active");
-
-            GtkWidget *hbox = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
-            gtk_widget_set_valign(hbox, GTK_ALIGN_CENTER);
-
-            GIcon *gicon = g_app_info_get_icon(app);
-            GtkWidget *ic = gicon
-                ? gtk_image_new_from_gicon(gicon)
-                : gtk_image_new_from_icon_name("application-x-executable");
-            gtk_image_set_pixel_size(GTK_IMAGE(ic), 16);
-            gtk_widget_set_valign(ic, GTK_ALIGN_CENTER);
-
-            GtkWidget *nm = gtk_label_new(g_app_info_get_display_name(app));
-            gtk_widget_set_hexpand(nm, TRUE);
-            gtk_widget_set_halign(nm, GTK_ALIGN_START);
-            gtk_widget_set_valign(nm, GTK_ALIGN_CENTER);
-            gtk_label_set_ellipsize(GTK_LABEL(nm), PANGO_ELLIPSIZE_END);
-
-            gtk_box_append(GTK_BOX(hbox), ic);
-            gtk_box_append(GTK_BOX(hbox), nm);
-
-            if (default_app && g_app_info_equal(app, default_app)) {
-                GtkWidget *def_badge = gtk_label_new("DEFAULT");
-                gtk_widget_add_css_class(def_badge, "files-ctx-shortcut");
-                gtk_widget_set_valign(def_badge, GTK_ALIGN_CENTER);
-                gtk_box_append(GTK_BOX(hbox), def_badge);
-            }
-
-            gtk_button_set_child(GTK_BUTTON(row_btn), hbox);
-            g_object_set_data_full(G_OBJECT(row_btn), "app-info", g_object_ref(app), g_object_unref);
-            g_signal_connect(row_btn, "clicked", G_CALLBACK(on_ctx_open_with_app_clicked), self);
-            gtk_box_append(GTK_BOX(self->ctx_ow_list_box), row_btn);
-        }
-        g_list_free_full(apps, g_object_unref);
-    }
-
+    populate_open_with_list(self, "");
     gtk_stack_set_visible_child_name(GTK_STACK(self->ctx_stack), "open_with");
 }
 
@@ -522,13 +758,17 @@ files_window_build_context_menu_popover(KajoFilesWindow *self)
     gtk_popover_set_position(GTK_POPOVER(self->context_popover), GTK_POS_RIGHT);
     gtk_widget_add_css_class(self->context_popover, "shell-popover");
     gtk_widget_add_css_class(self->context_popover, "files-context-popover");
-    gtk_widget_set_parent(self->context_popover, GTK_WIDGET(self->view_stack));
+    gtk_widget_set_parent(
+        self->context_popover,
+        self->content_vbox ? self->content_vbox : GTK_WIDGET(self->root_overlay)
+    );
+    g_signal_connect(self->context_popover, "closed", G_CALLBACK(on_context_popover_closed), self);
 
     self->ctx_stack = gtk_stack_new();
     gtk_stack_set_transition_type(GTK_STACK(self->ctx_stack), GTK_STACK_TRANSITION_TYPE_SLIDE_LEFT_RIGHT);
     gtk_stack_set_vhomogeneous(GTK_STACK(self->ctx_stack), FALSE);
     gtk_stack_set_hhomogeneous(GTK_STACK(self->ctx_stack), FALSE);
-    gtk_widget_set_size_request(self->ctx_stack, 260, -1);
+    gtk_widget_set_size_request(self->ctx_stack, 280, -1);
 
     /* ── Page 1: Main Context Menu (Item or Directory Background) ── */
     GtkWidget *main_page = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
@@ -677,7 +917,7 @@ files_window_build_context_menu_popover(KajoFilesWindow *self)
 
     GtkWidget *btn_back = gtk_button_new_with_label("← BACK");
     gtk_widget_add_css_class(btn_back, "flat");
-    gtk_widget_add_css_class(btn_back, "files-nav-btn");
+    gtk_widget_add_css_class(btn_back, "kajo-tool-btn");
     gtk_widget_set_valign(btn_back, GTK_ALIGN_CENTER);
     g_signal_connect(btn_back, "clicked", G_CALLBACK(on_ctx_ow_back_clicked), self);
 
@@ -695,9 +935,15 @@ files_window_build_context_menu_popover(KajoFilesWindow *self)
     GtkWidget *ow_body = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
     gtk_widget_add_css_class(ow_body, "shell-popover-body");
 
+    self->ctx_ow_search_entry = gtk_search_entry_new();
+    gtk_widget_add_css_class(self->ctx_ow_search_entry, "kajo-search-entry");
+    gtk_search_entry_set_placeholder_text(GTK_SEARCH_ENTRY(self->ctx_ow_search_entry), "Filter applications...");
+    g_signal_connect(self->ctx_ow_search_entry, "search-changed", G_CALLBACK(on_ctx_ow_search_changed), self);
+    gtk_box_append(GTK_BOX(ow_body), self->ctx_ow_search_entry);
+
     GtkWidget *ow_scroll = gtk_scrolled_window_new();
     gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(ow_scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
-    gtk_scrolled_window_set_max_content_height(GTK_SCROLLED_WINDOW(ow_scroll), 220);
+    gtk_scrolled_window_set_max_content_height(GTK_SCROLLED_WINDOW(ow_scroll), 260);
     gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(ow_scroll), TRUE);
 
     self->ctx_ow_list_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 3);
@@ -822,7 +1068,17 @@ open_context_menu_at(KajoFilesWindow *self, KajoFileItem *item, int x, int y)
         }
     }
 
-    GdkRectangle rect = { MAX(1, x), MAX(1, y), 1, 1 };
+    GtkWidget *pop_parent = gtk_widget_get_parent(self->context_popover);
+    double px = (double)x;
+    double py = (double)y;
+    graphene_point_t pt = { 0, 0 };
+    if (pop_parent &&
+        gtk_widget_compute_point(GTK_WIDGET(self->view_stack), pop_parent,
+                                 &GRAPHENE_POINT_INIT((float)x, (float)y), &pt)) {
+        px = pt.x;
+        py = pt.y;
+    }
+    GdkRectangle rect = { MAX(1, (int)px), MAX(1, (int)py), 1, 1 };
     gtk_popover_set_pointing_to(GTK_POPOVER(self->context_popover), &rect);
     gtk_popover_popup(GTK_POPOVER(self->context_popover));
 }

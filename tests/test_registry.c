@@ -404,12 +404,14 @@ test_theme_token_generation_contract(void)
     g_assert_nonnull(strstr(css, "@define-color metro-surface-3 #181818;"));
     g_assert_nonnull(strstr(css, "@define-color metro-surface-4 #1a1a1a;"));
     g_assert_nonnull(strstr(css, "@define-color metro-surface-hover #222222;"));
+    g_assert_nonnull(strstr(css, "@define-color metro-surface-active #282828;"));
     g_assert_nonnull(strstr(css, "@define-color metro-border-subtle #242424;"));
     g_assert_nonnull(strstr(css, "@define-color metro-border #2b2b2b;"));
     g_assert_nonnull(strstr(css, "@define-color metro-border-strong #333333;"));
     g_assert_nonnull(strstr(css, "@define-color metro-fg-secondary #a0a0a0;"));
     g_assert_nonnull(strstr(css, "@define-color metro-fg-muted #999999;"));
     g_assert_nonnull(strstr(css, "@define-color metro-fg-dim #888888;"));
+    g_assert_nonnull(strstr(css, "@define-color metro-fg-disabled #666666;"));
     /* Must never emit the high-specificity #panel-container rule that clobbers :hover/:checked */
     g_assert_null(strstr(css, "#panel-container"));
 

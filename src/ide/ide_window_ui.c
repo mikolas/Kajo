@@ -532,6 +532,35 @@ void ide_window_rebuild_tab_ribbon(KajoIdeWindow *self) {
 
 /* ─── 3. Header Bar & Drawer Switcher Callbacks ─── */
 
+static GtkWidget *make_ide_icon_btn(const char *icon_name,
+                                    const char *label_text,
+                                    const char *tooltip) {
+  GtkWidget *btn = gtk_button_new();
+  gtk_widget_set_focusable(btn, FALSE);
+  gtk_widget_set_valign(btn, GTK_ALIGN_CENTER);
+  if (tooltip) gtk_widget_set_tooltip_text(btn, tooltip);
+
+  GtkWidget *box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
+  gtk_widget_set_halign(box, GTK_ALIGN_CENTER);
+  gtk_widget_set_valign(box, GTK_ALIGN_CENTER);
+
+  GtkWidget *img = gtk_image_new_from_icon_name(icon_name);
+  gtk_image_set_pixel_size(GTK_IMAGE(img), 14);
+  gtk_widget_set_valign(img, GTK_ALIGN_CENTER);
+  gtk_box_append(GTK_BOX(box), img);
+
+  if (label_text && *label_text) {
+    GtkWidget *lbl = gtk_label_new(label_text);
+    gtk_widget_set_valign(lbl, GTK_ALIGN_CENTER);
+    gtk_widget_add_css_class(lbl, "kajo-btn-label");
+    gtk_box_append(GTK_BOX(box), lbl);
+    g_object_set_data(G_OBJECT(btn), "btn-lbl", lbl);
+  }
+
+  gtk_button_set_child(GTK_BUTTON(btn), box);
+  return btn;
+}
+
 static void on_hdr_strip_clicked(GtkButton *b G_GNUC_UNUSED, gpointer d) {
   ide_window_toggle_strip_mode(KAJO_IDE_WINDOW(d));
 }
@@ -539,19 +568,28 @@ static void on_hdr_strip_clicked(GtkButton *b G_GNUC_UNUSED, gpointer d) {
 static void on_hdr_tree_clicked(GtkButton *b, gpointer d) {
   (void)b;
   KajoIdeWindow *self = KAJO_IDE_WINDOW(d);
-  gboolean vis = gtk_widget_get_visible(self->tree_container);
-  ide_fsm_set_state(self->fsm, vis ? IDE_STATE_NORMAL : IDE_STATE_TREE);
-  IdeAction act = { .type = IDE_ACTION_TOGGLE_FILE_TREE };
-  ide_window_dispatch_action(self, &act);
+  gboolean in_compact =
+      self->resp_ctrl &&
+      (kajo_responsive_get_tier(self->resp_ctrl) <= KAJO_COL_M);
+  gboolean vis = kajo_responsive_pane_toggle(&self->tree_pane_state,
+                                             self->tree_container,
+                                             in_compact);
+  ide_fsm_set_state(self->fsm, vis ? IDE_STATE_TREE : IDE_STATE_NORMAL);
+  if (!vis && self->source_view) gtk_widget_grab_focus(self->source_view);
+  ide_window_update_status_bar_and_hud(self);
 }
 
 static void on_hdr_map_clicked(GtkButton *b, gpointer d) {
   (void)b;
   KajoIdeWindow *self = KAJO_IDE_WINDOW(d);
   if (!self || !self->source_map) return;
-  gboolean next = !gtk_widget_get_visible(self->source_map);
-  self->config_minimap_enabled = next;
-  gtk_widget_set_visible(self->source_map, next);
+  gboolean in_compact =
+      self->resp_ctrl &&
+      (kajo_responsive_get_tier(self->resp_ctrl) <= KAJO_COL_M);
+  gboolean vis = kajo_responsive_pane_toggle(&self->map_pane_state,
+                                             self->source_map,
+                                             in_compact);
+  self->config_minimap_enabled = vis;
   ide_window_update_status_bar_and_hud(self);
 }
 
@@ -584,15 +622,8 @@ static void on_hdr_build_clicked(GtkButton *b, gpointer d) {
       self->search_drawer, 0, abuf ? ide_buffer_get_file_path(abuf) : NULL);
 }
 
-static void on_hdr_float_clicked(GtkButton *b, gpointer d) {
-  (void)b;
-  (void)d;
-  niri_toggle_window_floating();
-}
-
-static void on_hdr_close_clicked(GtkButton *b, gpointer d) {
-  (void)b;
-  gtk_window_close(GTK_WINDOW(d));
+static void on_hdr_settings_clicked(GtkButton *b G_GNUC_UNUSED, gpointer d G_GNUC_UNUSED) {
+  kajo_chrome_open_settings("ide");
 }
 
 static void on_drawer_tab_clicked(GtkButton *b, gpointer d) {
@@ -855,63 +886,58 @@ static void on_source_view_released(GtkGestureClick *gesture,
 
 static GtkWidget *build_header_bar(KajoIdeWindow *self) {
   GtkWidget *win_handle = gtk_window_handle_new();
-  GtkWidget *hdr_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
+  GtkWidget *hdr_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+  gtk_widget_add_css_class(hdr_box, "kajo-header-bar");
   gtk_widget_add_css_class(hdr_box, "settings-header-bar");
   gtk_widget_set_valign(hdr_box, GTK_ALIGN_CENTER);
 
   /* Left Zone: Title + View Toggles */
-  GtkWidget *title_lbl = gtk_label_new("⌨ KAJO IDE");
-  gtk_widget_add_css_class(title_lbl, "settings-header-title");
-  gtk_widget_set_valign(title_lbl, GTK_ALIGN_CENTER);
+  self->hdr_title_lbl = gtk_label_new("KAJO IDE");
+  gtk_widget_add_css_class(self->hdr_title_lbl, "kajo-header-title");
+  gtk_widget_add_css_class(self->hdr_title_lbl, "settings-header-title");
+  gtk_widget_set_valign(self->hdr_title_lbl, GTK_ALIGN_CENTER);
 
   GtkWidget *nav_cluster = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
   gtk_widget_set_valign(nav_cluster, GTK_ALIGN_CENTER);
 
-  self->btn_hdr_tree = gtk_button_new_with_label("🌲 TREE");
-  gtk_widget_set_focusable(self->btn_hdr_tree, FALSE);
-  gtk_widget_add_css_class(self->btn_hdr_tree, "files-nav-btn");
+  self->btn_hdr_tree = make_ide_icon_btn(
+      "sidebar-show-symbolic", "TREE", "Toggle File Tree (Ctrl+B)");
+  gtk_widget_add_css_class(self->btn_hdr_tree, "kajo-tool-btn");
   gtk_widget_add_css_class(self->btn_hdr_tree, "active");
-  gtk_widget_set_valign(self->btn_hdr_tree, GTK_ALIGN_CENTER);
   g_signal_connect(self->btn_hdr_tree, "clicked", G_CALLBACK(on_hdr_tree_clicked), self);
 
-  self->btn_hdr_map = gtk_button_new_with_label("🗺 MAP");
-  gtk_widget_set_focusable(self->btn_hdr_map, FALSE);
-  gtk_widget_add_css_class(self->btn_hdr_map, "files-nav-btn");
+  self->btn_hdr_map = make_ide_icon_btn(
+      "view-list-symbolic", "MAP", "Toggle Minimap (Space t m)");
+  gtk_widget_add_css_class(self->btn_hdr_map, "kajo-tool-btn");
   gtk_widget_add_css_class(self->btn_hdr_map, "active");
-  gtk_widget_set_valign(self->btn_hdr_map, GTK_ALIGN_CENTER);
   g_signal_connect(self->btn_hdr_map, "clicked", G_CALLBACK(on_hdr_map_clicked), self);
 
-  self->btn_hdr_md = gtk_button_new_with_label("📖 MD");
-  gtk_widget_set_focusable(self->btn_hdr_md, FALSE);
-  gtk_widget_add_css_class(self->btn_hdr_md, "files-nav-btn");
-  gtk_widget_set_valign(self->btn_hdr_md, GTK_ALIGN_CENTER);
+  self->btn_hdr_md = make_ide_icon_btn(
+      "document-properties-symbolic", "MD", "Toggle Markdown Split (Space m p)");
+  gtk_widget_add_css_class(self->btn_hdr_md, "kajo-tool-btn");
   g_signal_connect(self->btn_hdr_md, "clicked", G_CALLBACK(on_hdr_md_clicked), self);
 
-  self->btn_hdr_strip = gtk_button_new_with_label("▥ STRIP");
-  gtk_widget_set_focusable(self->btn_hdr_strip, FALSE);
-  gtk_widget_add_css_class(self->btn_hdr_strip, "files-nav-btn");
-  gtk_widget_set_valign(self->btn_hdr_strip, GTK_ALIGN_CENTER);
-  gtk_widget_set_tooltip_text(self->btn_hdr_strip,
-                              "Toggle 60/25/15 Call-Depth Code Strip (Space t s)");
+  self->btn_hdr_strip = make_ide_icon_btn(
+      "view-paged-symbolic", "STRIP",
+      "Toggle 60/25/15 Call-Depth Code Strip (Space t s)");
+  gtk_widget_add_css_class(self->btn_hdr_strip, "kajo-tool-btn");
   g_signal_connect(self->btn_hdr_strip, "clicked", G_CALLBACK(on_hdr_strip_clicked), self);
 
-  GtkWidget *btn_find = gtk_button_new_with_label("🔍 FIND");
-  gtk_widget_set_focusable(btn_find, FALSE);
-  gtk_widget_add_css_class(btn_find, "files-nav-btn");
-  gtk_widget_set_valign(btn_find, GTK_ALIGN_CENTER);
-  g_signal_connect(btn_find, "clicked", G_CALLBACK(on_hdr_find_clicked), self);
+  self->btn_hdr_find = make_ide_icon_btn(
+      "edit-find-symbolic", "FIND", "Open File Picker (Space f)");
+  gtk_widget_add_css_class(self->btn_hdr_find, "kajo-tool-btn");
+  g_signal_connect(self->btn_hdr_find, "clicked", G_CALLBACK(on_hdr_find_clicked), self);
 
-  self->btn_hdr_help = gtk_button_new_with_label("❓ HELP");
-  gtk_widget_set_focusable(self->btn_hdr_help, FALSE);
-  gtk_widget_add_css_class(self->btn_hdr_help, "files-nav-btn");
-  gtk_widget_set_valign(self->btn_hdr_help, GTK_ALIGN_CENTER);
+  self->btn_hdr_help = make_ide_icon_btn(
+      "help-browser-symbolic", "HELP", "Help & Command Palette (F1)");
+  gtk_widget_add_css_class(self->btn_hdr_help, "kajo-tool-btn");
   g_signal_connect(self->btn_hdr_help, "clicked", G_CALLBACK(on_hdr_help_clicked), self);
 
   gtk_box_append(GTK_BOX(nav_cluster), self->btn_hdr_tree);
   gtk_box_append(GTK_BOX(nav_cluster), self->btn_hdr_map);
   gtk_box_append(GTK_BOX(nav_cluster), self->btn_hdr_md);
   gtk_box_append(GTK_BOX(nav_cluster), self->btn_hdr_strip);
-  gtk_box_append(GTK_BOX(nav_cluster), btn_find);
+  gtk_box_append(GTK_BOX(nav_cluster), self->btn_hdr_find);
   gtk_box_append(GTK_BOX(nav_cluster), self->btn_hdr_help);
 
   /* Center Zone: Active File Breadcrumb + Git Branch & Status Summary Badge */
@@ -931,11 +957,15 @@ static GtkWidget *build_header_bar(KajoIdeWindow *self) {
   gtk_widget_set_halign(self->hdr_breadcrumb, GTK_ALIGN_FILL);
 
   self->ws_badge = gtk_label_new("⎇ main");
+  gtk_widget_add_css_class(self->ws_badge, "kajo-badge");
   gtk_widget_add_css_class(self->ws_badge, "shell-popover-badge");
   gtk_widget_add_css_class(self->ws_badge, "accent");
+  gtk_label_set_max_width_chars(GTK_LABEL(self->ws_badge), 22);
+  gtk_label_set_ellipsize(GTK_LABEL(self->ws_badge), PANGO_ELLIPSIZE_MIDDLE);
   gtk_widget_set_valign(self->ws_badge, GTK_ALIGN_CENTER);
 
   self->agent_hdr_badge = gtk_label_new("");
+  gtk_widget_add_css_class(self->agent_hdr_badge, "kajo-badge");
   gtk_widget_add_css_class(self->agent_hdr_badge, "shell-popover-badge");
   gtk_widget_add_css_class(self->agent_hdr_badge, "accent");
   gtk_widget_set_valign(self->agent_hdr_badge, GTK_ALIGN_CENTER);
@@ -945,31 +975,47 @@ static GtkWidget *build_header_bar(KajoIdeWindow *self) {
   gtk_box_append(GTK_BOX(hdr_center), self->ws_badge);
   gtk_box_append(GTK_BOX(hdr_center), self->agent_hdr_badge);
 
-  /* Right Zone: Primary Build Action + Window Controls */
-  GtkWidget *btn_build = gtk_button_new_with_label("▶ BUILD");
-  gtk_widget_set_focusable(btn_build, FALSE);
-  gtk_widget_add_css_class(btn_build, "action-btn-primary");
-  gtk_widget_set_valign(btn_build, GTK_ALIGN_CENTER);
-  g_signal_connect(btn_build, "clicked", G_CALLBACK(on_hdr_build_clicked), self);
+  /* Right Zone: Primary Build Action + Overflow + Window Controls */
+  self->btn_hdr_build = make_ide_icon_btn(
+      "media-playback-start-symbolic", "BUILD", "Build Project (Space b b)");
+  gtk_widget_add_css_class(self->btn_hdr_build, "kajo-btn-primary");
+  gtk_widget_add_css_class(self->btn_hdr_build, "action-btn-primary");
+  g_signal_connect(self->btn_hdr_build, "clicked", G_CALLBACK(on_hdr_build_clicked), self);
 
-  GtkWidget *btn_float = gtk_button_new_with_label("🗗 FLOAT / TILE");
-  gtk_widget_set_focusable(btn_float, FALSE);
-  gtk_widget_add_css_class(btn_float, "ide-toolbar-btn");
-  gtk_widget_set_valign(btn_float, GTK_ALIGN_CENTER);
-  g_signal_connect(btn_float, "clicked", G_CALLBACK(on_hdr_float_clicked), self);
+  GtkWidget *ov_box = NULL;
+  self->btn_hdr_overflow = kajo_chrome_overflow_button_new(&ov_box);
+  gtk_widget_set_focusable(self->btn_hdr_overflow, FALSE);
+  GtkPopover *ov_pop = GTK_POPOVER(gtk_menu_button_get_popover(GTK_MENU_BUTTON(self->btn_hdr_overflow)));
+  kajo_chrome_overflow_add_item(ov_box, ov_pop, "Toggle File Tree", "Ctrl+B",
+                                G_CALLBACK(on_hdr_tree_clicked), self);
+  kajo_chrome_overflow_add_item(ov_box, ov_pop, "Toggle Minimap", "Space t m",
+                                G_CALLBACK(on_hdr_map_clicked), self);
+  kajo_chrome_overflow_add_item(ov_box, ov_pop, "Markdown Split", "Space m p",
+                                G_CALLBACK(on_hdr_md_clicked), self);
+  kajo_chrome_overflow_add_item(ov_box, ov_pop, "Code Strip View", "Space t s",
+                                G_CALLBACK(on_hdr_strip_clicked), self);
+  kajo_chrome_overflow_add_item(ov_box, ov_pop, "Open File Picker", "Space f",
+                                G_CALLBACK(on_hdr_find_clicked), self);
+  kajo_chrome_overflow_add_item(ov_box, ov_pop, "Command & Help Palette", "F1",
+                                G_CALLBACK(on_hdr_help_clicked), self);
+  kajo_chrome_overflow_add_item(ov_box, ov_pop, "Build Project", "Space b b",
+                                G_CALLBACK(on_hdr_build_clicked), self);
+  kajo_chrome_overflow_add_item(ov_box, ov_pop, "IDE Settings…", "Ctrl+,",
+                                G_CALLBACK(on_hdr_settings_clicked), self);
 
-  GtkWidget *btn_close = gtk_button_new_with_label("✕");
-  gtk_widget_set_focusable(btn_close, FALSE);
-  gtk_widget_add_css_class(btn_close, "settings-close-btn");
-  gtk_widget_set_valign(btn_close, GTK_ALIGN_CENTER);
-  g_signal_connect(btn_close, "clicked", G_CALLBACK(on_hdr_close_clicked), self);
+  self->btn_hdr_float = kajo_chrome_float_button_new();
+  gtk_widget_set_focusable(self->btn_hdr_float, FALSE);
 
-  gtk_box_append(GTK_BOX(hdr_box), title_lbl);
+  self->btn_hdr_close = kajo_chrome_close_button_new(GTK_WINDOW(self));
+  gtk_widget_set_focusable(self->btn_hdr_close, FALSE);
+
+  gtk_box_append(GTK_BOX(hdr_box), self->hdr_title_lbl);
   gtk_box_append(GTK_BOX(hdr_box), nav_cluster);
   gtk_box_append(GTK_BOX(hdr_box), hdr_center);
-  gtk_box_append(GTK_BOX(hdr_box), btn_build);
-  gtk_box_append(GTK_BOX(hdr_box), btn_float);
-  gtk_box_append(GTK_BOX(hdr_box), btn_close);
+  gtk_box_append(GTK_BOX(hdr_box), self->btn_hdr_build);
+  gtk_box_append(GTK_BOX(hdr_box), self->btn_hdr_overflow);
+  gtk_box_append(GTK_BOX(hdr_box), self->btn_hdr_float);
+  gtk_box_append(GTK_BOX(hdr_box), self->btn_hdr_close);
   gtk_window_handle_set_child(GTK_WINDOW_HANDLE(win_handle), hdr_box);
   return win_handle;
 }
@@ -1193,7 +1239,7 @@ static GtkWidget *build_editor_stage(KajoIdeWindow *self) {
   gtk_paned_set_start_child(GTK_PANED(self->editor_md_paned), editor_col);
   gtk_paned_set_end_child(GTK_PANED(self->editor_md_paned), self->md_split_container);
   gtk_paned_set_resize_start_child(GTK_PANED(self->editor_md_paned), TRUE);
-  gtk_paned_set_shrink_start_child(GTK_PANED(self->editor_md_paned), FALSE);
+  gtk_paned_set_shrink_start_child(GTK_PANED(self->editor_md_paned), TRUE);
   gtk_paned_set_resize_end_child(GTK_PANED(self->editor_md_paned), TRUE);
   gtk_paned_set_shrink_end_child(GTK_PANED(self->editor_md_paned), TRUE);
   gtk_paned_set_position(GTK_PANED(self->editor_md_paned), 540);
@@ -1220,6 +1266,8 @@ static GtkWidget *build_workspace_overlay(KajoIdeWindow *self) {
   GtkWidget *editor_stage = build_editor_stage(self);
 
   self->workspace_stack = gtk_stack_new();
+  gtk_stack_set_hhomogeneous(GTK_STACK(self->workspace_stack), FALSE);
+  gtk_stack_set_vhomogeneous(GTK_STACK(self->workspace_stack), FALSE);
   gtk_widget_set_hexpand(self->workspace_stack, TRUE);
   gtk_widget_set_vexpand(self->workspace_stack, TRUE);
   gtk_stack_set_transition_type(GTK_STACK(self->workspace_stack),
@@ -1231,7 +1279,7 @@ static GtkWidget *build_workspace_overlay(KajoIdeWindow *self) {
 
   gtk_paned_set_end_child(GTK_PANED(self->tree_paned), self->workspace_stack);
   gtk_paned_set_resize_end_child(GTK_PANED(self->tree_paned), TRUE);
-  gtk_paned_set_shrink_end_child(GTK_PANED(self->tree_paned), FALSE);
+  gtk_paned_set_shrink_end_child(GTK_PANED(self->tree_paned), TRUE);
   gtk_overlay_set_child(GTK_OVERLAY(stage_overlay), self->tree_paned);
 
   /* Centered Fuzzy Picker Overlay */
@@ -1415,6 +1463,8 @@ static GtkWidget *build_bottom_drawer(KajoIdeWindow *self) {
   gtk_box_append(GTK_BOX(drawer_tab_bar), dr_close);
 
   self->drawer_stack = gtk_stack_new();
+  gtk_stack_set_hhomogeneous(GTK_STACK(self->drawer_stack), FALSE);
+  gtk_stack_set_vhomogeneous(GTK_STACK(self->drawer_stack), FALSE);
   gtk_stack_add_named(GTK_STACK(self->drawer_stack),
                       ide_search_drawer_get_widget(self->search_drawer),
                       "search");
@@ -1428,7 +1478,14 @@ static GtkWidget *build_bottom_drawer(KajoIdeWindow *self) {
                       ide_markdown_view_get_widget(self->md_drawer_view),
                       "markdown");
 
-  gtk_box_append(GTK_BOX(drawer_outer), drawer_tab_bar);
+  GtkWidget *dr_bar_scr = gtk_scrolled_window_new();
+  gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(dr_bar_scr),
+                                 GTK_POLICY_AUTOMATIC, GTK_POLICY_NEVER);
+  gtk_scrolled_window_set_propagate_natural_width(GTK_SCROLLED_WINDOW(dr_bar_scr), FALSE);
+  gtk_widget_set_hexpand(dr_bar_scr, TRUE);
+  gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(dr_bar_scr), drawer_tab_bar);
+
+  gtk_box_append(GTK_BOX(drawer_outer), dr_bar_scr);
   gtk_box_append(GTK_BOX(drawer_outer), self->drawer_stack);
   gtk_revealer_set_child(GTK_REVEALER(self->drawer_revealer), drawer_outer);
   return self->drawer_revealer;
@@ -1445,9 +1502,10 @@ static void build_status_bar(KajoIdeWindow *self, GtkWidget *root_vbox) {
 
   /* Bottom Status Bar — gallery 3-zone layout: mode+file (left),
    * chord (center), agent/LSP/diagnostics/position (right). */
-  GtkWidget *status_bar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
-  gtk_widget_add_css_class(status_bar, "ide-status-bar");
-  gtk_widget_set_valign(status_bar, GTK_ALIGN_FILL);
+  self->status_bar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
+  gtk_widget_add_css_class(self->status_bar, "kajo-status-bar");
+  gtk_widget_add_css_class(self->status_bar, "ide-status-bar");
+  gtk_widget_set_valign(self->status_bar, GTK_ALIGN_FILL);
 
   self->mode_pill = gtk_label_new("NORMAL");
   gtk_widget_add_css_class(self->mode_pill, "ide-mode-pill");
@@ -1456,6 +1514,7 @@ static void build_status_bar(KajoIdeWindow *self, GtkWidget *root_vbox) {
 
   self->file_status_label = gtk_label_new("[No Name]");
   gtk_widget_add_css_class(self->file_status_label, "ide-status-file");
+  gtk_label_set_ellipsize(GTK_LABEL(self->file_status_label), PANGO_ELLIPSIZE_END);
   gtk_widget_set_valign(self->file_status_label, GTK_ALIGN_CENTER);
 
   /* Center: pending leader/match chord (hidden otherwise). */
@@ -1471,16 +1530,19 @@ static void build_status_bar(KajoIdeWindow *self, GtkWidget *root_vbox) {
   gtk_widget_set_hexpand(st_spacer, TRUE);
 
   self->agent_status_badge = gtk_label_new("");
+  gtk_widget_add_css_class(self->agent_status_badge, "kajo-badge");
   gtk_widget_add_css_class(self->agent_status_badge, "shell-popover-badge");
   gtk_widget_add_css_class(self->agent_status_badge, "agent");
   gtk_widget_set_valign(self->agent_status_badge, GTK_ALIGN_CENTER);
   gtk_widget_set_visible(self->agent_status_badge, FALSE);
 
   self->lsp_status_badge = gtk_label_new("LSP: native");
+  gtk_widget_add_css_class(self->lsp_status_badge, "kajo-badge");
   gtk_widget_add_css_class(self->lsp_status_badge, "shell-popover-badge");
   gtk_widget_set_valign(self->lsp_status_badge, GTK_ALIGN_CENTER);
 
   self->diag_status_label = gtk_label_new("✖ 0  ⚠ 0");
+  gtk_widget_add_css_class(self->diag_status_label, "kajo-badge");
   gtk_widget_add_css_class(self->diag_status_label, "shell-popover-badge");
   gtk_widget_set_valign(self->diag_status_label, GTK_ALIGN_CENTER);
 
@@ -1488,15 +1550,15 @@ static void build_status_bar(KajoIdeWindow *self, GtkWidget *root_vbox) {
   gtk_widget_add_css_class(self->cursor_pos_label, "ide-status-cursor");
   gtk_widget_set_valign(self->cursor_pos_label, GTK_ALIGN_CENTER);
 
-  gtk_box_append(GTK_BOX(status_bar), self->mode_pill);
-  gtk_box_append(GTK_BOX(status_bar), self->file_status_label);
-  gtk_box_append(GTK_BOX(status_bar), self->chord_badge);
-  gtk_box_append(GTK_BOX(status_bar), st_spacer);
-  gtk_box_append(GTK_BOX(status_bar), self->agent_status_badge);
-  gtk_box_append(GTK_BOX(status_bar), self->lsp_status_badge);
-  gtk_box_append(GTK_BOX(status_bar), self->diag_status_label);
-  gtk_box_append(GTK_BOX(status_bar), self->cursor_pos_label);
-  gtk_box_append(GTK_BOX(root_vbox), status_bar);
+  gtk_box_append(GTK_BOX(self->status_bar), self->mode_pill);
+  gtk_box_append(GTK_BOX(self->status_bar), self->file_status_label);
+  gtk_box_append(GTK_BOX(self->status_bar), self->chord_badge);
+  gtk_box_append(GTK_BOX(self->status_bar), st_spacer);
+  gtk_box_append(GTK_BOX(self->status_bar), self->agent_status_badge);
+  gtk_box_append(GTK_BOX(self->status_bar), self->lsp_status_badge);
+  gtk_box_append(GTK_BOX(self->status_bar), self->diag_status_label);
+  gtk_box_append(GTK_BOX(self->status_bar), self->cursor_pos_label);
+  gtk_box_append(GTK_BOX(root_vbox), self->status_bar);
 }
 
 void ide_window_build_ui(KajoIdeWindow *self) {
@@ -1510,7 +1572,13 @@ void ide_window_build_ui(KajoIdeWindow *self) {
   self->tab_ribbon_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
   gtk_widget_add_css_class(self->tab_ribbon_box, "ide-tab-ribbon");
   gtk_widget_set_valign(self->tab_ribbon_box, GTK_ALIGN_FILL);
-  gtk_box_append(GTK_BOX(root_vbox), self->tab_ribbon_box);
+  GtkWidget *tab_scr = gtk_scrolled_window_new();
+  gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(tab_scr),
+                                 GTK_POLICY_AUTOMATIC, GTK_POLICY_NEVER);
+  gtk_scrolled_window_set_propagate_natural_width(GTK_SCROLLED_WINDOW(tab_scr), FALSE);
+  gtk_widget_set_hexpand(tab_scr, TRUE);
+  gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(tab_scr), self->tab_ribbon_box);
+  gtk_box_append(GTK_BOX(root_vbox), tab_scr);
 
   /* 3. Main Workspace Overlay & 4. Contextual Bottom Drawer inside Vertical Paned */
   GtkWidget *stage_overlay = build_workspace_overlay(self);

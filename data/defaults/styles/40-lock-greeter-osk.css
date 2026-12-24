@@ -2,7 +2,7 @@
 window.shell-lock-window {
     background-color: @metro-surface-0;
     background-image: radial-gradient(circle at 50% 35%, alpha(@metro-accent, 0.14) 0%, rgba(16, 16, 16, 0.98) 68%);
-    color: #f4f4f6;
+    color: @metro-fg-bright;
 }
 
 window.shell-lock-window .lock-clock-label {
@@ -22,7 +22,7 @@ window.shell-lock-window .lock-date-label {
 window.shell-lock-window .lock-card {
     background-color: rgba(20, 20, 20, 0.96);
     border: 1px solid @metro-accent;
-    border-top: 3px solid @metro-accent;
+    border-top: 2px solid @metro-accent;
     padding: 28px 32px;
 }
 
@@ -129,7 +129,7 @@ window.shell-lock-window .lock-action-btn {
     border: 1px solid @metro-border;
     border-radius: 0px;
     box-shadow: none;
-    color: #dddddd;
+    color: @metro-fg-soft;
     font-size: 11px;
     font-weight: 700;
     letter-spacing: 1.5px;
@@ -145,8 +145,8 @@ window.shell-lock-window .lock-action-btn:hover {
 
 /* ─── Metro Screen Saver Overlay (.shell-screensaver-window) ─── */
 window.shell-screensaver-window {
-    background-color: #050505;
-    color: #f4f4f6;
+    background-color: @metro-surface-0;
+    color: @metro-fg-bright;
 }
 
 window.shell-screensaver-window .screensaver-floating-tile {
@@ -185,7 +185,7 @@ window.shell-lock-window .greeter-top-bar {
 
 window.shell-lock-window .lock-card.auth-error {
     border-color: @metro-urgent;
-    border-top: 3px solid @metro-urgent;
+    border-top: 2px solid @metro-urgent;
 }
 
 window.shell-lock-window .greeter-field-label {
@@ -226,7 +226,7 @@ window.shell-lock-window .greeter-poweroff-btn:hover {
 window.osk-window {
     background-color: @metro-glass-bg;
     border-top: 2px solid @metro-accent;
-    color: #f4f4f6;
+    color: @metro-fg-bright;
 }
 
 window.osk-window .osk-container {
@@ -242,7 +242,7 @@ window.osk-window button.osk-key {
     box-shadow: none;
     text-shadow: none;
     outline: none;
-    color: #f6f6fa;
+    color: @metro-fg-bright;
     padding: 0px;
     min-height: 40px;
     min-width: 24px;
@@ -262,7 +262,7 @@ window.osk-window button.osk-key:active {
 window.osk-window button.osk-key.osk-key-special {
     background-color: @metro-glass-well;
     border: 1px solid @metro-glass-border;
-    color: #9e9e9e;
+    color: @metro-fg-muted;
 }
 
 window.osk-window button.osk-key.osk-key-special:hover {

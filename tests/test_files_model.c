@@ -2120,6 +2120,156 @@ test_trash_nonrecursive_delete_and_empty(void)
     g_ptr_array_unref(store.entries);
 }
 
+typedef struct {
+    GMainLoop *loop;
+    GPtrArray *items;
+    gboolean   truncated;
+    GError    *error;
+    gboolean   done;
+} RecursiveSearchResultCtx;
+
+static void
+on_test_recursive_search_done(GPtrArray *items, gboolean truncated, GError *error, gpointer user_data)
+{
+    RecursiveSearchResultCtx *ctx = user_data;
+    ctx->items = items;
+    ctx->truncated = truncated;
+    ctx->error = error ? g_error_copy(error) : NULL;
+    ctx->done = TRUE;
+    if (ctx->loop)
+        g_main_loop_quit(ctx->loop);
+}
+
+static gboolean
+on_search_test_timeout(gpointer user_data)
+{
+    g_main_loop_quit((GMainLoop *)user_data);
+    return G_SOURCE_REMOVE;
+}
+
+static void
+test_recursive_subfolder_search(void)
+{
+    g_autofree char *root = g_dir_make_tmp("kajo-rec-search-XXXXXX", NULL);
+    g_assert_nonnull(root);
+
+    /* Create nested directory structure including .git, hidden dir, and symlink loop */
+    g_autofree char *sub_a = g_build_filename(root, "alpha", "nested", NULL);
+    g_autofree char *sub_git = g_build_filename(root, ".git", "objects", NULL);
+    g_autofree char *sub_hidden = g_build_filename(root, ".secret", NULL);
+    g_assert_cmpint(g_mkdir_with_parents(sub_a, 0755), ==, 0);
+    g_assert_cmpint(g_mkdir_with_parents(sub_git, 0755), ==, 0);
+    g_assert_cmpint(g_mkdir_with_parents(sub_hidden, 0755), ==, 0);
+
+    g_autofree char *f_top = g_build_filename(root, "report_top.txt", NULL);
+    g_autofree char *f_nested = g_build_filename(sub_a, "report_deep.txt", NULL);
+    g_autofree char *f_other = g_build_filename(sub_a, "notes.md", NULL);
+    g_autofree char *f_git = g_build_filename(sub_git, "report_git.txt", NULL);
+    g_autofree char *f_hidden = g_build_filename(sub_hidden, "report_hidden.txt", NULL);
+    g_assert_true(g_file_set_contents(f_top, "top", -1, NULL));
+    g_assert_true(g_file_set_contents(f_nested, "deep", -1, NULL));
+    g_assert_true(g_file_set_contents(f_other, "other", -1, NULL));
+    g_assert_true(g_file_set_contents(f_git, "git", -1, NULL));
+    g_assert_true(g_file_set_contents(f_hidden, "hidden", -1, NULL));
+
+    /* Circular directory symlink should never infinite-loop */
+    g_autofree char *loop_link = g_build_filename(sub_a, "loop_back", NULL);
+    g_assert_cmpint(symlink(root, loop_link), ==, 0);
+
+    g_autoptr(GFile) root_dir = g_file_new_for_path(root);
+    g_autoptr(GMainLoop) loop = g_main_loop_new(NULL, FALSE);
+    g_autoptr(GCancellable) cancel = g_cancellable_new();
+
+    /* 1. Default search (show_hidden=FALSE): skips .git & .secret, finds top + nested */
+    RecursiveSearchResultCtx ctx = { .loop = loop };
+    guint tid = g_timeout_add_seconds(5, on_search_test_timeout, loop);
+    kajo_files_search_recursive_async(root_dir, "report", FALSE, 100, cancel,
+                                      on_test_recursive_search_done, &ctx);
+    g_main_loop_run(loop);
+    g_source_remove(tid);
+
+    g_assert_true(ctx.done);
+    g_assert_no_error(ctx.error);
+    g_assert_false(ctx.truncated);
+    g_assert_nonnull(ctx.items);
+    g_assert_cmpuint(ctx.items->len, ==, 2);
+
+    gboolean saw_top = FALSE, saw_deep = FALSE;
+    for (guint i = 0; i < ctx.items->len; i++) {
+        KajoFileItem *it = g_ptr_array_index(ctx.items, i);
+        const char *nm = kajo_file_item_get_name(it);
+        const char *rel = kajo_file_item_get_rel_path(it);
+        if (g_strcmp0(nm, "report_top.txt") == 0) {
+            saw_top = TRUE;
+            g_assert_cmpstr(rel, ==, "");
+        } else if (g_strcmp0(nm, "report_deep.txt") == 0) {
+            saw_deep = TRUE;
+            g_assert_cmpstr(rel, ==, "alpha/nested");
+        }
+    }
+    g_assert_true(saw_top);
+    g_assert_true(saw_deep);
+    g_clear_pointer(&ctx.items, g_ptr_array_unref);
+
+    /* 2. show_hidden=TRUE finds .secret/report_hidden.txt while still skipping .git */
+    RecursiveSearchResultCtx ctx_h = { .loop = loop };
+    tid = g_timeout_add_seconds(5, on_search_test_timeout, loop);
+    kajo_files_search_recursive_async(root_dir, "report", TRUE, 100, cancel,
+                                      on_test_recursive_search_done, &ctx_h);
+    g_main_loop_run(loop);
+    g_source_remove(tid);
+
+    g_assert_true(ctx_h.done);
+    g_assert_no_error(ctx_h.error);
+    g_assert_cmpuint(ctx_h.items->len, ==, 3);
+    g_clear_pointer(&ctx_h.items, g_ptr_array_unref);
+
+    /* 3. Truncation cap (max_results=1) sets truncated=TRUE */
+    RecursiveSearchResultCtx ctx_cap = { .loop = loop };
+    tid = g_timeout_add_seconds(5, on_search_test_timeout, loop);
+    kajo_files_search_recursive_async(root_dir, "report", FALSE, 1, cancel,
+                                      on_test_recursive_search_done, &ctx_cap);
+    g_main_loop_run(loop);
+    g_source_remove(tid);
+
+    g_assert_true(ctx_cap.done);
+    g_assert_no_error(ctx_cap.error);
+    g_assert_true(ctx_cap.truncated);
+    g_assert_cmpuint(ctx_cap.items->len, ==, 1);
+    g_clear_pointer(&ctx_cap.items, g_ptr_array_unref);
+
+    /* 4. Pre-cancelled cancellable returns G_IO_ERROR_CANCELLED */
+    g_autoptr(GCancellable) precancel = g_cancellable_new();
+    g_cancellable_cancel(precancel);
+    RecursiveSearchResultCtx ctx_can = { .loop = loop };
+    tid = g_timeout_add_seconds(5, on_search_test_timeout, loop);
+    kajo_files_search_recursive_async(root_dir, "report", FALSE, 100, precancel,
+                                      on_test_recursive_search_done, &ctx_can);
+    g_main_loop_run(loop);
+    g_source_remove(tid);
+
+    g_assert_true(ctx_can.done);
+    g_assert_null(ctx_can.items);
+    g_assert_error(ctx_can.error, G_IO_ERROR, G_IO_ERROR_CANCELLED);
+    g_clear_error(&ctx_can.error);
+
+    /* Cleanup temp tree */
+    g_unlink(loop_link);
+    g_unlink(f_hidden);
+    g_unlink(f_git);
+    g_unlink(f_other);
+    g_unlink(f_nested);
+    g_unlink(f_top);
+    g_rmdir(sub_hidden);
+    g_rmdir(sub_git);
+    g_autofree char *dotgit = g_build_filename(root, ".git", NULL);
+    g_rmdir(dotgit);
+    g_rmdir(sub_a);
+    g_autofree char *alpha = g_build_filename(root, "alpha", NULL);
+    g_rmdir(alpha);
+    g_rmdir(root);
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -2150,6 +2300,7 @@ main(int argc, char *argv[])
     g_test_add_func("/files/transfer-progress-and-paste", test_transfer_progress_and_headless_paste);
     g_test_add_func("/files/audit-regression-fixes", test_audit_regression_fixes);
     g_test_add_func("/files/trash-nonrecursive-delete-and-empty", test_trash_nonrecursive_delete_and_empty);
+    g_test_add_func("/files/recursive-subfolder-search", test_recursive_subfolder_search);
 
     return g_test_run();
 }

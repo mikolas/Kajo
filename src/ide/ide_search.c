@@ -458,6 +458,8 @@ ide_search_drawer_new(const char       *workspace_root,
   drawer->selected_issue_idx = -1;
 
   drawer->stack = gtk_stack_new();
+  gtk_stack_set_hhomogeneous(GTK_STACK(drawer->stack), FALSE);
+  gtk_stack_set_vhomogeneous(GTK_STACK(drawer->stack), FALSE);
   gtk_widget_set_size_request(drawer->stack, -1, 210);
 
   /* 1. Build & Quickfix Output View */
@@ -468,6 +470,7 @@ ide_search_drawer_new(const char       *workspace_root,
 
   GtkWidget *btitle = gtk_label_new("⚙ BUILD & QUICKFIX OUTPUT (Space o) — [Enter: Jump | ö/ä: Step | Esc/q: Close]");
   gtk_label_set_xalign(GTK_LABEL(btitle), 0.0f);
+  gtk_label_set_ellipsize(GTK_LABEL(btitle), PANGO_ELLIPSIZE_END);
   gtk_widget_set_hexpand(btitle, TRUE);
   gtk_widget_set_valign(btitle, GTK_ALIGN_CENTER);
   gtk_widget_add_css_class(btitle, "settings-header-title");

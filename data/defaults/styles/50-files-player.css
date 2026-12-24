@@ -12,7 +12,7 @@ window.shell-files-window .files-breadcrumb-btn {
     min-height: 24px;
     background-color: @metro-surface-4;
     border: 1px solid @metro-border;
-    color: #c8c8c8;
+    color: @metro-fg-body;
     font-size: 12px;
 }
 
@@ -55,8 +55,8 @@ window.shell-settings-window .settings-auth-bar {
 }
 
 window.shell-files-window .files-trash-bar {
-    background-color: #1f1214;
-    border: 1px solid #4a1c20;
+    background-color: @metro-urgent-bg;
+    border: 1px solid @metro-urgent-border;
     border-left: 3px solid @metro-urgent;
     padding: 8px 14px;
 }
@@ -111,7 +111,7 @@ window.shell-files-window .files-tile-title {
 
 window.shell-files-window .files-tile-sub {
     font-size: 11px;
-    color: #8c8c8c;
+    color: @metro-fg-dim;
 }
 
 window.shell-files-window .files-tile-grid > child:selected .files-tile-card .files-tile-sub,
@@ -324,7 +324,7 @@ window.shell-files-window .files-list-row {
 
 window.shell-files-window .files-list-row:hover {
     background-color: @metro-border-subtle;
-    border-color: #363636;
+    border-color: @metro-border-strong;
 }
 
 window.shell-files-window .files-details-list > row:selected .files-list-row,
@@ -342,12 +342,12 @@ window.shell-files-window .files-list-name {
 
 window.shell-files-window .files-list-meta {
     font-size: 12px;
-    color: #9a9a9a;
+    color: @metro-fg-muted;
 }
 
 window.shell-files-window .files-details-list > row:selected .files-list-meta,
 window.shell-files-window .files-list-row:selected .files-list-meta {
-    color: #efefef;
+    color: @metro-fg-bright;
 }
 
 /* Inspector Pane (Shared across Files & Player) */
@@ -370,7 +370,7 @@ window.shell-files-window .files-meta-key {
 
 window.shell-files-window .files-meta-val {
     font-size: 12px;
-    color: #e6e6e6;
+    color: @metro-fg-soft;
 }
 
 /* Quick Look Modal Overlay (Space) */
@@ -381,14 +381,13 @@ window.shell-files-window .files-quicklook-backdrop {
 window.shell-files-window .files-quicklook-card {
     background-color: @metro-surface-bg;
     border: 1px solid @metro-accent;
-    border-top: 3px solid @metro-accent;
     box-shadow: 0 16px 48px rgba(0, 0, 0, 0.85);
 }
 
 window.shell-files-window .files-quicklook-textview,
 window.shell-files-window .files-quicklook-textview text {
     background-color: @metro-surface-0;
-    color: #e8e8e8;
+    color: @metro-fg-soft;
     font-family: "Fira Code", "FiraCode Nerd Font", monospace;
     font-size: 12px;
 }
@@ -461,19 +460,20 @@ window.shell-files-window progressbar.files-op-progress-bar progress {
 }
 
 window.shell-files-window .files-status-bar {
-    background-color: @metro-surface-3;
+    background-color: @metro-surface-2;
     border-top: 1px solid @metro-border;
-    padding: 5px 12px;
+    padding: 2px 10px;
+    min-height: 24px;
 }
 
 window.shell-files-window .files-status-text {
-    font-size: 12px;
+    font-size: 11px;
     font-weight: 600;
-    color: #989898;
+    color: @metro-fg-secondary;
 }
 
 window.shell-files-window .files-op-detail {
-    color: #d8d8d8;
+    color: @metro-fg-soft;
     font-weight: 700;
 }
 
@@ -489,17 +489,15 @@ window.shell-files-window .files-status-error {
 window.shell-player-window {
     background-color: @metro-surface-0;
     border: 1px solid @metro-accent;
-    border-top: 3px solid @metro-accent;
 }
 
 window.shell-player-window.player-fullscreen {
-    background-color: #000000;
+    background-color: rgb(0, 0, 0);
     border: none;
-    border-top: none;
 }
 
 window.shell-player-window.player-fullscreen .player-video-stage {
-    background-color: #000000;
+    background-color: rgb(0, 0, 0);
 }
 
 window.shell-player-window.player-fullscreen .player-header-bar {
@@ -514,7 +512,16 @@ window.shell-player-window.player-fullscreen .player-transport-deck {
 window.shell-player-window .player-header-bar {
     background-color: @metro-surface-3;
     border-bottom: 1px solid @metro-border;
-    padding: 6px 12px;
+    padding: 4px 10px;
+}
+
+window.shell-player-window .player-hdr-icon {
+    color: @metro-accent;
+}
+
+window.shell-player-window .player-empty-icon {
+    color: @metro-accent;
+    opacity: 0.85;
 }
 
 window.shell-player-window .player-video-stage {
@@ -551,50 +558,52 @@ window.shell-player-window .player-timecode {
     font-family: "Fira Code", "FiraCode Nerd Font", monospace;
     font-size: 11px;
     font-weight: 700;
-    color: #d6d6d6;
+    color: @metro-fg-soft;
 }
 
 window.shell-player-window .player-play-btn {
     min-width: 82px;
     font-family: "Fira Code", "FiraCode Nerd Font", monospace;
     font-size: 12px;
-    font-weight: 800;
+    font-weight: 700;
 }
 
-window.shell-player-window.medium-col button.files-nav-btn,
-window.shell-player-window.medium-col menubutton.files-nav-btn > button {
+window.shell-player-window.col-m button.kajo-tool-btn,
+window.shell-player-window.col-m menubutton.kajo-tool-btn > button,
+window.shell-player-window.col-m menubutton.kajo-overflow-btn > button {
     padding: 2px 6px;
 }
 
-window.shell-player-window.medium-col .player-play-btn {
-    min-width: 44px;
+window.shell-player-window.col-m .player-play-btn {
+    min-width: 38px;
     padding: 2px 8px;
 }
 
-window.shell-player-window.narrow-col .player-header-bar {
-    padding: 4px 8px;
+window.shell-player-window.col-s .player-header-bar {
+    padding: 4px 6px;
 }
 
-window.shell-player-window.narrow-col .player-transport-deck {
-    padding: 6px 10px 8px 10px;
+window.shell-player-window.col-s .player-transport-deck {
+    padding: 6px 8px 8px 8px;
 }
 
-window.shell-player-window.narrow-col button.files-nav-btn,
-window.shell-player-window.narrow-col menubutton.files-nav-btn > button {
+window.shell-player-window.col-s button.kajo-tool-btn,
+window.shell-player-window.col-s menubutton.kajo-tool-btn > button,
+window.shell-player-window.col-s menubutton.kajo-overflow-btn > button {
     min-width: 24px;
     min-height: 26px;
-    padding: 2px 6px;
+    padding: 2px 5px;
     font-size: 11px;
 }
 
-window.shell-player-window.narrow-col .player-play-btn {
-    min-width: 38px;
+window.shell-player-window.col-s .player-play-btn {
+    min-width: 34px;
     min-height: 26px;
     padding: 2px 8px;
     font-size: 12px;
 }
 
-window.shell-player-window.narrow-col .player-audio-card {
+window.shell-player-window.col-s .player-audio-card {
     padding: 20px 24px;
 }
 

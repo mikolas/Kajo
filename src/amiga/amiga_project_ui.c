@@ -99,10 +99,11 @@ amiga_welcome_view_new(const AmigaToolchainStatus *tc,
   GtkWidget *center = gtk_box_new(GTK_ORIENTATION_VERTICAL, 14);
   gtk_widget_set_halign(center, GTK_ALIGN_CENTER);
   gtk_widget_set_valign(center, GTK_ALIGN_CENTER);
-  gtk_widget_set_size_request(center, 820, -1);
+  gtk_widget_set_size_request(center, -1, -1);
 
-  GtkWidget *hero = gtk_label_new("◈ KAJO AMIGA • 68000 / C + ASM OCS–AGA STUDIO");
+  GtkWidget *hero = gtk_label_new("KAJO AMIGA • 68000 / C + ASM OCS–AGA STUDIO");
   gtk_widget_add_css_class(hero, "settings-header-title");
+  gtk_label_set_wrap(GTK_LABEL(hero), TRUE);
   gtk_label_set_xalign(GTK_LABEL(hero), 0.0f);
   GtkWidget *sub = gtk_label_new(
       "Self-contained C17 IDE with Option D build DAG, in-process ADFlib packager, and stock Amiberry >= 8.5.0 GDB RSP.");

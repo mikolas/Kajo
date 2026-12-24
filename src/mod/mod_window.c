@@ -180,18 +180,6 @@ on_mod_config_changed(KajoConfigStore *store G_GNUC_UNUSED,
 }
 
 static void
-on_close_clicked(GtkButton *btn G_GNUC_UNUSED, gpointer user_data)
-{
-    gtk_window_close(GTK_WINDOW(user_data));
-}
-
-static void
-on_float_tile_clicked(GtkButton *btn G_GNUC_UNUSED, gpointer user_data G_GNUC_UNUSED)
-{
-    niri_toggle_window_floating();
-}
-
-static void
 update_subsong_labels(KajoModWindow *self)
 {
     g_autofree gchar *cnt = g_strdup_printf("%02d/%02d", self->sub_cur, self->sub_max);
@@ -211,24 +199,23 @@ static void
 sync_header_tab_labels(KajoModWindow *self)
 {
     if (!self) return;
-    int eff_w = self->effective_width > 0 ? self->effective_width : 1070;
-    gboolean compact = (eff_w < 860);
+    gboolean compact = (self->col_tier <= KAJO_COL_M);
     guint count = self->playlist ? self->playlist->items->len : 0;
 
     if (GTK_IS_BUTTON(self->btn_tab_deck))
         gtk_button_set_label(GTK_BUTTON(self->btn_tab_deck),
-                             compact ? "📊 DECK" : "📊 DECK  1");
+                             compact ? "DECK" : "DECK  1");
     if (GTK_IS_BUTTON(self->btn_tab_playlist)) {
         g_autofree gchar *lbl = g_strdup_printf(
-            compact ? "📋 PL [%u]" : "📋 PLAYLIST [%u]  2", count);
+            compact ? "PL [%u]" : "PLAYLIST [%u]  2", count);
         gtk_button_set_label(GTK_BUTTON(self->btn_tab_playlist), lbl);
     }
     if (GTK_IS_BUTTON(self->btn_tab_library))
         gtk_button_set_label(GTK_BUTTON(self->btn_tab_library),
-                             compact ? "🗂 LIB" : "🗂 LIBRARY  3");
+                             compact ? "LIB" : "LIBRARY  3");
     if (GTK_IS_BUTTON(self->btn_tab_split))
         gtk_button_set_label(GTK_BUTTON(self->btn_tab_split),
-                             compact ? "⬒ SPLIT" : "⬒ SPLIT  4");
+                             compact ? "SPLIT" : "SPLIT  4");
 }
 
 void
@@ -257,7 +244,9 @@ GtkWidget *
 mod_window_create_nav_button(const char *label, GCallback cb, gpointer user_data)
 {
     GtkWidget *btn = gtk_button_new_with_label(label);
-    gtk_widget_add_css_class(btn, "files-nav-btn");
+    gtk_widget_add_css_class(btn, "flat");
+    gtk_widget_add_css_class(btn, "kajo-tool-btn");
+    gtk_widget_add_css_class(btn, "compact");
     gtk_widget_set_valign(btn, GTK_ALIGN_CENTER);
     if (cb) g_signal_connect(btn, "clicked", cb, user_data);
     return btn;
@@ -267,6 +256,7 @@ GtkWidget *
 mod_window_create_badge_label(const char *text, const char *extra_css)
 {
     GtkWidget *l = gtk_label_new(text);
+    gtk_widget_add_css_class(l, "kajo-badge");
     gtk_widget_add_css_class(l, "shell-popover-badge");
     if (extra_css) gtk_widget_add_css_class(l, extra_css);
     gtk_widget_set_valign(l, GTK_ALIGN_CENTER);
@@ -416,49 +406,42 @@ mod_window_set_view_mode(KajoModWindow *self, KajoModViewMode mode)
 }
 
 static void
-apply_responsive_layout(KajoModWindow *self, int width)
+on_mod_responsive_tier(KajoColTier tier, int width, gpointer user_data)
 {
+    KajoModWindow *self = KAJO_MOD_WINDOW(user_data);
     if (!self) return;
-    int eff_w = (self->sim_col_width >= 480) ? self->sim_col_width : width;
+
+    int eff_w = (self->sim_col_width >= 460) ? self->sim_col_width : width;
     if (eff_w <= 0)
         eff_w = 1070;
+
+    self->col_tier = tier;
     self->effective_width = eff_w;
 
+    gboolean is_s = (tier == KAJO_COL_S);
+    gboolean is_m_or_s = (tier <= KAJO_COL_M);
     gboolean can_split = (eff_w >= 600);
-    gboolean compact_hdr = (eff_w < 860);
-    gboolean narrow_col = (eff_w < 640);
-
-    if (compact_hdr)
-        gtk_widget_add_css_class(GTK_WIDGET(self), "compact-hdr");
-    else
-        gtk_widget_remove_css_class(GTK_WIDGET(self), "compact-hdr");
-
-    if (narrow_col)
-        gtk_widget_add_css_class(GTK_WIDGET(self), "narrow-col");
-    else
-        gtk_widget_remove_css_class(GTK_WIDGET(self), "narrow-col");
 
     if (self->hdr_bar)
-        gtk_box_set_spacing(GTK_BOX(self->hdr_bar), compact_hdr ? 4 : 8);
+        gtk_box_set_spacing(GTK_BOX(self->hdr_bar), is_m_or_s ? 4 : 8);
     if (self->ctrl_row)
-        gtk_box_set_spacing(GTK_BOX(self->ctrl_row), narrow_col ? 4 : 8);
-    if (GTK_IS_LABEL(self->lbl_app_title))
-        gtk_label_set_text(GTK_LABEL(self->lbl_app_title),
-                           narrow_col ? "🎹 MOD" : "🎹 KAJO MOD");
+        gtk_box_set_spacing(GTK_BOX(self->ctrl_row), is_s ? 4 : 8);
 
     sync_header_tab_labels(self);
 
-    if (self->btn_float)
-        gtk_button_set_label(GTK_BUTTON(self->btn_float), (eff_w < 760) ? "🗗" : "🗗 FLOAT / TILE");
+    if (self->hdr_engine_badge)
+        gtk_widget_set_visible(self->hdr_engine_badge, !is_s);
+    if (self->btn_overflow)
+        gtk_widget_set_visible(self->btn_overflow, is_s);
     if (self->btn_dsp_summary)
-        gtk_widget_set_visible(self->btn_dsp_summary, eff_w >= 640);
+        gtk_widget_set_visible(self->btn_dsp_summary, !is_s);
     if (self->lbl_vol_readout)
-        gtk_widget_set_visible(self->lbl_vol_readout, !narrow_col);
+        gtk_widget_set_visible(self->lbl_vol_readout, !is_s);
     if (self->lbl_status_hint)
-        gtk_widget_set_visible(self->lbl_status_hint, eff_w >= 760);
+        gtk_widget_set_visible(self->lbl_status_hint, !is_m_or_s);
 
-    mod_library_view_apply_width(self, eff_w);
-    mod_playlist_view_set_show_sub(self, eff_w >= 650);
+    mod_library_view_apply_tier(self, tier, eff_w);
+    mod_playlist_view_set_show_sub(self, !is_s);
 
     if (self->btn_tab_split)
         gtk_widget_set_visible(self->btn_tab_split, can_split);
@@ -652,12 +635,13 @@ build_segmented_group(KajoModWindow     *self,
                       int                active_idx)
 {
     GtkWidget *box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
-    gtk_widget_add_css_class(box, "segmented-group");
+    gtk_widget_add_css_class(box, "kajo-seg-group");
     gtk_widget_set_valign(box, GTK_ALIGN_CENTER);
 
     for (int i = 0; i < count; i++) {
         GtkWidget *b = gtk_button_new_with_label(labels[i]);
-        gtk_widget_add_css_class(b, "files-nav-btn");
+        gtk_widget_add_css_class(b, "flat");
+        gtk_widget_add_css_class(b, "kajo-seg-btn");
         gtk_widget_set_valign(b, GTK_ALIGN_CENTER);
         if (i == active_idx)
             gtk_widget_add_css_class(b, "active");
@@ -818,13 +802,15 @@ apply_volume_ui(KajoModWindow *self, double v)
     if (!self) return;
     if (self->vol_muted) {
         mod_label_set_text_if_changed(self->lbl_vol_readout, "MUTE");
-        gtk_button_set_label(GTK_BUTTON(self->btn_mute), "🔇");
+        if (GTK_IS_IMAGE(self->mute_icon))
+            gtk_image_set_from_icon_name(GTK_IMAGE(self->mute_icon), "audio-volume-muted-symbolic");
         gtk_widget_add_css_class(self->btn_mute, "muted");
         kajo_mod_audio_set_volume(self->audio, 0.0);
     } else {
         g_autofree gchar *s = g_strdup_printf("%d%%", (int)v);
         mod_label_set_text_if_changed(self->lbl_vol_readout, s);
-        gtk_button_set_label(GTK_BUTTON(self->btn_mute), "🔊");
+        if (GTK_IS_IMAGE(self->mute_icon))
+            gtk_image_set_from_icon_name(GTK_IMAGE(self->mute_icon), "audio-volume-high-symbolic");
         gtk_widget_remove_css_class(self->btn_mute, "muted");
         kajo_mod_audio_set_volume(self->audio, v / 100.0);
     }
@@ -927,26 +913,6 @@ on_solo_clicked(GtkButton *btn, gpointer user_data)
         }
     }
     sync_channel_mute_state(self);
-}
-
-static void
-on_surface_width_changed(GdkSurface *surface, GParamSpec *p G_GNUC_UNUSED, gpointer d)
-{
-    int w = gdk_surface_get_width(surface);
-    if (w > 0) apply_responsive_layout(KAJO_MOD_WINDOW(d), w);
-}
-
-static void
-on_window_realize(GtkWidget *widget, gpointer d G_GNUC_UNUSED)
-{
-    KajoModWindow *self = KAJO_MOD_WINDOW(widget);
-    GdkSurface *surface = gtk_native_get_surface(GTK_NATIVE(widget));
-    if (surface) {
-        g_signal_connect_object(surface, "notify::width",
-                                G_CALLBACK(on_surface_width_changed), self, 0);
-        int w = gdk_surface_get_width(surface);
-        if (w > 0) apply_responsive_layout(self, w);
-    }
 }
 
 static void
@@ -1794,7 +1760,7 @@ kajo_mod_window_set_simulated_column_width(KajoModWindow *self, int col_width)
 {
     g_return_if_fail(KAJO_IS_MOD_WINDOW(self));
     self->sim_col_width = col_width;
-    if (col_width >= 480 && gtk_window_get_child(GTK_WINDOW(self)) == self->root_vbox) {
+    if (col_width >= 460 && gtk_window_get_child(GTK_WINDOW(self)) == self->root_vbox) {
         g_object_ref(self->root_vbox);
         gtk_window_set_child(GTK_WINDOW(self), NULL);
 
@@ -1808,7 +1774,10 @@ kajo_mod_window_set_simulated_column_width(KajoModWindow *self, int col_width)
         g_object_unref(self->root_vbox);
 
         self->split_pos_initialized = FALSE;
-        apply_responsive_layout(self, col_width);
+        if (self->responsive_ctrl)
+            kajo_responsive_set_simulated_width(self->responsive_ctrl, col_width);
+    } else if (col_width >= 460 && self->responsive_ctrl) {
+        kajo_responsive_set_simulated_width(self->responsive_ctrl, col_width);
     }
 }
 
@@ -1835,11 +1804,55 @@ static GtkWidget *
 create_mode_tab_button(KajoModWindow *self, const char *label, KajoModViewMode mode)
 {
     GtkWidget *b = gtk_button_new_with_label(label);
-    gtk_widget_add_css_class(b, "mod-mode-tab");
+    gtk_widget_add_css_class(b, "kajo-mode-tab");
     gtk_widget_set_valign(b, GTK_ALIGN_FILL);
     g_object_set_data(G_OBJECT(b), "view-mode", GINT_TO_POINTER((int)mode));
     g_signal_connect(b, "clicked", G_CALLBACK(on_tab_clicked), self);
     return b;
+}
+
+static void
+toggle_explorer_tree_smart(KajoModWindow *self)
+{
+    if (!self) return;
+    if (self->view_mode != KAJO_MOD_VIEW_LIBRARY && self->view_mode != KAJO_MOD_VIEW_SPLIT) {
+        KajoModViewMode target = (self->effective_width >= 600)
+            ? KAJO_MOD_VIEW_SPLIT
+            : KAJO_MOD_VIEW_LIBRARY;
+        mod_window_set_view_mode(self, target);
+        return;
+    }
+    mod_library_view_toggle_tree(self);
+}
+
+static void
+on_overflow_add_files(GtkButton *b G_GNUC_UNUSED, gpointer user_data)
+{
+    mod_window_request_add_files(KAJO_MOD_WINDOW(user_data));
+}
+
+static void
+on_overflow_add_dir(GtkButton *b G_GNUC_UNUSED, gpointer user_data)
+{
+    mod_window_request_add_dir(KAJO_MOD_WINDOW(user_data));
+}
+
+static void
+on_overflow_toggle_tree(GtkButton *b G_GNUC_UNUSED, gpointer user_data)
+{
+    toggle_explorer_tree_smart(KAJO_MOD_WINDOW(user_data));
+}
+
+static void
+on_overflow_settings(GtkButton *b G_GNUC_UNUSED, gpointer user_data G_GNUC_UNUSED)
+{
+    kajo_chrome_open_settings("mod");
+}
+
+static void
+on_overflow_shortcuts(GtkButton *b G_GNUC_UNUSED, gpointer user_data)
+{
+    mod_window_show_shortcuts_dialog(KAJO_MOD_WINDOW(user_data));
 }
 
 static GtkWidget *
@@ -1848,13 +1861,14 @@ build_header_bar(KajoModWindow *self)
     GtkWidget *win_handle = gtk_window_handle_new();
     GtkWidget *hdr_bar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
     self->hdr_bar = hdr_bar;
-    gtk_widget_add_css_class(hdr_bar, "settings-header-bar");
+    gtk_widget_add_css_class(hdr_bar, "kajo-header-bar");
 
-    self->lbl_app_title = gtk_label_new("🎹 KAJO MOD");
-    gtk_widget_add_css_class(self->lbl_app_title, "settings-header-title");
+    self->lbl_app_title = gtk_label_new("KAJO MOD");
+    gtk_widget_add_css_class(self->lbl_app_title, "kajo-header-title");
     gtk_label_set_xalign(GTK_LABEL(self->lbl_app_title), 0.0f);
     gtk_widget_set_valign(self->lbl_app_title, GTK_ALIGN_CENTER);
     gtk_box_append(GTK_BOX(hdr_bar), self->lbl_app_title);
+
     self->hdr_engine_badge = mod_window_create_badge_label("IDLE", "accent");
     gtk_label_set_max_width_chars(GTK_LABEL(self->hdr_engine_badge), 18);
     gtk_box_append(GTK_BOX(hdr_bar), self->hdr_engine_badge);
@@ -1864,24 +1878,39 @@ build_header_bar(KajoModWindow *self)
     gtk_box_append(GTK_BOX(hdr_bar), hdr_spacer);
 
     GtkWidget *tabs_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
-    gtk_widget_add_css_class(tabs_box, "mod-mode-tabs");
-    self->btn_tab_deck     = create_mode_tab_button(self, "📊 DECK  1", KAJO_MOD_VIEW_DECK);
-    self->btn_tab_playlist = create_mode_tab_button(self, "📋 PLAYLIST [0]  2", KAJO_MOD_VIEW_PLAYLIST);
-    self->btn_tab_library  = create_mode_tab_button(self, "🗂 LIBRARY  3", KAJO_MOD_VIEW_LIBRARY);
-    self->btn_tab_split    = create_mode_tab_button(self, "⬒ SPLIT  4", KAJO_MOD_VIEW_SPLIT);
+    gtk_widget_add_css_class(tabs_box, "kajo-mode-tabs");
+    self->btn_tab_deck     = create_mode_tab_button(self, "DECK  1", KAJO_MOD_VIEW_DECK);
+    self->btn_tab_playlist = create_mode_tab_button(self, "PLAYLIST [0]  2", KAJO_MOD_VIEW_PLAYLIST);
+    self->btn_tab_library  = create_mode_tab_button(self, "LIBRARY  3", KAJO_MOD_VIEW_LIBRARY);
+    self->btn_tab_split    = create_mode_tab_button(self, "SPLIT  4", KAJO_MOD_VIEW_SPLIT);
     gtk_box_append(GTK_BOX(tabs_box), self->btn_tab_deck);
     gtk_box_append(GTK_BOX(tabs_box), self->btn_tab_playlist);
     gtk_box_append(GTK_BOX(tabs_box), self->btn_tab_library);
     gtk_box_append(GTK_BOX(tabs_box), self->btn_tab_split);
     gtk_box_append(GTK_BOX(hdr_bar), tabs_box);
 
-    self->btn_float = mod_window_create_nav_button("🗗 FLOAT / TILE", G_CALLBACK(on_float_tile_clicked), self);
+    GtkWidget *ov_box = NULL;
+    self->btn_overflow = kajo_chrome_overflow_button_new(&ov_box);
+    self->overflow_menu_box = ov_box;
+    gtk_widget_set_visible(self->btn_overflow, FALSE);
+    GtkPopover *ov_pop = gtk_menu_button_get_popover(GTK_MENU_BUTTON(self->btn_overflow));
+    kajo_chrome_overflow_add_item(ov_box, ov_pop, "Add Files...", "Ctrl+O",
+                                  G_CALLBACK(on_overflow_add_files), self);
+    kajo_chrome_overflow_add_item(ov_box, ov_pop, "Add Folder...", "Ctrl+Shift+O",
+                                  G_CALLBACK(on_overflow_add_dir), self);
+    kajo_chrome_overflow_add_item(ov_box, ov_pop, "Toggle Explorer Tree", "Ctrl+B",
+                                  G_CALLBACK(on_overflow_toggle_tree), self);
+    gtk_box_append(GTK_BOX(ov_box), gtk_separator_new(GTK_ORIENTATION_HORIZONTAL));
+    kajo_chrome_overflow_add_item(ov_box, ov_pop, "Mod Settings...", "Ctrl+,",
+                                  G_CALLBACK(on_overflow_settings), self);
+    kajo_chrome_overflow_add_item(ov_box, ov_pop, "Keyboard Shortcuts", "F1",
+                                  G_CALLBACK(on_overflow_shortcuts), self);
+    gtk_box_append(GTK_BOX(hdr_bar), self->btn_overflow);
+
+    self->btn_float = kajo_chrome_float_button_new();
     gtk_box_append(GTK_BOX(hdr_bar), self->btn_float);
 
-    GtkWidget *btn_close = gtk_button_new_with_label("✕");
-    gtk_widget_add_css_class(btn_close, "settings-close-btn");
-    gtk_widget_set_valign(btn_close, GTK_ALIGN_CENTER);
-    g_signal_connect(btn_close, "clicked", G_CALLBACK(on_close_clicked), self);
+    GtkWidget *btn_close = kajo_chrome_close_button_new(GTK_WINDOW(self));
     gtk_box_append(GTK_BOX(hdr_bar), btn_close);
 
     gtk_window_handle_set_child(GTK_WINDOW_HANDLE(win_handle), hdr_bar);
@@ -2012,9 +2041,14 @@ build_persistent_transport_strip(KajoModWindow *self)
 
     GtkWidget *vol_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 5);
     gtk_widget_set_valign(vol_box, GTK_ALIGN_CENTER);
-    self->btn_mute = gtk_button_new_with_label("🔊");
+    self->btn_mute = gtk_button_new();
     gtk_widget_add_css_class(self->btn_mute, "mod-vol-mute");
+    gtk_widget_set_tooltip_text(self->btn_mute, "Mute / Unmute (M)");
     gtk_widget_set_valign(self->btn_mute, GTK_ALIGN_CENTER);
+    self->mute_icon = gtk_image_new_from_icon_name("audio-volume-high-symbolic");
+    gtk_image_set_pixel_size(GTK_IMAGE(self->mute_icon), 14);
+    gtk_widget_set_valign(self->mute_icon, GTK_ALIGN_CENTER);
+    gtk_button_set_child(GTK_BUTTON(self->btn_mute), self->mute_icon);
     g_signal_connect(self->btn_mute, "clicked", G_CALLBACK(on_vol_mute_clicked), self);
 
     self->vol_scale = create_scale_widget(0.0, 100.0, 85.0, "player-volume-scale", 32,
@@ -2248,6 +2282,52 @@ build_deck_view(KajoModWindow *self)
     return deck;
 }
 
+static const KajoShortcutEntry k_mod_shortcuts[] = {
+    { "WINDOW & VIEWS", "Ctrl+Q / Ctrl+W", "Close Window" },
+    { "WINDOW & VIEWS", "Ctrl+1..4 / 1..4", "Switch View (Deck / Playlist / Library / Split)" },
+    { "WINDOW & VIEWS", "Ctrl+B", "Toggle Explorer Folder Tree" },
+    { "WINDOW & VIEWS", "Ctrl+,", "Open Kajo Settings (Mod)" },
+    { "WINDOW & VIEWS", "F1", "Show Keyboard Shortcuts" },
+    { "PLAYBACK & SUBSONGS", "Space", "Play / Pause Toggle" },
+    { "PLAYBACK & SUBSONGS", "[ / ]  or  Ctrl+Left/Right", "Previous / Next Subsong" },
+    { "PLAYBACK & SUBSONGS", "M", "Mute / Unmute Output" },
+    { "LIBRARY EXPLORER", "Alt+Left / Alt+Right", "Back / Forward Folder History" },
+    { "LIBRARY EXPLORER", "Alt+Up / Backspace", "Parent Folder Up" },
+    { "LIBRARY EXPLORER", "Ctrl+R / F5", "Reload Current Library Folder" },
+    { "QUEUE & FILTERING", "Ctrl+O / Ctrl+Shift+O", "Add Files / Add Folder to Queue" },
+    { "QUEUE & FILTERING", "Ctrl+F", "Focus Playlist or Library Filter" },
+    { "QUEUE & FILTERING", "Esc", "Clear Filter / Focus List / Close Drawer" },
+};
+
+void
+mod_window_show_shortcuts_dialog(KajoModWindow *self)
+{
+    if (!self) return;
+    kajo_chrome_show_shortcuts_dialog(
+        GTK_WINDOW(self), "KAJO MOD", k_mod_shortcuts, G_N_ELEMENTS(k_mod_shortcuts)
+    );
+}
+
+static void
+focus_active_filter(KajoModWindow *self)
+{
+    if (!self) return;
+    if (self->view_mode == KAJO_MOD_VIEW_PLAYLIST) {
+        if (self->entry_filter) {
+            gtk_widget_grab_focus(self->entry_filter);
+            gtk_editable_select_region(GTK_EDITABLE(self->entry_filter), 0, -1);
+        }
+        return;
+    }
+    if (self->view_mode == KAJO_MOD_VIEW_DECK) {
+        KajoModViewMode target = (self->effective_width >= 600)
+            ? KAJO_MOD_VIEW_SPLIT
+            : KAJO_MOD_VIEW_LIBRARY;
+        mod_window_set_view_mode(self, target);
+    }
+    mod_library_view_focus_search(self);
+}
+
 static gboolean
 on_key_pressed(GtkEventControllerKey *ctrl G_GNUC_UNUSED,
                guint                  keyval,
@@ -2256,17 +2336,119 @@ on_key_pressed(GtkEventControllerKey *ctrl G_GNUC_UNUSED,
                gpointer               user_data)
 {
     KajoModWindow *self = KAJO_MOD_WINDOW(user_data);
-    GtkWidget *focus = gtk_window_get_focus(GTK_WINDOW(self));
-    if (focus && (GTK_IS_EDITABLE(focus) || gtk_widget_get_ancestor(focus, GTK_TYPE_ENTRY) != NULL))
+    gboolean ctrl_mod  = (state & GDK_CONTROL_MASK) != 0;
+    gboolean shift_mod = (state & GDK_SHIFT_MASK) != 0;
+    gboolean alt_mod   = (state & GDK_ALT_MASK) != 0;
+
+    if (keyval == GDK_KEY_Escape) {
+        if (self->entry_filter) {
+            const char *q = gtk_editable_get_text(GTK_EDITABLE(self->entry_filter));
+            if (q && q[0] != '\0') {
+                gtk_editable_set_text(GTK_EDITABLE(self->entry_filter), "");
+                if (self->pl_listbox)
+                    gtk_widget_grab_focus(self->pl_listbox);
+                return TRUE;
+            }
+            GtkWidget *focus = gtk_window_get_focus(GTK_WINDOW(self));
+            if (focus && (focus == self->entry_filter ||
+                          gtk_widget_is_ancestor(focus, self->entry_filter))) {
+                if (self->pl_listbox)
+                    gtk_widget_grab_focus(self->pl_listbox);
+                return TRUE;
+            }
+        }
+        if (mod_library_view_handle_escape(self))
+            return TRUE;
+        return FALSE;
+    }
+
+    if (!ctrl_mod && !alt_mod && !shift_mod && keyval == GDK_KEY_F1) {
+        mod_window_show_shortcuts_dialog(self);
+        return TRUE;
+    }
+
+    if (ctrl_mod && !shift_mod && !alt_mod &&
+        (keyval == GDK_KEY_q || keyval == GDK_KEY_Q ||
+         keyval == GDK_KEY_w || keyval == GDK_KEY_W)) {
+        gtk_window_close(GTK_WINDOW(self));
+        return TRUE;
+    }
+    if (ctrl_mod && !shift_mod && !alt_mod && (keyval == GDK_KEY_f || keyval == GDK_KEY_F)) {
+        focus_active_filter(self);
+        return TRUE;
+    }
+    if (ctrl_mod && !shift_mod && !alt_mod && (keyval == GDK_KEY_b || keyval == GDK_KEY_B)) {
+        toggle_explorer_tree_smart(self);
+        return TRUE;
+    }
+    if (ctrl_mod && !shift_mod && !alt_mod && (keyval == GDK_KEY_o || keyval == GDK_KEY_O)) {
+        mod_window_request_add_files(self);
+        return TRUE;
+    }
+    if (ctrl_mod && shift_mod && !alt_mod && (keyval == GDK_KEY_o || keyval == GDK_KEY_O)) {
+        mod_window_request_add_dir(self);
+        return TRUE;
+    }
+    if (ctrl_mod && !shift_mod && !alt_mod && keyval == GDK_KEY_comma) {
+        kajo_chrome_open_settings("mod");
+        return TRUE;
+    }
+    if (ctrl_mod && !shift_mod && !alt_mod && keyval == GDK_KEY_1) {
+        mod_window_set_view_mode(self, KAJO_MOD_VIEW_DECK);
+        return TRUE;
+    }
+    if (ctrl_mod && !shift_mod && !alt_mod && keyval == GDK_KEY_2) {
+        mod_window_set_view_mode(self, KAJO_MOD_VIEW_PLAYLIST);
+        return TRUE;
+    }
+    if (ctrl_mod && !shift_mod && !alt_mod && keyval == GDK_KEY_3) {
+        mod_window_set_view_mode(self, KAJO_MOD_VIEW_LIBRARY);
+        return TRUE;
+    }
+    if (ctrl_mod && !shift_mod && !alt_mod && keyval == GDK_KEY_4) {
+        mod_window_set_view_mode(self, KAJO_MOD_VIEW_SPLIT);
+        return TRUE;
+    }
+    if ((ctrl_mod && !shift_mod && !alt_mod && (keyval == GDK_KEY_r || keyval == GDK_KEY_R)) ||
+        (!ctrl_mod && !alt_mod && keyval == GDK_KEY_F5)) {
+        mod_library_view_reload_current(self);
+        return TRUE;
+    }
+    if (alt_mod && !ctrl_mod && keyval == GDK_KEY_Left) {
+        return mod_library_view_go_back(self);
+    }
+    if (alt_mod && !ctrl_mod && keyval == GDK_KEY_Right) {
+        return mod_library_view_go_forward(self);
+    }
+    if (alt_mod && !ctrl_mod && keyval == GDK_KEY_Up) {
+        return mod_library_view_go_up(self);
+    }
+    if (ctrl_mod && !alt_mod && keyval == GDK_KEY_Left) {
+        on_sub_prev_clicked(NULL, self);
+        return TRUE;
+    }
+    if (ctrl_mod && !alt_mod && keyval == GDK_KEY_Right) {
+        on_sub_next_clicked(NULL, self);
+        return TRUE;
+    }
+
+    if (kajo_chrome_is_text_input_focused(GTK_WINDOW(self)))
         return FALSE;
 
-    if (keyval == GDK_KEY_1) { mod_window_set_view_mode(self, KAJO_MOD_VIEW_DECK);     return TRUE; }
-    if (keyval == GDK_KEY_2) { mod_window_set_view_mode(self, KAJO_MOD_VIEW_PLAYLIST); return TRUE; }
-    if (keyval == GDK_KEY_3) { mod_window_set_view_mode(self, KAJO_MOD_VIEW_LIBRARY);  return TRUE; }
-    if (keyval == GDK_KEY_4) { mod_window_set_view_mode(self, KAJO_MOD_VIEW_SPLIT);    return TRUE; }
-    if (keyval == GDK_KEY_space) { on_play_toggle_clicked(NULL, self); return TRUE; }
-    if ((state & GDK_ALT_MASK) && keyval == GDK_KEY_Left)  { on_sub_prev_clicked(NULL, self); return TRUE; }
-    if ((state & GDK_ALT_MASK) && keyval == GDK_KEY_Right) { on_sub_next_clicked(NULL, self); return TRUE; }
+    if (!ctrl_mod && !alt_mod) {
+        if (keyval == GDK_KEY_1) { mod_window_set_view_mode(self, KAJO_MOD_VIEW_DECK);     return TRUE; }
+        if (keyval == GDK_KEY_2) { mod_window_set_view_mode(self, KAJO_MOD_VIEW_PLAYLIST); return TRUE; }
+        if (keyval == GDK_KEY_3) { mod_window_set_view_mode(self, KAJO_MOD_VIEW_LIBRARY);  return TRUE; }
+        if (keyval == GDK_KEY_4) { mod_window_set_view_mode(self, KAJO_MOD_VIEW_SPLIT);    return TRUE; }
+        if (keyval == GDK_KEY_space) { on_play_toggle_clicked(NULL, self); return TRUE; }
+        if (keyval == GDK_KEY_bracketleft)  { on_sub_prev_clicked(NULL, self); return TRUE; }
+        if (keyval == GDK_KEY_bracketright) { on_sub_next_clicked(NULL, self); return TRUE; }
+        if (keyval == GDK_KEY_m || keyval == GDK_KEY_M) { on_vol_mute_clicked(NULL, self); return TRUE; }
+        if (keyval == GDK_KEY_BackSpace &&
+            (self->view_mode == KAJO_MOD_VIEW_LIBRARY || self->view_mode == KAJO_MOD_VIEW_SPLIT)) {
+            return mod_library_view_go_up(self);
+        }
+    }
     return FALSE;
 }
 
@@ -2274,6 +2456,10 @@ static void
 kajo_mod_window_dispose(GObject *object)
 {
     KajoModWindow *self = KAJO_MOD_WINDOW(object);
+    if (self->responsive_ctrl) {
+        kajo_responsive_detach(self->responsive_ctrl);
+        self->responsive_ctrl = NULL;
+    }
     if (self->scan_cancellable) {
         g_cancellable_cancel(self->scan_cancellable);
         g_clear_object(&self->scan_cancellable);
@@ -2324,6 +2510,7 @@ kajo_mod_window_init(KajoModWindow *self)
     self->playing             = FALSE;
     self->stopped             = TRUE;
     self->sim_col_width       = 0;
+    self->col_tier            = KAJO_COL_L;
     self->effective_width     = 1070;
     self->view_mode           = KAJO_MOD_VIEW_SPLIT;
     self->preferred_non_split = KAJO_MOD_VIEW_LIBRARY;
@@ -2332,10 +2519,8 @@ kajo_mod_window_init(KajoModWindow *self)
         NULL, KAJO_CONFIG_DOMAIN_MOD, on_mod_config_changed,
         mod_window_weak_ref_new(self), mod_window_weak_ref_free);
 
-    gtk_window_set_decorated(GTK_WINDOW(self), FALSE);
     gtk_window_set_title(GTK_WINDOW(self), "Kajo Mod");
-    gtk_widget_add_css_class(GTK_WIDGET(self), "shell-settings-window");
-    gtk_widget_add_css_class(GTK_WIDGET(self), "shell-mod-window");
+    kajo_chrome_window_init(GTK_WINDOW(self), "shell-mod-window");
 
     self->root_vbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
     gtk_window_set_child(GTK_WINDOW(self), self->root_vbox);
@@ -2382,6 +2567,7 @@ kajo_mod_window_init(KajoModWindow *self)
 
     /* 4. Slim Status Bar */
     GtkWidget *status_bar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    gtk_widget_add_css_class(status_bar, "kajo-status-bar");
     gtk_widget_add_css_class(status_bar, "mod-status-bar");
     mod_window_append_row_label(status_bar, "● PW 48kHz/S16 │", "mod-pw-dot", -1, 0.0f, FALSE);
 
@@ -2394,23 +2580,30 @@ kajo_mod_window_init(KajoModWindow *self)
 
     self->bdg_mode = mod_window_create_badge_label("IDLE", NULL);
     gtk_box_append(GTK_BOX(status_bar), self->bdg_mode);
-    self->lbl_status_hint = gtk_label_new("1:DECK 2:PL 3:LIB 4:SPLIT  SPACE:PLAY  ALT+◀/▶:SUB");
+    self->lbl_status_hint = gtk_label_new("1-4:VIEW  SPACE:PLAY  [/]:SUB  ALT+←/→:HIST  CTRL+F:FILTER  F1:KEYS");
     gtk_label_set_xalign(GTK_LABEL(self->lbl_status_hint), 1.0f);
     gtk_widget_set_valign(self->lbl_status_hint, GTK_ALIGN_CENTER);
     gtk_box_append(GTK_BOX(status_bar), self->lbl_status_hint);
     gtk_box_append(GTK_BOX(self->root_vbox), status_bar);
 
     GtkEventController *key_ctrl = gtk_event_controller_key_new();
+    gtk_event_controller_set_propagation_phase(key_ctrl, GTK_PHASE_CAPTURE);
     g_signal_connect(key_ctrl, "key-pressed", G_CALLBACK(on_key_pressed), self);
     gtk_widget_add_controller(GTK_WIDGET(self), key_ctrl);
 
-    g_signal_connect(self, "realize", G_CALLBACK(on_window_realize), NULL);
     g_signal_connect(self, "map",     G_CALLBACK(on_window_map),     NULL);
     g_signal_connect(self, "unmap",   G_CALLBACK(on_window_unmap),   NULL);
+
+    self->responsive_ctrl = kajo_responsive_attach(
+        GTK_WINDOW(self), KAJO_FOOTPRINT_A, on_mod_responsive_tier, self
+    );
+    kajo_responsive_bind_float_button(self->responsive_ctrl, self->btn_float);
+    kajo_responsive_bind_title_label(self->responsive_ctrl, self->lbl_app_title, "KAJO MOD", "KAJO MOD", "MOD");
 
     mod_window_reset_ui_to_idle(self);
     mod_playlist_view_rebuild(self);
     apply_view_mode_internal(self, KAJO_MOD_VIEW_SPLIT, FALSE);
+    kajo_responsive_sync(self->responsive_ctrl);
 }
 
 static void
@@ -2423,14 +2616,15 @@ kajo_mod_window_class_init(KajoModWindowClass *klass)
 KajoModWindow *
 kajo_mod_window_new(GtkApplication *app, int initial_width, int initial_height)
 {
-    int w = (initial_width >= 480) ? initial_width : 1070;
-    int h = (initial_height >= 480) ? initial_height : 856;
+    int w = (initial_width >= 460) ? initial_width : 1070;
+    int h = (initial_height >= 460) ? initial_height : 856;
 
     KajoModWindow *self = g_object_new(KAJO_TYPE_MOD_WINDOW,
                                        "application", app,
                                        "default-width", w,
                                        "default-height", h,
                                        NULL);
-    apply_responsive_layout(self, w);
+    if (self->responsive_ctrl)
+        kajo_responsive_sync(self->responsive_ctrl);
     return self;
 }

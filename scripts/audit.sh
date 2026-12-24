@@ -9,6 +9,7 @@
 #   scripts/audit.sh blocking   synchronous subprocess / D-Bus calls (UI-thread risks)
 #   scripts/audit.sh lifetimes  async calls that pass a raw pointer with no cancellable
 #   scripts/audit.sh colors     raw hex colours in style.css that should be tokens
+#   scripts/audit.sh design     design-system manifest/GResource parity, radius invariant & drift report
 #   scripts/audit.sh comp       kajo-comp rules (spec §7.2/§7.3): no assert/abort/blocking calls in
 #                               src/comp, no wlroots/Vulkan/GLib in src/comp/core. Exits 1 on violation.
 #   scripts/audit.sh all
@@ -168,6 +169,120 @@ cmd_comp() {
     return "$bad"
 }
 
+cmd_design() {
+    python3 - <<'EOF'
+import pathlib, re, sys
+
+bad = 0
+print("== 1. Manifest vs GResource parity (style.css vs resources.gresource.xml)")
+style_txt = pathlib.Path("data/defaults/style.css").read_text()
+gres_txt = pathlib.Path("data/resources.gresource.xml").read_text()
+imports = re.findall(r'@import\s+url\("([^"]+)"\)', style_txt)
+missing = [p for p in imports if f"defaults/{p}" not in gres_txt]
+if missing:
+    for p in missing:
+        print(f"FAIL: missing from data/resources.gresource.xml: defaults/{p}")
+    bad = 1
+else:
+    print(f"ok ({len(imports)} imported stylesheets registered)")
+
+print("== 2. Zero-radius invariant (border-radius != 0px outside .osk-key)")
+css_files = sorted(pathlib.Path("data/defaults/styles").glob("*.css"))
+rad_bad = []
+for f in css_files:
+    lines = f.read_text().splitlines()
+    for idx, line in enumerate(lines, 1):
+        m = re.search(r'border-radius:\s*([^;]+);', line)
+        if not m:
+            continue
+        val = m.group(1).strip()
+        if val in ("0px", "0"):
+            continue
+        ctx = "\n".join(lines[max(0, idx - 6):idx])
+        if ".osk-key" in ctx and val == "3px":
+            continue
+        rad_bad.append(f"{f}:{idx}: border-radius: {val}")
+if rad_bad:
+    for item in rad_bad:
+        print(f"FAIL: {item}")
+    bad = 1
+else:
+    print("ok (all rules 0px except .osk-key 3px)")
+
+print("== 3. Token, Cross-Engine, Chrome & Shortcut Conformance")
+hex_bad = []
+for f in css_files:
+    if f.name == "00-tokens.css":
+        continue
+    cnt = sum(
+        len(re.findall(r'#[0-9a-fA-F]{3,8}\b', ln))
+        for ln in f.read_text().splitlines()
+        if not ln.lstrip().startswith("@define-color")
+    )
+    if cnt:
+        hex_bad.append(f"{f}: {cnt} raw hex literal(s)")
+if hex_bad:
+    for item in hex_bad:
+        print(f"FAIL: {item}")
+    bad = 1
+else:
+    print("ok (0 raw hex literals outside 00-tokens.css)")
+
+tok_txt = pathlib.Path("data/defaults/styles/00-tokens.css").read_text()
+gtk_tokens = dict(re.findall(r'@define-color\s+([\w-]+)\s+(#[0-9a-fA-F]{6})\s*;', tok_txt))
+cef_txt = pathlib.Path("src/web_cef/cef_chrome_state.cc").read_text()
+cef_tokens = dict(re.findall(r'--([\w-]+):\s*(#[0-9a-fA-F]{6})\s*;', cef_txt))
+diffs = []
+for k in sorted(set(gtk_tokens) & set(cef_tokens)):
+    if gtk_tokens[k].lower() != cef_tokens[k].lower():
+        diffs.append(f"  {k}: GTK={gtk_tokens[k]} vs web_cef={cef_tokens[k]}")
+if diffs:
+    print(f"FAIL: kajo-web token divergences vs 00-tokens.css ({len(diffs)}):")
+    for d in diffs:
+        print(d)
+    bad = 1
+else:
+    print("ok (0 kajo-web token divergences vs 00-tokens.css)")
+
+ov_bad = []
+for f in css_files:
+    txt = f.read_text()
+    btop3 = len(re.findall(r'border-top:\s*3px', txt))
+    close_ov = len(re.findall(r'\.settings-close-btn', txt)) if f.name != "30-settings.css" else 0
+    if btop3 or close_ov:
+        ov_bad.append(f"{f.name}: border-top-3px={btop3}, close-btn-override={close_ov}")
+if ov_bad:
+    for item in ov_bad:
+        print(f"FAIL: deprecated override in {item}")
+    bad = 1
+else:
+    print("ok (0 deprecated border-top-3px or close-btn overrides)")
+
+apps = {
+    "files":    "src/files/files_window_keys.c",
+    "settings": "src/settings/settings_window.c",
+    "viewer":   "src/viewer/viewer_window.c",
+    "player":   "src/player/player_window.c",
+    "mod":      "src/mod/mod_window.c",
+    "ide":      "src/ide/ide_window.c",
+    "amiga":    "src/amiga/amiga_window.c",
+}
+print("app global shortcut conformance (Ctrl+Q / Ctrl+F / Ctrl+B):")
+for app, path in apps.items():
+    p = pathlib.Path(path)
+    t = p.read_text() if p.exists() else ""
+    has_q = "GDK_KEY_q" in t or "GDK_KEY_Q" in t
+    has_f = "GDK_KEY_f" in t or "GDK_KEY_F" in t
+    has_b = "GDK_KEY_b" in t or "GDK_KEY_B" in t
+    status = "ok" if (has_q and has_f and has_b) else "FAIL"
+    print(f"  {app:8s}: [{status}] Ctrl+Q={'yes' if has_q else 'NO ':3s}  Ctrl+F={'yes' if has_f else 'NO ':3s}  Ctrl+B={'yes' if has_b else 'NO ':3s}")
+    if status != "ok":
+        bad = 1
+
+sys.exit(bad)
+EOF
+}
+
 case "${1:-all}" in
     warnings)  cmd_warnings ;;
     tidy)      cmd_tidy ;;
@@ -176,7 +291,8 @@ case "${1:-all}" in
     blocking)  cmd_blocking ;;
     lifetimes) cmd_lifetimes ;;
     colors)    cmd_colors ;;
+    design)    cmd_design ;;
     comp)      cmd_comp ;;
-    all)       cmd_sizes; cmd_dups; cmd_blocking; cmd_lifetimes; cmd_colors; cmd_comp; cmd_warnings; cmd_tidy ;;
+    all)       cmd_sizes; cmd_dups; cmd_blocking; cmd_lifetimes; cmd_colors; cmd_design; cmd_comp; cmd_warnings; cmd_tidy ;;
     *) sed -n '2,17p' "$0"; exit 2 ;;
 esac

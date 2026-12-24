@@ -342,7 +342,7 @@ void KajoBrowserWindow::UpdateWindowBorderColor() {
     return;
   }
   if (profile_border_accent_) {
-    const std::string& hex = cfg_.private_mode ? std::string("#b146c2")
+    const std::string& hex = cfg_.private_mode ? std::string("#b4009e")
                                                : (!profile_accent_.empty() ? profile_accent_ : accent_color_);
     window_->SetBackgroundColor(ParseHexColorArgb(hex, CefColorSetARGB(255, 0x00, 0x78, 0xd4)));
   } else {
@@ -355,7 +355,7 @@ void KajoBrowserWindow::ApplyColorSchemeToContext() {
   const cef_color_variant_t variant =
       ResolveWebColorSchemeVariant(color_scheme_, kajo_theme_is_light_);
   const cef_color_t tint = ParseHexColorArgb(
-      cfg_.private_mode ? "#b146c2" : profile_accent_,
+      cfg_.private_mode ? "#b4009e" : profile_accent_,
       CefColorSetARGB(255, 0x00, 0x78, 0xd4));
   request_context_->SetChromeColorScheme(variant, tint);
 }
@@ -545,7 +545,7 @@ void KajoBrowserWindow::OnWindowCreated(CefRefPtr<CefWindow> window) {
 
   body_panel_ = CefPanel::CreatePanel(nullptr);
   rail_spacer_ = CefPanel::CreatePanel(panel_delegate_);
-  rail_spacer_->SetBackgroundColor(CefColorSetARGB(255, 0x11, 0x11, 0x11));
+  rail_spacer_->SetBackgroundColor(CefColorSetARGB(255, 0x14, 0x14, 0x14));
   content_panel_ = CefPanel::CreatePanel(nullptr);
   content_panel_->SetToFillLayout();
   content_panel_->SetBackgroundColor(CefColorSetARGB(255, 0x14, 0x14, 0x14));
@@ -568,11 +568,13 @@ void KajoBrowserWindow::OnWindowCreated(CefRefPtr<CefWindow> window) {
   window_->SetAccelerator(ACCEL_NEW_TAB, 'T', false, true, false, false);
   window_->SetAccelerator(ACCEL_REOPEN_TAB, 'T', true, true, false, false);
   window_->SetAccelerator(ACCEL_CLOSE_TAB, 'W', false, true, false, false);
+  window_->SetAccelerator(ACCEL_QUIT, 'Q', false, true, false, false);
   window_->SetAccelerator(ACCEL_FOCUS_OMNIBAR, 'L', false, true, false, false);
   window_->SetAccelerator(ACCEL_FOCUS_OMNIBAR, 'D', false, false, true, false);
   window_->SetAccelerator(ACCEL_TOGGLE_TOPBAR, 'U', true, true, false, false);
   window_->SetAccelerator(ACCEL_PRIVATE_WINDOW, 'N', true, true, false, false);
   window_->SetAccelerator(ACCEL_SETTINGS, 0xBC /*VK_OEM_COMMA*/, false, true, false, false);
+  window_->SetAccelerator(ACCEL_PALETTE, 0x70 /*F1*/, false, false, false, false);
   window_->SetAccelerator(ACCEL_FULLSCREEN, 0x7A /*F11*/, false, false, false, false);
   window_->SetAccelerator(ACCEL_DEVTOOLS, 0x7B /*F12*/, false, false, false, false);
 

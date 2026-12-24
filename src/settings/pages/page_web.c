@@ -478,7 +478,8 @@ build_page_web(void)
         "Tint the 1px Metro window frame using each profile's accent color", self->sw_profile_border));
 
     GtkWidget *btn_perms = gtk_button_new_with_label("OPEN PERMISSIONS");
-    gtk_widget_add_css_class(btn_perms, "files-nav-btn");
+    gtk_widget_add_css_class(btn_perms, "flat");
+    gtk_widget_add_css_class(btn_perms, "kajo-tool-btn");
     gtk_widget_set_valign(btn_perms, GTK_ALIGN_CENTER);
     g_object_set_data(G_OBJECT(btn_perms), "kajo-url", "kajo://permissions");
     g_signal_connect(btn_perms, "clicked", G_CALLBACK(on_open_kajo_page_clicked), NULL);
@@ -486,7 +487,8 @@ build_page_web(void)
         "Review or revoke saved Camera, Mic, Notifications & Location grants", btn_perms));
 
     GtkWidget *btn_dl_view = gtk_button_new_with_label("OPEN DOWNLOADS");
-    gtk_widget_add_css_class(btn_dl_view, "files-nav-btn");
+    gtk_widget_add_css_class(btn_dl_view, "flat");
+    gtk_widget_add_css_class(btn_dl_view, "kajo-tool-btn");
     gtk_widget_set_valign(btn_dl_view, GTK_ALIGN_CENTER);
     g_object_set_data(G_OBJECT(btn_dl_view), "kajo-url", "kajo://downloads");
     g_signal_connect(btn_dl_view, "clicked", G_CALLBACK(on_open_kajo_page_clicked), NULL);
@@ -494,7 +496,8 @@ build_page_web(void)
         "Open persistent download history in kajo://downloads", btn_dl_view));
 
     GtkWidget *btn_ab_view = gtk_button_new_with_label("OPEN ADBLOCK");
-    gtk_widget_add_css_class(btn_ab_view, "files-nav-btn");
+    gtk_widget_add_css_class(btn_ab_view, "flat");
+    gtk_widget_add_css_class(btn_ab_view, "kajo-tool-btn");
     gtk_widget_set_valign(btn_ab_view, GTK_ALIGN_CENTER);
     g_object_set_data(G_OBJECT(btn_ab_view), "kajo-url", "kajo://adblock");
     g_signal_connect(btn_ab_view, "clicked", G_CALLBACK(on_open_kajo_page_clicked), NULL);

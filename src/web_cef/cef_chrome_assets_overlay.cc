@@ -12,50 +12,50 @@ const char* const kOverlayHtml = R"KAJO(<!doctype html>
     width: 100vw;
     height: 100vh;
     overflow: hidden;
-    background: var(--metro-surface-1);
+    background: var(--metro-surface-bg);
     border: 1px solid var(--metro-accent);
   }
   body {
     width: 100%;
     height: 100%;
     overflow: hidden;
-    background: var(--metro-surface-1);
+    background: var(--metro-surface-bg);
   }
   .panel {
     width: 100%;
     height: 100%;
     display: flex;
     flex-direction: column;
-    background: var(--metro-surface-1);
+    background: var(--metro-surface-bg);
   }
   .hdr {
     display: flex;
     align-items: center;
     justify-content: space-between;
     padding: 8px 12px;
-    background: var(--metro-surface-0);
+    background: var(--metro-surface-3);
     border-bottom: 1px solid var(--metro-border);
     font-size: var(--metro-heading-size);
     letter-spacing: 0.7px;
     text-transform: uppercase;
   }
-  .hdr-title { color: #ffffff; font-weight: 600; }
+  .hdr-title { color: var(--metro-fg-primary); font-weight: 600; }
   .xbtn {
-    background: var(--metro-surface-2);
-    border: 1px solid var(--metro-border);
-    color: var(--metro-fg);
+    background: transparent;
+    border: 1px solid transparent;
+    color: var(--metro-fg-secondary);
     padding: 4px 10px;
     cursor: pointer;
     font-size: var(--metro-badge-size);
   }
-  .xbtn:hover { background: var(--metro-urgent); border-color: var(--metro-urgent); }
+  .xbtn:hover { background: var(--metro-urgent); border-color: var(--metro-urgent); color: var(--metro-fg-primary); }
   .search-box {
     width: 100%;
     padding: 9px 12px;
-    background: #0d0d0d;
+    background: var(--metro-surface-1);
     border: none;
     border-bottom: 1px solid var(--metro-border-strong);
-    color: #ffffff;
+    color: var(--metro-fg-primary);
     font-size: var(--metro-font-size);
   }
   .list {
@@ -71,7 +71,7 @@ const char* const kOverlayHtml = R"KAJO(<!doctype html>
     padding: 8px 10px;
     border-left: 3px solid transparent;
     cursor: pointer;
-    border-bottom: 1px solid #1e1e1e;
+    border-bottom: 1px solid var(--metro-border-subtle);
   }
   .item:hover, .item.sel {
     background: var(--metro-surface-3);
@@ -107,19 +107,19 @@ const char* const kOverlayHtml = R"KAJO(<!doctype html>
     gap: 6px;
     padding: 8px 10px;
     border-top: 1px solid var(--metro-border);
-    background: var(--metro-surface-0);
+    background: var(--metro-surface-3);
     flex-wrap: wrap;
   }
   .btn {
     padding: 5px 10px;
-    background: var(--metro-surface-2);
+    background: var(--metro-surface-4);
     border: 1px solid var(--metro-border-strong);
     color: var(--metro-fg);
     cursor: pointer;
     font-size: var(--metro-sub-size);
   }
-  .btn:hover { background: var(--metro-surface-4); border-color: var(--metro-accent); }
-  .btn.primary { background: var(--metro-accent); border-color: var(--metro-accent); color: #ffffff; }
+  .btn:hover { background: var(--metro-surface-hover); border-color: var(--metro-accent); }
+  .btn.primary { background: var(--metro-accent); border-color: var(--metro-accent); color: var(--metro-fg-primary); }
   .find-bar {
     display: flex;
     align-items: center;
@@ -130,9 +130,9 @@ const char* const kOverlayHtml = R"KAJO(<!doctype html>
   .find-input {
     flex: 1;
     padding: 6px 10px;
-    background: #0d0d0d;
+    background: var(--metro-surface-1);
     border: 1px solid var(--metro-border-strong);
-    color: #ffffff;
+    color: var(--metro-fg-primary);
     font-size: var(--metro-font-size);
   }
   .find-input:focus { border-color: var(--metro-accent); }
@@ -173,9 +173,9 @@ const char* const kOverlayHtml = R"KAJO(<!doctype html>
   .form-inp {
     width: 100%;
     padding: 6px 10px;
-    background: #0d0d0d;
+    background: var(--metro-surface-1);
     border: 1px solid var(--metro-border-strong);
-    color: #ffffff;
+    color: var(--metro-fg-primary);
     font-size: var(--metro-font-size);
   }
   .form-inp:focus { border-color: var(--metro-accent); }
@@ -233,7 +233,7 @@ function renderHeader(title) {
 
 window.__kajoApply = (s) => {
   const ds = document.documentElement.style;
-  const acc = s.private_mode ? '#b146c2' : (s.profile_accent || s.accent_color || '#0078d4');
+  const acc = s.private_mode ? '#b4009e' : (s.profile_accent || s.accent_color || '#0078d4');
   ds.setProperty('--metro-accent', acc);
   if (s.accent_color) ds.setProperty('--metro-theme-accent', s.accent_color);
   if (s.ui_font_family) ds.setProperty('--metro-font', '"' + s.ui_font_family + '", "Fira Code", monospace');
@@ -309,7 +309,7 @@ window.__kajoApply = (s) => {
     let searchEl = root.querySelector('#searchEl');
     if (modeChanged || !listEl) {
       root.innerHTML = '';
-      root.appendChild(renderHeader('⌘ COMMAND & TAB PALETTE'));
+      root.appendChild(renderHeader('⌘ COMMAND & SHORTCUTS PALETTE (CTRL+K / F1)'));
       searchEl = document.createElement('input');
       searchEl.id = 'searchEl';
       searchEl.className = 'search-box';
@@ -540,7 +540,7 @@ window.__kajoApply = (s) => {
       errBox.style.cssText = 'margin:0 8px 6px 8px;padding:8px 10px;border-left:3px solid var(--metro-urgent);';
       const et = document.createElement('div');
       et.className = 'item-sub';
-      et.style.color = '#ff8a8a';
+      et.style.color = 'var(--metro-urgent-text)';
       et.textContent = 'yt-dlp: ' + s.ytdlp_probe_error;
       errBox.appendChild(et);
       root.appendChild(errBox);
@@ -850,7 +850,7 @@ window.__kajoApply = (s) => {
     thRow.style.cssText = 'display:flex;gap:6px;align-items:center;';
     const sw = document.createElement('span');
     sw.id = 'appThemeSwatch';
-    sw.style.cssText = 'width:26px;height:26px;border:1px solid #3c3c3c;display:inline-block;flex-shrink:0;';
+    sw.style.cssText = 'width:26px;height:26px;border:1px solid var(--metro-border-strong);display:inline-block;flex-shrink:0;';
     sw.style.background = d.theme_color || '#0078d4';
     const thInp = document.createElement('input');
     thInp.id = 'appThemeInp';
@@ -1001,7 +1001,7 @@ window.__kajoApply = (s) => {
     const inp = document.createElement('input');
     inp.id = 'newProfileInp';
     inp.placeholder = 'New profile name...';
-    inp.style.cssText = 'flex:1;padding:4px 8px;background:#0d0d0d;border:1px solid var(--metro-border-strong);';
+    inp.style.cssText = 'flex:1;padding:4px 8px;background:var(--metro-surface-1);border:1px solid var(--metro-border-strong);';
     const bAdd = document.createElement('button');
     bAdd.className = 'btn';
     bAdd.textContent = '+ Create';
@@ -1162,7 +1162,7 @@ window.__kajoApply = (s) => {
     hEl.className = 'item-title';
     hEl.textContent = 'Connection to ' + (c.host || 'site') + ' is not private';
     const errEl = document.createElement('div');
-    errEl.style.cssText = 'color:#ff99a4;font-size:var(--metro-sub-size);word-break:break-word;';
+    errEl.style.cssText = 'color:var(--metro-urgent-text);font-size:var(--metro-sub-size);word-break:break-word;';
     errEl.textContent = c.error_label || ('SSL error ' + (c.error_code || ''));
     const urlEl = document.createElement('div');
     urlEl.className = 'item-sub';

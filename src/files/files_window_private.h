@@ -12,6 +12,7 @@
 #include "files_quicklook.h"
 #include "files_thumb_cache.h"
 #include "../compositor/compositor.h"
+#include "../common/kajo_chrome.h"
 #include <gio/gdesktopappinfo.h>
 #include <math.h>
 #include <string.h>
@@ -33,7 +34,6 @@ struct _KajoFilesWindow {
     /* Blueprint Template Children */
     GtkOverlay *root_overlay;
     GtkWidget *header_bar;
-    GtkWidget *header_sub_bar;
     GtkWidget *btn_sidebar_toggle;
     GtkWidget *title_label;
     GtkWidget *btn_back;
@@ -45,10 +45,14 @@ struct _KajoFilesWindow {
     GtkWidget *breadcrumb_box;
     GtkWidget *btn_edit_uri;
     GtkWidget *uri_entry;
-    GtkWidget *search_entry;
+    GtkWidget *btn_search_toggle;
+    GtkWidget *view_seg_box;
     GtkWidget *btn_view_grid;
     GtkWidget *btn_view_list;
     GtkWidget *btn_inspector;
+    GtkWidget *btn_overflow;
+    GtkPopover *overflow_popover;
+    GtkWidget *overflow_menu_box;
     GtkWidget *btn_float;
     GtkWidget *btn_close;
 
@@ -68,8 +72,17 @@ struct _KajoFilesWindow {
     GtkWidget *btn_sort_folders_first;
     GtkWidget *btn_terminal;
 
+    GtkWidget *search_bar_revealer;
+    GtkWidget *search_bar_box;
+    GtkWidget *search_entry;
+    GtkWidget *btn_scope_folder;
+    GtkWidget *btn_scope_recursive;
+    GtkWidget *search_count_badge;
+    GtkWidget *btn_search_close;
+
     GtkWidget *sidebar_vbox;
     GtkListBox *sidebar_list;
+    GtkWidget *content_vbox;
     GtkWidget *auth_banner_revealer;
     GtkWidget *connect_banner_revealer;
     GtkWidget *trash_banner_revealer;
@@ -134,8 +147,10 @@ struct _KajoFilesWindow {
     GtkWidget *ctx_btn_bg_paste;
     GtkWidget *ctx_btn_bg_pin;
     GtkWidget *ctx_ow_mime_lbl;
+    GtkWidget *ctx_ow_search_entry;
     GtkWidget *ctx_ow_list_box;
     GtkWidget *ctx_ow_default_btn;
+    KajoFileItem *ctx_ow_item;
     gboolean open_with_set_default;
 
     /* Breadcrumb Subfolder Jump Popover */
@@ -149,9 +164,12 @@ struct _KajoFilesWindow {
     guint breadcrumb_scroll_idle_id;
 
     /* Subsystems */
-    KajoFilesSidebar    *sidebar;
-    KajoQuickLook       *quicklook;
-    KajoFilesThumbCache *thumb_cache;
+    KajoFilesSidebar         *sidebar;
+    KajoQuickLook            *quicklook;
+    KajoFilesThumbCache      *thumb_cache;
+    KajoResponsiveController *responsive_ctrl;
+    KajoResponsivePaneState   sidebar_pane;
+    KajoResponsivePaneState   inspector_pane;
 
     /* State */
     GFile *current_dir;
@@ -201,6 +219,17 @@ struct _KajoFilesWindow {
     gboolean header_compact;
     gboolean is_narrow;
     gboolean has_fs_usage;
+    KajoColTier col_tier;
+
+    /* Search & Recursive Subfolder Walk */
+    gboolean      search_recursive;
+    gboolean      search_in_flight;
+    gboolean      search_truncated;
+    gboolean      suppress_search_toggle;
+    GCancellable *search_cancel;
+    guint64       search_gen;
+    guint         search_debounce_id;
+    GPtrArray    *search_results; /* KajoFileItem* */
 };
 
 
@@ -259,7 +288,16 @@ gboolean   files_window_dnd_execute_drop(GPtrArray *files, GFile *dest_dir, GdkD
 /* Mounts a disk image via UDisks2 and navigates into it; `fallback_to_archive` (ISO only) browses
  * it as archive:// when mounting is not possible. */
 void       files_window_open_disk_image(KajoFilesWindow *self, GFile *image, gboolean fallback_to_archive);
-void       files_window_set_view_mode(KajoFilesWindow *self, KajoFileViewMode mode);
+void     files_window_set_view_mode(KajoFilesWindow *self, KajoFileViewMode mode);
+void     files_window_toggle_sidebar(KajoFilesWindow *self);
+void     files_window_open_search(KajoFilesWindow *self, gboolean recursive);
+void     files_window_close_search(KajoFilesWindow *self);
+void     files_window_set_search_scope(KajoFilesWindow *self, gboolean recursive);
+void     files_window_reset_search_for_nav(KajoFilesWindow *self);
+void     files_window_focus_active_view(KajoFilesWindow *self);
+void     files_window_sync_type_column_header(KajoFilesWindow *self);
+void     files_window_update_sort_button_label(KajoFilesWindow *self);
+void     files_window_show_shortcuts_dialog(KajoFilesWindow *self);
 
 /* Defined in files_window_keys.c */
 gboolean files_window_on_key_pressed(GtkEventControllerKey *controller, guint keyval, guint keycode,

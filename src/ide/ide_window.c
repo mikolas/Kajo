@@ -219,7 +219,13 @@ void ide_window_apply_config(KajoIdeWindow *self) {
 
   if (self->source_map && self->md_split_container &&
       !gtk_widget_get_visible(self->md_split_container)) {
-    gtk_widget_set_visible(self->source_map, self->config_minimap_enabled);
+    self->map_pane_state.user_visible = self->config_minimap_enabled;
+    gboolean in_compact =
+        self->resp_ctrl &&
+        (kajo_responsive_get_tier(self->resp_ctrl) <= KAJO_COL_M);
+    kajo_responsive_pane_sync(&self->map_pane_state,
+                              self->source_map,
+                              in_compact || !self->config_minimap_enabled);
   }
 
   if (self->buffers) {
@@ -1232,6 +1238,35 @@ static gboolean on_window_key_pressed(GtkEventControllerKey *controller,
     return TRUE;
   }
 
+  /* Global Suite Chrome Shortcuts (Ctrl+Q / Ctrl+, / Ctrl+B / Ctrl+F) */
+  if ((state & (GDK_CONTROL_MASK | GDK_ALT_MASK)) == GDK_CONTROL_MASK) {
+    gboolean shift = (state & GDK_SHIFT_MASK) != 0;
+    if (!shift && (keyval == GDK_KEY_q || keyval == GDK_KEY_Q)) {
+      gtk_window_close(GTK_WINDOW(self));
+      return TRUE;
+    }
+    if (!shift && keyval == GDK_KEY_comma) {
+      kajo_chrome_open_settings("ide");
+      return TRUE;
+    }
+    if (!shift && (keyval == GDK_KEY_b || keyval == GDK_KEY_B)) {
+      IdeAction act = { .type = IDE_ACTION_TOGGLE_FILE_TREE };
+      ide_window_dispatch_action(self, &act);
+      return TRUE;
+    }
+    if (keyval == GDK_KEY_f || keyval == GDK_KEY_F) {
+      if (shift) {
+        ide_fsm_set_state(self->fsm, IDE_STATE_PICKER);
+        ide_picker_open_grep(self->picker, self->workspace_root);
+      } else {
+        g_string_truncate(self->search_query, 0);
+        ide_fsm_set_state(self->fsm, IDE_STATE_SEARCH);
+      }
+      ide_window_update_status_bar_and_hud(self);
+      return TRUE;
+    }
+  }
+
   /* Live Editor Font Zoom (Ctrl++ / Ctrl+=, Ctrl+-, Ctrl+0) */
   if ((state & GDK_CONTROL_MASK) != 0) {
     if (keyval == GDK_KEY_plus || keyval == GDK_KEY_equal ||
@@ -1640,6 +1675,7 @@ static void kajo_ide_window_dispose(GObject *object) {
   if (self->lsp) {
     ide_lsp_manager_cancel_popover(self->lsp);
   }
+  g_clear_pointer(&self->resp_ctrl, kajo_responsive_detach);
   g_clear_pointer(&self->agent_ipc, ide_agent_ipc_free);
   ide_tree_detach(self->tree);
   ide_picker_detach(self->picker);
@@ -1665,6 +1701,7 @@ static void kajo_ide_window_finalize(GObject *object) {
   g_clear_pointer(&self->search_drawer, ide_search_drawer_free);
   g_clear_pointer(&self->lsp, ide_lsp_manager_free);
   g_clear_pointer(&self->dap, ide_dap_view_free);
+  g_clear_pointer(&self->resp_ctrl, kajo_responsive_detach);
   g_clear_pointer(&self->agent_ipc, ide_agent_ipc_free);
   g_clear_pointer(&self->md_split_view, ide_markdown_view_free);
   g_clear_pointer(&self->md_drawer_view, ide_markdown_view_free);
@@ -1808,12 +1845,54 @@ static void init_subsystems(KajoIdeWindow *self) {
   ide_markdown_view_set_open_file_cb(self->md_drawer_view, on_picker_open_file);
 }
 
+static void set_ide_btn_compact(GtkWidget *btn, gboolean compact) {
+  if (!btn) return;
+  GtkWidget *lbl = g_object_get_data(G_OBJECT(btn), "btn-lbl");
+  if (lbl) gtk_widget_set_visible(lbl, !compact);
+}
+
+static void on_ide_responsive_tier_changed(KajoColTier tier,
+                                           int         width G_GNUC_UNUSED,
+                                           gpointer    user_data) {
+  KajoIdeWindow *self = KAJO_IDE_WINDOW(user_data);
+  if (!self) return;
+  gboolean compact = (tier <= KAJO_COL_M);
+  gboolean narrow_s = (tier == KAJO_COL_S);
+
+  kajo_responsive_pane_sync(&self->tree_pane_state, self->tree_container, compact);
+  if (!gtk_widget_get_visible(self->md_split_container)) {
+    kajo_responsive_pane_sync(&self->map_pane_state,
+                              self->source_map,
+                              compact || !self->config_minimap_enabled);
+  }
+
+  set_ide_btn_compact(self->btn_hdr_tree, compact);
+  set_ide_btn_compact(self->btn_hdr_find, compact);
+  set_ide_btn_compact(self->btn_hdr_build, compact);
+
+  if (self->btn_hdr_map)   gtk_widget_set_visible(self->btn_hdr_map, !compact);
+  if (self->btn_hdr_md)    gtk_widget_set_visible(self->btn_hdr_md, !compact);
+  if (self->btn_hdr_strip) gtk_widget_set_visible(self->btn_hdr_strip, !compact);
+  if (self->btn_hdr_help)  gtk_widget_set_visible(self->btn_hdr_help, !compact);
+  if (self->btn_hdr_find)  gtk_widget_set_visible(self->btn_hdr_find, !narrow_s);
+  if (self->ws_badge)      gtk_widget_set_visible(self->ws_badge, !narrow_s);
+  if (self->lsp_status_badge)  gtk_widget_set_visible(self->lsp_status_badge, !narrow_s);
+  if (self->diag_status_label) gtk_widget_set_visible(self->diag_status_label, !narrow_s);
+
+  ide_window_update_status_bar_and_hud(self);
+}
+
+void kajo_ide_window_set_simulated_column_width(KajoIdeWindow *self, int width) {
+  g_return_if_fail(KAJO_IS_IDE_WINDOW(self));
+  if (self->resp_ctrl) {
+    kajo_responsive_set_simulated_width(self->resp_ctrl, width);
+  }
+}
+
 static void kajo_ide_window_init(KajoIdeWindow *self) {
   gtk_window_set_title(GTK_WINDOW(self), "Kajo IDE");
   gtk_window_set_default_size(GTK_WINDOW(self), 1320, 840);
-  gtk_window_set_decorated(GTK_WINDOW(self), FALSE);
-  gtk_widget_add_css_class(GTK_WIDGET(self), "shell-settings-window");
-  gtk_widget_add_css_class(GTK_WIDGET(self), "shell-ide-window");
+  kajo_chrome_window_init(GTK_WINDOW(self), "shell-ide-window");
 
   self->workspace_root = g_get_current_dir();
   self->fsm = ide_fsm_new();
@@ -1828,6 +1907,20 @@ static void kajo_ide_window_init(KajoIdeWindow *self) {
 
   init_subsystems(self);
   ide_window_build_ui(self);
+  kajo_responsive_pane_init(&self->tree_pane_state, TRUE);
+  kajo_responsive_pane_init(&self->map_pane_state, self->config_minimap_enabled);
+  self->resp_ctrl = kajo_responsive_attach(GTK_WINDOW(self),
+                                           KAJO_FOOTPRINT_C,
+                                           on_ide_responsive_tier_changed,
+                                           self);
+  if (self->resp_ctrl) {
+    kajo_responsive_bind_float_button(self->resp_ctrl, self->btn_hdr_float);
+    kajo_responsive_bind_title_label(self->resp_ctrl,
+                                     self->hdr_title_lbl,
+                                     "KAJO IDE",
+                                     "IDE",
+                                     "IDE");
+  }
   ide_agent_ipc_start_default(self->agent_ipc);
 
   /* Initial empty buffer */
