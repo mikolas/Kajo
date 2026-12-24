@@ -395,3 +395,10 @@ Every standalone desktop application must bind this core table cleanly. Single-c
   - Right 5-tab Hardware Inspector (`.amiga-insp-tabs`, `BPL`, `COP`, `CHIPS`, `DMA`, `HRM`) enforcing explicit provenance badges: `.amiga-badge-live` (`[ LIVE ]`), `.amiga-badge-snapshot` (`[ EMU SNAPSHOT ]`), `.amiga-badge-watched` (`[ WATCHED ]`), and `.amiga-badge-placeholder` (`[ WO — UNAVAILABLE ]`).
   - Global configuration stored in `~/.config/kajo/amiga.toml` (`KajoAmigaCfg`, `kajo-settings --page amiga`).
   - Specification: [`docs/spec_kajo_amiga.md`](file:///home/mikolas/src/Kajo/docs/spec_kajo_amiga.md) & interactive mockup [`docs/kajo-amiga-mockup.html`](file:///home/mikolas/src/Kajo/docs/kajo-amiga-mockup.html).
+
+### 9.10 Shared Google Cast Device Picker & Stage Card (`kajo_cast_ui`)
+- **CSS Classes (`data/defaults/styles/20-popovers-controls.css`):** `.cast-header-btn`, `.cast-popover`, `.cast-active-box`, `.cast-active-title`, `.cast-disconnect-btn`, `.cast-device-list`, `.cast-stage-card`, `.cast-stage-icon`, `.cast-stage-title`, `.cast-mode-badge`.
+- **Header Button (`kajo_cast_ui_get_button()`):** Standard `.kajo-tool-btn` `GtkMenuButton` with `video-display-symbolic` icon and `CAST` label (label hides at `col <= KAJO_COL_M`; lights `.active` while connected/connecting/launching).
+- **Map-Gated Device Popover (`.cast-popover`, `320px`):** Starts `libmicrodns` discovery strictly on `map` and stops on `unmap`. Displays discovered receivers with `[ TV ]` / `[ AUDIO ]` badges, model/IP subtitle, and (when connected) an active-session `.cast-active-box` containing a remote volume scale and `.cast-disconnect-btn`.
+- **Stage Overlay Card (`.cast-stage-card`):** Centered `0px` card replacing the video canvas while casting, showing `CASTING TO: <DEVICE>`, media title, delivery mode badge (`[ DIRECT PLAY ]`, `[ AUDIO REMUX ]`, `[ TRANSCODE ]`, `[ REMOTE URL ]`, `[ LIVE STREAM ]`), playback status badge, and `[ STOP CASTING & RESUME HERE ]`.
+- **Specification:** [`docs/spec_kajo_cast.md`](file:///home/mikolas/src/Kajo/docs/spec_kajo_cast.md).

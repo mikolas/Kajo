@@ -1,4 +1,5 @@
 #include "player_window_private.h"
+#include "player_cast.h"
 
 G_DEFINE_FINAL_TYPE(KajoPlayerWindow, kajo_player_window, GTK_TYPE_APPLICATION_WINDOW)
 
@@ -227,12 +228,32 @@ on_window_fullscreened_notify(GObject *obj, GParamSpec *pspec G_GNUC_UNUSED, gpo
 
 /* --- libmpv State Updates & Stream Badge --- */
 
+void
+player_window_refresh_playback_ui(KajoPlayerWindow *self)
+{
+    if (!self || self->template_disposed)
+        return;
+    update_stream_badge(self);
+    update_transport_ui(self);
+    player_popovers_rebuild_tracks_ui(self);
+    player_popovers_update_stats_osd(self);
+    sync_mpris_state(self);
+}
+
 static void
 update_stream_badge(KajoPlayerWindow *self)
 {
     const KajoMediaTrack *track = kajo_player_queue_get_current(self->queue);
     if (!track) {
         gtk_label_set_text(GTK_LABEL(self->stream_badge), "[ IDLE ]");
+        return;
+    }
+
+    if (player_cast_is_active(self->cast)) {
+        const KajoCastState *cst = player_cast_get_state(self->cast);
+        const char *mode_lbl = cst ? kajo_cast_delivery_mode_label(cst->delivery_mode) : "CAST";
+        g_autofree char *badge = g_strdup_printf("[ CAST • %s ]", mode_lbl);
+        gtk_label_set_text(GTK_LABEL(self->stream_badge), badge);
         return;
     }
 
@@ -274,20 +295,32 @@ update_transport_position_ui(KajoPlayerWindow *self)
     if (!gtk_widget_get_visible(self->transport_deck))
         return;
 
-    const KajoMpvState *st = kajo_player_mpv_get_state(self->mpv);
-    if (!st || !st->has_media)
-        return;
+    gint64 pos_us = 0;
+    gint64 dur_us = 0;
+    if (player_cast_is_active(self->cast)) {
+        const KajoCastState *cst = player_cast_get_state(self->cast);
+        if (!cst)
+            return;
+        pos_us = cst->position_usec;
+        dur_us = cst->duration_usec;
+    } else {
+        const KajoMpvState *st = kajo_player_mpv_get_state(self->mpv);
+        if (!st || !st->has_media)
+            return;
+        pos_us = st->position_usec;
+        dur_us = st->duration_usec;
+    }
 
-    gint64 pos_sec_i = MAX(0, st->position_usec) / G_USEC_PER_SEC;
+    gint64 pos_sec_i = MAX(0, pos_us) / G_USEC_PER_SEC;
     if (pos_sec_i != self->last_elapsed_sec) {
         self->last_elapsed_sec = pos_sec_i;
-        g_autofree char *pos_str = kajo_player_format_time(st->position_usec);
+        g_autofree char *pos_str = kajo_player_format_time(pos_us);
         gtk_label_set_text(GTK_LABEL(self->time_elapsed_lbl), pos_str);
     }
 
-    if (st->duration_usec > 0) {
-        double dur_sec = (double)st->duration_usec / 1000000.0;
-        double pos_sec = (double)st->position_usec / 1000000.0;
+    if (dur_us > 0) {
+        double dur_sec = (double)dur_us / 1000000.0;
+        double pos_sec = (double)pos_us / 1000000.0;
         self->suppress_seek_signal = TRUE;
         gtk_range_set_value(GTK_RANGE(self->seek_scale), CLAMP(pos_sec, 0.0, dur_sec));
         self->suppress_seek_signal = FALSE;
@@ -299,6 +332,51 @@ update_transport_ui(KajoPlayerWindow *self)
 {
     if (!gtk_widget_get_visible(self->transport_deck))
         return;
+
+    if (player_cast_is_active(self->cast)) {
+        const KajoCastState *cst = player_cast_get_state(self->cast);
+        gboolean playing = cst && cst->player_state == KAJO_CAST_PLAYER_PLAYING;
+        gint64 pos_us = cst ? cst->position_usec : 0;
+        gint64 dur_us = cst ? cst->duration_usec : 0;
+
+        sync_play_pause_label(self, playing);
+        self->last_elapsed_sec = MAX(0, pos_us) / G_USEC_PER_SEC;
+        g_autofree char *pos_str = kajo_player_format_time(pos_us);
+        g_autofree char *dur_str = kajo_player_format_time(dur_us);
+        gtk_label_set_text(GTK_LABEL(self->time_elapsed_lbl), pos_str);
+        gtk_label_set_text(GTK_LABEL(self->time_total_lbl), dur_str);
+
+        self->suppress_seek_signal = TRUE;
+        if (dur_us > 0) {
+            double dur_sec = (double)dur_us / 1000000.0;
+            double pos_sec = (double)pos_us / 1000000.0;
+            gtk_range_set_range(GTK_RANGE(self->seek_scale), 0.0, dur_sec);
+            gtk_range_set_value(GTK_RANGE(self->seek_scale), CLAMP(pos_sec, 0.0, dur_sec));
+        } else {
+            gtk_range_set_range(GTK_RANGE(self->seek_scale), 0.0, 100.0);
+            gtk_range_set_value(GTK_RANGE(self->seek_scale), 0.0);
+        }
+        self->suppress_seek_signal = FALSE;
+
+        self->suppress_vol_signal = TRUE;
+        gtk_range_set_value(GTK_RANGE(self->volume_scale), self->volume * 100.0);
+        g_autofree char *pct = g_strdup_printf("%d%%", (int)round(self->volume * 100.0));
+        gtk_label_set_text(GTK_LABEL(self->volume_pct_lbl), pct);
+        self->suppress_vol_signal = FALSE;
+
+        if (self->toast_message) {
+            gtk_label_set_text(GTK_LABEL(self->transport_status_lbl), self->toast_message);
+        } else {
+            const char *dev = (cst && cst->device_name) ? cst->device_name : "TV";
+            const char *ps = playing ? "PLAYING"
+                : (cst && cst->player_state == KAJO_CAST_PLAYER_BUFFERING ? "BUFFERING"
+                   : (cst && cst->player_state == KAJO_CAST_PLAYER_LOADING ? "LOADING" : "PAUSED"));
+            g_autofree char *status = g_strdup_printf("CAST %s  •  %s", ps, dev);
+            gtk_label_set_text(GTK_LABEL(self->transport_status_lbl), status);
+        }
+        sync_transport_status_visibility(self);
+        return;
+    }
 
     const KajoMpvState *st = kajo_player_mpv_get_state(self->mpv);
     if (!st || !st->has_media) {
@@ -370,11 +448,25 @@ sync_mpris_state(KajoPlayerWindow *self)
     if (!self->mpris)
         return;
 
-    const KajoMpvState *st = kajo_player_mpv_get_state(self->mpv);
-    gboolean has_media = st && st->has_media;
-    gboolean playing = has_media && st->playing;
-    gint64 pos_us = has_media ? st->position_usec : 0;
-    gint64 dur_us = has_media ? st->duration_usec : 0;
+    gboolean has_media = FALSE;
+    gboolean playing = FALSE;
+    gint64 pos_us = 0;
+    gint64 dur_us = 0;
+
+    if (player_cast_is_active(self->cast)) {
+        const KajoCastState *cst = player_cast_get_state(self->cast);
+        const KajoMediaTrack *track = kajo_player_queue_get_current(self->queue);
+        has_media = (track != NULL && cst != NULL);
+        playing = has_media && (cst->player_state == KAJO_CAST_PLAYER_PLAYING);
+        pos_us = has_media ? cst->position_usec : 0;
+        dur_us = has_media ? cst->duration_usec : 0;
+    } else {
+        const KajoMpvState *st = kajo_player_mpv_get_state(self->mpv);
+        has_media = st && st->has_media;
+        playing = has_media && st->playing;
+        pos_us = has_media ? st->position_usec : 0;
+        dur_us = has_media ? st->duration_usec : 0;
+    }
 
     if (has_media && dur_us != self->last_mpris_duration_usec) {
         self->last_mpris_duration_usec = dur_us;
@@ -389,7 +481,7 @@ static void
 on_mpv_state_changed(const KajoMpvState *state, KajoMpvDirtyFlags dirty, gpointer user_data)
 {
     KajoPlayerWindow *self = user_data;
-    if (self->template_disposed)
+    if (self->template_disposed || player_cast_is_active(self->cast))
         return;
 
     if (dirty & KAJO_MPV_DIRTY_PLAYBACK) {
@@ -446,9 +538,10 @@ on_queue_track_selected(const KajoMediaTrack *track,
 
     if (!track || !track->file) {
         kajo_player_mpv_stop(self->mpv);
+        player_cast_on_track_selected(self->cast, NULL);
         sync_header_title(self);
         gtk_window_set_title(GTK_WINDOW(self), "KAJO PLAYER");
-        gtk_widget_set_visible(self->empty_state_box, TRUE);
+        gtk_widget_set_visible(self->empty_state_box, !player_cast_is_active(self->cast));
         gtk_widget_set_visible(self->audio_state_box, FALSE);
         update_stream_badge(self);
         update_transport_ui(self);
@@ -478,10 +571,17 @@ on_queue_track_selected(const KajoMediaTrack *track,
         gtk_widget_set_visible(self->audio_state_box, FALSE);
     }
 
-    kajo_player_mpv_set_loop(self->mpv, self->loop_enabled);
-    kajo_player_mpv_set_volume(self->mpv, self->volume);
-    kajo_player_mpv_set_muted(self->mpv, self->muted);
-    kajo_player_mpv_load_file(self->mpv, track->file);
+    if (player_cast_is_active(self->cast)) {
+        kajo_player_mpv_load_file(self->mpv, track->file);
+        kajo_player_mpv_set_playing(self->mpv, FALSE);
+        player_cast_on_track_selected(self->cast, track);
+    } else {
+        kajo_player_mpv_set_loop(self->mpv, self->loop_enabled);
+        kajo_player_mpv_set_volume(self->mpv, self->volume);
+        kajo_player_mpv_set_muted(self->mpv, self->muted);
+        kajo_player_mpv_load_file(self->mpv, track->file);
+        player_cast_on_track_selected(self->cast, track);
+    }
 
     update_stream_badge(self);
     update_transport_ui(self);
@@ -495,6 +595,10 @@ on_queue_track_selected(const KajoMediaTrack *track,
 static void
 toggle_play_pause(KajoPlayerWindow *self)
 {
+    if (player_cast_is_active(self->cast)) {
+        player_cast_toggle_play_pause(self->cast);
+        return;
+    }
     gboolean playing = kajo_player_mpv_get_playing(self->mpv);
     kajo_player_mpv_set_playing(self->mpv, !playing);
 }
@@ -502,7 +606,10 @@ toggle_play_pause(KajoPlayerWindow *self)
 static void
 seek_relative_seconds(KajoPlayerWindow *self, double delta_sec)
 {
-    kajo_player_mpv_seek_relative_sec(self->mpv, delta_sec);
+    if (player_cast_is_active(self->cast))
+        player_cast_seek_relative_sec(self->cast, delta_sec);
+    else
+        kajo_player_mpv_seek_relative_sec(self->mpv, delta_sec);
 
     if (self->is_fullscreen) {
         set_transport_deck_visible(self, TRUE);
@@ -525,7 +632,10 @@ static void
 set_volume_level(KajoPlayerWindow *self, double vol)
 {
     self->volume = CLAMP(vol, 0.0, 1.0);
-    kajo_player_mpv_set_volume(self->mpv, self->volume);
+    if (player_cast_is_active(self->cast))
+        player_cast_set_volume(self->cast, self->volume);
+    else
+        kajo_player_mpv_set_volume(self->mpv, self->volume);
 
     self->suppress_vol_signal = TRUE;
     gtk_range_set_value(GTK_RANGE(self->volume_scale), self->volume * 100.0);
@@ -542,7 +652,10 @@ static void
 toggle_mute(KajoPlayerWindow *self)
 {
     self->muted = !self->muted;
-    kajo_player_mpv_set_muted(self->mpv, self->muted);
+    if (player_cast_is_active(self->cast))
+        player_cast_set_muted(self->cast, self->muted);
+    else
+        kajo_player_mpv_set_muted(self->mpv, self->muted);
 
     sync_mute_icon(self);
     if (self->muted)
@@ -722,7 +835,10 @@ on_seek_scale_value_changed(GtkRange *range, gpointer user_data)
 
     double sec = gtk_range_get_value(range);
     gint64 target_us = (gint64)(sec * 1000000.0);
-    kajo_player_mpv_seek_absolute_usec(self->mpv, target_us);
+    if (player_cast_is_active(self->cast))
+        player_cast_seek_absolute_usec(self->cast, target_us);
+    else
+        kajo_player_mpv_seek_absolute_usec(self->mpv, target_us);
 
     self->last_elapsed_sec = MAX(0, target_us) / G_USEC_PER_SEC;
     g_autofree char *pos_str = kajo_player_format_time(target_us);
@@ -778,6 +894,7 @@ on_drop_file(GtkDropTarget *target G_GNUC_UNUSED,
                          g_str_has_suffix(path, ".ssa") ||
                          g_str_has_suffix(path, ".vtt"))) {
                 kajo_player_mpv_add_subtitle_file(self->mpv, path);
+                player_cast_add_subtitle_file(self->cast, path);
                 g_autofree char *base = g_path_get_basename(path);
                 g_autofree char *msg = g_strdup_printf("SUBTITLE LOADED: %s", base);
                 player_window_show_status_toast(self, msg);
@@ -798,17 +915,28 @@ on_mpris_command(KajoMprisCommand cmd, gint64 arg_usec G_GNUC_UNUSED, gpointer u
     KajoPlayerWindow *self = user_data;
     switch (cmd) {
     case KAJO_MPRIS_CMD_PLAY:
-        kajo_player_mpv_set_playing(self->mpv, TRUE);
+        if (player_cast_is_active(self->cast))
+            player_cast_set_playing(self->cast, TRUE);
+        else
+            kajo_player_mpv_set_playing(self->mpv, TRUE);
         break;
     case KAJO_MPRIS_CMD_PAUSE:
-        kajo_player_mpv_set_playing(self->mpv, FALSE);
+        if (player_cast_is_active(self->cast))
+            player_cast_set_playing(self->cast, FALSE);
+        else
+            kajo_player_mpv_set_playing(self->mpv, FALSE);
         break;
     case KAJO_MPRIS_CMD_PLAY_PAUSE:
         toggle_play_pause(self);
         break;
     case KAJO_MPRIS_CMD_STOP:
-        kajo_player_mpv_set_playing(self->mpv, FALSE);
-        kajo_player_mpv_seek_absolute_usec(self->mpv, 0);
+        if (player_cast_is_active(self->cast)) {
+            player_cast_set_playing(self->cast, FALSE);
+            player_cast_seek_absolute_usec(self->cast, 0);
+        } else {
+            kajo_player_mpv_set_playing(self->mpv, FALSE);
+            kajo_player_mpv_seek_absolute_usec(self->mpv, 0);
+        }
         break;
     case KAJO_MPRIS_CMD_NEXT:
         kajo_player_queue_next(self->queue);
@@ -867,9 +995,11 @@ static const KajoShortcutEntry k_player_shortcuts[] = {
     { "TRACKS & VIEW", "J / V / Z / X", "Cycle / Toggle Subtitles & Adjust Delay ±100ms" },
     { "TRACKS & VIEW", "A / #", "Cycle Audio stream" },
     { "TRACKS & VIEW", "S", "Save video frame screenshot" },
+    { "TRACKS & VIEW", "C", "Cast to Google TV / Cast receiver" },
     { "TRACKS & VIEW", "F / F11 / Double-Click", "Toggle Fullscreen (Esc to exit)" },
 };
 
+static void on_overflow_cast_clicked(GtkButton *b G_GNUC_UNUSED, gpointer d) { player_cast_open_popover(KAJO_PLAYER_WINDOW(d)->cast); }
 static void on_overflow_load_sub_clicked(GtkButton *b G_GNUC_UNUSED, gpointer d) { player_popovers_open_subtitle_chooser(KAJO_PLAYER_WINDOW(d)); }
 static void on_overflow_filter_queue_clicked(GtkButton *b G_GNUC_UNUSED, gpointer d) { focus_queue_filter(KAJO_PLAYER_WINDOW(d)); }
 static void on_overflow_stats_clicked(GtkButton *b G_GNUC_UNUSED, gpointer d) { player_popovers_toggle_stats_osd(KAJO_PLAYER_WINDOW(d)); }
@@ -896,6 +1026,7 @@ populate_overflow_menu(KajoPlayerWindow *self)
     kajo_chrome_overflow_add_item(self->overflow_menu_box, pop, "Toggle Queue & Chapters", "Ctrl+B", G_CALLBACK(on_btn_queue_clicked), self);
     kajo_chrome_overflow_add_item(self->overflow_menu_box, pop, "Filter Queue", "Ctrl+F", G_CALLBACK(on_overflow_filter_queue_clicked), self);
     kajo_chrome_overflow_add_item(self->overflow_menu_box, pop, "Toggle Stream Telemetry", "Ctrl+I", G_CALLBACK(on_overflow_stats_clicked), self);
+    kajo_chrome_overflow_add_item(self->overflow_menu_box, pop, "Cast to Device…", "C", G_CALLBACK(on_overflow_cast_clicked), self);
     kajo_chrome_overflow_add_item(self->overflow_menu_box, pop, "Save Frame Screenshot", "S", G_CALLBACK(on_btn_screenshot_clicked), self);
     kajo_chrome_overflow_add_item(self->overflow_menu_box, pop, "Toggle Fullscreen", "F", G_CALLBACK(on_btn_fullscreen_clicked), self);
     gtk_box_append(GTK_BOX(self->overflow_menu_box), gtk_separator_new(GTK_ORIENTATION_HORIZONTAL));
@@ -1093,6 +1224,11 @@ on_window_key_pressed(GtkEventControllerKey *ctrl G_GNUC_UNUSED,
         take_frame_screenshot(self);
         return TRUE;
 
+    case GDK_KEY_c:
+    case GDK_KEY_C:
+        player_cast_open_popover(self->cast);
+        return TRUE;
+
     case GDK_KEY_i:
     case GDK_KEY_I:
         player_popovers_toggle_stats_osd(self);
@@ -1199,6 +1335,8 @@ sync_queue_drawer_mode(KajoPlayerWindow *self)
     gtk_widget_set_margin_end(GTK_WIDGET(self->video_gl_area), stage_margin_end);
     gtk_widget_set_margin_end(self->empty_state_box, stage_margin_end);
     gtk_widget_set_margin_end(self->audio_state_box, stage_margin_end);
+    if (self->cast && player_cast_get_stage_widget(self->cast))
+        gtk_widget_set_margin_end(player_cast_get_stage_widget(self->cast), stage_margin_end);
     gtk_widget_set_visible(self->queue_vbox, show);
 }
 
@@ -1235,6 +1373,8 @@ on_responsive_tier_changed(KajoColTier tier, int width G_GNUC_UNUSED, gpointer u
         gtk_widget_set_visible(self->btn_open_lbl, !compact_m);
     if (self->btn_queue_lbl)
         gtk_widget_set_visible(self->btn_queue_lbl, !compact_m);
+    if (self->cast && player_cast_get_button_label(self->cast))
+        gtk_widget_set_visible(player_cast_get_button_label(self->cast), !compact_m);
     sync_header_title(self);
 
     /* Transport deck adaptation (1-row at M/L/XL, 2-row at S) */
@@ -1291,6 +1431,7 @@ kajo_player_window_dispose(GObject *object)
     }
 
     g_clear_pointer(&self->mpris, kajo_player_mpris_free);
+    player_cast_detach(self->cast);
     kajo_player_mpv_detach(self->mpv);
     kajo_player_queue_detach(self->queue);
 
@@ -1319,6 +1460,7 @@ kajo_player_window_finalize(GObject *object)
 
     /* Phase 3: free detached plain-C subviews after widget teardown completes. */
     g_clear_pointer(&self->toast_message, g_free);
+    g_clear_pointer(&self->cast, player_cast_free);
     g_clear_pointer(&self->mpv, kajo_player_mpv_free);
     g_clear_pointer(&self->mpris, kajo_player_mpris_free);
     g_clear_pointer(&self->queue, kajo_player_queue_free);
@@ -1470,6 +1612,13 @@ kajo_player_window_init(KajoPlayerWindow *self)
     );
 
     self->mpris = kajo_player_mpris_new(on_mpris_command, self);
+
+    self->cast = player_cast_new(self);
+    gtk_box_insert_child_after(GTK_BOX(self->header_bar),
+                               player_cast_get_button(self->cast),
+                               self->btn_stats);
+    gtk_overlay_add_overlay(self->video_overlay,
+                            player_cast_get_stage_widget(self->cast));
 
     /* Configure Scrubber & Volume Scales */
     gtk_range_set_range(GTK_RANGE(self->seek_scale), 0.0, 100.0);
