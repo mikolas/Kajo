@@ -13,6 +13,7 @@ KajoPlayerWindow *kajo_player_window_new(GtkApplication *app);
 
 void kajo_player_window_open_file(KajoPlayerWindow *self, GFile *file);
 void kajo_player_window_open_files(KajoPlayerWindow *self, GFile **files, int n_files);
+void kajo_player_window_set_simulated_column_width(KajoPlayerWindow *self, int col_width);
 
 G_END_DECLS
 

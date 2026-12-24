@@ -489,17 +489,15 @@ window.shell-files-window .files-status-error {
 window.shell-player-window {
     background-color: @metro-surface-0;
     border: 1px solid @metro-accent;
-    border-top: 3px solid @metro-accent;
 }
 
 window.shell-player-window.player-fullscreen {
-    background-color: #000000;
+    background-color: rgb(0, 0, 0);
     border: none;
-    border-top: none;
 }
 
 window.shell-player-window.player-fullscreen .player-video-stage {
-    background-color: #000000;
+    background-color: rgb(0, 0, 0);
 }
 
 window.shell-player-window.player-fullscreen .player-header-bar {
@@ -514,7 +512,16 @@ window.shell-player-window.player-fullscreen .player-transport-deck {
 window.shell-player-window .player-header-bar {
     background-color: @metro-surface-3;
     border-bottom: 1px solid @metro-border;
-    padding: 6px 12px;
+    padding: 4px 10px;
+}
+
+window.shell-player-window .player-hdr-icon {
+    color: @metro-accent;
+}
+
+window.shell-player-window .player-empty-icon {
+    color: @metro-accent;
+    opacity: 0.85;
 }
 
 window.shell-player-window .player-video-stage {
@@ -551,50 +558,52 @@ window.shell-player-window .player-timecode {
     font-family: "Fira Code", "FiraCode Nerd Font", monospace;
     font-size: 11px;
     font-weight: 700;
-    color: #d6d6d6;
+    color: @metro-fg-soft;
 }
 
 window.shell-player-window .player-play-btn {
     min-width: 82px;
     font-family: "Fira Code", "FiraCode Nerd Font", monospace;
     font-size: 12px;
-    font-weight: 800;
+    font-weight: 700;
 }
 
-window.shell-player-window.medium-col button.files-nav-btn,
-window.shell-player-window.medium-col menubutton.files-nav-btn > button {
+window.shell-player-window.col-m button.kajo-tool-btn,
+window.shell-player-window.col-m menubutton.kajo-tool-btn > button,
+window.shell-player-window.col-m menubutton.kajo-overflow-btn > button {
     padding: 2px 6px;
 }
 
-window.shell-player-window.medium-col .player-play-btn {
-    min-width: 44px;
+window.shell-player-window.col-m .player-play-btn {
+    min-width: 38px;
     padding: 2px 8px;
 }
 
-window.shell-player-window.narrow-col .player-header-bar {
-    padding: 4px 8px;
+window.shell-player-window.col-s .player-header-bar {
+    padding: 4px 6px;
 }
 
-window.shell-player-window.narrow-col .player-transport-deck {
-    padding: 6px 10px 8px 10px;
+window.shell-player-window.col-s .player-transport-deck {
+    padding: 6px 8px 8px 8px;
 }
 
-window.shell-player-window.narrow-col button.files-nav-btn,
-window.shell-player-window.narrow-col menubutton.files-nav-btn > button {
+window.shell-player-window.col-s button.kajo-tool-btn,
+window.shell-player-window.col-s menubutton.kajo-tool-btn > button,
+window.shell-player-window.col-s menubutton.kajo-overflow-btn > button {
     min-width: 24px;
     min-height: 26px;
-    padding: 2px 6px;
+    padding: 2px 5px;
     font-size: 11px;
 }
 
-window.shell-player-window.narrow-col .player-play-btn {
-    min-width: 38px;
+window.shell-player-window.col-s .player-play-btn {
+    min-width: 34px;
     min-height: 26px;
     padding: 2px 8px;
     font-size: 12px;
 }
 
-window.shell-player-window.narrow-col .player-audio-card {
+window.shell-player-window.col-s .player-audio-card {
     padding: 20px 24px;
 }
 

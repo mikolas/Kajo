@@ -314,7 +314,12 @@ test_player_window_lifecycle(void)
 {
     for (int cycle = 0; cycle < 5; cycle++) {
         KajoPlayerWindow *win = kajo_player_window_new(NULL);
-        if (cycle % 2 == 1) {
+        if (cycle == 1) {
+            kajo_player_window_set_simulated_column_width(win, 710);
+            drain_main_context();
+            kajo_player_window_set_simulated_column_width(win, 480);
+            drain_main_context();
+        } else if (cycle % 2 == 1) {
             while (g_main_context_pending(NULL))
                 g_main_context_iteration(NULL, FALSE);
         }

@@ -8,6 +8,7 @@
 #include "player_mpv.h"
 #include "player_queue.h"
 #include "player_mpris.h"
+#include "../common/kajo_chrome.h"
 #include "../compositor/compositor.h"
 #include <math.h>
 #include <string.h>
@@ -25,8 +26,13 @@ struct _KajoPlayerWindow {
     GtkWidget *title_label;
     GtkWidget *stream_badge;
     GtkWidget *btn_stats;
+    GtkWidget *btn_stats_lbl;
     GtkWidget *btn_open;
+    GtkWidget *btn_open_lbl;
     GtkWidget *btn_queue;
+    GtkWidget *btn_queue_lbl;
+    GtkWidget *btn_overflow;
+    GtkWidget *overflow_menu_box;
     GtkWidget *btn_float;
     GtkWidget *btn_close;
 
@@ -46,6 +52,7 @@ struct _KajoPlayerWindow {
     GtkWidget *chapters_count_badge;
     GtkListBox *chapters_listbox;
     GtkWidget *queue_count_badge;
+    GtkWidget *queue_search_entry;
     GtkListBox *queue_listbox;
 
     GtkWidget *transport_deck;
@@ -60,9 +67,12 @@ struct _KajoPlayerWindow {
     GtkWidget *btn_prev;
     GtkWidget *btn_seek_back;
     GtkWidget *btn_play_pause;
+    GtkWidget *btn_play_pause_icon;
+    GtkWidget *btn_play_pause_lbl;
     GtkWidget *btn_seek_fwd;
     GtkWidget *btn_next;
     GtkWidget *btn_loop;
+    GtkWidget *btn_loop_lbl;
     GtkWidget *transport_status_lbl;
 
     /* Speed & Frame Step Popover */
@@ -79,8 +89,9 @@ struct _KajoPlayerWindow {
     GtkWidget *btn_frame_next;
     GtkWidget *btn_ab_loop;
 
-    /* Subtitles Popover */
+    /* Subtitle Track, External .SRT/.ASS & Sync Popover */
     GtkWidget *btn_subs;
+    GtkWidget *btn_subs_lbl;
     GtkPopover *subs_popover;
     GtkWidget *subs_badge_lbl;
     GtkListBox *subs_listbox;
@@ -95,6 +106,7 @@ struct _KajoPlayerWindow {
 
     /* Audio Streams Popover */
     GtkWidget *btn_audio;
+    GtkWidget *btn_audio_lbl;
     GtkPopover *audio_popover;
     GtkWidget *audio_badge_lbl;
     GtkListBox *audio_listbox;
@@ -105,9 +117,12 @@ struct _KajoPlayerWindow {
 
     GtkWidget *btn_screenshot;
     GtkWidget *btn_mute;
+    GtkWidget *btn_mute_icon;
     GtkWidget *volume_scale;
     GtkWidget *volume_pct_lbl;
     GtkWidget *btn_fullscreen;
+    GtkWidget *btn_fullscreen_icon;
+    GtkWidget *btn_fullscreen_lbl;
 
     /* Playback Engine & Controllers */
     KajoPlayerMpv *mpv;
@@ -118,18 +133,13 @@ struct _KajoPlayerWindow {
     gboolean muted;
     gboolean loop_enabled;
     gboolean queue_visible;
+    gboolean queue_auto_collapsed;
     gboolean template_disposed;
     gboolean stats_visible;
     gboolean is_fullscreen;
     gboolean syncing_fullscreen;
-    int current_width;
-    int pending_width;
-    guint resize_idle_id;
-    gulong surface_width_handler_id;
-    gboolean is_medium;
-    gboolean is_narrow;
-    gboolean is_compact;
-    gboolean responsive_initialized;
+    KajoResponsiveController *resp;
+    KajoColTier col_tier;
     gboolean last_eof_reached;
     gint64 last_mpris_duration_usec;
 
@@ -169,6 +179,7 @@ void     player_popovers_rebuild_tracks_ui(KajoPlayerWindow *self);
 void     player_popovers_rebuild_chapters_ui(KajoPlayerWindow *self);
 void     player_popovers_update_stats_osd(KajoPlayerWindow *self);
 void     player_popovers_toggle_stats_osd(KajoPlayerWindow *self);
+void     player_popovers_open_subtitle_chooser(KajoPlayerWindow *self);
 void     player_popovers_connect_signals(KajoPlayerWindow *self);
 
 G_END_DECLS

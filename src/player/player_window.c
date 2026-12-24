@@ -458,7 +458,7 @@ on_queue_track_selected(const KajoMediaTrack *track,
         return;
     }
 
-    g_autofree char *hdr_title = g_strdup_printf("🎬 KAJO PLAYER // %s", track->display_name);
+    g_autofree char *hdr_title = g_strdup_printf("KAJO PLAYER // %s", track->display_name);
     sync_header_title(self);
     gtk_window_set_title(GTK_WINDOW(self), hdr_title);
 
@@ -511,6 +511,17 @@ seek_relative_seconds(KajoPlayerWindow *self, double delta_sec)
 }
 
 static void
+sync_mute_icon(KajoPlayerWindow *self)
+{
+    if (!self || !self->btn_mute_icon)
+        return;
+    gboolean silent = (self->muted || self->volume <= 0.001);
+    gtk_image_set_from_icon_name(
+        GTK_IMAGE(self->btn_mute_icon),
+        silent ? "audio-volume-muted-symbolic" : "audio-volume-high-symbolic");
+}
+
+static void
 set_volume_level(KajoPlayerWindow *self, double vol)
 {
     self->volume = CLAMP(vol, 0.0, 1.0);
@@ -522,11 +533,7 @@ set_volume_level(KajoPlayerWindow *self, double vol)
 
     g_autofree char *pct = g_strdup_printf("%d%%", (int)round(self->volume * 100.0));
     gtk_label_set_text(GTK_LABEL(self->volume_pct_lbl), pct);
-
-    if (self->muted || self->volume <= 0.001)
-        gtk_button_set_label(GTK_BUTTON(self->btn_mute), "🔇");
-    else
-        gtk_button_set_label(GTK_BUTTON(self->btn_mute), "🔊");
+    sync_mute_icon(self);
 
     sync_mpris_state(self);
 }
@@ -537,13 +544,11 @@ toggle_mute(KajoPlayerWindow *self)
     self->muted = !self->muted;
     kajo_player_mpv_set_muted(self->mpv, self->muted);
 
-    if (self->muted) {
-        gtk_button_set_label(GTK_BUTTON(self->btn_mute), "🔇");
+    sync_mute_icon(self);
+    if (self->muted)
         gtk_widget_add_css_class(self->btn_mute, "active");
-    } else {
-        gtk_button_set_label(GTK_BUTTON(self->btn_mute), "🔊");
+    else
         gtk_widget_remove_css_class(self->btn_mute, "active");
-    }
 }
 
 static void
@@ -562,6 +567,7 @@ static void
 toggle_queue_drawer(KajoPlayerWindow *self)
 {
     self->queue_visible = !self->queue_visible;
+    self->queue_auto_collapsed = FALSE;
     if (self->queue_visible)
         gtk_widget_add_css_class(self->btn_queue, "active");
     else
@@ -575,7 +581,7 @@ take_frame_screenshot(KajoPlayerWindow *self)
     g_autofree char *saved_path = NULL;
     if (kajo_player_mpv_take_screenshot(self->mpv, &saved_path) && saved_path) {
         g_autofree char *base = g_path_get_basename(saved_path);
-        g_autofree char *msg = g_strdup_printf("📷 SAVED: %s", base);
+        g_autofree char *msg = g_strdup_printf("SAVED: %s", base);
         player_window_show_status_toast(self, msg);
     }
 }
@@ -773,7 +779,7 @@ on_drop_file(GtkDropTarget *target G_GNUC_UNUSED,
                          g_str_has_suffix(path, ".vtt"))) {
                 kajo_player_mpv_add_subtitle_file(self->mpv, path);
                 g_autofree char *base = g_path_get_basename(path);
-                g_autofree char *msg = g_strdup_printf("💬 SUBTITLE LOADED: %s", base);
+                g_autofree char *msg = g_strdup_printf("SUBTITLE LOADED: %s", base);
                 player_window_show_status_toast(self, msg);
             } else {
                 kajo_player_window_open_file(self, file);
@@ -819,6 +825,84 @@ on_mpris_command(KajoMprisCommand cmd, gint64 arg_usec G_GNUC_UNUSED, gpointer u
     }
 }
 
+/* --- Queue Filter, Overflow Menu & Shortcuts Dialog --- */
+
+static void
+on_queue_search_changed(GtkSearchEntry *entry, gpointer user_data)
+{
+    KajoPlayerWindow *self = KAJO_PLAYER_WINDOW(user_data);
+    kajo_player_queue_set_filter(self->queue, gtk_editable_get_text(GTK_EDITABLE(entry)));
+}
+
+static void
+focus_queue_filter(KajoPlayerWindow *self)
+{
+    if (!self || self->template_disposed)
+        return;
+    if (!self->queue_visible) {
+        self->queue_visible = TRUE;
+        self->queue_auto_collapsed = FALSE;
+        gtk_widget_add_css_class(self->btn_queue, "active");
+        sync_queue_drawer_mode(self);
+    }
+    if (self->queue_search_entry)
+        gtk_widget_grab_focus(self->queue_search_entry);
+}
+
+static const KajoShortcutEntry k_player_shortcuts[] = {
+    { "WINDOW & QUEUE", "Ctrl+O", "Open Media File" },
+    { "WINDOW & QUEUE", "Ctrl+B / Ctrl+P", "Toggle Queue & Chapters drawer" },
+    { "WINDOW & QUEUE", "Ctrl+F", "Focus Queue search filter" },
+    { "WINDOW & QUEUE", "Ctrl+I / I", "Toggle technical stream telemetry OSD" },
+    { "WINDOW & QUEUE", "Ctrl+,", "Open Kajo Settings" },
+    { "WINDOW & QUEUE", "Ctrl+W / Ctrl+Q / Q", "Close Player window" },
+    { "WINDOW & QUEUE", "F1", "Show Keyboard Shortcuts" },
+    { "PLAYBACK", "Space / K", "Play / Pause" },
+    { "PLAYBACK", "Left / Right (Shift)", "Seek ±5s (±30s with Shift)" },
+    { "PLAYBACK", "Up / Down / M", "Volume ±5% / Toggle Mute" },
+    { "PLAYBACK", "L / Shift+L", "Toggle Loop / Cycle A–B loop points" },
+    { "PLAYBACK", "PageUp / P / PageDown / N", "Previous / Next track in queue" },
+    { "SPEED & FRAME", "[ / ] / BackSpace", "Speed -0.1× / +0.1× / Reset 1.0×" },
+    { "SPEED & FRAME", ", / .", "Step -1 / +1 video frame" },
+    { "TRACKS & VIEW", "J / V / Z / X", "Cycle / Toggle Subtitles & Adjust Delay ±100ms" },
+    { "TRACKS & VIEW", "A / #", "Cycle Audio stream" },
+    { "TRACKS & VIEW", "S", "Save video frame screenshot" },
+    { "TRACKS & VIEW", "F / F11 / Double-Click", "Toggle Fullscreen (Esc to exit)" },
+};
+
+static void on_overflow_load_sub_clicked(GtkButton *b G_GNUC_UNUSED, gpointer d) { player_popovers_open_subtitle_chooser(KAJO_PLAYER_WINDOW(d)); }
+static void on_overflow_filter_queue_clicked(GtkButton *b G_GNUC_UNUSED, gpointer d) { focus_queue_filter(KAJO_PLAYER_WINDOW(d)); }
+static void on_overflow_stats_clicked(GtkButton *b G_GNUC_UNUSED, gpointer d) { player_popovers_toggle_stats_osd(KAJO_PLAYER_WINDOW(d)); }
+static void on_settings_clicked(GtkButton *b G_GNUC_UNUSED, gpointer d G_GNUC_UNUSED) { kajo_chrome_open_settings(NULL); }
+
+static void
+on_shortcuts_clicked(GtkButton *b G_GNUC_UNUSED, gpointer d)
+{
+    KajoPlayerWindow *self = KAJO_PLAYER_WINDOW(d);
+    kajo_chrome_show_shortcuts_dialog(GTK_WINDOW(self), "KAJO PLAYER",
+                                      k_player_shortcuts, G_N_ELEMENTS(k_player_shortcuts));
+}
+
+static void
+populate_overflow_menu(KajoPlayerWindow *self)
+{
+    if (!self || !self->overflow_menu_box || !self->btn_overflow)
+        return;
+
+    GtkPopover *pop = gtk_menu_button_get_popover(GTK_MENU_BUTTON(self->btn_overflow));
+    kajo_chrome_overflow_add_item(self->overflow_menu_box, pop, "Open Media File…", "Ctrl+O", G_CALLBACK(on_btn_open_clicked), self);
+    kajo_chrome_overflow_add_item(self->overflow_menu_box, pop, "Load External Subtitle…", "", G_CALLBACK(on_overflow_load_sub_clicked), self);
+    gtk_box_append(GTK_BOX(self->overflow_menu_box), gtk_separator_new(GTK_ORIENTATION_HORIZONTAL));
+    kajo_chrome_overflow_add_item(self->overflow_menu_box, pop, "Toggle Queue & Chapters", "Ctrl+B", G_CALLBACK(on_btn_queue_clicked), self);
+    kajo_chrome_overflow_add_item(self->overflow_menu_box, pop, "Filter Queue", "Ctrl+F", G_CALLBACK(on_overflow_filter_queue_clicked), self);
+    kajo_chrome_overflow_add_item(self->overflow_menu_box, pop, "Toggle Stream Telemetry", "Ctrl+I", G_CALLBACK(on_overflow_stats_clicked), self);
+    kajo_chrome_overflow_add_item(self->overflow_menu_box, pop, "Save Frame Screenshot", "S", G_CALLBACK(on_btn_screenshot_clicked), self);
+    kajo_chrome_overflow_add_item(self->overflow_menu_box, pop, "Toggle Fullscreen", "F", G_CALLBACK(on_btn_fullscreen_clicked), self);
+    gtk_box_append(GTK_BOX(self->overflow_menu_box), gtk_separator_new(GTK_ORIENTATION_HORIZONTAL));
+    kajo_chrome_overflow_add_item(self->overflow_menu_box, pop, "Keyboard Shortcuts", "F1", G_CALLBACK(on_shortcuts_clicked), self);
+    kajo_chrome_overflow_add_item(self->overflow_menu_box, pop, "Player Settings", "Ctrl+,", G_CALLBACK(on_settings_clicked), self);
+}
+
 /* --- Keyboard Shortcuts --- */
 
 static gboolean
@@ -830,20 +914,35 @@ on_window_key_pressed(GtkEventControllerKey *ctrl G_GNUC_UNUSED,
 {
     KajoPlayerWindow *self = user_data;
     gboolean ctrl_held = (state & GDK_CONTROL_MASK) != 0;
+    gboolean alt_held = (state & GDK_ALT_MASK) != 0;
     gboolean shift_held = (state & GDK_SHIFT_MASK) != 0;
+
+    if (keyval == GDK_KEY_F1) {
+        on_shortcuts_clicked(NULL, self);
+        return TRUE;
+    }
 
     if (ctrl_held) {
         if (keyval == GDK_KEY_o || keyval == GDK_KEY_O) {
             open_file_chooser(self);
             return TRUE;
         }
-        if (keyval == GDK_KEY_p || keyval == GDK_KEY_P) {
+        if (keyval == GDK_KEY_b || keyval == GDK_KEY_B ||
+            keyval == GDK_KEY_p || keyval == GDK_KEY_P) {
             toggle_queue_drawer(self);
+            return TRUE;
+        }
+        if (keyval == GDK_KEY_f || keyval == GDK_KEY_F) {
+            focus_queue_filter(self);
             return TRUE;
         }
         if (keyval == GDK_KEY_j || keyval == GDK_KEY_J ||
             keyval == GDK_KEY_i || keyval == GDK_KEY_I) {
             player_popovers_toggle_stats_osd(self);
+            return TRUE;
+        }
+        if (keyval == GDK_KEY_comma) {
+            on_settings_clicked(NULL, self);
             return TRUE;
         }
         if (keyval == GDK_KEY_q || keyval == GDK_KEY_Q ||
@@ -854,11 +953,50 @@ on_window_key_pressed(GtkEventControllerKey *ctrl G_GNUC_UNUSED,
     }
 
     switch (keyval) {
+    case GDK_KEY_AudioPlay:
+    case GDK_KEY_AudioPause:
+        toggle_play_pause(self);
+        return TRUE;
+    case GDK_KEY_AudioMute:
+        toggle_mute(self);
+        return TRUE;
+    case GDK_KEY_AudioPrev:
+        kajo_player_queue_prev(self->queue);
+        return TRUE;
+    case GDK_KEY_AudioNext:
+        kajo_player_queue_next(self->queue);
+        return TRUE;
+    default:
+        break;
+    }
+
+    if (keyval == GDK_KEY_Escape) {
+        if (self->queue_search_entry && gtk_widget_has_focus(self->queue_search_entry)) {
+            const char *q = gtk_editable_get_text(GTK_EDITABLE(self->queue_search_entry));
+            if (q && *q)
+                gtk_editable_set_text(GTK_EDITABLE(self->queue_search_entry), "");
+            else
+                gtk_window_set_focus(GTK_WINDOW(self), NULL);
+            return TRUE;
+        }
+        if (self->is_fullscreen) {
+            set_fullscreen_mode(self, FALSE);
+            return TRUE;
+        }
+        if (self->queue_visible && self->col_tier <= KAJO_COL_M) {
+            toggle_queue_drawer(self);
+            return TRUE;
+        }
+        return FALSE;
+    }
+
+    if (kajo_chrome_is_text_input_focused(GTK_WINDOW(self)) || ctrl_held || alt_held)
+        return FALSE;
+
+    switch (keyval) {
     case GDK_KEY_space:
     case GDK_KEY_k:
     case GDK_KEY_K:
-    case GDK_KEY_AudioPlay:
-    case GDK_KEY_AudioPause:
         toggle_play_pause(self);
         return TRUE;
 
@@ -867,13 +1005,6 @@ on_window_key_pressed(GtkEventControllerKey *ctrl G_GNUC_UNUSED,
     case GDK_KEY_F11:
         toggle_fullscreen(self);
         return TRUE;
-
-    case GDK_KEY_Escape:
-        if (self->is_fullscreen) {
-            set_fullscreen_mode(self, FALSE);
-            return TRUE;
-        }
-        break;
 
     case GDK_KEY_Left:
         seek_relative_seconds(self, shift_held ? -30.0 : -5.0);
@@ -893,7 +1024,6 @@ on_window_key_pressed(GtkEventControllerKey *ctrl G_GNUC_UNUSED,
 
     case GDK_KEY_m:
     case GDK_KEY_M:
-    case GDK_KEY_AudioMute:
         toggle_mute(self);
         return TRUE;
 
@@ -901,7 +1031,7 @@ on_window_key_pressed(GtkEventControllerKey *ctrl G_GNUC_UNUSED,
     case GDK_KEY_L:
         if (shift_held) {
             kajo_player_mpv_cycle_ab_loop(self->mpv);
-            player_window_show_status_toast(self, "🔁 A–B LOOP CYCLED");
+            player_window_show_status_toast(self, "A–B LOOP CYCLED");
         } else {
             toggle_loop(self);
         }
@@ -910,7 +1040,7 @@ on_window_key_pressed(GtkEventControllerKey *ctrl G_GNUC_UNUSED,
     case GDK_KEY_j:
     case GDK_KEY_J:
         kajo_player_mpv_cycle_sub(self->mpv);
-        player_window_show_status_toast(self, "💬 CYCLED SUBTITLE TRACK");
+        player_window_show_status_toast(self, "SUBTITLE TRACK CYCLED");
         return TRUE;
 
     case GDK_KEY_v:
@@ -932,7 +1062,7 @@ on_window_key_pressed(GtkEventControllerKey *ctrl G_GNUC_UNUSED,
     case GDK_KEY_a:
     case GDK_KEY_A:
         kajo_player_mpv_cycle_audio(self->mpv);
-        player_window_show_status_toast(self, "🎧 CYCLED AUDIO STREAM");
+        player_window_show_status_toast(self, "AUDIO STREAM CYCLED");
         return TRUE;
 
     case GDK_KEY_bracketleft:
@@ -968,14 +1098,12 @@ on_window_key_pressed(GtkEventControllerKey *ctrl G_GNUC_UNUSED,
     case GDK_KEY_Page_Up:
     case GDK_KEY_p:
     case GDK_KEY_P:
-    case GDK_KEY_AudioPrev:
         kajo_player_queue_prev(self->queue);
         return TRUE;
 
     case GDK_KEY_Page_Down:
     case GDK_KEY_n:
     case GDK_KEY_N:
-    case GDK_KEY_AudioNext:
         kajo_player_queue_next(self->queue);
         return TRUE;
 
@@ -991,38 +1119,49 @@ on_window_key_pressed(GtkEventControllerKey *ctrl G_GNUC_UNUSED,
     return FALSE;
 }
 
-/* --- Responsive Width Adaptation (< 940px / < 768px / < 640px) --- */
+/* --- Responsive 4-Tier Width Adaptation (KAJO_FOOTPRINT_A) --- */
 
 static void
 sync_play_pause_label(KajoPlayerWindow *self, gboolean playing)
 {
-    gboolean compact_btns = self->is_medium || self->is_narrow;
-    gtk_button_set_label(GTK_BUTTON(self->btn_play_pause),
-                         compact_btns ? (playing ? "⏸" : "▶")
-                                      : (playing ? "⏸ PAUSE" : "▶ PLAY"));
+    if (self->btn_play_pause_icon) {
+        gtk_image_set_from_icon_name(
+            GTK_IMAGE(self->btn_play_pause_icon),
+            playing ? "media-playback-pause-symbolic" : "media-playback-start-symbolic");
+    }
+    if (self->btn_play_pause_lbl) {
+        gtk_label_set_text(GTK_LABEL(self->btn_play_pause_lbl), playing ? "PAUSE" : "PLAY");
+        gtk_widget_set_visible(self->btn_play_pause_lbl, self->col_tier >= KAJO_COL_L);
+    }
 }
 
 static void
 sync_fullscreen_label(KajoPlayerWindow *self)
 {
-    gboolean compact_btns = self->is_medium || self->is_narrow;
-    gtk_button_set_label(GTK_BUTTON(self->btn_fullscreen),
-                         compact_btns ? "⛶"
-                                      : (self->is_fullscreen ? "⛶ EXIT" : "⛶ FULL"));
+    if (self->btn_fullscreen_icon) {
+        gtk_image_set_from_icon_name(
+            GTK_IMAGE(self->btn_fullscreen_icon),
+            self->is_fullscreen ? "view-restore-symbolic" : "view-fullscreen-symbolic");
+    }
+    if (self->btn_fullscreen_lbl) {
+        gtk_label_set_text(GTK_LABEL(self->btn_fullscreen_lbl), self->is_fullscreen ? "EXIT" : "FULL");
+        gtk_widget_set_visible(self->btn_fullscreen_lbl, self->col_tier >= KAJO_COL_L);
+    }
 }
 
 static void
 sync_header_title(KajoPlayerWindow *self)
 {
+    gboolean compact_m = (self->col_tier <= KAJO_COL_M);
+    gboolean narrow_s  = (self->col_tier == KAJO_COL_S);
     const KajoMediaTrack *track = self->queue ? kajo_player_queue_get_current(self->queue) : NULL;
     if (!track || !track->file) {
         gtk_label_set_text(GTK_LABEL(self->title_label),
-                           self->is_compact ? "🎬 PLAYER" : "🎬 KAJO PLAYER");
-    } else if (self->is_compact) {
-        g_autofree char *short_title = g_strdup_printf("🎬 %s", track->display_name);
-        gtk_label_set_text(GTK_LABEL(self->title_label), short_title);
+                           narrow_s ? "PLAYER" : (compact_m ? "PLAYER" : "KAJO PLAYER"));
+    } else if (compact_m) {
+        gtk_label_set_text(GTK_LABEL(self->title_label), track->display_name);
     } else {
-        g_autofree char *hdr_title = g_strdup_printf("🎬 KAJO PLAYER // %s", track->display_name);
+        g_autofree char *hdr_title = g_strdup_printf("KAJO PLAYER // %s", track->display_name);
         gtk_label_set_text(GTK_LABEL(self->title_label), hdr_title);
     }
 }
@@ -1030,7 +1169,7 @@ sync_header_title(KajoPlayerWindow *self)
 static void
 sync_transport_status_visibility(KajoPlayerWindow *self)
 {
-    gboolean show_status = !self->is_compact || self->toast_message != NULL;
+    gboolean show_status = (self->col_tier >= KAJO_COL_L) || self->toast_message != NULL;
     gtk_widget_set_visible(self->transport_status_lbl, show_status);
 }
 
@@ -1040,11 +1179,13 @@ sync_queue_drawer_mode(KajoPlayerWindow *self)
     if (!self || self->template_disposed)
         return;
 
+    gboolean compact_m = (self->col_tier <= KAJO_COL_M);
     gboolean show = self->queue_visible && !self->is_fullscreen;
-    int stage_margin_end = (!self->is_narrow && show) ? 240 : 0;
+    int stage_margin_end = (!compact_m && show) ? 240 : 0;
 
-    if (self->is_narrow) {
-        int drawer_w = self->current_width > 0 ? CLAMP(self->current_width - 48, 180, 220) : 200;
+    if (compact_m) {
+        int cur_w = self->resp ? kajo_responsive_get_width(self->resp) : 0;
+        int drawer_w = cur_w > 0 ? CLAMP(cur_w - 48, 180, 220) : 200;
         gtk_widget_set_size_request(self->queue_vbox, drawer_w, -1);
         gtk_widget_add_css_class(self->queue_vbox, "player-queue-overlay");
     } else {
@@ -1059,138 +1200,68 @@ sync_queue_drawer_mode(KajoPlayerWindow *self)
 }
 
 static void
-update_responsive_width(KajoPlayerWindow *self, int width)
+on_responsive_tier_changed(KajoColTier tier, int width G_GNUC_UNUSED, gpointer user_data)
 {
-    if (!self || self->template_disposed || width <= 0)
+    KajoPlayerWindow *self = KAJO_PLAYER_WINDOW(user_data);
+    if (!self || self->template_disposed)
         return;
 
-    gboolean narrow  = (width < 768);
-    gboolean compact = (width < 640);
-    gboolean medium  = (!narrow && width < 1020);
-    gboolean entering_narrow = narrow && !self->is_narrow && self->responsive_initialized;
+    self->col_tier = tier;
+    gboolean compact_m = (tier <= KAJO_COL_M);
+    gboolean narrow_s  = (tier == KAJO_COL_S);
 
-    if (self->responsive_initialized &&
-        medium == self->is_medium &&
-        narrow == self->is_narrow &&
-        compact == self->is_compact) {
-        if (narrow && width != self->current_width) {
-            self->current_width = width;
-            sync_queue_drawer_mode(self);
-        } else {
-            self->current_width = width;
+    if (compact_m) {
+        if (self->queue_visible) {
+            self->queue_visible = FALSE;
+            self->queue_auto_collapsed = TRUE;
+            gtk_widget_remove_css_class(self->btn_queue, "active");
         }
-        return;
+    } else if (self->queue_auto_collapsed) {
+        self->queue_visible = TRUE;
+        self->queue_auto_collapsed = FALSE;
+        gtk_widget_add_css_class(self->btn_queue, "active");
     }
-
-    self->responsive_initialized = TRUE;
-    self->current_width = width;
-    self->is_medium     = medium;
-    self->is_narrow     = narrow;
-    self->is_compact    = compact;
-
-    if (entering_narrow && self->queue_visible) {
-        self->queue_visible = FALSE;
-        gtk_widget_remove_css_class(self->btn_queue, "active");
-    }
-
-    if (medium)
-        gtk_widget_add_css_class(GTK_WIDGET(self), "medium-col");
-    else
-        gtk_widget_remove_css_class(GTK_WIDGET(self), "medium-col");
-
-    if (narrow)
-        gtk_widget_add_css_class(GTK_WIDGET(self), "narrow-col");
-    else
-        gtk_widget_remove_css_class(GTK_WIDGET(self), "narrow-col");
-
-    if (compact)
-        gtk_widget_add_css_class(GTK_WIDGET(self), "compact-col");
-    else
-        gtk_widget_remove_css_class(GTK_WIDGET(self), "compact-col");
 
     /* Header bar adaptation */
-    gtk_box_set_spacing(GTK_BOX(self->header_bar), narrow ? 4 : 8);
-    gtk_button_set_label(GTK_BUTTON(self->btn_stats), narrow ? "ℹ" : "ℹ STATS");
-    gtk_button_set_label(GTK_BUTTON(self->btn_open), narrow ? "📂" : "📂 OPEN");
-    gtk_button_set_label(GTK_BUTTON(self->btn_queue), narrow ? "☰" : "☰ QUEUE");
-    gtk_button_set_label(GTK_BUTTON(self->btn_float),
-                         (narrow || medium) ? "🗗" : "🗗 FLOAT / TILE");
-    gtk_widget_set_visible(self->stream_badge, !compact);
+    gtk_box_set_spacing(GTK_BOX(self->header_bar), narrow_s ? 4 : (compact_m ? 6 : 8));
+    gtk_widget_set_visible(self->stream_badge, !compact_m);
+    gtk_widget_set_visible(self->btn_stats, !narrow_s);
+    if (self->btn_stats_lbl)
+        gtk_widget_set_visible(self->btn_stats_lbl, !compact_m);
+    if (self->btn_open_lbl)
+        gtk_widget_set_visible(self->btn_open_lbl, !compact_m);
+    if (self->btn_queue_lbl)
+        gtk_widget_set_visible(self->btn_queue_lbl, !compact_m);
     sync_header_title(self);
 
-    /* Transport deck adaptation */
-    gboolean compact_btns = medium || narrow;
+    /* Transport deck adaptation (1-row at M/L/XL, 2-row at S) */
     gtk_orientable_set_orientation(
         GTK_ORIENTABLE(self->transport_controls_box),
-        narrow ? GTK_ORIENTATION_VERTICAL : GTK_ORIENTATION_HORIZONTAL);
-    gtk_box_set_spacing(GTK_BOX(self->transport_controls_box), narrow ? 4 : 6);
-    gtk_box_set_spacing(GTK_BOX(self->transport_primary_row), narrow ? 4 : 6);
-    gtk_box_set_spacing(GTK_BOX(self->transport_secondary_row), narrow ? 4 : 6);
+        narrow_s ? GTK_ORIENTATION_VERTICAL : GTK_ORIENTATION_HORIZONTAL);
+    gtk_box_set_spacing(GTK_BOX(self->transport_controls_box), narrow_s ? 4 : 6);
+    gtk_box_set_spacing(GTK_BOX(self->transport_primary_row), narrow_s ? 4 : 6);
+    gtk_box_set_spacing(GTK_BOX(self->transport_secondary_row), narrow_s ? 4 : 6);
 
     const KajoMpvState *st = self->mpv ? kajo_player_mpv_get_state(self->mpv) : NULL;
     gboolean playing = st && st->has_media && st->playing;
     sync_play_pause_label(self, playing);
     sync_fullscreen_label(self);
 
-    gtk_button_set_label(GTK_BUTTON(self->btn_loop), compact_btns ? "🔁" : "🔁 LOOP");
-    gtk_menu_button_set_label(GTK_MENU_BUTTON(self->btn_subs), compact_btns ? "💬" : "💬 SUBS");
-    gtk_menu_button_set_label(GTK_MENU_BUTTON(self->btn_audio), compact_btns ? "🎧" : "🎧 AUDIO");
+    if (self->btn_loop_lbl)
+        gtk_widget_set_visible(self->btn_loop_lbl, !compact_m);
+    if (self->btn_subs_lbl)
+        gtk_widget_set_visible(self->btn_subs_lbl, !compact_m);
+    if (self->btn_audio_lbl)
+        gtk_widget_set_visible(self->btn_audio_lbl, !compact_m);
 
-    gtk_widget_set_visible(self->volume_pct_lbl, !compact_btns);
-    gtk_widget_set_size_request(self->volume_scale, narrow ? 52 : (medium ? 64 : 80), -1);
-    gtk_widget_set_hexpand(self->volume_scale, narrow);
+    gtk_widget_set_visible(self->btn_screenshot, !narrow_s);
+    gtk_widget_set_visible(self->volume_pct_lbl, !compact_m);
+    gtk_widget_set_size_request(self->volume_scale, narrow_s ? 52 : (compact_m ? 58 : 80), -1);
+    gtk_widget_set_hexpand(self->volume_scale, narrow_s);
     sync_transport_status_visibility(self);
 
-    /* Queue & Chapters drawer adaptation */
     sync_queue_drawer_mode(self);
-
-    /* Recompute top/bottom overlay margins for the updated chrome height */
     update_windowed_margins(self);
-}
-
-static gboolean
-on_resize_idle(gpointer user_data)
-{
-    KajoPlayerWindow *self = user_data;
-    self->resize_idle_id = 0;
-    if (!self->template_disposed && self->pending_width > 0)
-        update_responsive_width(self, self->pending_width);
-    return G_SOURCE_REMOVE;
-}
-
-static void
-on_surface_width_changed(GdkSurface *surface, GParamSpec *pspec G_GNUC_UNUSED, gpointer user_data)
-{
-    KajoPlayerWindow *self = user_data;
-    if (self->template_disposed)
-        return;
-    int width = gdk_surface_get_width(surface);
-    if (width <= 0)
-        return;
-
-    self->pending_width = width;
-    if (self->resize_idle_id == 0)
-        self->resize_idle_id = g_idle_add(on_resize_idle, self);
-}
-
-static void
-on_window_realize(GtkWidget *widget, gpointer user_data G_GNUC_UNUSED)
-{
-    KajoPlayerWindow *self = KAJO_PLAYER_WINDOW(widget);
-    if (self->template_disposed)
-        return;
-    GdkSurface *surface = gtk_native_get_surface(GTK_NATIVE(widget));
-    if (surface) {
-        if (self->surface_width_handler_id > 0 &&
-            g_signal_handler_is_connected(surface, self->surface_width_handler_id)) {
-            g_signal_handler_disconnect(surface, self->surface_width_handler_id);
-        }
-        self->surface_width_handler_id = g_signal_connect_object(
-            surface, "notify::width", G_CALLBACK(on_surface_width_changed), self, 0);
-        int width = gdk_surface_get_width(surface);
-        if (width > 0)
-            update_responsive_width(self, width);
-    }
 }
 
 /* --- GObject Lifecycle --- */
@@ -1200,18 +1271,9 @@ kajo_player_window_dispose(GObject *object)
 {
     KajoPlayerWindow *self = KAJO_PLAYER_WINDOW(object);
 
-    /* Phase 1: cancel timers, stop MPRIS, and detach subviews while template
-     * widgets (including video_gl_area and queue_listbox) are still alive. */
-    GdkSurface *surface = gtk_native_get_surface(GTK_NATIVE(self));
-    if (surface && self->surface_width_handler_id > 0 &&
-        g_signal_handler_is_connected(surface, self->surface_width_handler_id)) {
-        g_signal_handler_disconnect(surface, self->surface_width_handler_id);
-    }
-    self->surface_width_handler_id = 0;
-    if (self->resize_idle_id > 0) {
-        g_source_remove(self->resize_idle_id);
-        self->resize_idle_id = 0;
-    }
+    /* Phase 1: detach responsive controller, cancel timers, stop MPRIS, and detach
+     * subviews while template widgets are still alive. */
+    g_clear_pointer(&self->resp, kajo_responsive_detach);
     if (self->hud_hide_timer_id > 0) {
         g_source_remove(self->hud_hide_timer_id);
         self->hud_hide_timer_id = 0;
@@ -1232,6 +1294,8 @@ kajo_player_window_dispose(GObject *object)
     /* Phase 2: dispose template widgets and chain up to parent dispose. */
     if (!self->template_disposed) {
         self->template_disposed = TRUE;
+        if (self->btn_overflow)
+            gtk_menu_button_set_popover(GTK_MENU_BUTTON(self->btn_overflow), NULL);
         if (self->btn_speed)
             gtk_menu_button_set_popover(GTK_MENU_BUTTON(self->btn_speed), NULL);
         if (self->btn_subs)
@@ -1278,8 +1342,11 @@ kajo_player_window_class_init(KajoPlayerWindowClass *klass)
     gtk_widget_class_bind_template_child(widget_class, KajoPlayerWindow, title_label);
     gtk_widget_class_bind_template_child(widget_class, KajoPlayerWindow, stream_badge);
     gtk_widget_class_bind_template_child(widget_class, KajoPlayerWindow, btn_stats);
+    gtk_widget_class_bind_template_child(widget_class, KajoPlayerWindow, btn_stats_lbl);
     gtk_widget_class_bind_template_child(widget_class, KajoPlayerWindow, btn_open);
+    gtk_widget_class_bind_template_child(widget_class, KajoPlayerWindow, btn_open_lbl);
     gtk_widget_class_bind_template_child(widget_class, KajoPlayerWindow, btn_queue);
+    gtk_widget_class_bind_template_child(widget_class, KajoPlayerWindow, btn_queue_lbl);
     gtk_widget_class_bind_template_child(widget_class, KajoPlayerWindow, btn_float);
     gtk_widget_class_bind_template_child(widget_class, KajoPlayerWindow, btn_close);
 
@@ -1299,6 +1366,7 @@ kajo_player_window_class_init(KajoPlayerWindowClass *klass)
     gtk_widget_class_bind_template_child(widget_class, KajoPlayerWindow, chapters_count_badge);
     gtk_widget_class_bind_template_child(widget_class, KajoPlayerWindow, chapters_listbox);
     gtk_widget_class_bind_template_child(widget_class, KajoPlayerWindow, queue_count_badge);
+    gtk_widget_class_bind_template_child(widget_class, KajoPlayerWindow, queue_search_entry);
     gtk_widget_class_bind_template_child(widget_class, KajoPlayerWindow, queue_listbox);
 
     gtk_widget_class_bind_template_child(widget_class, KajoPlayerWindow, transport_deck);
@@ -1313,9 +1381,12 @@ kajo_player_window_class_init(KajoPlayerWindowClass *klass)
     gtk_widget_class_bind_template_child(widget_class, KajoPlayerWindow, btn_prev);
     gtk_widget_class_bind_template_child(widget_class, KajoPlayerWindow, btn_seek_back);
     gtk_widget_class_bind_template_child(widget_class, KajoPlayerWindow, btn_play_pause);
+    gtk_widget_class_bind_template_child(widget_class, KajoPlayerWindow, btn_play_pause_icon);
+    gtk_widget_class_bind_template_child(widget_class, KajoPlayerWindow, btn_play_pause_lbl);
     gtk_widget_class_bind_template_child(widget_class, KajoPlayerWindow, btn_seek_fwd);
     gtk_widget_class_bind_template_child(widget_class, KajoPlayerWindow, btn_next);
     gtk_widget_class_bind_template_child(widget_class, KajoPlayerWindow, btn_loop);
+    gtk_widget_class_bind_template_child(widget_class, KajoPlayerWindow, btn_loop_lbl);
     gtk_widget_class_bind_template_child(widget_class, KajoPlayerWindow, transport_status_lbl);
 
     gtk_widget_class_bind_template_child(widget_class, KajoPlayerWindow, btn_speed);
@@ -1332,6 +1403,7 @@ kajo_player_window_class_init(KajoPlayerWindowClass *klass)
     gtk_widget_class_bind_template_child(widget_class, KajoPlayerWindow, btn_ab_loop);
 
     gtk_widget_class_bind_template_child(widget_class, KajoPlayerWindow, btn_subs);
+    gtk_widget_class_bind_template_child(widget_class, KajoPlayerWindow, btn_subs_lbl);
     gtk_widget_class_bind_template_child(widget_class, KajoPlayerWindow, subs_popover);
     gtk_widget_class_bind_template_child(widget_class, KajoPlayerWindow, subs_badge_lbl);
     gtk_widget_class_bind_template_child(widget_class, KajoPlayerWindow, subs_listbox);
@@ -1345,6 +1417,7 @@ kajo_player_window_class_init(KajoPlayerWindowClass *klass)
     gtk_widget_class_bind_template_child(widget_class, KajoPlayerWindow, btn_sub_scale_inc);
 
     gtk_widget_class_bind_template_child(widget_class, KajoPlayerWindow, btn_audio);
+    gtk_widget_class_bind_template_child(widget_class, KajoPlayerWindow, btn_audio_lbl);
     gtk_widget_class_bind_template_child(widget_class, KajoPlayerWindow, audio_popover);
     gtk_widget_class_bind_template_child(widget_class, KajoPlayerWindow, audio_badge_lbl);
     gtk_widget_class_bind_template_child(widget_class, KajoPlayerWindow, audio_listbox);
@@ -1355,9 +1428,12 @@ kajo_player_window_class_init(KajoPlayerWindowClass *klass)
 
     gtk_widget_class_bind_template_child(widget_class, KajoPlayerWindow, btn_screenshot);
     gtk_widget_class_bind_template_child(widget_class, KajoPlayerWindow, btn_mute);
+    gtk_widget_class_bind_template_child(widget_class, KajoPlayerWindow, btn_mute_icon);
     gtk_widget_class_bind_template_child(widget_class, KajoPlayerWindow, volume_scale);
     gtk_widget_class_bind_template_child(widget_class, KajoPlayerWindow, volume_pct_lbl);
     gtk_widget_class_bind_template_child(widget_class, KajoPlayerWindow, btn_fullscreen);
+    gtk_widget_class_bind_template_child(widget_class, KajoPlayerWindow, btn_fullscreen_icon);
+    gtk_widget_class_bind_template_child(widget_class, KajoPlayerWindow, btn_fullscreen_lbl);
 }
 
 static void
@@ -1369,10 +1445,17 @@ kajo_player_window_init(KajoPlayerWindow *self)
     self->muted = FALSE;
     self->loop_enabled = FALSE;
     self->queue_visible = FALSE;
+    self->queue_auto_collapsed = FALSE;
     self->stats_visible = FALSE;
+    self->col_tier = KAJO_COL_L;
     self->last_mpris_duration_usec = -1;
     self->last_chapter_idx = -1;
     self->last_elapsed_sec = -1;
+
+    self->btn_overflow = kajo_chrome_overflow_button_new(&self->overflow_menu_box);
+    gtk_widget_set_tooltip_text(self->btn_overflow, "More Actions & Shortcuts");
+    gtk_box_insert_child_after(GTK_BOX(self->header_bar), self->btn_overflow, self->btn_queue);
+    populate_overflow_menu(self);
 
     self->mpv = kajo_player_mpv_new(self->video_gl_area, on_mpv_state_changed, self);
 
@@ -1419,8 +1502,9 @@ kajo_player_window_init(KajoPlayerWindow *self)
     g_signal_connect(self->seek_scale, "value-changed", G_CALLBACK(on_seek_scale_value_changed), self);
     g_signal_connect(self->volume_scale, "value-changed", G_CALLBACK(on_volume_scale_value_changed), self);
 
+    g_signal_connect(self->queue_search_entry, "search-changed", G_CALLBACK(on_queue_search_changed), self);
+
     g_signal_connect(self, "notify::fullscreened", G_CALLBACK(on_window_fullscreened_notify), self);
-    g_signal_connect(self, "realize", G_CALLBACK(on_window_realize), NULL);
 
     /* Double-Click on Video Overlay for Fullscreen */
     GtkGesture *dbl_click = gtk_gesture_click_new();
@@ -1443,6 +1527,18 @@ kajo_player_window_init(KajoPlayerWindow *self)
     gtk_event_controller_set_propagation_phase(key_ctrl, GTK_PHASE_CAPTURE);
     g_signal_connect(key_ctrl, "key-pressed", G_CALLBACK(on_window_key_pressed), self);
     gtk_widget_add_controller(GTK_WIDGET(self), key_ctrl);
+
+    self->resp = kajo_responsive_attach(GTK_WINDOW(self), KAJO_FOOTPRINT_A,
+                                        on_responsive_tier_changed, self);
+    kajo_responsive_bind_float_button(self->resp, self->btn_float);
+}
+
+void
+kajo_player_window_set_simulated_column_width(KajoPlayerWindow *self, int col_width)
+{
+    if (!self || self->template_disposed || !self->resp)
+        return;
+    kajo_responsive_set_simulated_width(self->resp, col_width);
 }
 
 KajoPlayerWindow *
