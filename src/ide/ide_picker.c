@@ -200,8 +200,6 @@ static const IdeHelpCommandSpec kHelpCommands[] = {
   { "LAYOUT", "Resize File Tree", "Grow or shrink File Tree sidebar width (+/- 24px)", "Space w > / <", IDE_ACTION_RESIZE_TREE_GROW },
   { "LAYOUT", "Resize Bottom Drawer", "Grow or shrink Bottom Drawer height (+/- 30px)", "Space w + / -", IDE_ACTION_RESIZE_DRAWER_GROW },
   { "LAYOUT", "Zoom Editor Font", "Increase, decrease, or reset editor font size (10-24px)", "Ctrl++ / Ctrl+- / Ctrl+0", IDE_ACTION_NONE },
-  { "LAYOUT", "IDE Settings", "Open Kajo Settings on the IDE configuration page", "Ctrl+,", IDE_ACTION_NONE },
-  { "LAYOUT", "Close IDE Window", "Close the IDE window (honors Hot Exit / unsaved confirmation)", "Ctrl+Q", IDE_ACTION_NONE },
   { "LAYOUT", "Toggle Relative Line Numbers", "Switch 6-column Cairo gutter between absolute and hybrid relative line numbers", "Space v r", IDE_ACTION_TOGGLE_RELATIVE_LINES },
 
   /* 11. Code Strip & Dependency Graph Lenses (60/25/15 Call-Depth View) */

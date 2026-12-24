@@ -2557,6 +2557,7 @@
         <a class="gallery-nav-link" href="#sec-web-browser"><span>14</span>KAJO WEB BROWSER</a>
         <a class="gallery-nav-link" href="#sec-viewer"><span>15</span>KAJO VIEWER</a>
         <a class="gallery-nav-link" href="#sec-amiga"><span>16</span>KAJO AMIGA</a>
+        <a class="gallery-nav-link" href="#sec-suite-surfaces"><span>17</span>SETTINGS, PORTAL &amp; GREETER</a>
       </div>
     </nav>
   </header>
@@ -5013,7 +5014,9 @@
         <div class="specimen-box">
           <div class="specimen-box-header">
             <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
-              <span class="specimen-box-title">NIRI COLUMN REFLOW &amp; FULL-HEIGHT TILED SPECIMEN (ZERO-JUMP TOP ZONES + VERTICAL GTKPANED INSPECTOR &amp; PLAYLIST)</span>
+              <span class="specimen-box-title">V3 EXPLORER + VERTICAL SPLIT &amp; CANONICAL CHROME (DECK | LIB + ⋯ OVERFLOW)</span>
+              <span class="gtk-class-tag" data-copy=".kajo-mode-tab">.kajo-mode-tab</span>
+              <span class="gtk-class-tag" data-copy=".kajo-overflow-btn">.kajo-overflow-btn</span>
               <span class="gtk-class-tag" data-copy=".mod-telemetry-deck">.mod-telemetry-deck</span>
               <span class="gtk-class-tag" data-copy=".mod-dsp-strip">.mod-dsp-strip</span>
               <span class="gtk-class-tag" data-copy=".mod-scope-canvas">.mod-scope-canvas</span>
@@ -5038,16 +5041,20 @@
 
           <div id="modGalleryWindow" class="kajo-window" style="max-width:814px; margin:0 auto; width:100%;">
             <!-- Window Header Bar (vexpand: FALSE) -->
-            <div class="settings-header-bar">
+            <div class="kajo-header-bar settings-header-bar">
               <div style="display:flex; align-items:center; gap:8px;">
-                <span>🎹</span>
-                <span class="settings-header-title">KAJO MOD</span>
-                <span id="modHeaderEngineBadge" class="shell-popover-badge accent">UADE 68K • PAULA BLEP</span>
+                <span class="kajo-header-title settings-header-title">KAJO MOD</span>
+                <div class="kajo-seg-group" style="display:inline-flex;">
+                  <button class="kajo-mode-tab active" style="padding:2px 8px;">DECK</button>
+                  <button class="kajo-mode-tab" style="padding:2px 8px;">LIB</button>
+                </div>
+                <span id="modHeaderEngineBadge" class="kajo-badge shell-popover-badge accent">UADE 68K • PAULA BLEP</span>
               </div>
               <div style="display:flex; align-items:center; gap:6px;">
-                <button class="kajo-btn files-nav-btn">+ OPEN</button>
-                <button class="kajo-btn files-nav-btn" data-copy="niri_toggle_window_floating()">🗗 FLOAT / TILE</button>
-                <button class="kajo-btn settings-close-btn" title="Close (Ctrl+Q)">✕</button>
+                <button class="kajo-btn kajo-tool-btn">+ OPEN</button>
+                <button class="kajo-btn kajo-overflow-btn" title="More Actions">⋯</button>
+                <button class="kajo-btn kajo-tool-btn" data-copy="niri_toggle_window_floating()">🗗 FLOAT / TILE</button>
+                <button class="kajo-btn kajo-close-btn" title="Close (Ctrl+Q)">✕</button>
               </div>
             </div>
 
@@ -5606,6 +5613,107 @@
           Full interactive prototype: <code>docs/kajo-amiga-mockup.html</code> · Specification: <code>docs/spec_kajo_amiga.md</code>. All 5 Inspector tabs (Bitplanes, Copper, Chips/Blitter, 227-CC DMA, HRM) refresh strictly on stop or explicit snapshot with zero background polling.
         </div>
       </div>
+      </div>
+    </section>
+
+    <!-- ======================================================================
+         SECTION 17: SUITE SYSTEM SURFACES (SETTINGS, PORTAL & GREETER)
+         ====================================================================== -->
+    <section id="sec-suite-surfaces" class="gallery-section">
+      <div class="gallery-section-header">
+        <div class="gallery-section-title">
+          <span class="gallery-section-num">17</span>
+          SUITE SYSTEM SURFACES: SETTINGS, PORTAL &amp; GREETER
+        </div>
+        <div class="tag-cluster">
+          <span class="gtk-class-tag" data-copy="window.shell-settings-window">window.shell-settings-window</span>
+          <span class="gtk-class-tag" data-copy="window.shell-files-chooser">window.shell-files-chooser</span>
+          <span class="gtk-class-tag" data-copy="window.shell-lock-window">window.shell-lock-window</span>
+          <span class="gtk-class-tag" data-copy=".lock-card">.lock-card</span>
+        </div>
+      </div>
+      <div class="gallery-section-body" style="display:grid; grid-template-columns:repeat(auto-fit, minmax(300px, 1fr)); gap:16px;">
+
+        <!-- 17.1 kajo-settings -->
+        <div class="specimen-box">
+          <div class="specimen-box-header">
+            <span class="specimen-box-title">KAJO-SETTINGS BENTO &amp; SEARCH</span>
+            <span class="kajo-badge shell-popover-badge accent">CTRL+F SEARCH • ⋯</span>
+          </div>
+          <div class="kajo-window" style="display:flex; flex-direction:column;">
+            <div class="kajo-header-bar" style="justify-content:space-between; display:flex; align-items:center;">
+              <span class="kajo-header-title">KAJO SETTINGS</span>
+              <div style="display:flex; gap:4px; align-items:center;">
+                <input type="text" class="kajo-search-entry" value="accent" readonly style="width:92px; font-size:10px; padding:2px 6px;" />
+                <button class="kajo-btn kajo-overflow-btn">⋯</button>
+                <button class="kajo-btn kajo-close-btn">✕</button>
+              </div>
+            </div>
+            <div style="display:flex; min-height:110px;">
+              <div style="width:105px; background:var(--surface-1); border-right:1px solid var(--border-struct); padding:6px; font-size:10px; display:flex; flex-direction:column; gap:4px;">
+                <div style="background:rgba(0,120,212,0.22); border-left:3px solid var(--metro-accent); padding:3px 6px; font-weight:700;">APPEARANCE</div>
+                <div style="color:var(--fg-muted); padding:3px 6px;">INPUT &amp; KEYS</div>
+                <div style="color:var(--fg-muted); padding:3px 6px;">KAJO IDE</div>
+              </div>
+              <div style="flex:1; padding:8px; display:flex; flex-direction:column; gap:6px; font-size:10.5px;">
+                <div style="background:var(--surface-3); border:1px solid var(--border-struct); padding:6px 8px; display:flex; justify-content:space-between; align-items:center;">
+                  <span>Metro Accent Tile</span>
+                  <span class="kajo-badge shell-popover-badge accent">#0078D4</span>
+                </div>
+                <div style="display:flex; justify-content:flex-end; gap:6px;">
+                  <button class="kajo-btn">REVERT</button>
+                  <button class="kajo-btn action-btn-primary">SAVE &amp; APPLY</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 17.2 kajo-files portal -->
+        <div class="specimen-box">
+          <div class="specimen-box-header">
+            <span class="specimen-box-title">XDG FILE CHOOSER PORTAL</span>
+            <span class="kajo-badge shell-popover-badge">40%×70% • MIME + GLOB</span>
+          </div>
+          <div class="kajo-window" style="display:flex; flex-direction:column;">
+            <div class="kajo-header-bar" style="display:flex; justify-content:space-between; align-items:center;">
+              <span class="kajo-header-title">SELECT VIDEO FILE</span>
+              <button class="kajo-btn kajo-close-btn">✕</button>
+            </div>
+            <div style="padding:6px 8px; background:var(--surface-2); border-bottom:1px solid var(--border-struct); display:flex; justify-content:space-between; font-size:10.5px;">
+              <span>~/Videos ▸ Captures</span>
+              <span class="kajo-badge shell-popover-badge">FILTER: VIDEO/*</span>
+            </div>
+            <div style="padding:8px; flex:1; display:flex; flex-direction:column; justify-content:space-between; gap:8px; font-size:10.5px;">
+              <div style="border-left:3px solid var(--metro-accent); background:rgba(0,120,212,0.18); padding:4px 8px;">demo_clip.mp4 · 14.2 MB</div>
+              <div style="display:flex; justify-content:flex-end; gap:6px;">
+                <button class="kajo-btn">CANCEL</button>
+                <button class="kajo-btn action-btn-primary">OPEN</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 17.3 kajo-greeter & kajo-comp lock/overlay -->
+        <div class="specimen-box">
+          <div class="specimen-box-header">
+            <span class="specimen-box-title">GREETER &amp; SESSION LOCK CARD</span>
+            <span class="kajo-badge shell-popover-badge">2PX ACCENT • 0PX</span>
+          </div>
+          <div style="background:var(--surface-0); border:1px solid var(--border-struct); padding:16px; display:flex; justify-content:center; align-items:center; min-height:142px;">
+            <div style="width:230px; background:rgba(20,20,20,0.96); border:1px solid var(--metro-accent); border-top:2px solid var(--metro-accent); padding:12px 14px; display:flex; flex-direction:column; gap:6px;">
+              <div style="display:flex; justify-content:space-between; align-items:center; font-size:10.5px;">
+                <strong style="letter-spacing:0.8px;">KAJO SESSION</strong>
+                <span class="kajo-badge shell-popover-badge accent">KAJO-COMP</span>
+              </div>
+              <div style="background:var(--surface-1); border:1px solid var(--border-struct); padding:4px 8px; font-size:10.5px; color:var(--fg-muted);">••••••••••••</div>
+              <div style="display:flex; justify-content:flex-end;">
+                <button class="kajo-btn action-btn-primary" style="font-size:10px; padding:2px 10px;">UNLOCK</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
       </div>
     </section>
 

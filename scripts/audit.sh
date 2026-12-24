@@ -209,8 +209,8 @@ if rad_bad:
 else:
     print("ok (all rules 0px except .osk-key 3px)")
 
-print("== 3. Phase 2 migration drift baseline (informational)")
-hex_total = 0
+print("== 3. Token, Cross-Engine, Chrome & Shortcut Conformance")
+hex_bad = []
 for f in css_files:
     if f.name == "00-tokens.css":
         continue
@@ -219,8 +219,14 @@ for f in css_files:
         for ln in f.read_text().splitlines()
         if not ln.lstrip().startswith("@define-color")
     )
-    hex_total += cnt
-print(f"raw hex literals outside 00-tokens.css: {hex_total}")
+    if cnt:
+        hex_bad.append(f"{f}: {cnt} raw hex literal(s)")
+if hex_bad:
+    for item in hex_bad:
+        print(f"FAIL: {item}")
+    bad = 1
+else:
+    print("ok (0 raw hex literals outside 00-tokens.css)")
 
 tok_txt = pathlib.Path("data/defaults/styles/00-tokens.css").read_text()
 gtk_tokens = dict(re.findall(r'@define-color\s+([\w-]+)\s+(#[0-9a-fA-F]{6})\s*;', tok_txt))
@@ -230,16 +236,27 @@ diffs = []
 for k in sorted(set(gtk_tokens) & set(cef_tokens)):
     if gtk_tokens[k].lower() != cef_tokens[k].lower():
         diffs.append(f"  {k}: GTK={gtk_tokens[k]} vs web_cef={cef_tokens[k]}")
-print(f"kajo-web token divergences vs 00-tokens.css: {len(diffs)}")
-for d in diffs:
-    print(d)
+if diffs:
+    print(f"FAIL: kajo-web token divergences vs 00-tokens.css ({len(diffs)}):")
+    for d in diffs:
+        print(d)
+    bad = 1
+else:
+    print("ok (0 kajo-web token divergences vs 00-tokens.css)")
 
+ov_bad = []
 for f in css_files:
     txt = f.read_text()
     btop3 = len(re.findall(r'border-top:\s*3px', txt))
     close_ov = len(re.findall(r'\.settings-close-btn', txt)) if f.name != "30-settings.css" else 0
     if btop3 or close_ov:
-        print(f"  style override {f.name}: border-top-3px={btop3}, close-btn-override={close_ov}")
+        ov_bad.append(f"{f.name}: border-top-3px={btop3}, close-btn-override={close_ov}")
+if ov_bad:
+    for item in ov_bad:
+        print(f"FAIL: deprecated override in {item}")
+    bad = 1
+else:
+    print("ok (0 deprecated border-top-3px or close-btn overrides)")
 
 apps = {
     "files":    "src/files/files_window_keys.c",
@@ -250,14 +267,17 @@ apps = {
     "ide":      "src/ide/ide_window.c",
     "amiga":    "src/amiga/amiga_window.c",
 }
-print("app global shortcut baseline (Ctrl+Q / Ctrl+F / Ctrl+B):")
+print("app global shortcut conformance (Ctrl+Q / Ctrl+F / Ctrl+B):")
 for app, path in apps.items():
     p = pathlib.Path(path)
     t = p.read_text() if p.exists() else ""
     has_q = "GDK_KEY_q" in t or "GDK_KEY_Q" in t
     has_f = "GDK_KEY_f" in t or "GDK_KEY_F" in t
     has_b = "GDK_KEY_b" in t or "GDK_KEY_B" in t
-    print(f"  {app:8s}: Ctrl+Q={'yes' if has_q else 'NO ':3s}  Ctrl+F={'yes' if has_f else 'NO ':3s}  Ctrl+B={'yes' if has_b else 'NO ':3s}")
+    status = "ok" if (has_q and has_f and has_b) else "FAIL"
+    print(f"  {app:8s}: [{status}] Ctrl+Q={'yes' if has_q else 'NO ':3s}  Ctrl+F={'yes' if has_f else 'NO ':3s}  Ctrl+B={'yes' if has_b else 'NO ':3s}")
+    if status != "ok":
+        bad = 1
 
 sys.exit(bad)
 EOF

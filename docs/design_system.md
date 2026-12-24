@@ -248,11 +248,11 @@ Every standalone desktop application must bind this core table cleanly. Single-c
 
 ## 8. Conformance Enforcement (`scripts/audit.sh design`) & Migration Scope
 
-- Run `./scripts/audit.sh design` to validate:
-  1. **Manifest vs GResource Parity (Hard Gate — Exit 1 on fail):** Every `@import url("styles/<file>")` in [`data/defaults/style.css`](file:///home/mikolas/src/Kajo/data/defaults/style.css) MUST be embedded in [`data/resources.gresource.xml`](file:///home/mikolas/src/Kajo/data/resources.gresource.xml).
-  2. **Zero-Radius Invariant (Hard Gate — Exit 1 on fail):** Any `border-radius` other than `0px` outside `window.osk-window` / `.osk-key` (`3px`) fails the check.
-  3. **Token, Cross-Engine, Chrome & Shortcut Drift Baseline Report:** Reports remaining raw hex literals outside `00-tokens.css`, `kajo-web` token parity against `00-tokens.css`, deprecated `border-top: 3px` overrides, `.settings-close-btn` overrides, and missing global shortcuts (`Ctrl+Q`, `Ctrl+F`, `Ctrl+B`) per app.
-- **Current Migration Status:** `00-tokens.css`, `05-chrome.css`, `src/theme.c`, `docs/design_system.md`, and `docs/ui-gallery.html` define the authoritative v2 contract. Existing apps (`kajo-files`, `kajo-viewer`, `kajo-mod`, `kajo-ide`, `kajo-amiga`, `kajo-player`, `kajo-web`, `kajo-settings`) still carry legacy classes and per-app deviations until migrated in follow-up conformance branches. See the detailed per-application gap baseline in [`docs/design_system_gap_audit.md`](file:///home/mikolas/src/Kajo/docs/design_system_gap_audit.md).
+- Run `./scripts/audit.sh design` to validate (all checks fail with exit `1` on drift):
+  1. **Manifest vs GResource Parity (Hard Gate):** Every `@import url("styles/<file>")` in [`data/defaults/style.css`](file:///home/mikolas/src/Kajo/data/defaults/style.css) MUST be embedded in [`data/resources.gresource.xml`](file:///home/mikolas/src/Kajo/data/resources.gresource.xml).
+  2. **Zero-Radius Invariant (Hard Gate):** Any `border-radius` other than `0px` outside `window.osk-window` / `.osk-key` (`3px`) fails the check.
+  3. **Token, Cross-Engine, Chrome & Shortcut Conformance (Hard Gate):** Verifies `0` raw hex literals outside `00-tokens.css`, `0` `kajo-web` token divergences against `00-tokens.css`, `0` deprecated `border-top: 3px` or external `.settings-close-btn` overrides, and universal `Ctrl+Q` / `Ctrl+F` / `Ctrl+B` bindings across all 7 standalone GTK apps (`files`, `settings`, `viewer`, `player`, `mod`, `ide`, `amiga`).
+- **Migration Status:** Complete. `00-tokens.css`, `05-chrome.css`, [`src/common/kajo_chrome.h`](file:///home/mikolas/src/Kajo/src/common/kajo_chrome.h), [`docs/design_system.md`](file:///home/mikolas/src/Kajo/docs/design_system.md), [`docs/ui-gallery.html`](file:///home/mikolas/src/Kajo/docs/ui-gallery.html), all 8 standalone desktop apps, and the shell/lock/greeter stylesheets conform to Design System v2 (`audit.sh design` exits `0`).
 
 ---
 
