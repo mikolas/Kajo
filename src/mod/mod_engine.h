@@ -206,6 +206,9 @@ void     kajo_mod_uade_probe_shutdown(void);
 void     kajo_mod_uade_probe_set_idle_timeout_ms(guint timeout_ms);
 gboolean kajo_mod_uade_probe_is_alive(void);
 
+/* Optional HVSC STIL lookup helper (mod_backend_sid.cpp) */
+gchar   *kajo_mod_sid_lookup_stil_summary(const gchar *hvsc_root, const gchar *sid_path);
+
 G_DEFINE_AUTOPTR_CLEANUP_FUNC(KajoModEngine, kajo_mod_engine_free)
 
 #ifdef __cplusplus

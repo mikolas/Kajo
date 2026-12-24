@@ -231,6 +231,7 @@ void       mod_library_view_apply_width(KajoModWindow *self, int eff_w);
 void       mod_library_view_apply_tier(KajoModWindow *self, KajoColTier tier, int eff_w);
 void       mod_library_view_toggle_tree(KajoModWindow *self);
 void       mod_library_view_focus_search(KajoModWindow *self);
+void       mod_library_view_focus_all_roots_search(KajoModWindow *self);
 gboolean   mod_library_view_handle_escape(KajoModWindow *self);
 gboolean   mod_library_view_go_back(KajoModWindow *self);
 gboolean   mod_library_view_go_forward(KajoModWindow *self);

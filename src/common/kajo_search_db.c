@@ -640,6 +640,11 @@ collect_from_fts_table(sqlite3                 *db,
         "       COALESCE(f.id, a.file_id, 0), "
         "       COALESCE(a.launcher_expose, 1), "
         "       COALESCE(r.source, ''), "
+        "       CASE WHEN d.entity_kind = 'file' AND r.source LIKE 'app:%%' THEN "
+        "            EXISTS(SELECT 1 FROM app_entries sa "
+        "                   WHERE sa.domain = substr(r.source, 5) "
+        "                     AND sa.file_id = f.id AND sa.launcher_expose = 0) "
+        "            ELSE 0 END AS suppressed, "
         "       %s AS rscore "
         "FROM %s d "
         "LEFT JOIN files f       ON d.entity_kind = 'file' AND f.id = d.entity_id "
@@ -676,16 +681,19 @@ collect_from_fts_table(sqlite3                 *db,
         gint64 file_id    = sqlite3_column_int64(stmt, 13);
         gboolean lexpose  = sqlite3_column_int(stmt, 14) != 0;
         const char *rsrc  = (const char *)sqlite3_column_text(stmt, 15);
-        double bm25_val   = sqlite3_column_double(stmt, 16);
+        gboolean suppressed = sqlite3_column_int(stmt, 16) != 0;
+        double bm25_val   = sqlite3_column_double(stmt, 17);
 
         if (g_strcmp0(ekind, "app") == 0) {
-            if (!q->domain && !lexpose)
+            if (!lexpose)
                 continue;
             if (g_strcmp0(q->domain, "files") == 0)
                 continue;
             if (q->domain && g_strcmp0(q->domain, dom) != 0)
                 continue;
         } else {
+            if (suppressed && g_strcmp0(q->domain, "files") != 0)
+                continue;
             if (!q->include_files && !is_dir)
                 continue;
             if (!q->include_dirs && is_dir)
@@ -746,7 +754,7 @@ collect_fallback_like(sqlite3                 *db,
             "FROM app_entries a "
             "LEFT JOIN files f ON f.id = a.file_id "
             "WHERE (?1 IS NULL OR a.domain = ?1) "
-            "  AND (?1 IS NOT NULL OR a.launcher_expose = 1) "
+            "  AND a.launcher_expose = 1 "
             "LIMIT ?2;";
         sqlite3_stmt *stmt = NULL;
         if (sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) == SQLITE_OK) {
@@ -815,7 +823,12 @@ collect_fallback_like(sqlite3                 *db,
 
     if (include_raw) {
         const char *sql =
-            "SELECT f.id, f.path, f.name, f.ext, f.size, f.mtime_ns, f.is_dir, r.path, r.source "
+            "SELECT f.id, f.path, f.name, f.ext, f.size, f.mtime_ns, f.is_dir, r.path, r.source, "
+            "       CASE WHEN r.source LIKE 'app:%' THEN "
+            "            EXISTS(SELECT 1 FROM app_entries sa "
+            "                   WHERE sa.domain = substr(r.source, 5) "
+            "                     AND sa.file_id = f.id AND sa.launcher_expose = 0) "
+            "            ELSE 0 END AS suppressed "
             "FROM files f JOIN roots r ON r.id = f.root_id "
             "WHERE (?1 IS NULL OR f.is_dir = 0) "
             "ORDER BY f.is_dir DESC, f.mtime_ns DESC LIMIT ?2;";
@@ -837,7 +850,10 @@ collect_fallback_like(sqlite3                 *db,
                 gboolean is_dir   = sqlite3_column_int(stmt, 6) != 0;
                 const char *rpath = (const char *)sqlite3_column_text(stmt, 7);
                 const char *rsrc  = (const char *)sqlite3_column_text(stmt, 8);
+                gboolean suppressed = sqlite3_column_int(stmt, 9) != 0;
 
+                if (suppressed && g_strcmp0(q->domain, "files") != 0)
+                    continue;
                 if (q->domain && g_strcmp0(q->domain, "files") != 0) {
                     g_autofree char *want_src = g_strdup_printf("app:%s", q->domain);
                     if (g_strcmp0(rsrc, want_src) != 0)

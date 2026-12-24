@@ -202,6 +202,7 @@ window.kajo-window togglebutton.kajo-seg-btn:hover {
 }
 
 window.kajo-window button.kajo-seg-btn.active,
+window.kajo-window button.kajo-seg-btn:checked,
 window.kajo-window togglebutton.kajo-seg-btn:checked {
     background-color: @metro-accent;
     color: @metro-fg-primary;

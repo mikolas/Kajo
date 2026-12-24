@@ -634,6 +634,7 @@ mod_sources = files(
   'src/mod/mod_playlist_view.c',
   'src/mod/mod_library_view.c',
   'src/mod/mod_vis.c',
+  'src/mod/mod_index_enrich.c',
 ) + mod_engine_sources
 
 executable(
@@ -643,6 +644,7 @@ executable(
   dependencies: [
     gtk4_dep,
     json_glib_dep,
+    kajo_search_dep,
   ] + mod_engine_deps,
   link_with: kajo_core,
   install: true,
@@ -1488,6 +1490,14 @@ test_mod_router_exe = executable(
   build_by_default: false,
 )
 test('mod-router', test_mod_router_exe)
+
+test_mod_index_exe = executable(
+  'test-mod-index',
+  files('tests/test_mod_index.c', 'src/mod/mod_index_enrich.c') + mod_engine_sources,
+  dependencies: mod_engine_deps + [kajo_search_dep],
+  build_by_default: false,
+)
+test('mod-index', test_mod_index_exe, timeout: 60)
 
 test_viewer_model_exe = executable(
   'test-viewer-model',

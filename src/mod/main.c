@@ -106,6 +106,8 @@ on_app_command_line(GtkApplication          *app,
         } else if (g_strcmp0(arg, "--enqueue") == 0) {
             has_explicit_mode = TRUE;
             open_mode = KAJO_MOD_OPEN_ENQUEUE;
+        } else if (g_str_has_prefix(arg, "archive://")) {
+            g_ptr_array_add(paths, g_strdup(arg));
         } else if (arg[0] != '-') {
             g_autoptr(GFile) f = g_application_command_line_create_file_for_arg(cmdline, arg);
             gchar *p = f ? g_file_get_path(f) : NULL;

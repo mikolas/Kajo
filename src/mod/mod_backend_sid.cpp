@@ -233,6 +233,14 @@ lookup_hvsc_stil_text(const gchar *hvsc_root, const gchar *sid_path, int subsong
     return kajo_mod_text_to_utf8((const guint8 *)raw, strlen(raw));
 }
 
+extern "C" gchar *
+kajo_mod_sid_lookup_stil_summary(const gchar *hvsc_root, const gchar *sid_path)
+{
+    if (!hvsc_root || !*hvsc_root || !sid_path || !*sid_path)
+        return NULL;
+    return lookup_hvsc_stil_text(hvsc_root, sid_path, 0);
+}
+
 static void
 format_sid_voice_row(const uint8_t    regs[32],
                      int              v_idx,
