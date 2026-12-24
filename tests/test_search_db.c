@@ -192,6 +192,24 @@ test_live_indexd_inotify_and_ipc(void)
     g_assert_no_error(err);
     g_assert_true(wait_for_query_count(db_path, "Ocean_Wave", 1, 2500));
 
+    /* Wait for scan completion, then verify repeated register_root is idempotent (no restart) */
+    g_autoptr(KajoIndexStatus) st_mod = NULL;
+    for (int i = 0; i < 40; i++) {
+        g_clear_pointer(&st_mod, kajo_index_status_free);
+        st_mod = kajo_index_client_get_status(NULL);
+        if (st_mod && st_mod->online && !st_mod->scanning)
+            break;
+        g_usleep(50000);
+    }
+    g_assert_nonnull(st_mod);
+    g_assert_false(st_mod->scanning);
+    g_assert_true(kajo_index_client_register_root(mod_dir, "app:mod", &err));
+    g_assert_no_error(err);
+    g_autoptr(KajoIndexStatus) st_idem = kajo_index_client_get_status(NULL);
+    g_assert_nonnull(st_idem);
+    g_assert_true(st_idem->online);
+    g_assert_false(st_idem->scanning);
+
     /* Create a new file -> verify inotify catches & debounces it */
     g_autofree char *created = g_build_filename(root_dir, "Sanxion_Remix.sid", NULL);
     g_assert_true(g_file_set_contents(created, "PSID", 4, NULL));

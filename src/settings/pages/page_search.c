@@ -42,6 +42,7 @@ typedef struct _SettingsPageSearch {
     GCancellable    *status_cancel;
     GCancellable    *action_cancel;
     GCancellable    *dlg_cancel;
+    guint            scan_poll_id;
     gboolean         syncing_ui;
 } SettingsPageSearch;
 
@@ -269,14 +270,35 @@ status_task_thread(GTask *task, gpointer src G_GNUC_UNUSED, gpointer task_data G
 }
 
 static void
+search_weak_ref_free(gpointer p)
+{
+    GWeakRef *wr = (GWeakRef *)p;
+    if (!wr) return;
+    g_weak_ref_clear(wr);
+    g_free(wr);
+}
+
+static gboolean
+on_scan_poll_timeout(gpointer user_data)
+{
+    GWeakRef *wr = (GWeakRef *)user_data;
+    g_autoptr(SettingsPageSearch) self = wr ? g_weak_ref_get(wr) : NULL;
+    if (!self)
+        return G_SOURCE_REMOVE;
+    self->scan_poll_id = 0;
+    if (gtk_widget_get_mapped(GTK_WIDGET(self)))
+        refresh_live_status_async(self);
+    return G_SOURCE_REMOVE;
+}
+
+static void
 on_status_task_done(GObject *src G_GNUC_UNUSED, GAsyncResult *res, gpointer user_data)
 {
     GWeakRef *wr = user_data;
     g_autoptr(GError) err = NULL;
     KajoIndexStatus *st = g_task_propagate_pointer(G_TASK(res), &err);
     g_autoptr(SettingsPageSearch) self = g_weak_ref_get(wr);
-    g_weak_ref_clear(wr);
-    g_free(wr);
+    search_weak_ref_free(wr);
 
     if (!self || g_error_matches(err, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
         g_clear_pointer(&st, kajo_index_status_free);
@@ -286,6 +308,17 @@ on_status_task_done(GObject *src G_GNUC_UNUSED, GAsyncResult *res, gpointer user
     g_clear_pointer(&self->last_status, kajo_index_status_free);
     self->last_status = st;
     refresh_lists_and_dirty(self);
+
+    if (st && st->online && st->scanning && gtk_widget_get_mapped(GTK_WIDGET(self))) {
+        if (self->scan_poll_id == 0) {
+            GWeakRef *pwr = g_new0(GWeakRef, 1);
+            g_weak_ref_init(pwr, self);
+            self->scan_poll_id = g_timeout_add_full(
+                G_PRIORITY_DEFAULT, 2000, on_scan_poll_timeout, pwr, search_weak_ref_free);
+        }
+    } else {
+        g_clear_handle_id(&self->scan_poll_id, g_source_remove);
+    }
 }
 
 static void
@@ -610,9 +643,21 @@ on_page_mapped(GtkWidget *w, gpointer ud G_GNUC_UNUSED)
 }
 
 static void
+on_page_unmapped(GtkWidget *w, gpointer ud G_GNUC_UNUSED)
+{
+    SettingsPageSearch *self = (SettingsPageSearch *)w;
+    g_clear_handle_id(&self->scan_poll_id, g_source_remove);
+    if (self->status_cancel) {
+        g_cancellable_cancel(self->status_cancel);
+        g_clear_object(&self->status_cancel);
+    }
+}
+
+static void
 settings_page_search_dispose(GObject *obj)
 {
     SettingsPageSearch *self = (SettingsPageSearch *)obj;
+    g_clear_handle_id(&self->scan_poll_id, g_source_remove);
     if (self->status_cancel) {
         g_cancellable_cancel(self->status_cancel);
         g_clear_object(&self->status_cancel);
@@ -793,7 +838,8 @@ build_page_search(void)
                                action_revert_search,
                                action_save_search,
                                self);
-    g_signal_connect(root, "map", G_CALLBACK(on_page_mapped), NULL);
+    g_signal_connect(root, "map",   G_CALLBACK(on_page_mapped),   NULL);
+    g_signal_connect(root, "unmap", G_CALLBACK(on_page_unmapped), NULL);
     refresh_lists_and_dirty(self);
 
     return root;

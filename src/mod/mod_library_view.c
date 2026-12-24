@@ -159,6 +159,7 @@ struct _KajoModLibraryView {
     guint                   index_poll_id;
     gboolean                index_daemon_online;
     gboolean                index_daemon_scanning;
+    gboolean                index_was_scanning;
     gint64                  index_files_count;
     gchar                  *search_low;
     gchar                  *selected_path;
@@ -1241,9 +1242,20 @@ on_status_probe_done(GObject      *source G_GNUC_UNUSED,
     }
     update_lazy_badge(lv);
 
-    if (st && st->online && st->scanning && lv->index_poll_id == 0) {
-        /* Poll periodically until initial Modland/HVSC walk completes */
-        schedule_index_poll_for_win(self, 3000);
+    if (st && st->online && st->scanning) {
+        lv->index_was_scanning = TRUE;
+        if (lv->index_poll_id == 0) {
+            /* Poll periodically until initial Modland/HVSC walk completes */
+            schedule_index_poll_for_win(self, 3000);
+        }
+    } else if (st && st->online && !st->scanning && lv->index_was_scanning) {
+        lv->index_was_scanning = FALSE;
+        g_clear_handle_id(&lv->index_poll_id, g_source_remove);
+        /* Enrich any .sid / archives committed in the final walk chunk */
+        schedule_index_sync_pass(self);
+    } else {
+        lv->index_was_scanning = FALSE;
+        g_clear_handle_id(&lv->index_poll_id, g_source_remove);
     }
 }
 

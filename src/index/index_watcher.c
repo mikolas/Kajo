@@ -344,6 +344,7 @@ on_walk_idle_step(gpointer user_data)
 
     if (g_queue_is_empty(d->walk_queue)) {
         d->walk_idle_id = 0;
+        sqlite3_wal_checkpoint_v2(d->db, NULL, SQLITE_CHECKPOINT_PASSIVE, NULL, NULL);
         return G_SOURCE_REMOVE;
     }
     return G_SOURCE_CONTINUE;
@@ -531,7 +532,6 @@ index_daemon_add_root(KajoIndexDaemon *d, const char *raw_path, const char *sour
                 r->source = g_strdup(src);
                 kajo_search_db_ensure_root(d->db, path, src, &r->root_id, NULL);
             }
-            index_daemon_enqueue_reconcile_root(d, r);
             return TRUE;
         }
     }
