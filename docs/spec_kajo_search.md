@@ -1,9 +1,9 @@
 # Specification: Unified Search, Index Daemon (`kajo-indexd`) & App Domain Indexing (`docs/spec_kajo_search.md`)
 
-**Status:** Active Specification — tracking branch `feat/unified-search`  
-**Target Binaries:** `kajo-indexd` *(new daemon)*, `kajo`, `kajo-settings`, `kajo-mod`, and standalone GTK suite apps (`kajo-files`, `kajo-player`, `kajo-ide`, `kajo-amiga`, `kajo-viewer`)  
-**Shared Cores *(proposed)*:** `src/common/kajo_match.{h,c}`, `src/common/kajo_search_db.{h,c}`  
-**Config Integration *(proposed)*:** `KajoConfigStore` domain `search.toml` (`src/config/schemas/schema_search.c`)  
+**Status:** Implemented (Phases 1–3 complete on branch `feat/unified-search`)  
+**Target Binaries:** `kajo-indexd`, `kajo`, `kajo-settings`, `kajo-mod`, and standalone GTK suite apps (`kajo-files`, `kajo-player`, `kajo-ide`, `kajo-amiga`, `kajo-viewer`)  
+**Shared Cores:** `src/common/kajo_match.{h,c}`, `src/common/kajo_search_db.{h,c}`  
+**Config Integration:** `KajoConfigStore` domain `search.toml` (`src/config/schemas/schema_search.c`)  
 **Core Dependencies:** `glib-2.0`, `gio-2.0`, `sqlite3`, Linux `inotify` (`<sys/inotify.h>`) — **zero new external dependencies**
 
 ---
@@ -168,11 +168,11 @@ CREATE VIRTUAL TABLE fts_trigram USING fts5(
    - Watches **only** configured non-excluded directories under `roots` (`IN_CLOSE_WRITE | IN_MOVED_TO | IN_CREATE | IN_DELETE | IN_MOVED_FROM | IN_DELETE_SELF | IN_MOVE_SELF`).
    - Built-in hard exclusions (never watched, never walked): `.git`, `node_modules`, `builddir`, `build`, `target`, `.cache`, `.local/share/Trash`, `.wine`, `.steam`, `SteamLibrary`, `*.tmp`, `*.part`, `*.crdownload`, plus optional `.kajoignore` files inside roots and user patterns in `search.toml`.
    - **Write Coalescing:** Events accumulate in a hash table keyed by path and flush via a `400 ms` `g_timeout_add` idle/debounce timer in single batched SQLite WAL transactions (`BEGIN IMMEDIATE ... COMMIT`), preventing write amplification during downloads, builds, or archive unpacks.
-   - **Watch Cap Protection:** Enforces configurable `max_watches` (default `32768`; inspects `/proc/sys/fs/inotify/max_user_watches` to stay safely below the kernel ceiling). If hit, halts watch expansion cleanly and exposes a clear `watch_limit_reached` warning in IPC status and `kajo-settings --page search` (never silently misses updates).
-3. **Startup Reconciliation (Zero Periodic Full Re-Scans):**
-   - On daemon launch (and when a new root is added or `reindex` is triggered), performs one cancellable depth-first walk comparing `(mtime_ns, size, inode)` against `files`. Unchanged files are skipped with zero DB writes; missing rows and removed paths are pruned cleanly. Once synced, `kajo-indexd` sleeps strictly on `poll()`/`GPollFD` waiting on the `inotify` fd and Unix socket (`0.00%` idle CPU).
-4. **Domain Notifications:**
-   - When files under an `app:*` root change, `kajo-indexd` updates `files` immediately (so filename search is already live) and broadcasts a lightweight `domain_dirty` event on the socket so any running listener app (like `kajo-mod`) can enrich only those changed `file_id`s.
+   - **Watch Cap Protection:** Enforces configurable `max_watches` (default `131072`, range `4096..524288`, clamped to 80% of `/proc/sys/fs/inotify/max_user_watches`). If hit, halts watch expansion cleanly and exposes a clear `watch_limit_reached` warning in IPC status and `kajo-settings --page search`.
+3. **Startup Reconciliation (Non-Blocking Chunked BFS Walk):**
+   - On daemon launch (and when a genuinely new root is added or `reindex` is triggered), performs a `G_PRIORITY_LOW` idle chunked per-directory walk comparing `(mtime_ns, size, inode)` against `files` via `idx_files_root_dir ON files(root_id, dir_path)`, committing in ~25 ms slices and running `sqlite3_wal_checkpoint_v2(..., SQLITE_CHECKPOINT_PASSIVE, ...)` on completion. `register_root` is idempotent on already-watched roots so repeated client sync calls never restart an active walk. Once synced, `kajo-indexd` sleeps on `inotify` and Unix socket events (`0.00%` idle CPU).
+4. **Targeted App Enrichment (`kajo-mod`):**
+   - `kajo-indexd` starts cleanly on demand via `kajo_index_client_ensure_running()` (trying `systemctl --user start kajo-indexd.service` then `kajo-indexd`). Apps sync dirty domain metadata (`kajo_search_db_get_dirty_files_for_exts()`) on startup, root refresh, and while `status.scanning` is `true` (live `domain_dirty` push broadcasts are deferred).
 
 ### 3.3 Shared DB Reader & IPC Client *(Proposed: `src/common/kajo_search_db.{h,c}`)*
 
@@ -235,7 +235,7 @@ gboolean   kajo_index_client_trigger_reindex(const char *root_opt, GError **err)
   - `enabled` (`bool`, default `true`)
   - `roots` (`GStrv`, defaults: `~/Documents`, `~/Downloads`, `~/Music`, `~/Pictures`, `~/Videos`, `~/Desktop`)
   - `exclude_patterns` (`GStrv`, defaults above)
-  - `max_watches` (`int`, default `32768`, range `4096..262144`)
+  - `max_watches` (`int`, default `131072`, range `4096..524288`)
   - `index_sid_stil` (`bool`, default `false` — keeps Phase 3 opt-in cleanly wired)
 - **Settings UI (`src/settings/pages/page_search.c`, `--page search`):**
   - Follows Aero + Metro `create_toggle_card()`, `create_section_card()`, explicit **REBUILD INDEX** button, and explicit **SAVE & APPLY** (+ REVERT) footer (`AGENTS.md §7`):
@@ -258,8 +258,8 @@ Rather than keeping `kajo-mod` limited to filtering the currently open folder or
 
 1. **Automatic Root Registration:** Whenever `kajo-mod` loads `mod.toml` roots (`mod_library_view.c`) or adds a new root directory, it calls `kajo_index_client_register_root(root_path, "app:mod", ...)` so `kajo-indexd` indexes the filenames immediately and watches them with `inotify`.
 2. **Incremental Background Enrichment (`GTask` + `GCancellable`):**
-   - On startup (after UI maps) and on `domain_dirty` IPC events or root add, `kajo-mod` calls `kajo_search_db_get_dirty_files("mod", roots)` to fetch **only** new or modified files (zero work on clean restarts even for 60,000+ tunes).
-   - Batches upserts (e.g. 500 items/message) back to `kajo-indexd` over `$XDG_RUNTIME_DIR/kajo-index.sock`.
+   - On startup, root reload, and while `status.scanning` is active (`schedule_index_poll_for_win()`), `kajo-mod` calls `kajo_search_db_get_dirty_files_for_exts("mod", roots, ...)` covering `.sid` and archive formats (`.lha`, `.lzh`, `.lzx`, `.zip`, `.7z`, `.tar`, `.tgz`, `.gz`) so plain tracker modules never duplicate rows in `app_entries` and clean restarts do zero redundant work.
+   - Batches upserts (500 items/message) back to `kajo-indexd` over `$XDG_RUNTIME_DIR/kajo-index.sock`.
 3. **Strict Signal-vs-Noise Metadata Policy:**
 
 | Format Group | What Is Extracted & Indexed | Explicitly Excluded (Noise Guard) |
