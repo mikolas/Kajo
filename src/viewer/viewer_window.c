@@ -5,7 +5,7 @@
 #include "viewer_pdf.h"
 #include "viewer_markdown.h"
 #include "viewer_image.h"
-#include "../compositor/compositor.h"
+#include "../common/kajo_chrome.h"
 
 #include <cairo-pdf.h>
 #include <string.h>
@@ -13,66 +13,86 @@
 struct _KajoViewerWindow {
     GtkApplicationWindow parent_instance;
 
-    ViewerDocKind        mode;
-    ViewerHistory       *history;
-    GFile               *current_file;
-    char                *current_path;
-    guint64              current_file_size;
-    gboolean             sidebar_visible;
-    gboolean             sidebar_auto_collapsed;
-    gboolean             is_narrow;
-    gboolean             find_visible;
-    gboolean             find_case;
-    gboolean             navigating_history;
-    gboolean             updating_ui;
+    ViewerDocKind             mode;
+    ViewerDocKind             last_mode;
+    ViewerDocKind             overflow_mode;
+    ViewerHistory            *history;
+    GFile                    *current_file;
+    char                     *current_path;
+    guint64                   current_file_size;
+    gboolean                  find_visible;
+    gboolean                  find_case;
+    gboolean                  navigating_history;
+    gboolean                  updating_ui;
+
+    KajoResponsiveController *resp;
+    KajoResponsivePaneState   sidebar_pane;
+    KajoColTier               col_tier;
 
     /* Chrome widgets */
     GtkWidget           *hdr_brand_lbl;
     GtkWidget           *hdr_filename_lbl;
     GtkWidget           *hdr_badge_lbl;
     GtkWidget           *btn_open;
+    GtkWidget           *btn_open_lbl;
+    GtkWidget           *btn_overflow;
+    GtkWidget           *overflow_menu_box;
     GtkWidget           *btn_float;
     GtkWidget           *btn_back;
     GtkWidget           *btn_forward;
     GtkWidget           *btn_sidebar;
+    GtkWidget           *btn_sidebar_lbl;
 
     /* Mode ribbons */
     GtkWidget           *ribbon_stack;
     GtkWidget           *pdf_page_entry;
     GtkWidget           *pdf_total_lbl;
     GtkWidget           *pdf_zoom_lbl;
+    GtkWidget           *pdf_seg_zoom;
     GtkWidget           *pdf_btn_fitw;
     GtkWidget           *pdf_btn_fitp;
     GtkWidget           *pdf_btn_100;
+    GtkWidget           *pdf_seg_spread;
     GtkWidget           *pdf_btn_1p;
     GtkWidget           *pdf_btn_2p;
     GtkWidget           *pdf_rot_btn;
+    GtkWidget           *pdf_seg_tone;
     GtkWidget           *pdf_btn_paper;
     GtkWidget           *pdf_btn_sepia;
     GtkWidget           *pdf_btn_dark;
+    GtkWidget           *pdf_find_lbl;
 
+    GtkWidget           *md_seg_width;
     GtkWidget           *md_btn_narrow;
     GtkWidget           *md_btn_comfort;
     GtkWidget           *md_btn_full;
     GtkWidget           *md_font_lbl;
     GtkWidget           *md_raw_btn;
+    GtkWidget           *md_ro_badge;
+    GtkWidget           *md_ide_btn;
+    GtkWidget           *md_find_lbl;
 
     GtkWidget           *img_idx_lbl;
     GtkWidget           *img_zoom_lbl;
+    GtkWidget           *img_seg_zoom;
     GtkWidget           *img_btn_fit;
     GtkWidget           *img_btn_100;
     GtkWidget           *img_btn_fill;
+    GtkWidget           *img_rot_btn;
     GtkWidget           *img_btn_flip;
     GtkWidget           *img_btn_checker;
     GtkWidget           *img_btn_strip;
     GtkWidget           *img_btn_anim;
+    GtkWidget           *img_copy_btn;
 
     /* Inline opt-in Find & Lock bars */
     GtkWidget           *find_bar;
+    GtkWidget           *find_tag_box;
     GtkWidget           *find_entry;
     GtkWidget           *find_case_btn;
     GtkWidget           *find_count_lbl;
     GtkWidget           *find_close_btn;
+    GtkWidget           *find_close_lbl;
     GtkWidget           *lock_bar;
     GtkWidget           *lock_entry;
 
@@ -93,6 +113,7 @@ G_DEFINE_FINAL_TYPE(KajoViewerWindow, kajo_viewer_window, GTK_TYPE_APPLICATION_W
 
 static void open_file_internal(KajoViewerWindow *self, GFile *file, gboolean push_hist, int page_hint, double scroll_hint);
 static void sync_all_ui(KajoViewerWindow *self);
+static void rebuild_overflow_menu(KajoViewerWindow *self);
 
 static void
 set_active_css(GtkWidget *w, gboolean active)
@@ -106,12 +127,52 @@ set_active_css(GtkWidget *w, gboolean active)
 }
 
 static GtkWidget *
-make_tool_btn(const char *label, GCallback cb, gpointer data)
+make_tool_btn(const char *label, gboolean compact, GCallback cb, gpointer data)
 {
     GtkWidget *btn = gtk_button_new_with_label(label);
-    gtk_widget_add_css_class(btn, "viewer-tool-btn");
+    gtk_widget_add_css_class(btn, "kajo-tool-btn");
+    if (compact)
+        gtk_widget_add_css_class(btn, "compact");
     gtk_widget_set_can_focus(btn, FALSE);
     gtk_widget_set_valign(btn, GTK_ALIGN_CENTER);
+    if (cb)
+        g_signal_connect(btn, "clicked", cb, data);
+    return btn;
+}
+
+static GtkWidget *
+make_icon_tool_btn(const char *icon_name,
+                   const char *label,
+                   gboolean    compact,
+                   GCallback   cb,
+                   gpointer    data,
+                   GtkWidget **out_lbl)
+{
+    GtkWidget *btn = gtk_button_new();
+    gtk_widget_add_css_class(btn, "kajo-tool-btn");
+    if (compact)
+        gtk_widget_add_css_class(btn, "compact");
+    gtk_widget_set_can_focus(btn, FALSE);
+    gtk_widget_set_valign(btn, GTK_ALIGN_CENTER);
+
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 5);
+    gtk_widget_set_valign(box, GTK_ALIGN_CENTER);
+
+    GtkWidget *img = gtk_image_new_from_icon_name(icon_name);
+    gtk_image_set_pixel_size(GTK_IMAGE(img), 14);
+    gtk_widget_set_valign(img, GTK_ALIGN_CENTER);
+    gtk_box_append(GTK_BOX(box), img);
+
+    GtkWidget *lbl = NULL;
+    if (label && *label) {
+        lbl = gtk_label_new(label);
+        gtk_widget_set_valign(lbl, GTK_ALIGN_CENTER);
+        gtk_box_append(GTK_BOX(box), lbl);
+    }
+    if (out_lbl)
+        *out_lbl = lbl;
+
+    gtk_button_set_child(GTK_BUTTON(btn), box);
     if (cb)
         g_signal_connect(btn, "clicked", cb, data);
     return btn;
@@ -121,7 +182,7 @@ static GtkWidget *
 make_seg_btn(const char *label, GCallback cb, gpointer data)
 {
     GtkWidget *btn = gtk_button_new_with_label(label);
-    gtk_widget_add_css_class(btn, "viewer-seg-btn");
+    gtk_widget_add_css_class(btn, "kajo-seg-btn");
     gtk_widget_set_can_focus(btn, FALSE);
     gtk_widget_set_valign(btn, GTK_ALIGN_CENTER);
     if (cb)
@@ -138,10 +199,29 @@ sync_all_ui(KajoViewerWindow *self)
 
     gtk_widget_set_sensitive(self->btn_back, viewer_history_can_back(self->history));
     gtk_widget_set_sensitive(self->btn_forward, viewer_history_can_forward(self->history));
-    set_active_css(self->btn_sidebar, self->sidebar_visible);
 
-    gboolean show_sb = self->sidebar_visible && self->mode != VIEWER_KIND_NONE;
-    gtk_widget_set_visible(viewer_sidebar_get_widget(self->sidebar), show_sb);
+    GtkWidget *sb_w = viewer_sidebar_get_widget(self->sidebar);
+    if (self->mode == VIEWER_KIND_NONE) {
+        gtk_widget_set_visible(sb_w, FALSE);
+        set_active_css(self->btn_sidebar, FALSE);
+    } else {
+        if (self->last_mode == VIEWER_KIND_NONE) {
+            if (self->col_tier <= KAJO_COL_M) {
+                gtk_widget_set_visible(sb_w, FALSE);
+                self->sidebar_pane.auto_collapsed = self->sidebar_pane.user_visible;
+            } else {
+                gtk_widget_set_visible(sb_w, self->sidebar_pane.user_visible);
+                self->sidebar_pane.auto_collapsed = FALSE;
+            }
+        }
+        set_active_css(self->btn_sidebar, gtk_widget_get_visible(sb_w));
+    }
+    self->last_mode = self->mode;
+
+    if (self->overflow_mode != self->mode) {
+        self->overflow_mode = self->mode;
+        rebuild_overflow_menu(self);
+    }
 
     g_autofree char *base = self->current_path ? g_path_get_basename(self->current_path) : NULL;
     gtk_label_set_text(GTK_LABEL(self->hdr_filename_lbl), base ? base : "No document opened");
@@ -273,7 +353,7 @@ sync_all_ui(KajoViewerWindow *self)
         set_active_css(self->img_btn_strip, viewer_image_view_get_filmstrip(self->img_view));
         gtk_widget_set_visible(self->img_btn_anim, m->is_animated);
         if (m->is_animated) {
-            gtk_button_set_label(GTK_BUTTON(self->img_btn_anim), m->anim_playing ? "⏸ PAUSE" : "▶ PLAY");
+            gtk_button_set_label(GTK_BUTTON(self->img_btn_anim), m->anim_playing ? "PAUSE" : "PLAY");
         }
 
         const char *ipath = viewer_image_view_get_current_path(self->img_view);
@@ -466,9 +546,6 @@ on_open_clicked(GtkButton *btn G_GNUC_UNUSED, gpointer user_data)
     gtk_file_dialog_open(dlg, GTK_WINDOW(self), NULL, on_open_dialog_finish, ref);
 }
 
-static void on_float_clicked(GtkButton *b G_GNUC_UNUSED, gpointer d G_GNUC_UNUSED) { niri_toggle_window_floating(); }
-static void on_close_clicked(GtkButton *b G_GNUC_UNUSED, gpointer d) { gtk_window_close(GTK_WINDOW(d)); }
-
 static void
 on_back_clicked(GtkButton *b G_GNUC_UNUSED, gpointer d)
 {
@@ -495,9 +572,55 @@ static void
 on_sidebar_toggle(GtkButton *b G_GNUC_UNUSED, gpointer d)
 {
     KajoViewerWindow *self = KAJO_VIEWER_WINDOW(d);
-    self->sidebar_visible = !self->sidebar_visible;
-    self->sidebar_auto_collapsed = FALSE;
-    sync_all_ui(self);
+    if (self->mode == VIEWER_KIND_NONE) {
+        self->sidebar_pane.user_visible = !self->sidebar_pane.user_visible;
+        set_active_css(self->btn_sidebar, FALSE);
+        return;
+    }
+    GtkWidget *sb_w = viewer_sidebar_get_widget(self->sidebar);
+    gboolean vis = kajo_responsive_pane_toggle(&self->sidebar_pane, sb_w, self->col_tier <= KAJO_COL_M);
+    set_active_css(self->btn_sidebar, vis);
+}
+
+static void
+reload_current_document(KajoViewerWindow *self)
+{
+    if (!self || !self->current_file)
+        return;
+    g_autoptr(GFile) f = g_object_ref(self->current_file);
+    int page = (self->mode == VIEWER_KIND_PDF) ? viewer_pdf_view_get_current_page(self->pdf_view) : 0;
+    open_file_internal(self, f, FALSE, page, 0.0);
+}
+
+static void on_reload_clicked(GtkButton *b G_GNUC_UNUSED, gpointer d) { reload_current_document(KAJO_VIEWER_WINDOW(d)); }
+static void on_settings_clicked(GtkButton *b G_GNUC_UNUSED, gpointer d G_GNUC_UNUSED) { kajo_chrome_open_settings(NULL); }
+
+static const KajoShortcutEntry k_viewer_shortcuts[] = {
+    { "WINDOW & FILE", "Ctrl+O", "Open PDF, Markdown, or Image" },
+    { "WINDOW & FILE", "Ctrl+R / F5", "Reload current document" },
+    { "WINDOW & FILE", "Ctrl+,", "Open Kajo Settings" },
+    { "WINDOW & FILE", "Ctrl+W / Ctrl+Q", "Close Viewer window" },
+    { "WINDOW & FILE", "F1", "Show Keyboard Shortcuts" },
+    { "NAVIGATION", "Ctrl+B", "Toggle left Outline / Inspector sidebar" },
+    { "NAVIGATION", "Alt+Left / Alt+Right", "History Back / Forward" },
+    { "NAVIGATION", "Ctrl+F / F3 / Shift+F3", "Find in document / Next / Previous match" },
+    { "NAVIGATION", "Esc", "Close Find / Unlock bar or unfocus input" },
+    { "ZOOM & VIEW", "Ctrl++ / Ctrl+- / Ctrl+0", "Zoom in / out / reset" },
+    { "ZOOM & VIEW", "Ctrl+1 / Ctrl+2", "PDF 1P/2P · Markdown Rendered/Raw · Image Fit/1:1" },
+    { "PDF MODE", "Ctrl+G", "Jump to page number" },
+    { "PDF MODE", "W / P / R / D", "Fit Width / Fit Page / Rotate / Cycle Paper Tone" },
+    { "MARKDOWN MODE", "Ctrl+U", "Toggle Raw Markdown source" },
+    { "IMAGE MODE", "Left / Right / Space", "Previous / Next sibling or Play/Pause animation" },
+    { "IMAGE MODE", "R / H / V / T / F", "Rotate / Flip H / Flip V / Checkerboard / Filmstrip" },
+    { "IMAGE MODE", "Ctrl+C", "Copy PDF selection or Image to clipboard" },
+};
+
+static void
+on_shortcuts_clicked(GtkButton *b G_GNUC_UNUSED, gpointer d)
+{
+    KajoViewerWindow *self = KAJO_VIEWER_WINDOW(d);
+    kajo_chrome_show_shortcuts_dialog(GTK_WINDOW(self), "KAJO VIEWER",
+                                      k_viewer_shortcuts, G_N_ELEMENTS(k_viewer_shortcuts));
 }
 
 static void
@@ -652,12 +775,48 @@ on_key_pressed(GtkEventControllerKey *ctrl G_GNUC_UNUSED,
     gboolean has_alt = (state & GDK_ALT_MASK) != 0;
     gboolean has_shift = (state & GDK_SHIFT_MASK) != 0;
 
+    if (keyval == GDK_KEY_F1) {
+        on_shortcuts_clicked(NULL, self);
+        return TRUE;
+    }
     if (has_ctrl && (keyval == GDK_KEY_o || keyval == GDK_KEY_O)) { on_open_clicked(NULL, self); return TRUE; }
     if (has_ctrl && (keyval == GDK_KEY_b || keyval == GDK_KEY_B)) { on_sidebar_toggle(NULL, self); return TRUE; }
     if (has_ctrl && (keyval == GDK_KEY_f || keyval == GDK_KEY_F)) { toggle_find_bar(self, !self->find_visible); return TRUE; }
-    if (has_ctrl && (keyval == GDK_KEY_q || keyval == GDK_KEY_Q)) { gtk_window_close(GTK_WINDOW(self)); return TRUE; }
-    if (keyval == GDK_KEY_Escape && self->find_visible) { toggle_find_bar(self, FALSE); return TRUE; }
-    if (keyval == GDK_KEY_F3) {
+    if ((has_ctrl && (keyval == GDK_KEY_r || keyval == GDK_KEY_R)) || keyval == GDK_KEY_F5) {
+        reload_current_document(self);
+        return TRUE;
+    }
+    if (has_ctrl && keyval == GDK_KEY_comma) {
+        on_settings_clicked(NULL, self);
+        return TRUE;
+    }
+    if (has_ctrl && (keyval == GDK_KEY_q || keyval == GDK_KEY_Q ||
+                     keyval == GDK_KEY_w || keyval == GDK_KEY_W)) {
+        gtk_window_close(GTK_WINDOW(self));
+        return TRUE;
+    }
+
+    if (keyval == GDK_KEY_Escape) {
+        if (self->find_visible) {
+            toggle_find_bar(self, FALSE);
+            return TRUE;
+        }
+        if (gtk_widget_is_visible(self->lock_bar)) {
+            gtk_editable_set_text(GTK_EDITABLE(self->lock_entry), "");
+            if (GTK_IS_PASSWORD_ENTRY(self->lock_entry))
+                gtk_password_entry_set_show_peek_icon(GTK_PASSWORD_ENTRY(self->lock_entry), FALSE);
+            gtk_widget_set_visible(self->lock_bar, FALSE);
+            return TRUE;
+        }
+        if (kajo_chrome_is_text_input_focused(GTK_WINDOW(self))) {
+            gtk_window_set_focus(GTK_WINDOW(self), NULL);
+            return TRUE;
+        }
+    }
+
+    if ((keyval == GDK_KEY_F3) ||
+        (has_shift && (keyval == GDK_KEY_Return || keyval == GDK_KEY_KP_Enter) &&
+         self->find_visible && gtk_widget_has_focus(self->find_entry))) {
         if (has_shift) on_find_prev(NULL, self);
         else on_find_next(NULL, self);
         return TRUE;
@@ -665,36 +824,62 @@ on_key_pressed(GtkEventControllerKey *ctrl G_GNUC_UNUSED,
     if (has_alt && keyval == GDK_KEY_Left) { on_back_clicked(NULL, self); return TRUE; }
     if (has_alt && keyval == GDK_KEY_Right) { on_forward_clicked(NULL, self); return TRUE; }
 
-    if (has_ctrl && (keyval == GDK_KEY_plus || keyval == GDK_KEY_equal)) {
+    if (has_ctrl && (keyval == GDK_KEY_plus || keyval == GDK_KEY_equal || keyval == GDK_KEY_KP_Add)) {
         if (self->mode == VIEWER_KIND_PDF) viewer_pdf_view_step_zoom(self->pdf_view, 1);
         else if (self->mode == VIEWER_KIND_MARKDOWN) viewer_markdown_view_step_font(self->md_view, 10);
         else if (viewer_model_is_image_kind(self->mode)) viewer_image_view_step_zoom(self->img_view, 1);
         return TRUE;
     }
-    if (has_ctrl && keyval == GDK_KEY_minus) {
+    if (has_ctrl && (keyval == GDK_KEY_minus || keyval == GDK_KEY_KP_Subtract)) {
         if (self->mode == VIEWER_KIND_PDF) viewer_pdf_view_step_zoom(self->pdf_view, -1);
         else if (self->mode == VIEWER_KIND_MARKDOWN) viewer_markdown_view_step_font(self->md_view, -10);
         else if (viewer_model_is_image_kind(self->mode)) viewer_image_view_step_zoom(self->img_view, -1);
         return TRUE;
     }
-    if (has_ctrl && keyval == GDK_KEY_0) {
+    if (has_ctrl && (keyval == GDK_KEY_0 || keyval == GDK_KEY_KP_0)) {
         if (self->mode == VIEWER_KIND_PDF) viewer_pdf_view_set_zoom_fit(self->pdf_view, VIEWER_FIT_ACTUAL);
         else if (self->mode == VIEWER_KIND_MARKDOWN) viewer_markdown_view_reset_font(self->md_view);
         else if (viewer_model_is_image_kind(self->mode)) viewer_image_view_set_fit_mode(self->img_view, VIEWER_FIT_CONTAIN);
         return TRUE;
     }
 
-    if (has_ctrl && (keyval == GDK_KEY_c || keyval == GDK_KEY_C)) {
+    if (has_ctrl && (keyval == GDK_KEY_1 || keyval == GDK_KEY_2)) {
+        gboolean second = (keyval == GDK_KEY_2);
+        if (self->mode == VIEWER_KIND_PDF) {
+            viewer_pdf_view_set_spread(self->pdf_view, second);
+            return TRUE;
+        }
+        if (self->mode == VIEWER_KIND_MARKDOWN) {
+            viewer_markdown_view_set_raw(self->md_view, second);
+            return TRUE;
+        }
+        if (viewer_model_is_image_kind(self->mode)) {
+            viewer_image_view_set_fit_mode(self->img_view, second ? VIEWER_FIT_ACTUAL : VIEWER_FIT_CONTAIN);
+            return TRUE;
+        }
+    }
+
+    if (has_ctrl && (keyval == GDK_KEY_c || keyval == GDK_KEY_C) &&
+        !kajo_chrome_is_text_input_focused(GTK_WINDOW(self))) {
         if (self->mode == VIEWER_KIND_PDF && viewer_pdf_view_copy_selection(self->pdf_view))
             return TRUE;
         if (viewer_model_is_image_kind(self->mode) && viewer_image_view_copy_to_clipboard(self->img_view))
             return TRUE;
     }
 
+    if (has_ctrl && self->mode == VIEWER_KIND_PDF && (keyval == GDK_KEY_g || keyval == GDK_KEY_G)) {
+        gtk_widget_grab_focus(self->pdf_page_entry);
+        return TRUE;
+    }
+    if (has_ctrl && self->mode == VIEWER_KIND_MARKDOWN && (keyval == GDK_KEY_u || keyval == GDK_KEY_U)) {
+        on_md_raw(NULL, self);
+        return TRUE;
+    }
+
     if (!self->find_visible && !gtk_widget_is_visible(self->lock_bar) &&
-        !gtk_widget_has_focus(self->pdf_page_entry)) {
+        !kajo_chrome_is_text_input_focused(GTK_WINDOW(self)) &&
+        !has_ctrl && !has_alt) {
         if (self->mode == VIEWER_KIND_PDF) {
-            if (has_ctrl && (keyval == GDK_KEY_g || keyval == GDK_KEY_G)) { gtk_widget_grab_focus(self->pdf_page_entry); return TRUE; }
             if (keyval == GDK_KEY_1) { on_pdf_1p(NULL, self); return TRUE; }
             if (keyval == GDK_KEY_2) { on_pdf_2p(NULL, self); return TRUE; }
             if (keyval == GDK_KEY_w || keyval == GDK_KEY_W) { on_pdf_fitw(NULL, self); return TRUE; }
@@ -704,11 +889,6 @@ on_key_pressed(GtkEventControllerKey *ctrl G_GNUC_UNUSED,
             if (keyval == GDK_KEY_d || keyval == GDK_KEY_D) {
                 KajoPdfPaperTone next = (viewer_pdf_view_get_tone(self->pdf_view) + 1) % 3;
                 viewer_pdf_view_set_tone(self->pdf_view, next);
-                return TRUE;
-            }
-        } else if (self->mode == VIEWER_KIND_MARKDOWN) {
-            if ((has_ctrl && (keyval == GDK_KEY_u || keyval == GDK_KEY_U)) || keyval == GDK_KEY_r) {
-                on_md_raw(NULL, self);
                 return TRUE;
             }
         } else if (viewer_model_is_image_kind(self->mode)) {
@@ -732,75 +912,126 @@ on_key_pressed(GtkEventControllerKey *ctrl G_GNUC_UNUSED,
     return FALSE;
 }
 
-/* ─── Responsive Width Adaptation (< 768px) ─── */
+/* ─── Overflow Menu & Responsive 4-Tier Adaptation ─── */
 
 static void
-update_responsive_width(KajoViewerWindow *self, int width)
+rebuild_overflow_menu(KajoViewerWindow *self)
 {
-    if (!self || width <= 0)
+    if (!self || !self->overflow_menu_box || !self->btn_overflow)
         return;
 
-    gboolean narrow = (width < 768);
-    if (narrow == self->is_narrow)
-        return;
+    GtkWidget *child;
+    while ((child = gtk_widget_get_first_child(self->overflow_menu_box)) != NULL)
+        gtk_box_remove(GTK_BOX(self->overflow_menu_box), child);
 
-    self->is_narrow = narrow;
-    if (narrow)
-        gtk_widget_add_css_class(GTK_WIDGET(self), "narrow-col");
-    else
-        gtk_widget_remove_css_class(GTK_WIDGET(self), "narrow-col");
+    GtkPopover *pop = gtk_menu_button_get_popover(GTK_MENU_BUTTON(self->btn_overflow));
 
-    if (self->hdr_brand_lbl)
-        gtk_label_set_text(GTK_LABEL(self->hdr_brand_lbl),
-                           narrow ? "▤ VIEWER" : "▤ KAJO VIEWER");
-    if (self->hdr_badge_lbl)
-        gtk_widget_set_visible(self->hdr_badge_lbl, !narrow);
-    if (self->btn_open)
-        gtk_button_set_label(GTK_BUTTON(self->btn_open),
-                             narrow ? "📂" : "📂 OPEN");
-    if (self->btn_float)
-        gtk_button_set_label(GTK_BUTTON(self->btn_float),
-                             narrow ? "🗗" : "🗗 FLOAT / TILE");
-    if (self->btn_sidebar)
-        gtk_button_set_label(GTK_BUTTON(self->btn_sidebar),
-                             narrow ? "☰" : "☰ SIDEBAR");
-    if (self->find_close_btn)
-        gtk_button_set_label(GTK_BUTTON(self->find_close_btn),
-                             narrow ? "✕" : "✕ CLOSE");
-    if (self->status_secondary_lbl)
-        gtk_widget_set_visible(self->status_secondary_lbl, !narrow);
-
-    viewer_sidebar_set_narrow(self->sidebar, narrow);
-
-    if (narrow) {
-        if (self->sidebar_visible) {
-            self->sidebar_visible = FALSE;
-            self->sidebar_auto_collapsed = TRUE;
-        }
-    } else if (self->sidebar_auto_collapsed) {
-        self->sidebar_visible = TRUE;
-        self->sidebar_auto_collapsed = FALSE;
+    if (self->mode == VIEWER_KIND_PDF) {
+        kajo_chrome_overflow_add_item(self->overflow_menu_box, pop, "Fit Width", "W", G_CALLBACK(on_pdf_fitw), self);
+        kajo_chrome_overflow_add_item(self->overflow_menu_box, pop, "Fit Page", "P", G_CALLBACK(on_pdf_fitp), self);
+        kajo_chrome_overflow_add_item(self->overflow_menu_box, pop, "Actual Size (100%)", "Ctrl+0", G_CALLBACK(on_pdf_100), self);
+        kajo_chrome_overflow_add_item(self->overflow_menu_box, pop, "Single Page (1P)", "Ctrl+1", G_CALLBACK(on_pdf_1p), self);
+        kajo_chrome_overflow_add_item(self->overflow_menu_box, pop, "Two-Page Spread (2P)", "Ctrl+2", G_CALLBACK(on_pdf_2p), self);
+        kajo_chrome_overflow_add_item(self->overflow_menu_box, pop, "Rotate 90° CW", "R", G_CALLBACK(on_pdf_rot), self);
+        kajo_chrome_overflow_add_item(self->overflow_menu_box, pop, "Tone: Paper", "D", G_CALLBACK(on_pdf_paper), self);
+        kajo_chrome_overflow_add_item(self->overflow_menu_box, pop, "Tone: Sepia", "D", G_CALLBACK(on_pdf_sepia), self);
+        kajo_chrome_overflow_add_item(self->overflow_menu_box, pop, "Tone: Dark", "D", G_CALLBACK(on_pdf_dark), self);
+        gtk_box_append(GTK_BOX(self->overflow_menu_box), gtk_separator_new(GTK_ORIENTATION_HORIZONTAL));
+    } else if (self->mode == VIEWER_KIND_MARKDOWN) {
+        kajo_chrome_overflow_add_item(self->overflow_menu_box, pop, "Width: Narrow", "", G_CALLBACK(on_md_narrow), self);
+        kajo_chrome_overflow_add_item(self->overflow_menu_box, pop, "Width: Comfort", "", G_CALLBACK(on_md_comfort), self);
+        kajo_chrome_overflow_add_item(self->overflow_menu_box, pop, "Width: Full", "", G_CALLBACK(on_md_full), self);
+        kajo_chrome_overflow_add_item(self->overflow_menu_box, pop, "Toggle Raw Source", "Ctrl+U", G_CALLBACK(on_md_raw), self);
+        kajo_chrome_overflow_add_item(self->overflow_menu_box, pop, "Open in Kajo IDE", "", G_CALLBACK(on_md_open_ide), self);
+        gtk_box_append(GTK_BOX(self->overflow_menu_box), gtk_separator_new(GTK_ORIENTATION_HORIZONTAL));
+    } else if (viewer_model_is_image_kind(self->mode)) {
+        kajo_chrome_overflow_add_item(self->overflow_menu_box, pop, "Fit Image", "Ctrl+1", G_CALLBACK(on_img_fit), self);
+        kajo_chrome_overflow_add_item(self->overflow_menu_box, pop, "Actual Size (1:1)", "Ctrl+2", G_CALLBACK(on_img_100), self);
+        kajo_chrome_overflow_add_item(self->overflow_menu_box, pop, "Fill Canvas", "", G_CALLBACK(on_img_fill), self);
+        kajo_chrome_overflow_add_item(self->overflow_menu_box, pop, "Rotate 90° CW", "R", G_CALLBACK(on_img_rot), self);
+        kajo_chrome_overflow_add_item(self->overflow_menu_box, pop, "Flip Horizontal", "H", G_CALLBACK(on_img_flip), self);
+        kajo_chrome_overflow_add_item(self->overflow_menu_box, pop, "Toggle Alpha Checkerboard", "T", G_CALLBACK(on_img_checker), self);
+        kajo_chrome_overflow_add_item(self->overflow_menu_box, pop, "Toggle Filmstrip", "F", G_CALLBACK(on_img_strip), self);
+        kajo_chrome_overflow_add_item(self->overflow_menu_box, pop, "Copy Image", "Ctrl+C", G_CALLBACK(on_img_copy), self);
+        gtk_box_append(GTK_BOX(self->overflow_menu_box), gtk_separator_new(GTK_ORIENTATION_HORIZONTAL));
     }
 
-    sync_all_ui(self);
+    kajo_chrome_overflow_add_item(self->overflow_menu_box, pop, "Open Document…", "Ctrl+O", G_CALLBACK(on_open_clicked), self);
+    kajo_chrome_overflow_add_item(self->overflow_menu_box, pop, "Reload Document", "Ctrl+R", G_CALLBACK(on_reload_clicked), self);
+    kajo_chrome_overflow_add_item(self->overflow_menu_box, pop, "Toggle Sidebar", "Ctrl+B", G_CALLBACK(on_sidebar_toggle), self);
+    if (self->mode == VIEWER_KIND_PDF || self->mode == VIEWER_KIND_MARKDOWN)
+        kajo_chrome_overflow_add_item(self->overflow_menu_box, pop, "Find in Document", "Ctrl+F", G_CALLBACK(on_find_btn_clicked), self);
+
+    gtk_box_append(GTK_BOX(self->overflow_menu_box), gtk_separator_new(GTK_ORIENTATION_HORIZONTAL));
+    kajo_chrome_overflow_add_item(self->overflow_menu_box, pop, "Keyboard Shortcuts", "F1", G_CALLBACK(on_shortcuts_clicked), self);
+    kajo_chrome_overflow_add_item(self->overflow_menu_box, pop, "Viewer Settings", "Ctrl+,", G_CALLBACK(on_settings_clicked), self);
 }
 
 static void
-on_surface_width_changed(GdkSurface *surface, GParamSpec *pspec G_GNUC_UNUSED, gpointer user_data)
+on_responsive_tier_changed(KajoColTier tier, int width G_GNUC_UNUSED, gpointer user_data)
 {
     KajoViewerWindow *self = KAJO_VIEWER_WINDOW(user_data);
-    update_responsive_width(self, gdk_surface_get_width(surface));
-}
+    if (!self)
+        return;
 
-static void
-on_window_realize(GtkWidget *widget, gpointer user_data G_GNUC_UNUSED)
-{
-    KajoViewerWindow *self = KAJO_VIEWER_WINDOW(widget);
-    GdkSurface *surface = gtk_native_get_surface(GTK_NATIVE(widget));
-    if (surface) {
-        g_signal_connect_object(surface, "notify::width",
-                                G_CALLBACK(on_surface_width_changed), self, 0);
-        update_responsive_width(self, gdk_surface_get_width(surface));
+    self->col_tier = tier;
+    gboolean compact_m = (tier <= KAJO_COL_M);
+    gboolean narrow_s  = (tier == KAJO_COL_S);
+
+    if (self->hdr_badge_lbl)
+        gtk_widget_set_visible(self->hdr_badge_lbl, !compact_m);
+    if (self->btn_open_lbl)
+        gtk_widget_set_visible(self->btn_open_lbl, !compact_m);
+    if (self->btn_sidebar_lbl)
+        gtk_widget_set_visible(self->btn_sidebar_lbl, !compact_m);
+
+    if (self->pdf_seg_zoom)
+        gtk_widget_set_visible(self->pdf_seg_zoom, !narrow_s);
+    if (self->pdf_seg_spread)
+        gtk_widget_set_visible(self->pdf_seg_spread, !compact_m);
+    if (self->pdf_rot_btn)
+        gtk_widget_set_visible(self->pdf_rot_btn, !narrow_s);
+    if (self->pdf_seg_tone)
+        gtk_widget_set_visible(self->pdf_seg_tone, !compact_m);
+    if (self->pdf_find_lbl)
+        gtk_widget_set_visible(self->pdf_find_lbl, !compact_m);
+
+    if (self->md_seg_width)
+        gtk_widget_set_visible(self->md_seg_width, !narrow_s);
+    if (self->md_ro_badge)
+        gtk_widget_set_visible(self->md_ro_badge, !compact_m);
+    if (self->md_ide_btn)
+        gtk_widget_set_visible(self->md_ide_btn, !compact_m);
+    if (self->md_find_lbl)
+        gtk_widget_set_visible(self->md_find_lbl, !compact_m);
+
+    if (self->img_seg_zoom)
+        gtk_widget_set_visible(self->img_seg_zoom, !narrow_s);
+    if (self->img_rot_btn)
+        gtk_widget_set_visible(self->img_rot_btn, !narrow_s);
+    if (self->img_btn_flip)
+        gtk_widget_set_visible(self->img_btn_flip, !compact_m);
+    if (self->img_btn_checker)
+        gtk_widget_set_visible(self->img_btn_checker, !compact_m);
+    if (self->img_btn_strip)
+        gtk_widget_set_visible(self->img_btn_strip, !narrow_s);
+    if (self->img_copy_btn)
+        gtk_widget_set_visible(self->img_copy_btn, !narrow_s);
+
+    if (self->find_tag_box)
+        gtk_widget_set_visible(self->find_tag_box, !narrow_s);
+    if (self->find_close_lbl)
+        gtk_widget_set_visible(self->find_close_lbl, !compact_m);
+
+    if (self->status_secondary_lbl)
+        gtk_widget_set_visible(self->status_secondary_lbl, !compact_m);
+
+    viewer_sidebar_set_narrow(self->sidebar, compact_m);
+
+    GtkWidget *sb_w = viewer_sidebar_get_widget(self->sidebar);
+    if (self->mode != VIEWER_KIND_NONE && sb_w) {
+        gboolean vis = kajo_responsive_pane_sync(&self->sidebar_pane, sb_w, compact_m);
+        set_active_css(self->btn_sidebar, vis);
     }
 }
 
@@ -809,7 +1040,8 @@ kajo_viewer_window_dispose(GObject *obj)
 {
     KajoViewerWindow *self = KAJO_VIEWER_WINDOW(obj);
 
-    /* Phase 1: detach all plain-C subviews while GTK4 child widgets are alive. */
+    /* Phase 1: detach responsive controller and all plain-C subviews while GTK4 widgets are alive. */
+    g_clear_pointer(&self->resp, kajo_responsive_detach);
     viewer_sidebar_detach(self->sidebar);
     viewer_pdf_view_detach(self->pdf_view);
     viewer_markdown_view_detach(self->md_view);
@@ -855,25 +1087,31 @@ make_sep(void)
 static void
 kajo_viewer_window_init(KajoViewerWindow *self)
 {
-    self->sidebar_visible = TRUE;
+    self->last_mode = VIEWER_KIND_NONE;
+    self->overflow_mode = (ViewerDocKind)-1;
+    self->col_tier = KAJO_COL_L;
+    kajo_responsive_pane_init(&self->sidebar_pane, TRUE);
     self->history = viewer_history_new();
 
-    gtk_window_set_decorated(GTK_WINDOW(self), FALSE);
+    kajo_chrome_window_init(GTK_WINDOW(self), "shell-viewer-window");
     gtk_window_set_default_size(GTK_WINDOW(self), 1160, 760);
     gtk_window_set_title(GTK_WINDOW(self), "Kajo Viewer");
-    gtk_widget_add_css_class(GTK_WIDGET(self), "shell-settings-window");
-    gtk_widget_add_css_class(GTK_WIDGET(self), "shell-viewer-window");
 
     GtkWidget *root = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
 
-    /* 1. Frameless Aero + Metro Header Bar */
+    /* 1. Single-Row Aero + Metro Header Bar */
     GtkWidget *handle = gtk_window_handle_new();
     GtkWidget *hdr = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
-    gtk_widget_add_css_class(hdr, "settings-header-bar");
+    gtk_widget_add_css_class(hdr, "kajo-header-bar");
     gtk_widget_set_valign(hdr, GTK_ALIGN_CENTER);
 
-    self->hdr_brand_lbl = gtk_label_new("▤ KAJO VIEWER");
-    gtk_widget_add_css_class(self->hdr_brand_lbl, "settings-header-title");
+    GtkWidget *hdr_icon = gtk_image_new_from_icon_name("x-office-document-symbolic");
+    gtk_image_set_pixel_size(GTK_IMAGE(hdr_icon), 14);
+    gtk_widget_add_css_class(hdr_icon, "viewer-hdr-icon");
+    gtk_widget_set_valign(hdr_icon, GTK_ALIGN_CENTER);
+
+    self->hdr_brand_lbl = gtk_label_new("KAJO VIEWER");
+    gtk_widget_add_css_class(self->hdr_brand_lbl, "kajo-header-title");
     gtk_widget_set_valign(self->hdr_brand_lbl, GTK_ALIGN_CENTER);
 
     self->hdr_filename_lbl = gtk_label_new("No document opened");
@@ -885,42 +1123,43 @@ kajo_viewer_window_init(KajoViewerWindow *self)
     gtk_label_set_width_chars(GTK_LABEL(self->hdr_filename_lbl), 4);
 
     self->hdr_badge_lbl = gtk_label_new("READY · READ-ONLY");
-    gtk_widget_add_css_class(self->hdr_badge_lbl, "shell-popover-badge");
+    gtk_widget_add_css_class(self->hdr_badge_lbl, "kajo-badge");
     gtk_widget_set_valign(self->hdr_badge_lbl, GTK_ALIGN_CENTER);
 
-    self->btn_open = make_tool_btn("📂 OPEN", G_CALLBACK(on_open_clicked), self);
+    self->btn_open = make_icon_tool_btn(
+        "document-open-symbolic", "OPEN", FALSE,
+        G_CALLBACK(on_open_clicked), self, &self->btn_open_lbl);
     gtk_widget_set_tooltip_text(self->btn_open, "Open Document or Image (Ctrl+O)");
-    self->btn_float = make_tool_btn("🗗 FLOAT / TILE", G_CALLBACK(on_float_clicked), self);
-    gtk_widget_set_tooltip_text(self->btn_float, "Toggle Floating / Tiled");
-    GtkWidget *close_btn = gtk_button_new_with_label("✕");
-    gtk_widget_add_css_class(close_btn, "settings-close-btn");
-    gtk_widget_set_can_focus(close_btn, FALSE);
-    gtk_widget_set_valign(close_btn, GTK_ALIGN_CENTER);
-    g_signal_connect(close_btn, "clicked", G_CALLBACK(on_close_clicked), self);
 
+    self->btn_overflow = kajo_chrome_overflow_button_new(&self->overflow_menu_box);
+    gtk_widget_set_tooltip_text(self->btn_overflow, "More Actions & View Options");
+
+    self->btn_float = kajo_chrome_float_button_new();
+    GtkWidget *close_btn = kajo_chrome_close_button_new(GTK_WINDOW(self));
+
+    gtk_box_append(GTK_BOX(hdr), hdr_icon);
     gtk_box_append(GTK_BOX(hdr), self->hdr_brand_lbl);
     gtk_box_append(GTK_BOX(hdr), self->hdr_filename_lbl);
     gtk_box_append(GTK_BOX(hdr), self->hdr_badge_lbl);
     gtk_box_append(GTK_BOX(hdr), self->btn_open);
+    gtk_box_append(GTK_BOX(hdr), self->btn_overflow);
     gtk_box_append(GTK_BOX(hdr), self->btn_float);
     gtk_box_append(GTK_BOX(hdr), close_btn);
     gtk_window_handle_set_child(GTK_WINDOW_HANDLE(handle), hdr);
     gtk_box_append(GTK_BOX(root), handle);
 
-    /* 2. Contextual Mode Ribbon (horizontally scrollable in narrow tiled columns) */
-    GtkWidget *ribbon_scroll = gtk_scrolled_window_new();
-    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(ribbon_scroll),
-                                   GTK_POLICY_EXTERNAL, GTK_POLICY_NEVER);
-    gtk_scrolled_window_set_propagate_natural_width(GTK_SCROLLED_WINDOW(ribbon_scroll), FALSE);
-    gtk_widget_set_hexpand(ribbon_scroll, TRUE);
-
+    /* 2. Contextual Mode Ribbon (deterministic P0-P4 responsive shedding, no scroll wrapper) */
     GtkWidget *ribbon = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
-    gtk_widget_add_css_class(ribbon, "viewer-mode-ribbon");
+    gtk_widget_add_css_class(ribbon, "kajo-ribbon");
     gtk_widget_set_valign(ribbon, GTK_ALIGN_CENTER);
 
-    self->btn_back = make_tool_btn("◀", G_CALLBACK(on_back_clicked), self);
-    self->btn_forward = make_tool_btn("▶", G_CALLBACK(on_forward_clicked), self);
-    self->btn_sidebar = make_tool_btn("☰ SIDEBAR", G_CALLBACK(on_sidebar_toggle), self);
+    self->btn_back = make_tool_btn("←", TRUE, G_CALLBACK(on_back_clicked), self);
+    gtk_widget_set_tooltip_text(self->btn_back, "Back (Alt+Left)");
+    self->btn_forward = make_tool_btn("→", TRUE, G_CALLBACK(on_forward_clicked), self);
+    gtk_widget_set_tooltip_text(self->btn_forward, "Forward (Alt+Right)");
+    self->btn_sidebar = make_icon_tool_btn(
+        "sidebar-show-symbolic", "SIDEBAR", TRUE,
+        G_CALLBACK(on_sidebar_toggle), self, &self->btn_sidebar_lbl);
     gtk_widget_set_tooltip_text(self->btn_sidebar, "Toggle Sidebar (Ctrl+B)");
     gtk_box_append(GTK_BOX(ribbon), self->btn_back);
     gtk_box_append(GTK_BOX(ribbon), self->btn_forward);
@@ -932,142 +1171,179 @@ kajo_viewer_window_init(KajoViewerWindow *self)
     gtk_widget_set_hexpand(self->ribbon_stack, TRUE);
 
     GtkWidget *empty_r = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
-    GtkWidget *el = gtk_label_new("Drop a PDF, Markdown, or Image file or click 📂 OPEN (Ctrl+O)");
+    GtkWidget *el = gtk_label_new("Drop a PDF, Markdown, or Image file or press Ctrl+O to open");
     gtk_widget_add_css_class(el, "viewer-empty-hint");
     gtk_widget_set_valign(el, GTK_ALIGN_CENTER);
+    gtk_widget_set_hexpand(el, TRUE);
+    gtk_label_set_xalign(GTK_LABEL(el), 0.0f);
+    gtk_label_set_ellipsize(GTK_LABEL(el), PANGO_ELLIPSIZE_END);
+    gtk_label_set_width_chars(GTK_LABEL(el), 8);
     gtk_box_append(GTK_BOX(empty_r), el);
     gtk_stack_add_named(GTK_STACK(self->ribbon_stack), empty_r, "empty");
 
     /* PDF ribbon */
     GtkWidget *pdf_r = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
-    gtk_box_append(GTK_BOX(pdf_r), make_tool_btn("◀ PREV", G_CALLBACK(on_pdf_prev), self));
+    gtk_box_append(GTK_BOX(pdf_r), make_tool_btn("←", TRUE, G_CALLBACK(on_pdf_prev), self));
     self->pdf_page_entry = gtk_entry_new();
+    gtk_widget_add_css_class(self->pdf_page_entry, "kajo-entry");
     gtk_widget_add_css_class(self->pdf_page_entry, "viewer-page-input");
-    gtk_widget_set_size_request(self->pdf_page_entry, 44, 24);
+    gtk_widget_set_size_request(self->pdf_page_entry, 42, 22);
+    gtk_widget_set_valign(self->pdf_page_entry, GTK_ALIGN_CENTER);
     gtk_entry_set_alignment(GTK_ENTRY(self->pdf_page_entry), 0.5f);
     g_signal_connect(self->pdf_page_entry, "activate", G_CALLBACK(on_pdf_page_activate), self);
     gtk_box_append(GTK_BOX(pdf_r), self->pdf_page_entry);
     self->pdf_total_lbl = gtk_label_new("/ 0");
+    gtk_widget_add_css_class(self->pdf_total_lbl, "viewer-ribbon-label");
+    gtk_widget_set_valign(self->pdf_total_lbl, GTK_ALIGN_CENTER);
     gtk_box_append(GTK_BOX(pdf_r), self->pdf_total_lbl);
-    gtk_box_append(GTK_BOX(pdf_r), make_tool_btn("NEXT ▶", G_CALLBACK(on_pdf_next), self));
+    gtk_box_append(GTK_BOX(pdf_r), make_tool_btn("→", TRUE, G_CALLBACK(on_pdf_next), self));
     gtk_box_append(GTK_BOX(pdf_r), make_sep());
-    gtk_box_append(GTK_BOX(pdf_r), make_tool_btn("−", G_CALLBACK(on_pdf_zout), self));
+    gtk_box_append(GTK_BOX(pdf_r), make_tool_btn("−", TRUE, G_CALLBACK(on_pdf_zout), self));
     self->pdf_zoom_lbl = gtk_label_new("100%");
-    gtk_widget_set_size_request(self->pdf_zoom_lbl, 44, -1);
+    gtk_widget_add_css_class(self->pdf_zoom_lbl, "viewer-ribbon-label");
+    gtk_widget_set_valign(self->pdf_zoom_lbl, GTK_ALIGN_CENTER);
+    gtk_widget_set_size_request(self->pdf_zoom_lbl, 40, -1);
     gtk_box_append(GTK_BOX(pdf_r), self->pdf_zoom_lbl);
-    gtk_box_append(GTK_BOX(pdf_r), make_tool_btn("+", G_CALLBACK(on_pdf_zin), self));
+    gtk_box_append(GTK_BOX(pdf_r), make_tool_btn("+", TRUE, G_CALLBACK(on_pdf_zin), self));
 
-    GtkWidget *p_seg_z = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
-    gtk_widget_add_css_class(p_seg_z, "viewer-seg-group");
+    self->pdf_seg_zoom = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+    gtk_widget_add_css_class(self->pdf_seg_zoom, "kajo-seg-group");
     self->pdf_btn_fitw = make_seg_btn("FIT W", G_CALLBACK(on_pdf_fitw), self);
     self->pdf_btn_fitp = make_seg_btn("FIT P", G_CALLBACK(on_pdf_fitp), self);
     self->pdf_btn_100 = make_seg_btn("100%", G_CALLBACK(on_pdf_100), self);
-    gtk_box_append(GTK_BOX(p_seg_z), self->pdf_btn_fitw);
-    gtk_box_append(GTK_BOX(p_seg_z), self->pdf_btn_fitp);
-    gtk_box_append(GTK_BOX(p_seg_z), self->pdf_btn_100);
-    gtk_box_append(GTK_BOX(pdf_r), p_seg_z);
+    gtk_box_append(GTK_BOX(self->pdf_seg_zoom), self->pdf_btn_fitw);
+    gtk_box_append(GTK_BOX(self->pdf_seg_zoom), self->pdf_btn_fitp);
+    gtk_box_append(GTK_BOX(self->pdf_seg_zoom), self->pdf_btn_100);
+    gtk_box_append(GTK_BOX(pdf_r), self->pdf_seg_zoom);
 
     GtkWidget *pdf_spacer = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
     gtk_widget_set_hexpand(pdf_spacer, TRUE);
     gtk_box_append(GTK_BOX(pdf_r), pdf_spacer);
 
-    GtkWidget *p_seg_sp = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
-    gtk_widget_add_css_class(p_seg_sp, "viewer-seg-group");
+    self->pdf_seg_spread = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+    gtk_widget_add_css_class(self->pdf_seg_spread, "kajo-seg-group");
     self->pdf_btn_1p = make_seg_btn("1P", G_CALLBACK(on_pdf_1p), self);
     self->pdf_btn_2p = make_seg_btn("2P SPREAD", G_CALLBACK(on_pdf_2p), self);
-    gtk_box_append(GTK_BOX(p_seg_sp), self->pdf_btn_1p);
-    gtk_box_append(GTK_BOX(p_seg_sp), self->pdf_btn_2p);
-    gtk_box_append(GTK_BOX(pdf_r), p_seg_sp);
+    gtk_box_append(GTK_BOX(self->pdf_seg_spread), self->pdf_btn_1p);
+    gtk_box_append(GTK_BOX(self->pdf_seg_spread), self->pdf_btn_2p);
+    gtk_box_append(GTK_BOX(pdf_r), self->pdf_seg_spread);
 
-    self->pdf_rot_btn = make_tool_btn("↻ 0°", G_CALLBACK(on_pdf_rot), self);
+    self->pdf_rot_btn = make_tool_btn("↻ 0°", TRUE, G_CALLBACK(on_pdf_rot), self);
     gtk_box_append(GTK_BOX(pdf_r), self->pdf_rot_btn);
 
-    GtkWidget *p_seg_t = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
-    gtk_widget_add_css_class(p_seg_t, "viewer-seg-group");
+    self->pdf_seg_tone = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+    gtk_widget_add_css_class(self->pdf_seg_tone, "kajo-seg-group");
     self->pdf_btn_paper = make_seg_btn("PAPER", G_CALLBACK(on_pdf_paper), self);
     self->pdf_btn_sepia = make_seg_btn("SEPIA", G_CALLBACK(on_pdf_sepia), self);
     self->pdf_btn_dark = make_seg_btn("DARK", G_CALLBACK(on_pdf_dark), self);
-    gtk_box_append(GTK_BOX(p_seg_t), self->pdf_btn_paper);
-    gtk_box_append(GTK_BOX(p_seg_t), self->pdf_btn_sepia);
-    gtk_box_append(GTK_BOX(p_seg_t), self->pdf_btn_dark);
-    gtk_box_append(GTK_BOX(pdf_r), p_seg_t);
-    gtk_box_append(GTK_BOX(pdf_r), make_tool_btn("🔍 FIND", G_CALLBACK(on_find_btn_clicked), self));
+    gtk_box_append(GTK_BOX(self->pdf_seg_tone), self->pdf_btn_paper);
+    gtk_box_append(GTK_BOX(self->pdf_seg_tone), self->pdf_btn_sepia);
+    gtk_box_append(GTK_BOX(self->pdf_seg_tone), self->pdf_btn_dark);
+    gtk_box_append(GTK_BOX(pdf_r), self->pdf_seg_tone);
+
+    GtkWidget *pdf_find_btn = make_icon_tool_btn(
+        "edit-find-symbolic", "FIND", TRUE,
+        G_CALLBACK(on_find_btn_clicked), self, &self->pdf_find_lbl);
+    gtk_widget_set_tooltip_text(pdf_find_btn, "Find in Document (Ctrl+F)");
+    gtk_box_append(GTK_BOX(pdf_r), pdf_find_btn);
     gtk_stack_add_named(GTK_STACK(self->ribbon_stack), pdf_r, "pdf");
 
     /* Markdown ribbon */
     GtkWidget *md_r = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
-    GtkWidget *m_seg_w = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
-    gtk_widget_add_css_class(m_seg_w, "viewer-seg-group");
+    self->md_seg_width = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+    gtk_widget_add_css_class(self->md_seg_width, "kajo-seg-group");
     self->md_btn_narrow = make_seg_btn("NARROW", G_CALLBACK(on_md_narrow), self);
     self->md_btn_comfort = make_seg_btn("COMFORT", G_CALLBACK(on_md_comfort), self);
     self->md_btn_full = make_seg_btn("FULL", G_CALLBACK(on_md_full), self);
-    gtk_box_append(GTK_BOX(m_seg_w), self->md_btn_narrow);
-    gtk_box_append(GTK_BOX(m_seg_w), self->md_btn_comfort);
-    gtk_box_append(GTK_BOX(m_seg_w), self->md_btn_full);
-    gtk_box_append(GTK_BOX(md_r), m_seg_w);
-    gtk_box_append(GTK_BOX(md_r), make_tool_btn("A-", G_CALLBACK(on_md_font_down), self));
+    gtk_box_append(GTK_BOX(self->md_seg_width), self->md_btn_narrow);
+    gtk_box_append(GTK_BOX(self->md_seg_width), self->md_btn_comfort);
+    gtk_box_append(GTK_BOX(self->md_seg_width), self->md_btn_full);
+    gtk_box_append(GTK_BOX(md_r), self->md_seg_width);
+    gtk_box_append(GTK_BOX(md_r), make_tool_btn("A-", TRUE, G_CALLBACK(on_md_font_down), self));
     self->md_font_lbl = gtk_label_new("100%");
-    gtk_widget_set_size_request(self->md_font_lbl, 40, -1);
+    gtk_widget_add_css_class(self->md_font_lbl, "viewer-ribbon-label");
+    gtk_widget_set_valign(self->md_font_lbl, GTK_ALIGN_CENTER);
+    gtk_widget_set_size_request(self->md_font_lbl, 38, -1);
     gtk_box_append(GTK_BOX(md_r), self->md_font_lbl);
-    gtk_box_append(GTK_BOX(md_r), make_tool_btn("A+", G_CALLBACK(on_md_font_up), self));
+    gtk_box_append(GTK_BOX(md_r), make_tool_btn("A+", TRUE, G_CALLBACK(on_md_font_up), self));
 
     GtkWidget *md_spacer = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
     gtk_widget_set_hexpand(md_spacer, TRUE);
     gtk_box_append(GTK_BOX(md_r), md_spacer);
 
-    self->md_raw_btn = make_tool_btn("RAW SOURCE", G_CALLBACK(on_md_raw), self);
+    self->md_raw_btn = make_tool_btn("RAW SOURCE", TRUE, G_CALLBACK(on_md_raw), self);
+    gtk_widget_set_tooltip_text(self->md_raw_btn, "Toggle Raw Source (Ctrl+U)");
     gtk_box_append(GTK_BOX(md_r), self->md_raw_btn);
-    GtkWidget *ro_badge = gtk_label_new("🔒 READ-ONLY");
-    gtk_widget_add_css_class(ro_badge, "shell-popover-badge");
-    gtk_widget_set_valign(ro_badge, GTK_ALIGN_CENTER);
-    gtk_box_append(GTK_BOX(md_r), ro_badge);
-    gtk_box_append(GTK_BOX(md_r), make_tool_btn("✎ OPEN IN IDE", G_CALLBACK(on_md_open_ide), self));
-    gtk_box_append(GTK_BOX(md_r), make_tool_btn("🔍 FIND", G_CALLBACK(on_find_btn_clicked), self));
+    self->md_ro_badge = gtk_label_new("READ-ONLY");
+    gtk_widget_add_css_class(self->md_ro_badge, "kajo-badge");
+    gtk_widget_set_valign(self->md_ro_badge, GTK_ALIGN_CENTER);
+    gtk_box_append(GTK_BOX(md_r), self->md_ro_badge);
+    self->md_ide_btn = make_icon_tool_btn(
+        "document-edit-symbolic", "OPEN IN IDE", TRUE,
+        G_CALLBACK(on_md_open_ide), self, NULL);
+    gtk_widget_set_tooltip_text(self->md_ide_btn, "Open in Kajo IDE");
+    gtk_box_append(GTK_BOX(md_r), self->md_ide_btn);
+    GtkWidget *md_find_btn = make_icon_tool_btn(
+        "edit-find-symbolic", "FIND", TRUE,
+        G_CALLBACK(on_find_btn_clicked), self, &self->md_find_lbl);
+    gtk_widget_set_tooltip_text(md_find_btn, "Find in Document (Ctrl+F)");
+    gtk_box_append(GTK_BOX(md_r), md_find_btn);
     gtk_stack_add_named(GTK_STACK(self->ribbon_stack), md_r, "markdown");
 
     /* Image ribbon */
     GtkWidget *img_r = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
-    gtk_box_append(GTK_BOX(img_r), make_tool_btn("◀ PREV", G_CALLBACK(on_img_prev), self));
+    gtk_box_append(GTK_BOX(img_r), make_tool_btn("←", TRUE, G_CALLBACK(on_img_prev), self));
     self->img_idx_lbl = gtk_label_new("1 / 1");
+    gtk_widget_add_css_class(self->img_idx_lbl, "viewer-ribbon-label");
+    gtk_widget_set_valign(self->img_idx_lbl, GTK_ALIGN_CENTER);
     gtk_box_append(GTK_BOX(img_r), self->img_idx_lbl);
-    gtk_box_append(GTK_BOX(img_r), make_tool_btn("NEXT ▶", G_CALLBACK(on_img_next), self));
+    gtk_box_append(GTK_BOX(img_r), make_tool_btn("→", TRUE, G_CALLBACK(on_img_next), self));
     gtk_box_append(GTK_BOX(img_r), make_sep());
-    gtk_box_append(GTK_BOX(img_r), make_tool_btn("−", G_CALLBACK(on_img_zout), self));
+    gtk_box_append(GTK_BOX(img_r), make_tool_btn("−", TRUE, G_CALLBACK(on_img_zout), self));
     self->img_zoom_lbl = gtk_label_new("100%");
-    gtk_widget_set_size_request(self->img_zoom_lbl, 44, -1);
+    gtk_widget_add_css_class(self->img_zoom_lbl, "viewer-ribbon-label");
+    gtk_widget_set_valign(self->img_zoom_lbl, GTK_ALIGN_CENTER);
+    gtk_widget_set_size_request(self->img_zoom_lbl, 40, -1);
     gtk_box_append(GTK_BOX(img_r), self->img_zoom_lbl);
-    gtk_box_append(GTK_BOX(img_r), make_tool_btn("+", G_CALLBACK(on_img_zin), self));
+    gtk_box_append(GTK_BOX(img_r), make_tool_btn("+", TRUE, G_CALLBACK(on_img_zin), self));
 
-    GtkWidget *i_seg_z = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
-    gtk_widget_add_css_class(i_seg_z, "viewer-seg-group");
+    self->img_seg_zoom = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+    gtk_widget_add_css_class(self->img_seg_zoom, "kajo-seg-group");
     self->img_btn_fit = make_seg_btn("FIT", G_CALLBACK(on_img_fit), self);
     self->img_btn_100 = make_seg_btn("1:1", G_CALLBACK(on_img_100), self);
     self->img_btn_fill = make_seg_btn("FILL", G_CALLBACK(on_img_fill), self);
-    gtk_box_append(GTK_BOX(i_seg_z), self->img_btn_fit);
-    gtk_box_append(GTK_BOX(i_seg_z), self->img_btn_100);
-    gtk_box_append(GTK_BOX(i_seg_z), self->img_btn_fill);
-    gtk_box_append(GTK_BOX(img_r), i_seg_z);
+    gtk_box_append(GTK_BOX(self->img_seg_zoom), self->img_btn_fit);
+    gtk_box_append(GTK_BOX(self->img_seg_zoom), self->img_btn_100);
+    gtk_box_append(GTK_BOX(self->img_seg_zoom), self->img_btn_fill);
+    gtk_box_append(GTK_BOX(img_r), self->img_seg_zoom);
 
     GtkWidget *img_spacer = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
     gtk_widget_set_hexpand(img_spacer, TRUE);
     gtk_box_append(GTK_BOX(img_r), img_spacer);
 
-    self->img_btn_anim = make_tool_btn("⏸ PAUSE", G_CALLBACK(on_img_anim), self);
+    self->img_btn_anim = make_tool_btn("PAUSE", TRUE, G_CALLBACK(on_img_anim), self);
     gtk_widget_set_visible(self->img_btn_anim, FALSE);
     gtk_box_append(GTK_BOX(img_r), self->img_btn_anim);
-    gtk_box_append(GTK_BOX(img_r), make_tool_btn("↻ 90°", G_CALLBACK(on_img_rot), self));
-    self->img_btn_flip = make_tool_btn("⇄ FLIP", G_CALLBACK(on_img_flip), self);
+    self->img_rot_btn = make_tool_btn("↻ 90°", TRUE, G_CALLBACK(on_img_rot), self);
+    gtk_box_append(GTK_BOX(img_r), self->img_rot_btn);
+    self->img_btn_flip = make_tool_btn("FLIP", TRUE, G_CALLBACK(on_img_flip), self);
+    gtk_widget_set_tooltip_text(self->img_btn_flip, "Flip Horizontal (H)");
     gtk_box_append(GTK_BOX(img_r), self->img_btn_flip);
-    self->img_btn_checker = make_tool_btn("▦ ALPHA", G_CALLBACK(on_img_checker), self);
+    self->img_btn_checker = make_tool_btn("ALPHA", TRUE, G_CALLBACK(on_img_checker), self);
+    gtk_widget_set_tooltip_text(self->img_btn_checker, "Toggle Alpha Checkerboard (T)");
     gtk_box_append(GTK_BOX(img_r), self->img_btn_checker);
-    self->img_btn_strip = make_tool_btn("▤ STRIP", G_CALLBACK(on_img_strip), self);
+    self->img_btn_strip = make_tool_btn("STRIP", TRUE, G_CALLBACK(on_img_strip), self);
+    gtk_widget_set_tooltip_text(self->img_btn_strip, "Toggle Filmstrip (F)");
     gtk_box_append(GTK_BOX(img_r), self->img_btn_strip);
-    gtk_box_append(GTK_BOX(img_r), make_tool_btn("📋 COPY", G_CALLBACK(on_img_copy), self));
+    self->img_copy_btn = make_icon_tool_btn(
+        "edit-copy-symbolic", "COPY", TRUE,
+        G_CALLBACK(on_img_copy), self, NULL);
+    gtk_widget_set_tooltip_text(self->img_copy_btn, "Copy Image (Ctrl+C)");
+    gtk_box_append(GTK_BOX(img_r), self->img_copy_btn);
     gtk_stack_add_named(GTK_STACK(self->ribbon_stack), img_r, "image");
 
     gtk_box_append(GTK_BOX(ribbon), self->ribbon_stack);
-    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(ribbon_scroll), ribbon);
-    gtk_box_append(GTK_BOX(root), ribbon_scroll);
+    gtk_box_append(GTK_BOX(root), ribbon);
 
     /* 3. Workspace Body (Sidebar + Main Column) */
     GtkWidget *body = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
@@ -1083,14 +1359,24 @@ kajo_viewer_window_init(KajoViewerWindow *self)
 
     /* Find Bar (Hidden until Ctrl+F) */
     self->find_bar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
-    gtk_widget_add_css_class(self->find_bar, "viewer-inline-bar");
+    gtk_widget_add_css_class(self->find_bar, "kajo-find-bar");
     gtk_widget_set_valign(self->find_bar, GTK_ALIGN_CENTER);
     gtk_widget_set_visible(self->find_bar, FALSE);
 
-    GtkWidget *flbl = gtk_label_new("🔍 FIND");
+    self->find_tag_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
+    gtk_widget_set_valign(self->find_tag_box, GTK_ALIGN_CENTER);
+    GtkWidget *fimg = gtk_image_new_from_icon_name("edit-find-symbolic");
+    gtk_image_set_pixel_size(GTK_IMAGE(fimg), 13);
+    gtk_widget_add_css_class(fimg, "viewer-find-tag");
+    gtk_widget_set_valign(fimg, GTK_ALIGN_CENTER);
+    GtkWidget *flbl = gtk_label_new("FIND");
     gtk_widget_add_css_class(flbl, "viewer-find-tag");
+    gtk_widget_set_valign(flbl, GTK_ALIGN_CENTER);
+    gtk_box_append(GTK_BOX(self->find_tag_box), fimg);
+    gtk_box_append(GTK_BOX(self->find_tag_box), flbl);
+
     self->find_entry = gtk_entry_new();
-    gtk_widget_add_css_class(self->find_entry, "viewer-find-input");
+    gtk_widget_add_css_class(self->find_entry, "kajo-entry");
     gtk_widget_set_size_request(self->find_entry, -1, 24);
     gtk_widget_set_hexpand(self->find_entry, TRUE);
     gtk_editable_set_width_chars(GTK_EDITABLE(self->find_entry), 8);
@@ -1098,38 +1384,57 @@ kajo_viewer_window_init(KajoViewerWindow *self)
     g_signal_connect(self->find_entry, "changed", G_CALLBACK(on_find_changed), self);
     g_signal_connect(self->find_entry, "activate", G_CALLBACK(on_find_next), self);
 
-    self->find_case_btn = make_tool_btn("Aa", G_CALLBACK(on_find_case_clicked), self);
+    self->find_case_btn = make_tool_btn("Aa", TRUE, G_CALLBACK(on_find_case_clicked), self);
     self->find_count_lbl = gtk_label_new("0 / 0");
-    gtk_widget_set_size_request(self->find_count_lbl, 52, -1);
-    self->find_close_btn = make_tool_btn("✕ CLOSE", G_CALLBACK(on_find_close_clicked), self);
+    gtk_widget_add_css_class(self->find_count_lbl, "kajo-badge");
+    gtk_widget_set_valign(self->find_count_lbl, GTK_ALIGN_CENTER);
+    gtk_widget_set_size_request(self->find_count_lbl, 50, -1);
+    self->find_close_btn = make_icon_tool_btn(
+        "window-close-symbolic", "CLOSE", TRUE,
+        G_CALLBACK(on_find_close_clicked), self, &self->find_close_lbl);
     gtk_widget_set_tooltip_text(self->find_close_btn, "Close Find Bar (Esc)");
 
-    gtk_box_append(GTK_BOX(self->find_bar), flbl);
+    gtk_box_append(GTK_BOX(self->find_bar), self->find_tag_box);
     gtk_box_append(GTK_BOX(self->find_bar), self->find_entry);
     gtk_box_append(GTK_BOX(self->find_bar), self->find_case_btn);
     gtk_box_append(GTK_BOX(self->find_bar), self->find_count_lbl);
-    gtk_box_append(GTK_BOX(self->find_bar), make_tool_btn("▲", G_CALLBACK(on_find_prev), self));
-    gtk_box_append(GTK_BOX(self->find_bar), make_tool_btn("▼", G_CALLBACK(on_find_next), self));
+    gtk_box_append(GTK_BOX(self->find_bar), make_tool_btn("▲", TRUE, G_CALLBACK(on_find_prev), self));
+    gtk_box_append(GTK_BOX(self->find_bar), make_tool_btn("▼", TRUE, G_CALLBACK(on_find_next), self));
     gtk_box_append(GTK_BOX(self->find_bar), self->find_close_btn);
     gtk_box_append(GTK_BOX(main_col), self->find_bar);
 
     /* Encrypted PDF Lock Bar */
     self->lock_bar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
-    gtk_widget_add_css_class(self->lock_bar, "viewer-inline-bar");
+    gtk_widget_add_css_class(self->lock_bar, "kajo-inline-banner");
     gtk_widget_add_css_class(self->lock_bar, "warn");
+    gtk_widget_set_valign(self->lock_bar, GTK_ALIGN_CENTER);
     gtk_widget_set_visible(self->lock_bar, FALSE);
 
-    GtkWidget *llbl = gtk_label_new("🔒 ENCRYPTED PDF");
+    GtkWidget *limg = gtk_image_new_from_icon_name("changes-prevent-symbolic");
+    gtk_image_set_pixel_size(GTK_IMAGE(limg), 14);
+    gtk_widget_add_css_class(limg, "viewer-warn-tag");
+    gtk_widget_set_valign(limg, GTK_ALIGN_CENTER);
+    GtkWidget *llbl = gtk_label_new("ENCRYPTED PDF");
     gtk_widget_add_css_class(llbl, "viewer-warn-tag");
+    gtk_widget_set_valign(llbl, GTK_ALIGN_CENTER);
     self->lock_entry = gtk_password_entry_new();
+    gtk_widget_add_css_class(self->lock_entry, "kajo-entry");
     gtk_password_entry_set_show_peek_icon(GTK_PASSWORD_ENTRY(self->lock_entry), TRUE);
     gtk_widget_set_size_request(self->lock_entry, -1, 24);
     gtk_widget_set_hexpand(self->lock_entry, TRUE);
     gtk_editable_set_width_chars(GTK_EDITABLE(self->lock_entry), 8);
     g_signal_connect(self->lock_entry, "activate", G_CALLBACK(on_unlock_pdf), self);
+
+    GtkWidget *unlock_btn = gtk_button_new_with_label("UNLOCK");
+    gtk_widget_add_css_class(unlock_btn, "kajo-btn-primary");
+    gtk_widget_set_can_focus(unlock_btn, FALSE);
+    gtk_widget_set_valign(unlock_btn, GTK_ALIGN_CENTER);
+    g_signal_connect(unlock_btn, "clicked", G_CALLBACK(on_unlock_pdf), self);
+
+    gtk_box_append(GTK_BOX(self->lock_bar), limg);
     gtk_box_append(GTK_BOX(self->lock_bar), llbl);
     gtk_box_append(GTK_BOX(self->lock_bar), self->lock_entry);
-    gtk_box_append(GTK_BOX(self->lock_bar), make_tool_btn("UNLOCK", G_CALLBACK(on_unlock_pdf), self));
+    gtk_box_append(GTK_BOX(self->lock_bar), unlock_btn);
     gtk_box_append(GTK_BOX(main_col), self->lock_bar);
 
     /* Main Content Stack */
@@ -1143,7 +1448,8 @@ kajo_viewer_window_init(KajoViewerWindow *self)
     gtk_widget_add_css_class(empty_box, "viewer-empty-drop");
     gtk_widget_set_halign(empty_box, GTK_ALIGN_CENTER);
     gtk_widget_set_valign(empty_box, GTK_ALIGN_CENTER);
-    GtkWidget *ei = gtk_label_new("▤");
+    GtkWidget *ei = gtk_image_new_from_icon_name("x-office-document-symbolic");
+    gtk_image_set_pixel_size(GTK_IMAGE(ei), 42);
     gtk_widget_add_css_class(ei, "viewer-empty-icon");
     GtkWidget *et = gtk_label_new("DROP A DOCUMENT OR IMAGE HERE");
     gtk_widget_add_css_class(et, "viewer-empty-title");
@@ -1153,8 +1459,11 @@ kajo_viewer_window_init(KajoViewerWindow *self)
     gtk_widget_add_css_class(es, "viewer-empty-hint");
     gtk_label_set_wrap(GTK_LABEL(es), TRUE);
     gtk_label_set_justify(GTK_LABEL(es), GTK_JUSTIFY_CENTER);
-    GtkWidget *eb = make_tool_btn("📂 OPEN FILE (Ctrl+O)", G_CALLBACK(on_open_clicked), self);
-    gtk_widget_add_css_class(eb, "active");
+    GtkWidget *eb = make_icon_tool_btn(
+        "document-open-symbolic", "OPEN FILE (Ctrl+O)", FALSE,
+        G_CALLBACK(on_open_clicked), self, NULL);
+    gtk_widget_remove_css_class(eb, "kajo-tool-btn");
+    gtk_widget_add_css_class(eb, "kajo-btn-primary");
     gtk_box_append(GTK_BOX(empty_box), ei);
     gtk_box_append(GTK_BOX(empty_box), et);
     gtk_box_append(GTK_BOX(empty_box), es);
@@ -1176,7 +1485,7 @@ kajo_viewer_window_init(KajoViewerWindow *self)
 
     /* 4. Bottom Telemetry Strip */
     GtkWidget *status = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
-    gtk_widget_add_css_class(status, "viewer-status-strip");
+    gtk_widget_add_css_class(status, "kajo-status-bar");
     gtk_widget_set_valign(status, GTK_ALIGN_CENTER);
 
     self->status_primary_lbl = gtk_label_new("IDLE");
@@ -1204,9 +1513,21 @@ kajo_viewer_window_init(KajoViewerWindow *self)
     g_signal_connect(keys, "key-pressed", G_CALLBACK(on_key_pressed), self);
     gtk_widget_add_controller(GTK_WIDGET(self), keys);
 
-    g_signal_connect(self, "realize", G_CALLBACK(on_window_realize), NULL);
+    self->resp = kajo_responsive_attach(GTK_WINDOW(self), KAJO_FOOTPRINT_A,
+                                        on_responsive_tier_changed, self);
+    kajo_responsive_bind_float_button(self->resp, self->btn_float);
+    kajo_responsive_bind_title_label(self->resp, self->hdr_brand_lbl,
+                                     "KAJO VIEWER", "VIEWER", "VIEWER");
 
     sync_all_ui(self);
+}
+
+void
+kajo_viewer_window_set_simulated_column_width(KajoViewerWindow *self, int col_width)
+{
+    if (!self || !self->resp)
+        return;
+    kajo_responsive_set_simulated_width(self->resp, col_width);
 }
 
 KajoViewerWindow *

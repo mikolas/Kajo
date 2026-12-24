@@ -50,6 +50,10 @@
 @define-color metro-telemetry     #00d8f0;
 @define-color metro-magenta       #b4009e;  /* SELECT mode / AI agent / DIFF lens */
 
+/* Document paper tones (kajo-viewer PDF sheets) */
+@define-color metro-paper-sepia   #f4ecd8;
+@define-color metro-paper-dark    #17191d;
+
 /* ═══════════════════════════════════════════════ */
 /* ─── Global Font Reset (Fira Code) ─── */
 /* ═══════════════════════════════════════════════ */

@@ -4,6 +4,7 @@
 
 static ShellTheme *g_viewer_theme = NULL;
 static char       *g_preview_mode = NULL;
+static gint        g_column_width = 0;
 
 static void
 ensure_theme_loaded(void)
@@ -22,6 +23,8 @@ on_app_activate(GtkApplication *app, gpointer user_data G_GNUC_UNUSED)
         kajo_viewer_window_open_preview_mode(win, g_preview_mode);
         g_clear_pointer(&g_preview_mode, g_free);
     }
+    if (g_column_width >= 460)
+        kajo_viewer_window_set_simulated_column_width(win, g_column_width);
     gtk_window_present(GTK_WINDOW(win));
 }
 
@@ -40,6 +43,8 @@ on_app_open(GtkApplication *app,
     for (gint i = 0; i < n_files; i++) {
         KajoViewerWindow *win = kajo_viewer_window_new(app);
         kajo_viewer_window_open_file(win, files[i]);
+        if (g_column_width >= 460)
+            kajo_viewer_window_set_simulated_column_width(win, g_column_width);
         gtk_window_present(GTK_WINDOW(win));
     }
 }
@@ -54,6 +59,9 @@ on_handle_local_options(GApplication *app G_GNUC_UNUSED,
         g_free(g_preview_mode);
         g_preview_mode = g_strdup(pm);
     }
+    gint cw = 0;
+    if (g_variant_dict_lookup(options, "column-width", "i", &cw) && cw >= 460)
+        g_column_width = cw;
     return -1;
 }
 
@@ -78,6 +86,7 @@ main(int argc, char *argv[])
 
     const GOptionEntry entries[] = {
         { "preview-mode", 0, 0, G_OPTION_ARG_STRING, NULL, "Open preview specimen (pdf|md|image)", "MODE" },
+        { "column-width", 'w', 0, G_OPTION_ARG_INT, NULL, "Simulate column width in px (>= 460)", "PX" },
         { NULL, 0, 0, 0, NULL, NULL, NULL }
     };
     g_application_add_main_option_entries(G_APPLICATION(app), entries);
