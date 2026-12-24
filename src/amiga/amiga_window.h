@@ -19,6 +19,7 @@ void kajo_amiga_window_open_disasm_file(KajoAmigaWindow *self, const char *file_
 /* Deterministic screenshot/preview states for scripts/ui-shot.sh:
  * "welcome" | "project" | "attach" | "setup" | "wizard" */
 void kajo_amiga_window_set_preview_mode(KajoAmigaWindow *self, const char *mode);
+void kajo_amiga_window_set_simulated_column_width(KajoAmigaWindow *self, int width);
 
 G_END_DECLS
 

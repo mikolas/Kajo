@@ -7,7 +7,6 @@
 window.shell-amiga-window {
     background-color: @metro-surface-0;
     border: 1px solid @metro-accent;
-    border-top: 3px solid @metro-accent;
     border-radius: 0px;
 }
 
@@ -96,8 +95,7 @@ window.shell-amiga-modal button.amiga-mini-btn:hover {
 }
 
 window.shell-amiga-window button.amiga-hdr-icon-btn,
-window.shell-amiga-window togglebutton.amiga-hdr-icon-btn,
-window.shell-amiga-window button.settings-close-btn {
+window.shell-amiga-window togglebutton.amiga-hdr-icon-btn {
     min-width: 24px;
     min-height: 22px;
     padding: 0px 5px;
@@ -453,7 +451,7 @@ window.shell-amiga-window .amiga-diag-warn { color: @metro-warning; font-weight:
 /* Welcome, Modal, Setup & Entries */
 window.shell-amiga-window .amiga-welcome-box { background-color: @metro-surface-0; padding: 22px; }
 window.shell-amiga-window .amiga-welcome-card { background-color: @metro-surface-3; border: 1px solid @metro-border; padding: 14px; }
-window.shell-amiga-modal { background-color: @metro-surface-bg; border: 1px solid @metro-accent; border-top: 3px solid @metro-accent; border-radius: 0px; }
+window.shell-amiga-modal { background-color: @metro-surface-bg; border: 1px solid @metro-accent; border-radius: 0px; }
 window.shell-amiga-modal togglebutton.amiga-template-card { background: none; background-image: none; background-color: @metro-surface-3; border: 1px solid @metro-border; border-radius: 0px; padding: 8px 10px; }
 window.shell-amiga-modal togglebutton.amiga-template-card:checked { background-color: alpha(@metro-accent, 0.16); border-color: @metro-accent; border-left: 4px solid @metro-accent; }
 window.shell-amiga-window .amiga-setup-tab-bar { background-color: @metro-surface-2; border-bottom: 1px solid @metro-border; padding: 5px 10px; }

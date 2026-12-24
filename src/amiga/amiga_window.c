@@ -282,21 +282,54 @@ update_cursor_and_selection_cycles(KajoAmigaWindow *self)
 
 /* ─── Perspective State Machine ─── */
 
+static void
+set_amiga_btn_compact(GtkWidget *btn, gboolean compact)
+{
+  if (!btn) return;
+  GtkWidget *lbl = g_object_get_data(G_OBJECT(btn), "btn-lbl");
+  if (lbl) gtk_widget_set_visible(lbl, !compact);
+}
+
 void
 amiga_window_apply_half_screen_visibility(KajoAmigaWindow *self)
 {
-  bool half = (self->last_alloc_w > 0 && self->last_alloc_w < 900);
-  if (self->session_state == AMIGA_SESSION_WELCOME) half = false;
+  KajoColTier tier = self->resp_ctrl ? kajo_responsive_get_tier(self->resp_ctrl) : KAJO_COL_L;
+  bool half = (tier <= KAJO_COL_M);
+  bool compact_s = (tier == KAJO_COL_S);
+  if (self->session_state == AMIGA_SESSION_WELCOME) {
+    half = false;
+  }
+  self->narrow_mode = half;
+
+  set_amiga_btn_compact(self->btn_proj_menu, half);
+  set_amiga_btn_compact(self->btn_build, half);
+  set_amiga_btn_compact(self->btn_run, half);
+  set_amiga_btn_compact(self->btn_debug, half);
+
   if (self->half_strip_box) gtk_widget_set_visible(self->half_strip_box, half);
   if (self->layout_toggles_box) {
     gtk_widget_set_visible(self->layout_toggles_box,
                            self->session_state != AMIGA_SESSION_WELCOME && !half);
+  }
+  if (self->btn_hdr_settings) {
+    gtk_widget_set_visible(self->btn_hdr_settings, !half);
+  }
+  if (self->dd_target) {
+    bool multi_target = (self->project && self->project->targets && self->project->targets->len > 1);
+    gtk_widget_set_visible(self->dd_target,
+                           self->session_state != AMIGA_SESSION_WELCOME &&
+                           self->session_state != AMIGA_SESSION_ATTACH &&
+                           multi_target && !half);
   }
   if (self->dd_profile) {
     gtk_widget_set_visible(self->dd_profile,
                            self->session_state != AMIGA_SESSION_WELCOME &&
                            self->session_state != AMIGA_SESSION_ATTACH && !half);
   }
+  if (self->btn_run)   gtk_widget_set_visible(self->btn_run, !compact_s);
+  if (self->btn_debug) gtk_widget_set_visible(self->btn_debug, !compact_s);
+  if (self->lbl_lsp_status) gtk_widget_set_visible(self->lbl_lsp_status, !compact_s);
+
   if (!half) return;
 
   int p = self->active_half_pane;
@@ -338,7 +371,7 @@ sync_transport_widgets(KajoAmigaWindow *self, AmigaSessionState st, bool in_ws, 
   gtk_widget_set_sensitive(self->btn_step_out, guest_paused);
   gtk_widget_set_visible(self->btn_restart, !is_attach);
   gtk_widget_set_visible(self->btn_stop, !is_attach);
-  gtk_button_set_label(GTK_BUTTON(self->btn_attach_detach), is_attach ? "🔌 DETACH" : "🔌");
+  gtk_button_set_label(GTK_BUTTON(self->btn_attach_detach), is_attach ? "DETACH" : "ATT");
   gtk_widget_set_sensitive(self->btn_snapshot, true);
 }
 
@@ -400,15 +433,16 @@ amiga_window_apply_session_state(KajoAmigaWindow *self, AmigaSessionState st)
   }
   gtk_widget_set_visible(self->btn_tog_right, insp_allowed);
 
-  bool narrow_side = (self->last_alloc_w >= 900 && self->last_alloc_w < 1200);
+  int sb_w = is_paused_or_att ? 286 : 230;
+  int alloc_w = self->resp_ctrl ? kajo_responsive_get_width(self->resp_ctrl) : 1280;
+  if (alloc_w <= 0) alloc_w = 1280;
+  bool narrow_side = (alloc_w >= 960 && alloc_w < 1200);
   bool auto_sb = (st == AMIGA_SESSION_RUNNING) ? false : self->user_sidebar_open;
   bool sb_vis = in_ws && (is_paused_or_att || (!narrow_side && auto_sb));
   gtk_widget_set_visible(self->sidebar_box, sb_vis);
   gtk_widget_set_visible(self->drawer_box, in_ws && self->user_drawer_open);
   gtk_widget_set_visible(self->inspector_box, in_ws && insp_allowed && self->user_inspector_open);
 
-  int sb_w = is_paused_or_att ? 286 : 230;
-  int alloc_w = (self->last_alloc_w > 0) ? self->last_alloc_w : 1280;
   gtk_paned_set_position(GTK_PANED(self->main_paned), sb_w);
   gtk_paned_set_position(GTK_PANED(self->center_paned),
                          MAX(320, alloc_w - (sb_vis ? sb_w : 0) - 434));
@@ -493,11 +527,9 @@ static void on_file_tab_clicked(GtkButton *b, gpointer ud) {
 }
 
 static void
-on_file_tab_close_clicked(GtkButton *b, gpointer ud)
+close_buffer(KajoAmigaWindow *self, IdeBuffer *buf)
 {
-  KajoAmigaWindow *self = KAJO_AMIGA_WINDOW(ud);
-  IdeBuffer *buf = g_object_get_data(G_OBJECT(b), "buf-ptr");
-  if (!buf || !self->open_bufs) return;
+  if (!self || !buf || !self->open_bufs) return;
   if (ide_buffer_get_modified(buf)) ide_buffer_save(buf, NULL);
   guint idx = 0;
   if (g_ptr_array_find(self->open_bufs, buf, &idx)) {
@@ -515,6 +547,14 @@ on_file_tab_close_clicked(GtkButton *b, gpointer ud)
     }
     amiga_window_rebuild_center_tabs(self);
   }
+}
+
+static void
+on_file_tab_close_clicked(GtkButton *b, gpointer ud)
+{
+  KajoAmigaWindow *self = KAJO_AMIGA_WINDOW(ud);
+  IdeBuffer *buf = g_object_get_data(G_OBJECT(b), "buf-ptr");
+  close_buffer(self, buf);
 }
 
 static void on_setup_tab_clicked(GtkButton *b G_GNUC_UNUSED, gpointer ud) { amiga_window_open_setup_tab(KAJO_AMIGA_WINDOW(ud)); }
@@ -980,11 +1020,23 @@ on_window_key_pressed(GtkEventControllerKey *c G_GNUC_UNUSED, guint keyval,
 {
   KajoAmigaWindow *self = KAJO_AMIGA_WINDOW(ud);
   bool ctrl = (state & GDK_CONTROL_MASK) != 0, shift = (state & GDK_SHIFT_MASK) != 0, alt = (state & GDK_ALT_MASK) != 0;
+  if (ctrl && !shift && !alt && (keyval == GDK_KEY_q || keyval == GDK_KEY_Q)) {
+    gtk_window_close(GTK_WINDOW(self));
+    return TRUE;
+  }
+  if (ctrl && !shift && !alt && (keyval == GDK_KEY_w || keyval == GDK_KEY_W)) {
+    if (self->active_buf) close_buffer(self, self->active_buf);
+    else gtk_window_close(GTK_WINDOW(self));
+    return TRUE;
+  }
   if (ctrl && shift && (keyval == GDK_KEY_N || keyval == GDK_KEY_n)) { amiga_window_act_new_project(self); return TRUE; }
   if (ctrl && !shift && (keyval == GDK_KEY_o || keyval == GDK_KEY_O)) { amiga_window_act_open_project(self); return TRUE; }
   if (ctrl && shift && (keyval == GDK_KEY_P || keyval == GDK_KEY_p)) { amiga_window_open_setup_tab(self); return TRUE; }
   if (ctrl && shift && (keyval == GDK_KEY_A || keyval == GDK_KEY_a)) { amiga_window_act_attach(self); return TRUE; }
-  if (ctrl && shift && (keyval == GDK_KEY_F || keyval == GDK_KEY_f)) {
+  if (ctrl && !alt && (keyval == GDK_KEY_F || keyval == GDK_KEY_f)) {
+    if (self->narrow_mode && self->btn_half_panes[0]) {
+      gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(self->btn_half_panes[0]), TRUE);
+    }
     gtk_widget_set_visible(self->sidebar_box, TRUE);
     gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(self->btn_sb_search), TRUE);
     gtk_widget_grab_focus(self->search_entry); return TRUE;
@@ -993,7 +1045,28 @@ on_window_key_pressed(GtkEventControllerKey *c G_GNUC_UNUSED, guint keyval,
     amiga_window_lsp_format_active(self, false); return TRUE;
   }
   if (ctrl && keyval == GDK_KEY_comma) { amiga_window_act_settings(self); return TRUE; }
-  if (ctrl && (keyval == GDK_KEY_b || keyval == GDK_KEY_B)) { amiga_window_trigger_build(self); return TRUE; }
+  if (ctrl && !alt && (keyval == GDK_KEY_b || keyval == GDK_KEY_B)) {
+    if (shift) {
+      amiga_window_trigger_build(self);
+    } else if (self->narrow_mode && self->btn_half_panes[0] && self->btn_half_panes[1]) {
+      bool sb_showing = (self->active_half_pane == 0);
+      gtk_toggle_button_set_active(
+          GTK_TOGGLE_BUTTON(self->btn_half_panes[sb_showing ? 1 : 0]), TRUE);
+    } else if (self->btn_tog_left) {
+      gtk_toggle_button_set_active(
+          GTK_TOGGLE_BUTTON(self->btn_tog_left),
+          !gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(self->btn_tog_left)));
+    }
+    return TRUE;
+  }
+  if (!ctrl && !shift && !alt && keyval == GDK_KEY_F7) {
+    amiga_window_trigger_build(self);
+    return TRUE;
+  }
+  if (!ctrl && !shift && !alt && keyval == GDK_KEY_F1) {
+    amiga_window_chrome_show_shortcuts(self);
+    return TRUE;
+  }
   if (ctrl && (keyval == GDK_KEY_g || keyval == GDK_KEY_G)) {
     amiga_window_switch_center_page(self, "disasm");
     amiga_disasm_view_focus_goto(self->disasm_view); return TRUE;
@@ -1026,26 +1099,22 @@ on_window_key_pressed(GtkEventControllerKey *c G_GNUC_UNUSED, guint keyval,
   return FALSE;
 }
 
-static gboolean on_reflow_idle(gpointer ud) {
+static void
+on_amiga_responsive_tier_changed(KajoColTier tier G_GNUC_UNUSED,
+                                   int         width G_GNUC_UNUSED,
+                                   gpointer    ud)
+{
   KajoAmigaWindow *self = KAJO_AMIGA_WINDOW(ud);
-  self->reflow_idle_id = 0;
-  if (!self->root_stack) return G_SOURCE_REMOVE;
-  self->narrow_mode = (self->last_alloc_w > 0 && self->last_alloc_w < 900);
+  if (!self || !self->root_stack) return;
   amiga_window_apply_session_state(self, self->session_state);
-  return G_SOURCE_REMOVE;
 }
 
-static void
-kajo_amiga_window_size_allocate(GtkWidget *widget, int width, int height, int baseline)
+void
+kajo_amiga_window_set_simulated_column_width(KajoAmigaWindow *self, int width)
 {
-  GTK_WIDGET_CLASS(kajo_amiga_window_parent_class)->size_allocate(widget, width, height, baseline);
-  KajoAmigaWindow *self = KAJO_AMIGA_WINDOW(widget);
-  if (!self->root_stack) return;
-  int old_tier = (self->last_alloc_w < 900) ? 0 : (self->last_alloc_w < 1200) ? 1 : 2;
-  int new_tier = (width < 900) ? 0 : (width < 1200) ? 1 : 2;
-  self->last_alloc_w = width;
-  if (old_tier != new_tier && self->reflow_idle_id == 0) {
-    self->reflow_idle_id = g_idle_add(on_reflow_idle, self);
+  g_return_if_fail(KAJO_IS_AMIGA_WINDOW(self));
+  if (self->resp_ctrl) {
+    kajo_responsive_set_simulated_width(self->resp_ctrl, width);
   }
 }
 
@@ -1135,15 +1204,15 @@ build_center_col(KajoAmigaWindow *self)
 static void
 build_ui(KajoAmigaWindow *self)
 {
-  gtk_window_set_decorated(GTK_WINDOW(self), FALSE);
+  kajo_chrome_window_init(GTK_WINDOW(self), "shell-amiga-window");
   gtk_window_set_default_size(GTK_WINDOW(self), 1280, 720);
-  gtk_widget_add_css_class(GTK_WIDGET(self), "shell-settings-window");
-  gtk_widget_add_css_class(GTK_WIDGET(self), "shell-amiga-window");
 
   GtkWidget *outer = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
   gtk_box_append(GTK_BOX(outer), amiga_window_chrome_build_header(self));
 
   self->root_stack = gtk_stack_new();
+  gtk_stack_set_hhomogeneous(GTK_STACK(self->root_stack), FALSE);
+  gtk_stack_set_vhomogeneous(GTK_STACK(self->root_stack), FALSE);
   gtk_widget_set_hexpand(self->root_stack, TRUE); gtk_widget_set_vexpand(self->root_stack, TRUE);
 
   self->welcome_slot = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
@@ -1277,9 +1346,9 @@ kajo_amiga_window_dispose(GObject *obj)
    * plain-C subviews while GTK4 child widgets are still alive. */
   if (self->cfg_sub_id) { kajo_config_store_unsubscribe(NULL, self->cfg_sub_id); self->cfg_sub_id = 0; }
   amiga_window_stop_manifest_monitor(self);
+  g_clear_pointer(&self->resp_ctrl, kajo_responsive_detach);
   g_clear_handle_id(&self->toast_timer_id, g_source_remove);
   g_clear_handle_id(&self->leader_timer_id, g_source_remove);
-  g_clear_handle_id(&self->reflow_idle_id, g_source_remove);
   if (self->build_cancel) { g_cancellable_cancel(self->build_cancel); g_clear_object(&self->build_cancel); }
   if (self->search_cancel) { g_cancellable_cancel(self->search_cancel); g_clear_object(&self->search_cancel); }
   if (self->disasm_cancel) { g_cancellable_cancel(self->disasm_cancel); g_clear_object(&self->disasm_cancel); }
@@ -1381,7 +1450,6 @@ kajo_amiga_window_class_init(KajoAmigaWindowClass *klass)
   GObjectClass *object_class = G_OBJECT_CLASS(klass);
   object_class->dispose = kajo_amiga_window_dispose;
   object_class->finalize = kajo_amiga_window_finalize;
-  GTK_WIDGET_CLASS(klass)->size_allocate = kajo_amiga_window_size_allocate;
 }
 
 static void
@@ -1508,6 +1576,18 @@ kajo_amiga_window_init(KajoAmigaWindow *self)
   self->cfg_format_on_save = false;
 
   build_ui(self);
+  self->resp_ctrl = kajo_responsive_attach(GTK_WINDOW(self),
+                                           KAJO_FOOTPRINT_C,
+                                           on_amiga_responsive_tier_changed,
+                                           self);
+  if (self->resp_ctrl) {
+    kajo_responsive_bind_float_button(self->resp_ctrl, self->btn_hdr_float);
+    kajo_responsive_bind_title_label(self->resp_ctrl,
+                                     self->hdr_title_lbl,
+                                     "KAJO AMIGA",
+                                     "AMIGA",
+                                     "AMIGA");
+  }
   self->editor_host.source_view = GTK_SOURCE_VIEW(self->source_view);
   self->editor_host.fsm = self->fsm;
   self->editor_host.yank_register = &self->yank_reg;

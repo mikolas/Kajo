@@ -90,6 +90,7 @@ typedef struct {
   char *attach_hp;
   char *preview_mode;
   char *disasm_file;
+  int   column_width;
 } AppCliOpts;
 
 static void
@@ -112,6 +113,9 @@ on_app_activate(GtkApplication *app, gpointer ud)
     }
     kajo_amiga_window_open_attach(win, host, port ? port : 2345);
   }
+  if (opts->column_width > 0) {
+    kajo_amiga_window_set_simulated_column_width(win, opts->column_width);
+  }
   gtk_window_present(GTK_WINDOW(win));
 }
 
@@ -131,6 +135,9 @@ on_app_open(GtkApplication *app,
   }
   if (opts && opts->disasm_file) {
     kajo_amiga_window_open_disasm_file(win, opts->disasm_file);
+  }
+  if (opts && opts->column_width > 0) {
+    kajo_amiga_window_set_simulated_column_width(win, opts->column_width);
   }
   gtk_window_present(GTK_WINDOW(win));
 }
@@ -165,6 +172,11 @@ main(int argc, char *argv[])
       opts.preview_mode = g_strdup(argv[++i]);
     } else if (g_strcmp0(argv[i], "--disasm") == 0 && i + 1 < argc) {
       opts.disasm_file = g_strdup(argv[++i]);
+    } else if ((g_strcmp0(argv[i], "--column-width") == 0 || g_strcmp0(argv[i], "-w") == 0) &&
+               i + 1 < argc) {
+      opts.column_width = (int)g_ascii_strtoll(argv[++i], NULL, 10);
+    } else if (g_str_has_prefix(argv[i], "--column-width=")) {
+      opts.column_width = (int)g_ascii_strtoll(argv[i] + 15, NULL, 10);
     } else {
       g_ptr_array_add(filtered, argv[i]);
     }

@@ -1,6 +1,50 @@
 #include "amiga_window_private.h"
 #include "../compositor/compositor.h"
 
+static GtkWidget *
+make_amiga_icon_content(const char *icon_name, const char *label_text, GtkWidget **out_lbl)
+{
+  GtkWidget *box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
+  gtk_widget_set_halign(box, GTK_ALIGN_CENTER);
+  gtk_widget_set_valign(box, GTK_ALIGN_CENTER);
+  GtkWidget *img = gtk_image_new_from_icon_name(icon_name);
+  gtk_image_set_pixel_size(GTK_IMAGE(img), 14);
+  gtk_widget_set_valign(img, GTK_ALIGN_CENTER);
+  gtk_box_append(GTK_BOX(box), img);
+  GtkWidget *lbl = NULL;
+  if (label_text && label_text[0]) {
+    lbl = gtk_label_new(label_text);
+    gtk_widget_set_valign(lbl, GTK_ALIGN_CENTER);
+    gtk_widget_add_css_class(lbl, "kajo-btn-label");
+    gtk_box_append(GTK_BOX(box), lbl);
+  }
+  if (out_lbl) *out_lbl = lbl;
+  return box;
+}
+
+static GtkWidget *
+make_amiga_icon_btn(const char *icon_name, const char *label_text, const char *tooltip)
+{
+  GtkWidget *btn = gtk_button_new();
+  gtk_widget_set_valign(btn, GTK_ALIGN_CENTER);
+  if (tooltip) gtk_widget_set_tooltip_text(btn, tooltip);
+  GtkWidget *lbl = NULL;
+  gtk_button_set_child(GTK_BUTTON(btn), make_amiga_icon_content(icon_name, label_text, &lbl));
+  if (lbl) g_object_set_data(G_OBJECT(btn), "btn-lbl", lbl);
+  return btn;
+}
+
+static GtkWidget *
+make_amiga_icon_toggle(const char *icon_name, const char *label_text)
+{
+  GtkWidget *tb = gtk_toggle_button_new();
+  gtk_widget_set_valign(tb, GTK_ALIGN_CENTER);
+  GtkWidget *lbl = NULL;
+  gtk_button_set_child(GTK_BUTTON(tb), make_amiga_icon_content(icon_name, label_text, &lbl));
+  if (lbl) g_object_set_data(G_OBJECT(tb), "btn-lbl", lbl);
+  return tb;
+}
+
 static void on_hdr_build_clicked(GtkButton *b G_GNUC_UNUSED, gpointer ud) { amiga_window_trigger_build(KAJO_AMIGA_WINDOW(ud)); }
 static void on_hdr_run_clicked(GtkButton *b G_GNUC_UNUSED, gpointer ud) { amiga_window_debug_run_free(KAJO_AMIGA_WINDOW(ud)); }
 static void on_hdr_debug_clicked(GtkButton *b G_GNUC_UNUSED, gpointer ud) { amiga_window_debug_start_or_continue(KAJO_AMIGA_WINDOW(ud)); }
@@ -11,8 +55,51 @@ static void on_hdr_restart_clicked(GtkButton *b G_GNUC_UNUSED, gpointer ud) { am
 static void on_hdr_snapshot_clicked(GtkButton *b G_GNUC_UNUSED, gpointer ud) { amiga_window_debug_snapshot_now(KAJO_AMIGA_WINDOW(ud)); }
 static void on_hdr_stop_clicked(GtkButton *b G_GNUC_UNUSED, gpointer ud) { amiga_window_debug_stop(KAJO_AMIGA_WINDOW(ud)); }
 static void on_hdr_attach_detach_clicked(GtkButton *b G_GNUC_UNUSED, gpointer ud) { amiga_window_debug_stop(KAJO_AMIGA_WINDOW(ud)); }
-static void on_hdr_float_clicked(GtkButton *b G_GNUC_UNUSED, gpointer ud G_GNUC_UNUSED) { niri_toggle_window_floating(); }
-static void on_hdr_close_clicked(GtkButton *b G_GNUC_UNUSED, gpointer ud) { gtk_window_close(GTK_WINDOW(ud)); }
+
+static void
+on_ov_toggle_sidebar(GtkButton *b G_GNUC_UNUSED, gpointer ud)
+{
+  KajoAmigaWindow *self = KAJO_AMIGA_WINDOW(ud);
+  if (self->btn_tog_left) {
+    gtk_toggle_button_set_active(
+        GTK_TOGGLE_BUTTON(self->btn_tog_left),
+        !gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(self->btn_tog_left)));
+  }
+}
+
+static void
+on_ov_toggle_drawer(GtkButton *b G_GNUC_UNUSED, gpointer ud)
+{
+  KajoAmigaWindow *self = KAJO_AMIGA_WINDOW(ud);
+  if (self->btn_tog_bottom) {
+    gtk_toggle_button_set_active(
+        GTK_TOGGLE_BUTTON(self->btn_tog_bottom),
+        !gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(self->btn_tog_bottom)));
+  }
+}
+
+static void
+on_ov_toggle_inspector(GtkButton *b G_GNUC_UNUSED, gpointer ud)
+{
+  KajoAmigaWindow *self = KAJO_AMIGA_WINDOW(ud);
+  if (self->btn_tog_right && gtk_widget_get_visible(self->btn_tog_right)) {
+    gtk_toggle_button_set_active(
+        GTK_TOGGLE_BUTTON(self->btn_tog_right),
+        !gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(self->btn_tog_right)));
+  }
+}
+
+static void
+on_ov_search(GtkButton *b G_GNUC_UNUSED, gpointer ud)
+{
+  KajoAmigaWindow *self = KAJO_AMIGA_WINDOW(ud);
+  if (self->sidebar_box) gtk_widget_set_visible(self->sidebar_box, TRUE);
+  if (self->btn_sb_search) gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(self->btn_sb_search), TRUE);
+  if (self->search_entry) gtk_widget_grab_focus(self->search_entry);
+}
+
+static void on_ov_shortcuts(GtkButton *b G_GNUC_UNUSED, gpointer ud) { amiga_window_chrome_show_shortcuts(KAJO_AMIGA_WINDOW(ud)); }
+static void on_ov_settings(GtkButton *b G_GNUC_UNUSED, gpointer ud) { amiga_window_act_settings(KAJO_AMIGA_WINDOW(ud)); }
 
 static void
 on_hdr_resume_pause_clicked(GtkButton *b G_GNUC_UNUSED, gpointer ud)
@@ -123,8 +210,10 @@ build_header_left(KajoAmigaWindow *self)
 {
   GtkWidget *left = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
   gtk_widget_set_valign(left, GTK_ALIGN_CENTER);
-  GtkWidget *title = gtk_label_new("◈ KAJO AMIGA");
-  gtk_widget_add_css_class(title, "settings-header-title");
+  self->hdr_title_lbl = gtk_label_new("KAJO AMIGA");
+  gtk_widget_add_css_class(self->hdr_title_lbl, "kajo-header-title");
+  gtk_widget_add_css_class(self->hdr_title_lbl, "settings-header-title");
+  gtk_widget_set_valign(self->hdr_title_lbl, GTK_ALIGN_CENTER);
 
   GSimpleActionGroup *pg = g_simple_action_group_new();
   const char *pacts[] = { "new", "open", "setup", "attach", "welcome", "format", "settings" };
@@ -147,9 +236,14 @@ build_header_left(KajoAmigaWindow *self)
   g_menu_append(pmenu, "Toolchain Settings…\tCtrl+,", "proj.settings");
 
   self->btn_proj_menu = gtk_menu_button_new();
-  gtk_menu_button_set_label(GTK_MENU_BUTTON(self->btn_proj_menu), "📁 PROJ");
+  GtkWidget *proj_lbl = NULL;
+  gtk_menu_button_set_child(GTK_MENU_BUTTON(self->btn_proj_menu),
+                            make_amiga_icon_content("folder-symbolic", "PROJ", &proj_lbl));
+  if (proj_lbl) g_object_set_data(G_OBJECT(self->btn_proj_menu), "btn-lbl", proj_lbl);
   gtk_menu_button_set_menu_model(GTK_MENU_BUTTON(self->btn_proj_menu), G_MENU_MODEL(pmenu));
+  gtk_widget_add_css_class(self->btn_proj_menu, "kajo-tool-btn");
   gtk_widget_add_css_class(self->btn_proj_menu, "ide-toolbar-btn");
+  gtk_widget_set_valign(self->btn_proj_menu, GTK_ALIGN_CENTER);
   g_object_unref(pmenu);
 
   self->dd_target = gtk_drop_down_new_from_strings((const char *[]){"default", NULL});
@@ -163,10 +257,11 @@ build_header_left(KajoAmigaWindow *self)
   g_signal_connect(self->dd_profile, "notify::selected", G_CALLBACK(on_dropdown_changed), self);
 
   self->compat_badge = gtk_label_new("");
+  gtk_widget_add_css_class(self->compat_badge, "kajo-badge");
   gtk_widget_add_css_class(self->compat_badge, "amiga-compat-warn");
   gtk_widget_set_visible(self->compat_badge, FALSE);
 
-  gtk_box_append(GTK_BOX(left), title);
+  gtk_box_append(GTK_BOX(left), self->hdr_title_lbl);
   gtk_box_append(GTK_BOX(left), self->btn_proj_menu);
   gtk_box_append(GTK_BOX(left), self->dd_target);
   gtk_box_append(GTK_BOX(left), self->dd_profile);
@@ -180,16 +275,23 @@ build_header_transport(KajoAmigaWindow *self)
   self->transport_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 3);
   gtk_widget_add_css_class(self->transport_box, "amiga-transport-cluster");
   gtk_widget_set_halign(self->transport_box, GTK_ALIGN_CENTER);
+  gtk_widget_set_valign(self->transport_box, GTK_ALIGN_CENTER);
   gtk_widget_set_hexpand(self->transport_box, TRUE);
 
   self->offline_grp = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 3);
-  self->btn_build = gtk_button_new_with_label("🔨 BUILD");
-  self->btn_run = gtk_button_new_with_label("▶ RUN");
-  self->btn_debug = gtk_button_new_with_label("🐞 F5");
+  self->btn_build = make_amiga_icon_btn(
+      "system-run-symbolic", "BUILD", "Build Project (Ctrl+Shift+B / F7)");
+  self->btn_run = make_amiga_icon_btn(
+      "media-playback-start-symbolic", "RUN", "Build & Run Free in Amiberry");
+  self->btn_debug = make_amiga_icon_btn(
+      "applications-system-symbolic", "F5", "Start / Continue Debugger (F5)");
+  gtk_widget_add_css_class(self->btn_build, "kajo-btn-primary");
   gtk_widget_add_css_class(self->btn_build, "ide-toolbar-btn");
   gtk_widget_add_css_class(self->btn_build, "accent-btn");
+  gtk_widget_add_css_class(self->btn_run, "kajo-tool-btn");
   gtk_widget_add_css_class(self->btn_run, "ide-toolbar-btn");
   gtk_widget_add_css_class(self->btn_run, "run-btn");
+  gtk_widget_add_css_class(self->btn_debug, "kajo-tool-btn");
   gtk_widget_add_css_class(self->btn_debug, "ide-toolbar-btn");
   g_signal_connect(self->btn_build, "clicked", G_CALLBACK(on_hdr_build_clicked), self);
   g_signal_connect(self->btn_run, "clicked", G_CALLBACK(on_hdr_run_clicked), self);
@@ -200,6 +302,7 @@ build_header_transport(KajoAmigaWindow *self)
 
   self->live_grp = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 3);
   self->lbl_state_badge = gtk_label_new("● PAUSED");
+  gtk_widget_add_css_class(self->lbl_state_badge, "kajo-badge");
   gtk_widget_add_css_class(self->lbl_state_badge, "amiga-state-badge");
   self->btn_resume_pause = gtk_button_new_with_label("▶");
   self->btn_step_over = gtk_button_new_with_label("↷");
@@ -208,7 +311,7 @@ build_header_transport(KajoAmigaWindow *self)
   self->btn_restart = gtk_button_new_with_label("↻");
   self->btn_snapshot = gtk_button_new_with_label("↻ SNAP");
   self->btn_stop = gtk_button_new_with_label("■");
-  self->btn_attach_detach = gtk_button_new_with_label("🔌");
+  self->btn_attach_detach = gtk_button_new_with_label("DETACH");
 
   GtkWidget *lbtns[] = {
     self->btn_resume_pause, self->btn_step_over, self->btn_step_into,
@@ -244,17 +347,19 @@ amiga_window_chrome_build_header(KajoAmigaWindow *self)
 {
   GtkWidget *handle = gtk_window_handle_new();
   GtkWidget *hdr = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+  gtk_widget_add_css_class(hdr, "kajo-header-bar");
   gtk_widget_add_css_class(hdr, "settings-header-bar");
   gtk_widget_set_valign(hdr, GTK_ALIGN_CENTER);
 
-  GtkWidget *right = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 3);
+  GtkWidget *right = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
+  gtk_widget_set_valign(right, GTK_ALIGN_CENTER);
   self->layout_toggles_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 2);
   self->btn_tog_left = gtk_toggle_button_new_with_label("◧");
   self->btn_tog_bottom = gtk_toggle_button_new_with_label("⬓");
   self->btn_tog_right = gtk_toggle_button_new_with_label("◨");
   GtkWidget *togs[3] = { self->btn_tog_left, self->btn_tog_bottom, self->btn_tog_right };
   const char *tog_tips[3] = {
-    "Toggle Left Sidebar", "Toggle Bottom Drawer", "Toggle Hardware Inspector"
+    "Toggle Left Sidebar (Ctrl+B)", "Toggle Bottom Drawer", "Toggle Hardware Inspector"
   };
   for (int i = 0; i < 3; i++) {
     gtk_widget_add_css_class(togs[i], "amiga-mini-btn");
@@ -265,33 +370,49 @@ amiga_window_chrome_build_header(KajoAmigaWindow *self)
   }
   gtk_box_append(GTK_BOX(right), self->layout_toggles_box);
 
-  GtkWidget *b_set = gtk_button_new_with_label("⚙");
-  gtk_widget_add_css_class(b_set, "amiga-mini-btn");
-  gtk_widget_add_css_class(b_set, "amiga-hdr-icon-btn");
-  gtk_widget_set_tooltip_text(b_set, "Toolchain & ROM Settings (Ctrl+,)");
-  g_signal_connect_swapped(b_set, "clicked", G_CALLBACK(amiga_window_act_settings), self);
-  GtkWidget *b_flt = gtk_button_new_with_label("🗗");
-  gtk_widget_add_css_class(b_flt, "amiga-mini-btn");
-  gtk_widget_add_css_class(b_flt, "amiga-hdr-icon-btn");
-  gtk_widget_set_tooltip_text(b_flt, "Float / Tile Window");
-  g_signal_connect(b_flt, "clicked", G_CALLBACK(on_hdr_float_clicked), self);
-  GtkWidget *b_cls = gtk_button_new_with_label("✕");
-  gtk_widget_add_css_class(b_cls, "settings-close-btn");
-  g_signal_connect(b_cls, "clicked", G_CALLBACK(on_hdr_close_clicked), self);
-  gtk_box_append(GTK_BOX(right), b_set);
-  gtk_box_append(GTK_BOX(right), b_flt);
-  gtk_box_append(GTK_BOX(right), b_cls);
+  self->btn_hdr_settings = make_amiga_icon_btn(
+      "emblem-system-symbolic", NULL, "Toolchain & ROM Settings (Ctrl+,)");
+  gtk_widget_add_css_class(self->btn_hdr_settings, "kajo-tool-btn");
+  gtk_widget_add_css_class(self->btn_hdr_settings, "amiga-mini-btn");
+  gtk_widget_add_css_class(self->btn_hdr_settings, "amiga-hdr-icon-btn");
+  g_signal_connect_swapped(self->btn_hdr_settings, "clicked",
+                           G_CALLBACK(amiga_window_act_settings), self);
+
+  GtkWidget *ov_box = NULL;
+  self->btn_hdr_overflow = kajo_chrome_overflow_button_new(&ov_box);
+  GtkPopover *ov_pop = GTK_POPOVER(gtk_menu_button_get_popover(GTK_MENU_BUTTON(self->btn_hdr_overflow)));
+  kajo_chrome_overflow_add_item(ov_box, ov_pop, "Build Project", "Ctrl+Shift+B",
+                                G_CALLBACK(on_hdr_build_clicked), self);
+  kajo_chrome_overflow_add_item(ov_box, ov_pop, "Run Free", "Run",
+                                G_CALLBACK(on_hdr_run_clicked), self);
+  kajo_chrome_overflow_add_item(ov_box, ov_pop, "Debug Start / Continue", "F5",
+                                G_CALLBACK(on_hdr_debug_clicked), self);
+  kajo_chrome_overflow_add_item(ov_box, ov_pop, "Toggle Left Sidebar", "Ctrl+B",
+                                G_CALLBACK(on_ov_toggle_sidebar), self);
+  kajo_chrome_overflow_add_item(ov_box, ov_pop, "Toggle Bottom Drawer", NULL,
+                                G_CALLBACK(on_ov_toggle_drawer), self);
+  kajo_chrome_overflow_add_item(ov_box, ov_pop, "Toggle Hardware Inspector", NULL,
+                                G_CALLBACK(on_ov_toggle_inspector), self);
+  kajo_chrome_overflow_add_item(ov_box, ov_pop, "Search Workspace", "Ctrl+F",
+                                G_CALLBACK(on_ov_search), self);
+  kajo_chrome_overflow_add_item(ov_box, ov_pop, "Keyboard Shortcuts", "F1",
+                                G_CALLBACK(on_ov_shortcuts), self);
+  kajo_chrome_overflow_add_item(ov_box, ov_pop, "Toolchain Settings…", "Ctrl+,",
+                                G_CALLBACK(on_ov_settings), self);
+
+  self->btn_hdr_float = kajo_chrome_float_button_new();
+  self->btn_hdr_close = kajo_chrome_close_button_new(GTK_WINDOW(self));
+
+  gtk_box_append(GTK_BOX(right), self->btn_hdr_settings);
+  gtk_box_append(GTK_BOX(right), self->btn_hdr_overflow);
+  gtk_box_append(GTK_BOX(right), self->btn_hdr_float);
+  gtk_box_append(GTK_BOX(right), self->btn_hdr_close);
 
   gtk_box_append(GTK_BOX(hdr), build_header_left(self));
   gtk_box_append(GTK_BOX(hdr), build_header_transport(self));
   gtk_box_append(GTK_BOX(hdr), right);
 
-  GtkWidget *hdr_scr = gtk_scrolled_window_new();
-  gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(hdr_scr),
-                                 GTK_POLICY_EXTERNAL, GTK_POLICY_NEVER);
-  gtk_scrolled_window_set_propagate_natural_width(GTK_SCROLLED_WINDOW(hdr_scr), FALSE);
-  gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(hdr_scr), hdr);
-  gtk_window_handle_set_child(GTK_WINDOW_HANDLE(handle), hdr_scr);
+  gtk_window_handle_set_child(GTK_WINDOW_HANDLE(handle), hdr);
   return handle;
 }
 
@@ -303,9 +424,9 @@ amiga_window_chrome_build_sidebar(KajoAmigaWindow *self)
 
   self->sidebar_tabs_bar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 2);
   gtk_widget_add_css_class(self->sidebar_tabs_bar, "amiga-sb-tabs");
-  self->btn_sb_files = gtk_toggle_button_new_with_label("📁 FILES");
-  self->btn_sb_search = gtk_toggle_button_new_with_label("🔎 SEARCH");
-  self->btn_sb_debug = gtk_toggle_button_new_with_label("🐞 DEBUG");
+  self->btn_sb_files = make_amiga_icon_toggle("folder-symbolic", "FILES");
+  self->btn_sb_search = make_amiga_icon_toggle("edit-find-symbolic", "SEARCH");
+  self->btn_sb_debug = make_amiga_icon_toggle("applications-system-symbolic", "DEBUG");
   gtk_toggle_button_set_group(GTK_TOGGLE_BUTTON(self->btn_sb_search), GTK_TOGGLE_BUTTON(self->btn_sb_files));
   gtk_toggle_button_set_group(GTK_TOGGLE_BUTTON(self->btn_sb_debug), GTK_TOGGLE_BUTTON(self->btn_sb_files));
 
@@ -357,7 +478,7 @@ amiga_window_chrome_build_half_strip(KajoAmigaWindow *self)
   gtk_widget_add_css_class(self->half_strip_box, "amiga-half-strip");
   gtk_widget_set_visible(self->half_strip_box, FALSE);
   static const char *const k_half_lbl[5] = {
-    "🐞 CPU/STATE", "📝 CODE", "⚙ DISASM", "🔧 CHIPS/BPL", "▓ HEX/CMD"
+    "CPU", "CODE", "ASM", "CHIPS", "HEX"
   };
   for (int i = 0; i < 5; i++) {
     self->btn_half_panes[i] = gtk_toggle_button_new_with_label(k_half_lbl[i]);
@@ -379,6 +500,7 @@ GtkWidget *
 amiga_window_chrome_build_status_bar(KajoAmigaWindow *self)
 {
   GtkWidget *sbar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+  gtk_widget_add_css_class(sbar, "kajo-status-bar");
   gtk_widget_add_css_class(sbar, "amiga-status-bar");
   gtk_widget_set_valign(sbar, GTK_ALIGN_CENTER);
 
@@ -386,6 +508,7 @@ amiga_window_chrome_build_status_bar(KajoAmigaWindow *self)
   gtk_widget_add_css_class(self->mode_pill, "amiga-mode-pill");
   self->lbl_ws_state = gtk_label_new("Welcome");
   gtk_label_set_xalign(GTK_LABEL(self->lbl_ws_state), 0.0f);
+  gtk_label_set_ellipsize(GTK_LABEL(self->lbl_ws_state), PANGO_ELLIPSIZE_END);
   self->lbl_lsp_status = gtk_label_new("LSP: off");
   gtk_widget_add_css_class(self->lbl_lsp_status, "amiga-muted-hint");
   gtk_widget_set_hexpand(self->lbl_ws_state, TRUE);
@@ -415,4 +538,28 @@ amiga_window_chrome_build_status_bar(KajoAmigaWindow *self)
   gtk_box_append(GTK_BOX(sbar), self->btn_hunk_status);
   gtk_box_append(GTK_BOX(sbar), self->lbl_cursor);
   return sbar;
+}
+
+void
+amiga_window_chrome_show_shortcuts(KajoAmigaWindow *self)
+{
+  static const KajoShortcutEntry k_amiga_shortcuts[] = {
+    { "WINDOW", "Ctrl+Q", "Close Window" },
+    { "WINDOW", "Ctrl+W", "Close Active Buffer / Window" },
+    { "WINDOW", "Ctrl+,", "Toolchain & ROM Settings" },
+    { "WINDOW", "Ctrl+B", "Toggle Left Sidebar" },
+    { "WINDOW", "F1", "Keyboard Shortcuts Reference" },
+    { "PROJECT", "Ctrl+O / Ctrl+Shift+N", "Open Workspace / New Project" },
+    { "PROJECT", "Ctrl+Shift+P", "Open Project Setup (kajo-amiga.toml)" },
+    { "PROJECT", "Ctrl+Shift+B / F7", "Build Active Target" },
+    { "EDITOR", "Ctrl+F / Ctrl+Shift+F", "Search Workspace Files" },
+    { "EDITOR", "Ctrl+G / Alt+D", "Disasm Goto / Toggle Disasm View" },
+    { "EDITOR", "K", "Hardware Reference Manual Lookup" },
+    { "DEBUGGER", "F5 / Shift+F5 / F6", "Start-Continue / Stop / Pause" },
+    { "DEBUGGER", "F9 / F10 / F11 / F12", "Breakpoint / Over / Into / Out" },
+  };
+  kajo_chrome_show_shortcuts_dialog(GTK_WINDOW(self),
+                                    "KAJO AMIGA",
+                                    k_amiga_shortcuts,
+                                    G_N_ELEMENTS(k_amiga_shortcuts));
 }
