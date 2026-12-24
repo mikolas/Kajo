@@ -123,6 +123,7 @@ static const char *k_schema_sql =
     "CREATE INDEX IF NOT EXISTS idx_files_dir  ON files(dir_path);\n"
     "CREATE INDEX IF NOT EXISTS idx_files_ext  ON files(ext);\n"
     "CREATE INDEX IF NOT EXISTS idx_files_root ON files(root_id);\n"
+    "CREATE INDEX IF NOT EXISTS idx_files_root_dir ON files(root_id, dir_path);\n"
     "\n"
     "CREATE TABLE IF NOT EXISTS app_entries (\n"
     "    id              INTEGER PRIMARY KEY,\n"
@@ -700,7 +701,10 @@ collect_from_fts_table(sqlite3                 *db,
                 continue;
             if (q->domain && g_strcmp0(q->domain, "files") != 0) {
                 g_autofree char *want_src = g_strdup_printf("app:%s", q->domain);
-                if (g_strcmp0(rsrc, want_src) != 0)
+                gboolean src_ok = (g_strcmp0(rsrc, want_src) == 0);
+                if (!src_ok && q->root_prefix && *q->root_prefix && g_strcmp0(rsrc, "user") == 0)
+                    src_ok = TRUE;
+                if (!src_ok)
                     continue;
             }
         }
@@ -856,7 +860,10 @@ collect_fallback_like(sqlite3                 *db,
                     continue;
                 if (q->domain && g_strcmp0(q->domain, "files") != 0) {
                     g_autofree char *want_src = g_strdup_printf("app:%s", q->domain);
-                    if (g_strcmp0(rsrc, want_src) != 0)
+                    gboolean src_ok = (g_strcmp0(rsrc, want_src) == 0);
+                    if (!src_ok && q->root_prefix && *q->root_prefix && g_strcmp0(rsrc, "user") == 0)
+                        src_ok = TRUE;
+                    if (!src_ok)
                         continue;
                 }
 
@@ -1013,10 +1020,11 @@ kajo_search_db_query(const char            *db_path_opt,
 }
 
 GPtrArray *
-kajo_search_db_get_dirty_files(const char        *db_path_opt,
-                               const char        *domain,
-                               const char *const *roots,
-                               GError           **err)
+kajo_search_db_get_dirty_files_for_exts(const char        *db_path_opt,
+                                        const char        *domain,
+                                        const char *const *roots,
+                                        const char *const *exts_opt,
+                                        GError           **err)
 {
     GPtrArray *dirty = g_ptr_array_new_with_free_func(kajo_dirty_file_free);
     if (!domain || !*domain)
@@ -1043,18 +1051,34 @@ kajo_search_db_get_dirty_files(const char        *db_path_opt,
     }
     sqlite3_busy_timeout(db, 200);
 
-    const char *sql =
+    guint n_exts = 0;
+    if (exts_opt) {
+        while (exts_opt[n_exts])
+            n_exts++;
+    }
+
+    GString *sql = g_string_new(
         "SELECT f.id, f.path, f.name, f.ext, f.size, f.mtime_ns, r.path "
         "FROM files f "
         "JOIN roots r ON r.id = f.root_id "
         "LEFT JOIN app_entries a ON a.file_id = f.id AND a.domain = ?1 "
-        "WHERE f.is_dir = 0 "
+        "WHERE f.is_dir = 0 ");
+    if (n_exts > 0) {
+        g_string_append(sql, "AND f.ext IN (");
+        for (guint ei = 0; ei < n_exts; ei++) {
+            g_string_append_printf(sql, "%s?%u", ei > 0 ? "," : "", 2u + ei);
+        }
+        g_string_append(sql, ") ");
+    }
+    g_string_append(sql,
         "GROUP BY f.id "
-        "HAVING COUNT(a.id) = 0 OR MAX(a.source_mtime_ns) != f.mtime_ns;";
+        "HAVING COUNT(a.id) = 0 OR MAX(a.source_mtime_ns) != f.mtime_ns;");
 
     sqlite3_stmt *stmt = NULL;
-    if (sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) == SQLITE_OK) {
+    if (sqlite3_prepare_v2(db, sql->str, -1, &stmt, NULL) == SQLITE_OK) {
         sqlite3_bind_text(stmt, 1, domain, -1, SQLITE_TRANSIENT);
+        for (guint ei = 0; ei < n_exts; ei++)
+            sqlite3_bind_text(stmt, (int)(2u + ei), exts_opt[ei], -1, SQLITE_TRANSIENT);
         while (sqlite3_step(stmt) == SQLITE_ROW) {
             const char *fpath = (const char *)sqlite3_column_text(stmt, 1);
             const char *rpath = (const char *)sqlite3_column_text(stmt, 6);
@@ -1081,9 +1105,19 @@ kajo_search_db_get_dirty_files(const char        *db_path_opt,
         }
         sqlite3_finalize(stmt);
     }
+    g_string_free(sql, TRUE);
 
     sqlite3_close(db);
     return dirty;
+}
+
+GPtrArray *
+kajo_search_db_get_dirty_files(const char        *db_path_opt,
+                               const char        *domain,
+                               const char *const *roots,
+                               GError           **err)
+{
+    return kajo_search_db_get_dirty_files_for_exts(db_path_opt, domain, roots, NULL, err);
 }
 
 /* ─── Unix Socket Client IPC ─── */
@@ -1093,7 +1127,7 @@ send_ipc_command(JsonBuilder *builder, GError **err)
 {
     g_autofree char *sock_path = kajo_index_client_get_socket_path();
     g_autoptr(GSocketClient) client = g_socket_client_new();
-    g_socket_client_set_timeout(client, 2);
+    g_socket_client_set_timeout(client, 5);
 
     g_autoptr(GSocketAddress) addr = g_unix_socket_address_new(sock_path);
     g_autoptr(GSocketConnection) conn = g_socket_client_connect(
@@ -1159,6 +1193,8 @@ kajo_index_client_get_status(GError **err)
 
     JsonObject *obj = json_node_get_object(rep);
     st->online = TRUE;
+    st->scanning = json_object_has_member(obj, "scanning")
+        ? json_object_get_boolean_member(obj, "scanning") : FALSE;
     st->files_count = json_object_has_member(obj, "files")
         ? json_object_get_int_member(obj, "files") : 0;
     st->app_entries_count = json_object_has_member(obj, "app_entries")
@@ -1185,6 +1221,48 @@ kajo_index_client_get_status(GError **err)
 
     json_node_unref(rep);
     return st;
+}
+
+gboolean
+kajo_index_client_ensure_running(GError **err)
+{
+    g_autoptr(KajoIndexStatus) st = kajo_index_client_get_status(NULL);
+    if (st && st->online)
+        return TRUE;
+
+    /* Isolated test runs use KAJO_INDEX_SOCKET and manage their own daemon. */
+    const char *env_sock = g_getenv("KAJO_INDEX_SOCKET");
+    if (env_sock && *env_sock)
+        return FALSE;
+
+    const char *sys_argv[] = { "systemctl", "--user", "start", "kajo-indexd.service", NULL };
+    gboolean started_any = g_spawn_async(
+        NULL, (char **)sys_argv, NULL,
+        G_SPAWN_SEARCH_PATH | G_SPAWN_STDOUT_TO_DEV_NULL | G_SPAWN_STDERR_TO_DEV_NULL,
+        NULL, NULL, NULL, NULL);
+
+    gboolean spawned_direct = FALSE;
+    for (int i = 0; i < 12; i++) {
+        g_usleep(125000);
+        g_autoptr(KajoIndexStatus) probe = kajo_index_client_get_status(NULL);
+        if (probe && probe->online)
+            return TRUE;
+        if (i == 3 && !spawned_direct) {
+            const char *bin_argv[] = { "kajo-indexd", NULL };
+            if (g_spawn_async(
+                    NULL, (char **)bin_argv, NULL,
+                    G_SPAWN_SEARCH_PATH | G_SPAWN_STDOUT_TO_DEV_NULL | G_SPAWN_STDERR_TO_DEV_NULL,
+                    NULL, NULL, NULL, err)) {
+                started_any = TRUE;
+            }
+            spawned_direct = TRUE;
+        }
+    }
+    if (!started_any && err && !*err) {
+        g_set_error_literal(err, KAJO_SEARCH_DB_ERROR, 3,
+                            "Unable to start kajo-indexd");
+    }
+    return FALSE;
 }
 
 static gboolean

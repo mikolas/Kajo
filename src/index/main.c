@@ -11,7 +11,7 @@ on_config_changed(KajoConfigStore *store G_GNUC_UNUSED,
     KajoIndexDaemon *d = user_data;
     if (domains & KAJO_CONFIG_DOMAIN_SEARCH) {
         index_daemon_reload_settings(d);
-        index_daemon_reconcile_all(d);
+        index_daemon_enqueue_reconcile_all(d);
     }
 }
 
@@ -67,6 +67,11 @@ main(int argc, char *argv[])
         goto cleanup;
     }
 
+    if (!index_server_start(&d, &err)) {
+        g_printerr("kajo-indexd: %s\n", err->message);
+        goto cleanup;
+    }
+
     if (d.cli_only_roots) {
         for (int i = 0; opt_roots && opt_roots[i]; i++) {
             index_daemon_add_root(&d, opt_roots[i], "user", NULL);
@@ -76,12 +81,7 @@ main(int argc, char *argv[])
         d.cfg_sub_id = kajo_config_store_subscribe(
             d.cfg_store, KAJO_CONFIG_DOMAIN_SEARCH, on_config_changed, &d, NULL);
         index_daemon_reload_settings(&d);
-        index_daemon_reconcile_all(&d);
-    }
-
-    if (!index_server_start(&d, &err)) {
-        g_printerr("kajo-indexd: %s\n", err->message);
-        goto cleanup;
+        index_daemon_enqueue_reconcile_all(&d);
     }
 
     d.loop = g_main_loop_new(NULL, FALSE);

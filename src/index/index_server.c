@@ -67,6 +67,8 @@ handle_status_cmd(KajoIndexDaemon *d, GSocketConnection *conn)
     json_builder_begin_object(b);
     json_builder_set_member_name(b, "ok");
     json_builder_add_boolean_value(b, TRUE);
+    json_builder_set_member_name(b, "scanning");
+    json_builder_add_boolean_value(b, index_daemon_is_scanning(d));
     json_builder_set_member_name(b, "files");
     json_builder_add_int_value(b, files_cnt);
     json_builder_set_member_name(b, "app_entries");
@@ -186,17 +188,17 @@ on_incoming_connection(GSocketService    *service G_GNUC_UNUSED,
             for (guint i = 0; i < d->roots->len; i++) {
                 KajoIndexRoot *r = g_ptr_array_index(d->roots, i);
                 if (g_strcmp0(r->path, norm) == 0)
-                    index_daemon_reconcile_root(d, r);
+                    index_daemon_enqueue_reconcile_root(d, r);
             }
         } else {
-            index_daemon_reconcile_all(d);
+            index_daemon_enqueue_reconcile_all(d);
         }
         reply_ok_simple(conn);
     } else if (g_strcmp0(cmd, "reload_config") == 0) {
         if (d->cfg_store)
             kajo_config_store_reload(d->cfg_store, KAJO_CONFIG_DOMAIN_SEARCH);
         index_daemon_reload_settings(d);
-        index_daemon_reconcile_all(d);
+        index_daemon_enqueue_reconcile_all(d);
         reply_ok_simple(conn);
     } else if (g_strcmp0(cmd, "upsert_app_entries") == 0) {
         handle_upsert_app_entries_cmd(d, conn, obj);

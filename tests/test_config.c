@@ -312,19 +312,19 @@ test_domain_ide_files_mod(void)
     const KajoDomainSchema *s_search = kajo_schema_get_search();
     KajoSearchCfg *sc = kajo_search_cfg_new_default();
     g_assert_true(sc->enabled);
-    g_assert_cmpint(sc->max_watches, ==, 32768);
+    g_assert_cmpint(sc->max_watches, ==, 131072);
     g_assert_false(sc->index_sid_stil);
     g_assert_nonnull(sc->roots);
     g_assert_cmpuint(sc->roots->len, ==, 6);
     sc->enabled = FALSE;
-    sc->max_watches = 999999; /* clamped to 262144 */
+    sc->max_watches = 999999; /* clamped to 524288 */
     sc->index_sid_stil = TRUE;
     g_ptr_array_add(sc->roots, g_strdup("/data/mods"));
     g_autofree gchar *sc_str = kajo_cfg_domain_serialize_toml(s_search, sc);
     KajoSearchCfg *sc2 = kajo_search_cfg_new_default();
     g_assert_true(kajo_cfg_domain_parse_toml_str(s_search, sc2, sc_str, -1, FALSE, "search.toml"));
-    g_assert_cmpint(sc2->max_watches, ==, 262144);
-    sc->max_watches = 262144;
+    g_assert_cmpint(sc2->max_watches, ==, 524288);
+    sc->max_watches = 524288;
     g_assert_true(kajo_cfg_domain_equal(s_search, sc, sc2));
     kajo_search_cfg_free(sc2);
     kajo_search_cfg_free(sc);

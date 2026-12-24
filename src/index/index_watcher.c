@@ -55,7 +55,7 @@ compute_effective_watch_limit(gint cfg_limit)
     gint safe_kern = (gint)(((gint64)kern * 80) / 100);
     if (safe_kern < 512)
         safe_kern = kern;
-    return MIN(CLAMP(cfg_limit, 4096, 262144), safe_kern);
+    return MIN(CLAMP(cfg_limit, 4096, 524288), safe_kern);
 }
 
 static gint64
@@ -161,14 +161,34 @@ remove_watches_under_prefix(KajoIndexDaemon *d, const char *dir_prefix)
     }
 }
 
+typedef struct {
+    gint64  root_id;
+    char   *root_path;
+    GQueue *dir_queue; /* char *dir_path */
+} WalkJob;
+
+static void
+walk_job_free(WalkJob *job)
+{
+    if (!job)
+        return;
+    g_free(job->root_path);
+    if (job->dir_queue)
+        g_queue_free_full(job->dir_queue, g_free);
+    g_free(job);
+}
+
 static GHashTable *
-load_existing_for_root(sqlite3 *db, gint64 root_id)
+load_existing_for_dir(sqlite3 *db, gint64 root_id, const char *dir_path)
 {
     GHashTable *map = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, existing_file_info_free);
-    const char *sql = "SELECT path, mtime_ns, size, inode, is_dir FROM files WHERE root_id = ?1;";
+    const char *sql =
+        "SELECT path, mtime_ns, size, inode, is_dir FROM files "
+        "WHERE root_id = ?1 AND dir_path = ?2;";
     sqlite3_stmt *stmt = NULL;
     if (sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) == SQLITE_OK) {
         sqlite3_bind_int64(stmt, 1, root_id);
+        sqlite3_bind_text(stmt, 2, dir_path, -1, SQLITE_TRANSIENT);
         while (sqlite3_step(stmt) == SQLITE_ROW) {
             const char *p = (const char *)sqlite3_column_text(stmt, 0);
             if (!p) continue;
@@ -185,107 +205,207 @@ load_existing_for_root(sqlite3 *db, gint64 root_id)
 }
 
 static void
-walk_dir_reconcile(KajoIndexDaemon     *d,
-                   const KajoIndexRoot *root,
-                   const char          *dir_path,
-                   GHashTable          *existing)
+reconcile_single_dir(KajoIndexDaemon *d,
+                     WalkJob         *job,
+                     const char      *dir_path,
+                     guint           *io_ops)
 {
+    KajoIndexRoot *root = find_root_by_id(d, job->root_id);
+    if (!root) {
+        g_queue_clear_full(job->dir_queue, g_free);
+        return;
+    }
+
     add_watch_for_dir(d, dir_path, root->root_id);
+    g_autoptr(GHashTable) existing = load_existing_for_dir(d->db, root->root_id, dir_path);
 
     GDir *gdir = g_dir_open(dir_path, 0, NULL);
-    if (!gdir)
-        return;
+    if (gdir) {
+        g_autoptr(GPtrArray) local_ignores = index_load_dir_ignore_patterns(dir_path);
+        gsize root_len = strlen(root->path);
+        const char *name;
+        while ((name = g_dir_read_name(gdir)) != NULL) {
+            g_autofree char *full = g_build_filename(dir_path, name, NULL);
+            struct stat st;
+            if (lstat(full, &st) != 0)
+                continue;
+            if (S_ISLNK(st.st_mode))
+                continue;
 
-    g_autoptr(GPtrArray) local_ignores = index_load_dir_ignore_patterns(dir_path);
-    g_autoptr(GPtrArray) subdirs = g_ptr_array_new_with_free_func(g_free);
+            gboolean is_dir = S_ISDIR(st.st_mode);
+            gboolean is_reg = S_ISREG(st.st_mode);
+            if (!is_dir && !is_reg)
+                continue;
 
-    gsize root_len = strlen(root->path);
-    const char *name;
-    while ((name = g_dir_read_name(gdir)) != NULL) {
-        g_autofree char *full = g_build_filename(dir_path, name, NULL);
-        struct stat st;
-        if (lstat(full, &st) != 0)
-            continue;
-        if (S_ISLNK(st.st_mode))
-            continue;
+            const char *rel = full;
+            if (g_str_has_prefix(full, root->path)) {
+                rel = full + root_len;
+                while (*rel == '/') rel++;
+            }
 
-        gboolean is_dir = S_ISDIR(st.st_mode);
-        gboolean is_reg = S_ISREG(st.st_mode);
-        if (!is_dir && !is_reg)
-            continue;
+            if (index_should_ignore(d, name, rel, is_dir, local_ignores))
+                continue;
 
-        const char *rel = full;
-        if (g_str_has_prefix(full, root->path)) {
-            rel = full + root_len;
-            while (*rel == '/') rel++;
-        }
+            gint64 mtime_ns = stat_mtime_ns(&st);
+            gint64 size     = is_dir ? 0 : (gint64)st.st_size;
+            gint64 inode    = (gint64)st.st_ino;
 
-        if (index_should_ignore(d, name, rel, is_dir, local_ignores))
-            continue;
-
-        gint64 mtime_ns = stat_mtime_ns(&st);
-        gint64 size     = is_dir ? 0 : (gint64)st.st_size;
-        gint64 inode    = (gint64)st.st_ino;
-
-        ExistingFileInfo *ex = existing ? g_hash_table_lookup(existing, full) : NULL;
-        if (ex) {
-            ex->seen = TRUE;
-            if (ex->mtime_ns == mtime_ns && ex->size == size &&
+            ExistingFileInfo *ex = g_hash_table_lookup(existing, full);
+            if (ex && ex->mtime_ns == mtime_ns && ex->size == size &&
                 ex->inode == inode && ex->is_dir == is_dir) {
+                ex->seen = TRUE;
+                (*io_ops) += 1;
                 if (is_dir)
-                    g_ptr_array_add(subdirs, g_strdup(full));
+                    g_queue_push_tail(job->dir_queue, g_strdup(full));
                 continue;
             }
+            if (ex)
+                ex->seen = TRUE;
+
+            g_autofree char *ext = is_dir ? g_strdup("") : index_extract_ext(name);
+            kajo_search_db_upsert_file(d->db, root->root_id, full, dir_path,
+                                       name, ext, size, mtime_ns, inode, is_dir, NULL, NULL);
+            (*io_ops) += 4;
+
+            if (is_dir)
+                g_queue_push_tail(job->dir_queue, g_strdup(full));
         }
-
-        g_autofree char *ext = is_dir ? g_strdup("") : index_extract_ext(name);
-        kajo_search_db_upsert_file(d->db, root->root_id, full, dir_path,
-                                   name, ext, size, mtime_ns, inode, is_dir, NULL, NULL);
-
-        if (is_dir)
-            g_ptr_array_add(subdirs, g_strdup(full));
+        g_dir_close(gdir);
     }
-    g_dir_close(gdir);
-
-    for (guint i = 0; i < subdirs->len; i++) {
-        walk_dir_reconcile(d, root, g_ptr_array_index(subdirs, i), existing);
-    }
-}
-
-void
-index_daemon_reconcile_root(KajoIndexDaemon *d, KajoIndexRoot *root)
-{
-    if (!d || !d->db || !root)
-        return;
-
-    kajo_search_db_ensure_root(d->db, root->path, root->source, &root->root_id, NULL);
-    if (!g_file_test(root->path, G_FILE_TEST_IS_DIR))
-        return;
-
-    g_autoptr(GHashTable) existing = load_existing_for_root(d->db, root->root_id);
-
-    sqlite3_exec(d->db, "BEGIN IMMEDIATE;", NULL, NULL, NULL);
-    walk_dir_reconcile(d, root, root->path, existing);
 
     GHashTableIter iter;
     gpointer k, v;
     g_hash_table_iter_init(&iter, existing);
     while (g_hash_table_iter_next(&iter, &k, &v)) {
-        ExistingFileInfo *info = v;
-        if (!info->seen) {
-            kajo_search_db_delete_file_by_path(d->db, (const char *)k, NULL);
+        const char *missing_path = k;
+        ExistingFileInfo *ex = v;
+        if (ex->seen)
+            continue;
+        if (ex->is_dir) {
+            remove_watches_under_prefix(d, missing_path);
+            kajo_search_db_delete_prefix(d->db, missing_path, NULL);
+        } else {
+            kajo_search_db_delete_file_by_path(d->db, missing_path, NULL);
+        }
+        (*io_ops) += 4;
+    }
+}
+
+static void
+prune_empty_walk_jobs(KajoIndexDaemon *d)
+{
+    while (d->walk_queue && !g_queue_is_empty(d->walk_queue)) {
+        WalkJob *head = g_queue_peek_head(d->walk_queue);
+        if (head && head->dir_queue && !g_queue_is_empty(head->dir_queue))
+            break;
+        g_queue_pop_head(d->walk_queue);
+        walk_job_free(head);
+    }
+}
+
+static gboolean
+on_walk_idle_step(gpointer user_data)
+{
+    KajoIndexDaemon *d = user_data;
+    if (!d || !d->db || !d->walk_queue) {
+        if (d) d->walk_idle_id = 0;
+        return G_SOURCE_REMOVE;
+    }
+
+    prune_empty_walk_jobs(d);
+    if (g_queue_is_empty(d->walk_queue)) {
+        d->walk_idle_id = 0;
+        return G_SOURCE_REMOVE;
+    }
+
+    sqlite3_exec(d->db, "BEGIN IMMEDIATE;", NULL, NULL, NULL);
+    gint64 t0 = g_get_monotonic_time();
+    guint ops = 0;
+
+    while (!g_queue_is_empty(d->walk_queue) &&
+           ops < 1200u &&
+           (g_get_monotonic_time() - t0) < 25000) {
+        WalkJob *job = g_queue_peek_head(d->walk_queue);
+        if (!job || !job->dir_queue || g_queue_is_empty(job->dir_queue)) {
+            g_queue_pop_head(d->walk_queue);
+            walk_job_free(job);
+            continue;
+        }
+        g_autofree char *dir_path = g_queue_pop_head(job->dir_queue);
+        reconcile_single_dir(d, job, dir_path, &ops);
+        if (g_queue_is_empty(job->dir_queue)) {
+            g_queue_pop_head(d->walk_queue);
+            walk_job_free(job);
         }
     }
+
     sqlite3_exec(d->db, "COMMIT;", NULL, NULL, NULL);
+    prune_empty_walk_jobs(d);
+
+    if (g_queue_is_empty(d->walk_queue)) {
+        d->walk_idle_id = 0;
+        return G_SOURCE_REMOVE;
+    }
+    return G_SOURCE_CONTINUE;
+}
+
+static void
+enqueue_walk_start_dir(KajoIndexDaemon *d,
+                       gint64           root_id,
+                       const char      *root_path,
+                       const char      *start_dir,
+                       gboolean         replace_root_jobs)
+{
+    if (!d || !d->walk_queue || !root_path || !start_dir || !g_file_test(start_dir, G_FILE_TEST_IS_DIR))
+        return;
+
+    if (replace_root_jobs) {
+        GList *l = d->walk_queue->head;
+        while (l) {
+            GList *next = l->next;
+            WalkJob *j = l->data;
+            if (j && j->root_id == root_id) {
+                g_queue_delete_link(d->walk_queue, l);
+                walk_job_free(j);
+            }
+            l = next;
+        }
+    }
+
+    WalkJob *job = g_new0(WalkJob, 1);
+    job->root_id = root_id;
+    job->root_path = g_strdup(root_path);
+    job->dir_queue = g_queue_new();
+    g_queue_push_tail(job->dir_queue, g_strdup(start_dir));
+    g_queue_push_tail(d->walk_queue, job);
+
+    if (d->walk_idle_id == 0)
+        d->walk_idle_id = g_idle_add_full(G_PRIORITY_LOW, on_walk_idle_step, d, NULL);
+}
+
+gboolean
+index_daemon_is_scanning(const KajoIndexDaemon *d)
+{
+    return (d && d->walk_queue && !g_queue_is_empty(d->walk_queue));
 }
 
 void
-index_daemon_reconcile_all(KajoIndexDaemon *d)
+index_daemon_enqueue_reconcile_root(KajoIndexDaemon *d, KajoIndexRoot *root)
+{
+    if (!d || !d->db || !root)
+        return;
+
+    kajo_search_db_ensure_root(d->db, root->path, root->source, &root->root_id, NULL);
+    enqueue_walk_start_dir(d, root->root_id, root->path, root->path, TRUE);
+}
+
+void
+index_daemon_enqueue_reconcile_all(KajoIndexDaemon *d)
 {
     if (!d || !d->db)
         return;
     for (guint i = 0; i < d->roots->len; i++) {
-        index_daemon_reconcile_root(d, g_ptr_array_index(d->roots, i));
+        index_daemon_enqueue_reconcile_root(d, g_ptr_array_index(d->roots, i));
     }
 }
 
@@ -411,7 +531,7 @@ index_daemon_add_root(KajoIndexDaemon *d, const char *raw_path, const char *sour
                 r->source = g_strdup(src);
                 kajo_search_db_ensure_root(d->db, path, src, &r->root_id, NULL);
             }
-            index_daemon_reconcile_root(d, r);
+            index_daemon_enqueue_reconcile_root(d, r);
             return TRUE;
         }
     }
@@ -424,7 +544,7 @@ index_daemon_add_root(KajoIndexDaemon *d, const char *raw_path, const char *sour
         return FALSE;
     }
     g_ptr_array_add(d->roots, r);
-    index_daemon_reconcile_root(d, r);
+    index_daemon_enqueue_reconcile_root(d, r);
     return TRUE;
 }
 
@@ -437,6 +557,18 @@ index_daemon_remove_root(KajoIndexDaemon *d, const char *raw_path, GError **err)
         return FALSE;
     }
     remove_watches_under_prefix(d, path);
+    if (d->walk_queue) {
+        GList *l = d->walk_queue->head;
+        while (l) {
+            GList *next = l->next;
+            WalkJob *j = l->data;
+            if (j && g_strcmp0(j->root_path, path) == 0) {
+                g_queue_delete_link(d->walk_queue, l);
+                walk_job_free(j);
+            }
+            l = next;
+        }
+    }
     for (guint i = 0; i < d->roots->len; i++) {
         KajoIndexRoot *r = g_ptr_array_index(d->roots, i);
         if (g_strcmp0(r->path, path) == 0) {
@@ -513,7 +645,7 @@ on_flush_pending_timeout(gpointer user_data)
                                    name, ext, size, mtime_ns, inode, is_dir, NULL, NULL);
 
         if (is_dir && !g_hash_table_contains(d->dir_to_wd, full)) {
-            walk_dir_reconcile(d, root, full, NULL);
+            enqueue_walk_start_dir(d, root->root_id, root->path, full, FALSE);
         }
     }
 
@@ -585,10 +717,11 @@ index_watcher_init(KajoIndexDaemon *d, GError **err)
     d->dir_to_wd     = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
     d->dir_to_root   = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
     d->pending_paths = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+    d->walk_queue    = g_queue_new();
 
     if (d->effective_max_watches <= 0) {
-        d->max_watches_cfg = 32768;
-        d->effective_max_watches = compute_effective_watch_limit(32768);
+        d->max_watches_cfg = 131072;
+        d->effective_max_watches = compute_effective_watch_limit(131072);
     }
 
     d->inotify_src_id = g_unix_fd_add(d->inotify_fd, G_IO_IN, on_inotify_fd_ready, d);
@@ -600,6 +733,11 @@ index_watcher_shutdown(KajoIndexDaemon *d)
 {
     if (!d)
         return;
+    g_clear_handle_id(&d->walk_idle_id, g_source_remove);
+    if (d->walk_queue) {
+        g_queue_free_full(d->walk_queue, (GDestroyNotify)walk_job_free);
+        d->walk_queue = NULL;
+    }
     g_clear_handle_id(&d->flush_timer_id, g_source_remove);
     g_clear_handle_id(&d->inotify_src_id, g_source_remove);
     if (d->inotify_fd >= 0) {

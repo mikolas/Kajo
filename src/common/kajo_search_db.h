@@ -59,6 +59,7 @@ typedef struct {
 
 typedef struct {
     gboolean   online;
+    gboolean   scanning;
     gint64     files_count;
     gint64     app_entries_count;
     gint       watches_used;
@@ -112,8 +113,14 @@ GPtrArray        *kajo_search_db_get_dirty_files(const char        *db_path_opt,
                                                  const char        *domain,
                                                  const char *const *roots,
                                                  GError           **err);
+GPtrArray        *kajo_search_db_get_dirty_files_for_exts(const char        *db_path_opt,
+                                                          const char        *domain,
+                                                          const char *const *roots,
+                                                          const char *const *exts_opt,
+                                                          GError           **err);
 
 /* Writer / Control Unix Socket IPC ($XDG_RUNTIME_DIR/kajo-index.sock or $KAJO_INDEX_SOCKET) */
+gboolean          kajo_index_client_ensure_running(GError **err);
 KajoIndexStatus  *kajo_index_client_get_status(GError **err);
 gboolean          kajo_index_client_register_root(const char *path, const char *source, GError **err);
 gboolean          kajo_index_client_remove_root(const char *path, const char *source, GError **err);

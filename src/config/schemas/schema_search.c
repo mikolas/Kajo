@@ -38,9 +38,9 @@ static const KajoFieldSpec k_search_fields[] = {
         .key     = KAJO_CFG_KEY_SEARCH_MAX_WATCHES,
         .type    = KAJO_FIELD_INT,
         .offset  = offsetof(KajoSearchCfg, max_watches),
-        .def.i   = 32768,
+        .def.i   = 131072,
         .min_int = 4096,
-        .max_int = 262144,
+        .max_int = 524288,
     },
     {
         .section = NULL,

@@ -167,18 +167,30 @@ test_live_indexd_inotify_and_ipc(void)
     g_assert_no_error(err);
     g_assert_nonnull(proc);
 
-    /* Wait up to 3s for daemon socket readiness */
+    /* Wait up to 3s for daemon socket readiness & initial chunked walk completion */
     g_autoptr(KajoIndexStatus) st = NULL;
     for (int i = 0; i < 60; i++) {
         g_clear_pointer(&st, kajo_index_status_free);
         st = kajo_index_client_get_status(NULL);
-        if (st && st->online)
+        if (st && st->online && !st->scanning)
             break;
         g_usleep(50000);
     }
     g_assert_nonnull(st);
     g_assert_true(st->online);
+    g_assert_false(st->scanning);
     g_assert_cmpint(st->files_count, ==, 1); /* .git/HEAD ignored */
+
+    /* Register an extra app:mod root asynchronously and wait for progressive scan */
+    g_autofree char *mod_dir = g_build_filename(tmp, "mods", NULL);
+    g_autofree char *mod_nested = g_build_filename(mod_dir, "Amiga", NULL);
+    g_mkdir_with_parents(mod_nested, 0755);
+    g_autofree char *mod_file = g_build_filename(mod_nested, "Ocean_Wave.mod", NULL);
+    g_assert_true(g_file_set_contents(mod_file, "M.K.", 4, NULL));
+
+    g_assert_true(kajo_index_client_register_root(mod_dir, "app:mod", &err));
+    g_assert_no_error(err);
+    g_assert_true(wait_for_query_count(db_path, "Ocean_Wave", 1, 2500));
 
     /* Create a new file -> verify inotify catches & debounces it */
     g_autofree char *created = g_build_filename(root_dir, "Sanxion_Remix.sid", NULL);

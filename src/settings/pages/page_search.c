@@ -112,7 +112,9 @@ update_telemetry(SettingsPageSearch *self)
     const KajoIndexStatus *st = self->last_status;
 
     if (st && st->online) {
-        settings_page_set_counter(page, 0, "DAEMON", "ONLINE", "success");
+        settings_page_set_counter(page, 0, "DAEMON",
+                                  st->scanning ? "INDEXING..." : "ONLINE",
+                                  st->scanning ? "warn" : "success");
         g_autofree char *fstr = g_strdup_printf("%" G_GINT64_FORMAT " FILES", st->files_count);
         g_autofree char *astr = g_strdup_printf("%" G_GINT64_FORMAT " ENTRIES", st->app_entries_count);
         g_autofree char *wstr = g_strdup_printf("%d / %d", st->watches_used, st->max_watches);
@@ -665,7 +667,7 @@ build_page_search(void)
     g_autoptr(KajoSearchCfgRef) scfg = kajo_config_store_acquire_search(NULL);
     self->saved_enabled     = scfg ? scfg->enabled : TRUE;
     self->saved_sid_stil    = scfg ? scfg->index_sid_stil : FALSE;
-    self->saved_max_watches = scfg ? scfg->max_watches : 32768;
+    self->saved_max_watches = scfg ? scfg->max_watches : 131072;
     self->saved_roots       = copy_str_array(scfg ? scfg->roots : NULL);
     self->saved_excludes    = copy_str_array(scfg ? scfg->exclude_patterns : NULL);
 

@@ -268,6 +268,8 @@ mod_sync_thread(GTask        *task,
         return;
     }
 
+    kajo_index_client_ensure_running(NULL);
+
     for (gsize i = 0; td->roots[i]; i++) {
         if (g_cancellable_is_cancelled(cancellable)) {
             g_task_return_int(task, 0);
@@ -276,8 +278,13 @@ mod_sync_thread(GTask        *task,
         kajo_index_client_register_root(td->roots[i], "app:mod", NULL);
     }
 
-    g_autoptr(GPtrArray) dirty = kajo_search_db_get_dirty_files(
-        NULL, "mod", (const char *const *)td->roots, NULL);
+    /* Only .sid headers and archives need extra app_entries beyond files.
+     * Plain tracker modules (.mod, .xm, .it, ...) are queried directly from files. */
+    static const char *const k_mod_enrich_exts[] = {
+        "sid", "lha", "lzh", "lzx", "zip", "7z", "tar", "tgz", "gz", NULL
+    };
+    g_autoptr(GPtrArray) dirty = kajo_search_db_get_dirty_files_for_exts(
+        NULL, "mod", (const char *const *)td->roots, k_mod_enrich_exts, NULL);
     if (!dirty || dirty->len == 0) {
         g_task_return_int(task, 0);
         return;

@@ -178,6 +178,14 @@ test_enrich_sid_mod_and_skip(void)
     g_assert_true(kajo_search_db_upsert_file(
         db, root_id, txt_path, tmp, "readme_notes.txt", "txt", 9, 1003, 3, FALSE, &f_txt, &err));
 
+    static const char *const k_exts[] = { "sid", "lha", "zip", NULL };
+    g_autoptr(GPtrArray) dirty_exts = kajo_search_db_get_dirty_files_for_exts(
+        db_path, "mod", NULL, k_exts, &err);
+    g_assert_no_error(err);
+    g_assert_cmpuint(dirty_exts->len, ==, 1);
+    const KajoDirtyFile *df_sid_only = g_ptr_array_index(dirty_exts, 0);
+    g_assert_cmpstr(df_sid_only->path, ==, sid_path);
+
     g_autoptr(GPtrArray) dirty = kajo_search_db_get_dirty_files(db_path, "mod", NULL, &err);
     g_assert_no_error(err);
     g_assert_cmpuint(dirty->len, ==, 3);
@@ -246,6 +254,20 @@ test_enrich_sid_mod_and_skip(void)
     KajoSearchResult *sr = g_ptr_array_index(sid_hits, 0);
     g_assert_cmpstr(sr->uri, ==, sid_path);
     g_assert_cmpstr(sr->title, ==, "Ocean Loader 2");
+
+    /* Plain module stored only in files (no app_entries row) is searchable in domain="mod" */
+    g_autofree char *raw_mod = g_build_filename(tmp, "mod.ocean_raw_track", NULL);
+    gint64 f_raw = 0;
+    g_assert_true(kajo_search_db_upsert_file(
+        db, root_id, raw_mod, tmp, "mod.ocean_raw_track", "ocean_raw_track", 4, 1004, 4, FALSE, &f_raw, &err));
+    KajoSearchQuery q_raw = {
+        .domain = "mod", .query = "ocean_raw_track", .include_files = TRUE, .limit = 20
+    };
+    g_autoptr(GPtrArray) raw_hits = kajo_search_db_query(db_path, &q_raw, &err);
+    g_assert_no_error(err);
+    g_assert_cmpuint(raw_hits->len, ==, 1);
+    KajoSearchResult *rr = g_ptr_array_index(raw_hits, 0);
+    g_assert_cmpstr(rr->uri, ==, raw_mod);
 
     sqlite3_close(db);
     rm_tree(tmp);

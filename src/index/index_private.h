@@ -40,6 +40,9 @@ typedef struct {
     GHashTable      *pending_paths; /* char* path -> gint64 root_id */
     guint            flush_timer_id;
 
+    GQueue          *walk_queue;    /* WalkJob* */
+    guint            walk_idle_id;
+
     GSocketService  *server;
 } KajoIndexDaemon;
 
@@ -59,8 +62,9 @@ gboolean   index_should_ignore(const KajoIndexDaemon *d,
 gboolean  index_watcher_init(KajoIndexDaemon *d, GError **err);
 void      index_watcher_shutdown(KajoIndexDaemon *d);
 void      index_daemon_reload_settings(KajoIndexDaemon *d);
-void      index_daemon_reconcile_all(KajoIndexDaemon *d);
-void      index_daemon_reconcile_root(KajoIndexDaemon *d, KajoIndexRoot *root);
+void      index_daemon_enqueue_reconcile_all(KajoIndexDaemon *d);
+void      index_daemon_enqueue_reconcile_root(KajoIndexDaemon *d, KajoIndexRoot *root);
+gboolean  index_daemon_is_scanning(const KajoIndexDaemon *d);
 gboolean  index_daemon_add_root(KajoIndexDaemon *d, const char *path, const char *source, GError **err);
 gboolean  index_daemon_remove_root(KajoIndexDaemon *d, const char *path, GError **err);
 

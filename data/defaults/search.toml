@@ -1,7 +1,7 @@
 # search.toml — Kajo Unified File Index & Search Defaults
 
 enabled        = true
-max_watches    = 32768
+max_watches    = 131072
 index_sid_stil = false
 
 roots = [
