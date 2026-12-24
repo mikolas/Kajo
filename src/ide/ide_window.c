@@ -494,6 +494,7 @@ void ide_window_bind_active_buffer_to_view(KajoIdeWindow *self) {
 
   ide_window_rebuild_tab_ribbon(self);
   ide_window_sync_conflict_bar(self);
+  ide_window_refresh_find_bar_matches(self);
   ide_window_sync_markdown_views(self);
   if (self->strip_view && ide_strip_view_is_active(self->strip_view)) {
     guint line = 1, col = 1;
@@ -1258,11 +1259,10 @@ static gboolean on_window_key_pressed(GtkEventControllerKey *controller,
       if (shift) {
         ide_fsm_set_state(self->fsm, IDE_STATE_PICKER);
         ide_picker_open_grep(self->picker, self->workspace_root);
+        ide_window_update_status_bar_and_hud(self);
       } else {
-        g_string_truncate(self->search_query, 0);
-        ide_fsm_set_state(self->fsm, IDE_STATE_SEARCH);
+        ide_window_open_find_bar(self);
       }
-      ide_window_update_status_bar_and_hud(self);
       return TRUE;
     }
   }
@@ -1302,6 +1302,9 @@ static gboolean on_window_key_pressed(GtkEventControllerKey *controller,
   gboolean in_cond_bp = (focus && self->cond_bp_entry &&
                          (focus == self->cond_bp_entry ||
                           gtk_widget_is_ancestor(focus, self->cond_bp_entry)));
+  gboolean in_find_entry = (focus && self->find_entry &&
+                            (focus == self->find_entry ||
+                             gtk_widget_is_ancestor(focus, self->find_entry)));
   gboolean in_strip_entry = (focus &&
                              ((strip_filter &&
                                (focus == strip_filter || gtk_widget_is_ancestor(focus, strip_filter))) ||
@@ -1312,6 +1315,17 @@ static gboolean on_window_key_pressed(GtkEventControllerKey *controller,
                              (focus == repl_entry || gtk_widget_is_ancestor(focus, repl_entry))) ||
                             (watch_entry &&
                              (focus == watch_entry || gtk_widget_is_ancestor(focus, watch_entry)))));
+  if (in_find_entry) {
+    if (keyval == GDK_KEY_Escape) {
+      ide_window_close_find_bar(self);
+      return TRUE;
+    }
+    if (keyval == GDK_KEY_Return || keyval == GDK_KEY_KP_Enter) {
+      ide_window_find_step(self, (state & GDK_SHIFT_MASK) == 0, FALSE);
+      return TRUE;
+    }
+    return FALSE;
+  }
   if (in_cond_bp) {
     if (keyval == GDK_KEY_Escape) {
       ide_window_close_cond_bp_bar(self);

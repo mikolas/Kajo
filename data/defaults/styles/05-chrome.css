@@ -288,6 +288,20 @@ window.kajo-window.col-s .kajo-find-bar {
     padding: 4px 6px;
 }
 
+window.kajo-window .kajo-find-tag {
+    font-family: "Fira Code", "FiraCode Nerd Font", monospace;
+    font-size: 10px;
+    font-weight: 700;
+    color: @metro-fg-secondary;
+}
+
+window.kajo-window .kajo-muted-hint {
+    font-family: "Fira Code", "FiraCode Nerd Font", monospace;
+    font-size: 11px;
+    color: @metro-fg-secondary;
+    padding: 12px 10px;
+}
+
 /* Overflow Menu (⋯) & Shortcuts Dialog */
 window.kajo-window popover.kajo-overflow-popover > contents {
     background: none;

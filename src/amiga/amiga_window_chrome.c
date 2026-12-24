@@ -93,9 +93,14 @@ static void
 on_ov_search(GtkButton *b G_GNUC_UNUSED, gpointer ud)
 {
   KajoAmigaWindow *self = KAJO_AMIGA_WINDOW(ud);
+  if (self->narrow_mode && self->btn_half_panes[0])
+    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(self->btn_half_panes[0]), TRUE);
   if (self->sidebar_box) gtk_widget_set_visible(self->sidebar_box, TRUE);
   if (self->btn_sb_search) gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(self->btn_sb_search), TRUE);
-  if (self->search_entry) gtk_widget_grab_focus(self->search_entry);
+  if (self->search_entry) {
+    gtk_widget_grab_focus(self->search_entry);
+    gtk_editable_select_region(GTK_EDITABLE(self->search_entry), 0, -1);
+  }
 }
 
 static void on_ov_shortcuts(GtkButton *b G_GNUC_UNUSED, gpointer ud) { amiga_window_chrome_show_shortcuts(KAJO_AMIGA_WINDOW(ud)); }

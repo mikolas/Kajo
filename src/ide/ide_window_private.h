@@ -160,6 +160,12 @@ struct _KajoIdeWindow {
   guint            restored_draft_count;
 
   /* In-buffer search bar */
+  GtkWidget       *find_bar;
+  GtkWidget       *find_entry;
+  GtkWidget       *find_case_btn;
+  GtkWidget       *find_count_lbl;
+  gboolean         find_case_sensitive;
+  gboolean         find_syncing;
   GtkWidget       *inline_search_bar;
   GtkWidget       *inline_search_entry;
   GString         *search_query;
@@ -219,6 +225,10 @@ void       ide_window_show_confirm_window_close(KajoIdeWindow *self);
 void       ide_window_hide_confirm_overlay(KajoIdeWindow *self);
 void       ide_window_open_cond_bp_bar(KajoIdeWindow *self, guint line_1based);
 void       ide_window_close_cond_bp_bar(KajoIdeWindow *self);
+void       ide_window_open_find_bar(KajoIdeWindow *self);
+void       ide_window_close_find_bar(KajoIdeWindow *self);
+void       ide_window_find_step(KajoIdeWindow *self, gboolean forward, gboolean from_start);
+void       ide_window_refresh_find_bar_matches(KajoIdeWindow *self);
 void       ide_window_update_status_bar_and_hud(KajoIdeWindow *self);
 void       ide_window_rebuild_tab_ribbon(KajoIdeWindow *self);
 

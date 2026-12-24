@@ -1,4 +1,5 @@
 #include "player_queue.h"
+#include "../common/kajo_match.h"
 #include <string.h>
 
 struct _KajoPlayerQueue {
@@ -145,14 +146,14 @@ compare_tracks_by_name(gconstpointer a, gconstpointer b)
 }
 
 static gboolean
-track_matches_filter(const KajoMediaTrack *t, const char *lower_query)
+track_matches_filter(const KajoMediaTrack *t, const char *folded_query)
 {
-    if (!lower_query || !*lower_query)
+    if (!folded_query || !*folded_query)
         return TRUE;
-    if (!t || !t->display_name)
+    if (!t)
         return FALSE;
-    g_autofree char *lower_name = g_ascii_strdown(t->display_name, -1);
-    return strstr(lower_name, lower_query) != NULL;
+    const char *fields[2] = { t->display_name, t->uri };
+    return kajo_match_folded_fields(folded_query, fields, 2, KAJO_MATCH_SUBSTRING).matched;
 }
 
 static void
@@ -490,9 +491,11 @@ kajo_player_queue_set_filter(KajoPlayerQueue *self, const char *query)
 
     g_clear_pointer(&self->filter_query, g_free);
     if (query && *query) {
-        g_autofree char *trimmed = g_strstrip(g_strdup(query));
-        if (trimmed && *trimmed)
-            self->filter_query = g_ascii_strdown(trimmed, -1);
+        char *folded = kajo_match_fold(query);
+        if (folded && *folded)
+            self->filter_query = folded;
+        else
+            g_free(folded);
     }
 
     if (self->list_box)

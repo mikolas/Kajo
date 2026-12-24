@@ -284,6 +284,7 @@ kajo_core = static_library(
     'src/common/alive_token.c',
     'src/common/spawn_detached.c',
     'src/common/kajo_chrome.c',
+    'src/common/kajo_match.c',
     'src/compositor/niri.c',
     'src/compositor/kajo_comp_ipc.c',
     'src/app_init.c',
@@ -1081,6 +1082,7 @@ test_icon_cache_and_widgets_exe = executable(
     'src/launcher/launcher_surface.c',
     'src/vendor/tinyexpr/tinyexpr.c',
     'src/common/spawn_detached.c',
+    'src/common/kajo_match.c',
   ),
   shell_resources,
   dependencies: [
@@ -1127,7 +1129,7 @@ test('touch-gestures', test_touch_gestures_exe)
 
 test_files_model_exe = executable(
   'test-files-model',
-  files('tests/test_files_model.c', 'src/files/files_model.c', 'src/files/files_network.c', 'src/files/files_dnd.c', 'src/files/files_ops.c', 'src/files/files_ops_archive.c', 'src/files/files_diskimage.c', 'src/common/spawn_detached.c'),
+  files('tests/test_files_model.c', 'src/files/files_model.c', 'src/files/files_network.c', 'src/files/files_dnd.c', 'src/files/files_ops.c', 'src/files/files_ops_archive.c', 'src/files/files_diskimage.c', 'src/common/spawn_detached.c', 'src/common/kajo_match.c'),
   dependencies: [gtk4_dep, gio_dep, gio_unix_dep, archive_dep],
   build_by_default: false,
 )
@@ -1160,6 +1162,14 @@ test_portals_exe = executable(
 )
 test('portals', test_portals_exe)
 
+test_kajo_match_exe = executable(
+  'test-kajo-match',
+  files('tests/test_kajo_match.c', 'src/common/kajo_match.c'),
+  dependencies: [gio_dep],
+  build_by_default: false,
+)
+test('kajo-match', test_kajo_match_exe)
+
 test_spawn_detached_exe = executable(
   'test-spawn-detached',
   files('tests/test_spawn_detached.c', 'src/common/spawn_detached.c'),
@@ -1178,7 +1188,7 @@ test('alive-token', test_alive_token_exe)
 
 test_player_queue_exe = executable(
   'test-player-queue',
-  files('tests/test_player_queue.c', 'src/player/player_queue.c', 'src/player/player_mpv.c'),
+  files('tests/test_player_queue.c', 'src/player/player_queue.c', 'src/player/player_mpv.c', 'src/common/kajo_match.c'),
   dependencies: [gtk4_dep, gio_dep, gio_unix_dep, mpv_dep, egl_dep, glesv2_dep, m_dep],
   build_by_default: false,
 )
@@ -1215,6 +1225,7 @@ test_ide_buffer_exe = executable(
     'src/ide/ide_fsm.c',
     'src/ide/ide_fsm_tables.c',
     'src/common/alive_token.c',
+    'src/common/kajo_match.c',
   ),
   dependencies: [gtk4_dep, gtksourceview_dep, gio_dep, json_glib_dep, m_dep, ide_ts_dep],
   build_by_default: false,
@@ -1372,6 +1383,7 @@ test_ide_ipc_exe = executable(
     'src/common/alive_token.c',
     'src/common/pdf_render.c',
     'src/common/spawn_detached.c',
+    'src/common/kajo_match.c',
     'src/ide/ide_buffer.c',
     'src/ide/ide_syntax.c',
     'src/ide/ide_picker.c',
@@ -1409,6 +1421,7 @@ test_ide_strip_graph_exe = executable(
     'src/ide/ide_jsonrpc.c',
     'src/ide/ide_lsp_servers.c',
     'src/common/alive_token.c',
+    'src/common/kajo_match.c',
     'src/ide/ide_buffer.c',
     'src/ide/ide_syntax.c',
     'src/ide/ide_picker.c',

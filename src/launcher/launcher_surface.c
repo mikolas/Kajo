@@ -1,5 +1,6 @@
 #include "launcher_surface.h"
 #include "emoji_dataset.h"
+#include "../common/kajo_match.h"
 #include "../common/spawn_detached.h"
 #include "../compositor/compositor.h"
 #include "../icons.h"
@@ -420,6 +421,24 @@ append_launcher_item(ShellLauncherSurface *ls, LauncherItem *item)
     gtk_list_box_append(GTK_LIST_BOX(ls->list_box), list_row);
 }
 
+typedef struct {
+    gconstpointer ptr;
+    int           score;
+    guint         launch_count;
+} LauncherScoredHit;
+
+static gint
+cmp_scored_hits(gconstpointer a, gconstpointer b)
+{
+    const LauncherScoredHit *ha = (const LauncherScoredHit *)a;
+    const LauncherScoredHit *hb = (const LauncherScoredHit *)b;
+    if (hb->score != ha->score)
+        return (hb->score > ha->score) - (hb->score < ha->score);
+    if (hb->launch_count != ha->launch_count)
+        return (hb->launch_count > ha->launch_count) - (hb->launch_count < ha->launch_count);
+    return 0;
+}
+
 static void
 update_launcher_results(ShellLauncherSurface *ls, const gchar *query)
 {
@@ -434,29 +453,45 @@ update_launcher_results(ShellLauncherSurface *ls, const gchar *query)
 
     /* ── 1. Emoji Plugin (Prefix ':') ── */
     if (clean_query[0] == ':') {
-        gchar *eq = g_utf8_casefold(clean_query + 1, -1);
-        guint count = 0;
-        for (int i = 0; full_emoji_dataset[i].name != NULL && count < 100; i++) {
-            gchar *name_fold = g_utf8_casefold(full_emoji_dataset[i].name, -1);
-            gchar *kw_fold = full_emoji_dataset[i].keywords ? g_utf8_casefold(full_emoji_dataset[i].keywords, -1) : NULL;
+        g_autofree gchar *eq = kajo_match_fold(clean_query + 1);
+        g_autoptr(GArray) hits = g_array_new(FALSE, FALSE, sizeof(LauncherScoredHit));
 
-            if (*eq == '\0' ||
-                g_strrstr(name_fold, eq) != NULL ||
-                (kw_fold && g_strrstr(kw_fold, eq) != NULL)) {
-                LauncherItem *item = g_new0(LauncherItem, 1);
-                item->type = LAUNCHER_ITEM_EMOJI;
-                item->title = g_strdup_printf("%s  :%s:", full_emoji_dataset[i].emoji, full_emoji_dataset[i].name);
-                item->subtitle = NULL;
-                item->icon = g_strdup(full_emoji_dataset[i].emoji);
-                item->payload = g_strdup(full_emoji_dataset[i].emoji);
-                append_launcher_item(ls, item);
-                count++;
+        for (int i = 0; full_emoji_dataset[i].name != NULL; i++) {
+            int score = 1;
+            if (*eq != '\0') {
+                const char *fields[2] = {
+                    full_emoji_dataset[i].name,
+                    full_emoji_dataset[i].keywords,
+                };
+                KajoMatchResult mr = kajo_match_folded_fields(eq, fields, 2, KAJO_MATCH_FUZZY);
+                if (!mr.matched)
+                    continue;
+                score = mr.score;
             }
-
-            g_free(name_fold);
-            if (kw_fold) g_free(kw_fold);
+            LauncherScoredHit h = {
+                .ptr = &full_emoji_dataset[i],
+                .score = score,
+                .launch_count = 0,
+            };
+            g_array_append_val(hits, h);
+            if (*eq == '\0' && hits->len >= 100)
+                break;
         }
-        g_free(eq);
+        if (*eq != '\0' && hits->len > 1)
+            g_array_sort(hits, cmp_scored_hits);
+
+        guint limit = MIN(hits->len, 100u);
+        for (guint i = 0; i < limit; i++) {
+            const LauncherScoredHit *h = &g_array_index(hits, LauncherScoredHit, i);
+            const ShellEmojiItem *em = (const ShellEmojiItem *)h->ptr;
+            LauncherItem *item = g_new0(LauncherItem, 1);
+            item->type = LAUNCHER_ITEM_EMOJI;
+            item->title = g_strdup_printf("%s  :%s:", em->emoji, em->name);
+            item->subtitle = NULL;
+            item->icon = g_strdup(em->emoji);
+            item->payload = g_strdup(em->emoji);
+            append_launcher_item(ls, item);
+        }
     }
     /* ── 2. Calculator Plugin (Prefix '=') ── */
     else if (clean_query[0] == '=') {
@@ -492,58 +527,76 @@ update_launcher_results(ShellLauncherSurface *ls, const gchar *query)
     }
     /* ── 4. Window Switcher Plugin (Prefix 'w:') ── */
     else if ((clean_query[0] == 'w' || clean_query[0] == 'W') && clean_query[1] == ':') {
-        const gchar *wq = clean_query + 2;
-        gchar *wq_fold = g_utf8_casefold(wq, -1);
+        g_autofree gchar *wq_fold = kajo_match_fold(clean_query + 2);
         const GArray *windows = shell_compositor_get_windows(ls->compositor);
         if (windows) {
+            g_autoptr(GArray) hits = g_array_new(FALSE, FALSE, sizeof(LauncherScoredHit));
             for (guint i = 0; i < windows->len; i++) {
                 const CompositorWindow *win = &g_array_index(windows, CompositorWindow, i);
-                gchar *title_fold = win->title ? g_utf8_casefold(win->title, -1) : g_strdup("");
-                gchar *app_fold = win->app_id ? g_utf8_casefold(win->app_id, -1) : g_strdup("");
-
-                if (*wq_fold == '\0' ||
-                    g_strrstr(title_fold, wq_fold) != NULL ||
-                    g_strrstr(app_fold, wq_fold) != NULL) {
-                    LauncherItem *item = g_new0(LauncherItem, 1);
-                    item->type = LAUNCHER_ITEM_WINDOW;
-                    item->title = g_strdup_printf("%s — %s", win->app_id ? win->app_id : "Window", win->title ? win->title : "Untitled");
-                    item->subtitle = g_strdup_printf("Workspace #%" G_GUINT64_FORMAT " • Click or Enter to focus", win->workspace_id);
-                    item->icon = g_strdup(win->app_id ? win->app_id : "window-new-symbolic");
-                    item->payload = g_strdup_printf("%" G_GUINT64_FORMAT, win->id);
-                    append_launcher_item(ls, item);
+                int score = 1;
+                if (*wq_fold != '\0') {
+                    const char *fields[2] = { win->title, win->app_id };
+                    KajoMatchResult mr = kajo_match_folded_fields(wq_fold, fields, 2, KAJO_MATCH_FUZZY);
+                    if (!mr.matched)
+                        continue;
+                    score = mr.score;
                 }
-                g_free(title_fold);
-                g_free(app_fold);
+                LauncherScoredHit h = { .ptr = win, .score = score, .launch_count = 0 };
+                g_array_append_val(hits, h);
+            }
+            if (*wq_fold != '\0' && hits->len > 1)
+                g_array_sort(hits, cmp_scored_hits);
+
+            for (guint i = 0; i < hits->len; i++) {
+                const CompositorWindow *win = (const CompositorWindow *)g_array_index(hits, LauncherScoredHit, i).ptr;
+                LauncherItem *item = g_new0(LauncherItem, 1);
+                item->type = LAUNCHER_ITEM_WINDOW;
+                item->title = g_strdup_printf("%s — %s", win->app_id ? win->app_id : "Window", win->title ? win->title : "Untitled");
+                item->subtitle = g_strdup_printf("Workspace #%" G_GUINT64_FORMAT " • Click or Enter to focus", win->workspace_id);
+                item->icon = g_strdup(win->app_id ? win->app_id : "window-new-symbolic");
+                item->payload = g_strdup_printf("%" G_GUINT64_FORMAT, win->id);
+                append_launcher_item(ls, item);
             }
         }
-        g_free(wq_fold);
     }
     /* ── 5. Applications Plugin (Bare Text) ── */
     else {
-        guint count = 0;
-        gchar *query_fold = clean_query ? g_utf8_casefold(clean_query, -1) : g_strdup("");
-        g_strstrip(query_fold);
+        g_autofree gchar *query_fold = kajo_match_fold(clean_query);
+        g_autoptr(GArray) hits = g_array_new(FALSE, FALSE, sizeof(LauncherScoredHit));
 
-        for (guint i = 0; i < ls->all_apps->len && count < 50; i++) {
+        for (guint i = 0; i < ls->all_apps->len; i++) {
             AppEntry *app = g_ptr_array_index(ls->all_apps, i);
-
+            int score = 1;
             if (*query_fold != '\0') {
-                if (!app->keywords || strstr(app->keywords, query_fold) == NULL) {
+                const char *fields[2] = { app->name, app->keywords };
+                KajoMatchResult mr = kajo_match_folded_fields(query_fold, fields, 2, KAJO_MATCH_FUZZY);
+                if (!mr.matched)
                     continue;
-                }
+                score = mr.score;
             }
+            LauncherScoredHit h = {
+                .ptr = app,
+                .score = score,
+                .launch_count = app->launch_count,
+            };
+            g_array_append_val(hits, h);
+            if (*query_fold == '\0' && hits->len >= 50)
+                break;
+        }
+        if (*query_fold != '\0' && hits->len > 1)
+            g_array_sort(hits, cmp_scored_hits);
 
+        guint limit = MIN(hits->len, 50u);
+        for (guint i = 0; i < limit; i++) {
+            AppEntry *app = (AppEntry *)g_array_index(hits, LauncherScoredHit, i).ptr;
             LauncherItem *item = g_new0(LauncherItem, 1);
             item->type = LAUNCHER_ITEM_APP;
             item->title = g_strdup(app->name);
             item->subtitle = NULL;
             item->icon = g_strdup(app->icon);
             item->payload = g_strdup(app->exec);
-
             append_launcher_item(ls, item);
-            count++;
         }
-        g_free(query_fold);
     }
 
     /* Auto select first item */

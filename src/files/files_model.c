@@ -1,5 +1,6 @@
 #include "files_model.h"
 #include "files_network.h"
+#include "../common/kajo_match.h"
 #include <archive.h>
 #include <archive_entry.h>
 #include <string.h>
@@ -781,15 +782,11 @@ kajo_file_item_matches_filter(const KajoFileItem *item,
     if (!search_query || search_query[0] == '\0')
         return TRUE;
 
-    g_autofree char *q_folded = safe_utf8_casefold(search_query);
-    const char *q = q_folded ? q_folded : search_query;
-
-    if (item->display_folded && strstr(item->display_folded, q) != NULL)
-        return TRUE;
-    if (item->name_folded && strstr(item->name_folded, q) != NULL)
-        return TRUE;
-
-    return FALSE;
+    const char *fields[2] = {
+        item->display_folded ? item->display_folded : item->display_name,
+        item->name_folded ? item->name_folded : item->name,
+    };
+    return kajo_match_fields(search_query, fields, 2, KAJO_MATCH_SUBSTRING).matched;
 }
 
 void

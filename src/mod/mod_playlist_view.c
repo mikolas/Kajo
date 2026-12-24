@@ -1,4 +1,5 @@
 #include "mod_window_private.h"
+#include "../common/kajo_match.h"
 
 static GtkListBoxRow *
 find_row_from_widget(GtkWidget *w)
@@ -154,9 +155,8 @@ append_playlist_row_at(KajoModWindow *self, guint i, const char *q_low)
     if (is_playing)
         gtk_widget_add_css_class(row, "playing");
 
-    g_autofree gchar *t_low = g_ascii_strdown(it->display_title ? it->display_title : "", -1);
-    g_autofree gchar *b_low = g_ascii_strdown(it->badge ? it->badge : "", -1);
-    gboolean match = (!q_low[0] || strstr(t_low, q_low) != NULL || strstr(b_low, q_low) != NULL);
+    const char *fields[2] = { it->display_title, it->badge };
+    gboolean match = kajo_match_folded_fields(q_low, fields, 2, KAJO_MATCH_SUBSTRING).matched;
     gtk_widget_set_visible(row, match);
 
     gtk_list_box_append(GTK_LIST_BOX(self->pl_listbox), row);
@@ -169,11 +169,11 @@ mod_playlist_view_append_from(KajoModWindow *self, guint start_index)
     update_playlist_header_title(self);
 
     const char *q = self->entry_filter ? gtk_editable_get_text(GTK_EDITABLE(self->entry_filter)) : "";
-    g_autofree gchar *q_low = g_ascii_strdown(q ? q : "", -1);
+    g_autofree gchar *q_fold = kajo_match_fold(q);
 
     guint count = self->playlist->items->len;
     for (guint i = start_index; i < count; i++) {
-        append_playlist_row_at(self, i, q_low);
+        append_playlist_row_at(self, i, q_fold);
     }
 }
 

@@ -1,6 +1,7 @@
 #include "ide_picker.h"
 #include "ide_buffer.h"
 #include "../common/alive_token.h"
+#include "../common/kajo_match.h"
 #include "../common/kajo_widget_detach.h"
 
 #include <gtksourceview/gtksource.h>
@@ -272,48 +273,8 @@ ide_fuzzy_score(const char *query, const char *candidate)
   if (query == NULL || query[0] == '\0') {
     return 100;
   }
-
-  gsize qlen = strlen(query);
-  gsize clen = strlen(candidate);
-  if (qlen > clen) {
-    return 0;
-  }
-
-  gint score = 100;
-  gsize qi = 0;
-  gssize prev_match = -1;
-
-  for (gsize ci = 0; ci < clen && qi < qlen; ci++) {
-    if (query[qi] == ' ') {
-      qi++;
-      if (qi >= qlen) {
-        break;
-      }
-    }
-    if (g_ascii_tolower(query[qi]) == g_ascii_tolower(candidate[ci])) {
-      score += 15;
-      if (prev_match >= 0 && (gsize)(prev_match + 1) == ci) {
-        score += 25;
-      }
-      if (ci == 0 || candidate[ci - 1] == '/' || candidate[ci - 1] == '_' ||
-          candidate[ci - 1] == '-' || candidate[ci - 1] == '.' ||
-          candidate[ci - 1] == ' ') {
-        score += 20;
-      }
-      prev_match = (gssize)ci;
-      qi++;
-    } else {
-      score -= 1;
-    }
-  }
-
-  while (qi < qlen && query[qi] == ' ') {
-    qi++;
-  }
-  if (qi < qlen) {
-    return 0;
-  }
-  return MAX(1, score);
+  KajoMatchResult r = kajo_match_text(query, candidate, KAJO_MATCH_FUZZY);
+  return r.matched ? r.score : 0;
 }
 
 static gint
@@ -1515,7 +1476,8 @@ ide_picker_new(const char         *workspace_root,
 
   picker->search_entry = gtk_entry_new();
   gtk_widget_set_focusable(picker->search_entry, FALSE);
-  gtk_widget_add_css_class(picker->search_entry, "shell-launcher-input");
+  gtk_widget_add_css_class(picker->search_entry, "kajo-entry");
+  gtk_widget_add_css_class(picker->search_entry, "kajo-search-entry");
   gtk_box_append(GTK_BOX(search_strip), picker->search_entry);
 
   /* Category Filter Pills (shown in IDE_PICKER_HELP mode; horizontally scrollable) */

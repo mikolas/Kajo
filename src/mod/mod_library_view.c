@@ -1,5 +1,6 @@
 #include "mod_window_private.h"
 #include "mod_library_model.h"
+#include "../common/kajo_match.h"
 
 /* =========================================================================
  * KajoModLibNode: GObject wrapper for Explorer tree & flat content models
@@ -182,18 +183,12 @@ engine_matches_filter(KajoModEngineKind kind, KajoModLibEngineFilter filter)
 }
 
 static gboolean
-node_text_matches(const KajoModLibNode *node, const gchar *q_low)
+node_text_matches(const KajoModLibNode *node, const gchar *q_fold)
 {
-    if (!q_low || !*q_low)
+    if (!q_fold || !*q_fold)
         return TRUE;
     const gchar *fields[3] = { node->name, node->path, node->archive_member };
-    for (int i = 0; i < 3; i++) {
-        if (!fields[i] || !*fields[i]) continue;
-        g_autofree gchar *low = g_ascii_strdown(fields[i], -1);
-        if (strstr(low, q_low) != NULL)
-            return TRUE;
-    }
-    return FALSE;
+    return kajo_match_folded_fields(q_fold, fields, 3, KAJO_MATCH_SUBSTRING).matched;
 }
 
 static void
@@ -1421,7 +1416,7 @@ on_lib_search_changed(GtkSearchEntry *entry, gpointer user_data)
 
     const gchar *q = gtk_editable_get_text(GTK_EDITABLE(entry));
     g_free(lv->search_low);
-    lv->search_low = g_strstrip(g_ascii_strdown(q ? q : "", -1));
+    lv->search_low = kajo_match_fold(q);
     gtk_filter_changed(GTK_FILTER(lv->content_filter), GTK_FILTER_CHANGE_DIFFERENT);
     update_content_empty_hint(lv, NULL);
 }

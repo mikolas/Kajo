@@ -3,6 +3,7 @@
 #include "settings_pages.h"
 #include "../compositor/compositor.h"
 #include "../config/kajo_config_schema.h"
+#include "../common/kajo_match.h"
 #include <math.h>
 #include <sys/utsname.h>
 #include <string.h>
@@ -566,17 +567,19 @@ apply_sidebar_visibility_and_filter(SettingsApp *app_ctx)
     const gchar *text = app_ctx->search_entry
         ? gtk_editable_get_text(GTK_EDITABLE(app_ctx->search_entry))
         : "";
-    g_autofree gchar *query = text ? g_ascii_strdown(text, -1) : g_strdup("");
-    g_strstrip(query);
-    gboolean empty_query = (query[0] == '\0');
+    g_autofree gchar *q_fold = kajo_match_fold(text);
+    gboolean empty_query = (q_fold[0] == '\0');
 
     GtkWidget *current_header_row = NULL;
     gboolean header_has_visible_child = FALSE;
+    guint visible_items = 0;
 
     for (GtkWidget *child = gtk_widget_get_first_child(app_ctx->sidebar_list);
          child != NULL;
          child = gtk_widget_get_next_sibling(child)) {
         if (!GTK_IS_LIST_BOX_ROW(child))
+            continue;
+        if (g_object_get_data(G_OBJECT(child), "empty-hint"))
             continue;
 
         GtkWidget *row_child = gtk_list_box_row_get_child(GTK_LIST_BOX_ROW(child));
@@ -605,30 +608,20 @@ apply_sidebar_visibility_and_filter(SettingsApp *app_ctx)
             if (empty_query) {
                 gtk_widget_set_visible(child, TRUE);
                 header_has_visible_child = TRUE;
+                visible_items++;
             } else {
                 const gchar *page_name  = g_object_get_data(G_OBJECT(row_child), "page-name");
                 const gchar *label_text = g_object_get_data(G_OBJECT(row_child), "label-text");
                 const gchar *sub_text   = g_object_get_data(G_OBJECT(row_child), "subtitle-text");
                 const gchar *keywords   = g_object_get_data(G_OBJECT(row_child), "keywords");
-
-                gboolean match = FALSE;
-                if (page_name && strstr(page_name, query))
-                    match = TRUE;
-                if (!match && label_text) {
-                    g_autofree gchar *l = g_ascii_strdown(label_text, -1);
-                    if (strstr(l, query)) match = TRUE;
-                }
-                if (!match && sub_text) {
-                    g_autofree gchar *s = g_ascii_strdown(sub_text, -1);
-                    if (strstr(s, query)) match = TRUE;
-                }
-                if (!match && keywords) {
-                    g_autofree gchar *k = g_ascii_strdown(keywords, -1);
-                    if (strstr(k, query)) match = TRUE;
-                }
+                const char *fields[4] = { label_text, sub_text, keywords, page_name };
+                gboolean match = kajo_match_folded_fields(
+                    q_fold, fields, 4, KAJO_MATCH_FUZZY).matched;
                 gtk_widget_set_visible(child, match);
-                if (match)
+                if (match) {
                     header_has_visible_child = TRUE;
+                    visible_items++;
+                }
             }
         }
     }
@@ -637,6 +630,11 @@ apply_sidebar_visibility_and_filter(SettingsApp *app_ctx)
         gtk_widget_set_visible(
             current_header_row,
             !app_ctx->is_compact_rail && (empty_query || header_has_visible_child));
+    }
+
+    if (app_ctx->sidebar_empty_row) {
+        gtk_widget_set_visible(app_ctx->sidebar_empty_row,
+                               !app_ctx->is_compact_rail && !empty_query && visible_items == 0);
     }
 }
 
@@ -1294,6 +1292,18 @@ desktop_settings_window_new_with_page(GtkApplication *app, const char *initial_p
     append_nav_item(nav, "dialog-information-symbolic", "About Kajo // OS", "v0.1", NULL,
                     "About Kajo // OS & Suite Inventory", "about",
                     "about system hardware specs cpu memory ram kernel version os linux desktop suite");
+
+    app_ctx->sidebar_empty_row = gtk_list_box_row_new();
+    gtk_list_box_row_set_selectable(GTK_LIST_BOX_ROW(app_ctx->sidebar_empty_row), FALSE);
+    gtk_list_box_row_set_activatable(GTK_LIST_BOX_ROW(app_ctx->sidebar_empty_row), FALSE);
+    g_object_set_data(G_OBJECT(app_ctx->sidebar_empty_row), "empty-hint", GINT_TO_POINTER(1));
+    GtkWidget *empty_lbl = gtk_label_new("No matching settings");
+    gtk_widget_add_css_class(empty_lbl, "kajo-muted-hint");
+    gtk_label_set_xalign(GTK_LABEL(empty_lbl), 0.0f);
+    gtk_label_set_wrap(GTK_LABEL(empty_lbl), TRUE);
+    gtk_list_box_row_set_child(GTK_LIST_BOX_ROW(app_ctx->sidebar_empty_row), empty_lbl);
+    gtk_widget_set_visible(app_ctx->sidebar_empty_row, FALSE);
+    gtk_list_box_append(nav, app_ctx->sidebar_empty_row);
 
     g_signal_connect(app_ctx->sidebar_list, "row-selected", G_CALLBACK(on_sidebar_row_selected), app_ctx);
 

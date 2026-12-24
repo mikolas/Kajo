@@ -76,6 +76,16 @@ amiga_window_outline_build_box(KajoAmigaWindow *self)
 }
 
 static void
+clear_search_list(KajoAmigaWindow *self)
+{
+  if (!self->search_list) return;
+  GtkWidget *ch;
+  while ((ch = gtk_widget_get_first_child(self->search_list)) != NULL) {
+    gtk_list_box_remove(GTK_LIST_BOX(self->search_list), ch);
+  }
+}
+
+static void
 on_search_row_activated(GtkListBox *lb G_GNUC_UNUSED, GtkListBoxRow *row, gpointer ud)
 {
   KajoAmigaWindow *self = KAJO_AMIGA_WINDOW(ud);
@@ -96,13 +106,15 @@ on_rg_finished(GObject *src, GAsyncResult *res, gpointer ud)
   g_free(weak);
   if (!self || g_error_matches(err, G_IO_ERROR, G_IO_ERROR_CANCELLED)) return;
 
-  GtkWidget *ch;
-  while ((ch = gtk_widget_get_first_child(self->search_list)) != NULL) {
-    gtk_list_box_remove(GTK_LIST_BOX(self->search_list), ch);
+  clear_search_list(self);
+  if (!ok || !out || !out[0]) {
+    if (self->search_status_lbl)
+      gtk_label_set_text(GTK_LABEL(self->search_status_lbl), "0 MATCHES");
+    return;
   }
-  if (!ok || !out || !out[0]) return;
 
   g_auto(GStrv) lines = g_strsplit(out, "\n", 120);
+  guint hits = 0;
   for (int i = 0; lines[i] && lines[i][0]; i++) {
     g_auto(GStrv) cols = g_strsplit(lines[i], ":", 4);
     if (!cols[0] || !cols[1] || !cols[3]) continue;
@@ -121,49 +133,385 @@ on_rg_finished(GObject *src, GAsyncResult *res, gpointer ud)
       g_object_set_data_full(G_OBJECT(last), "hit-path", g_steal_pointer(&abs), g_free);
       g_object_set_data(G_OBJECT(last), "hit-line", GUINT_TO_POINTER(ln));
     }
+    hits++;
+  }
+  if (self->search_status_lbl) {
+    g_autofree char *st = g_strdup_printf("%u %s", hits, hits == 1 ? "MATCH" : "MATCHES");
+    gtk_label_set_text(GTK_LABEL(self->search_status_lbl), st);
   }
 }
 
 static void
-on_search_activate(GtkEntry *e, gpointer ud)
+run_workspace_rg(KajoAmigaWindow *self)
 {
-  KajoAmigaWindow *self = KAJO_AMIGA_WINDOW(ud);
-  const char *q = gtk_editable_get_text(GTK_EDITABLE(e));
-  if (!q || !q[0] || !self->project || !self->project->root_dir) return;
+  if (!self || !self->search_entry) return;
+  const char *raw = gtk_editable_get_text(GTK_EDITABLE(self->search_entry));
+  g_autofree char *q = g_strstrip(g_strdup(raw ? raw : ""));
 
   g_cancellable_cancel(self->search_cancel);
   g_clear_object(&self->search_cancel);
-  self->search_cancel = g_cancellable_new();
 
+  if (!q[0] || !self->project || !self->project->root_dir) {
+    clear_search_list(self);
+    if (self->search_status_lbl)
+      gtk_label_set_text(GTK_LABEL(self->search_status_lbl), "READY");
+    return;
+  }
+
+  if (self->search_status_lbl)
+    gtk_label_set_text(GTK_LABEL(self->search_status_lbl), "SEARCHING...");
+
+  self->search_cancel = g_cancellable_new();
   g_autoptr(GError) err = NULL;
   const char *argv[] = {
-    "rg", "--vimgrep", "--no-heading", "--max-count", "120", "--", q, self->project->root_dir, NULL
+    "rg", "--smart-case", "--vimgrep", "--no-heading", "--max-count", "120",
+    "--", q, self->project->root_dir, NULL
   };
   g_autoptr(GSubprocess) proc = g_subprocess_newv(
       argv, G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_SILENCE, &err);
-  if (!proc) return;
+  if (!proc) {
+    if (self->search_status_lbl)
+      gtk_label_set_text(GTK_LABEL(self->search_status_lbl), "RG ERROR");
+    return;
+  }
   GWeakRef *weak = g_new0(GWeakRef, 1);
   g_weak_ref_init(weak, self);
   g_subprocess_communicate_utf8_async(proc, NULL, self->search_cancel, on_rg_finished, weak);
+}
+
+static gboolean
+on_search_debounce_cb(gpointer ud)
+{
+  KajoAmigaWindow *self = KAJO_AMIGA_WINDOW(ud);
+  self->search_debounce_id = 0;
+  run_workspace_rg(self);
+  return G_SOURCE_REMOVE;
+}
+
+static void
+on_search_changed(GtkSearchEntry *e G_GNUC_UNUSED, gpointer ud)
+{
+  KajoAmigaWindow *self = KAJO_AMIGA_WINDOW(ud);
+  g_clear_handle_id(&self->search_debounce_id, g_source_remove);
+  const char *q = self->search_entry ? gtk_editable_get_text(GTK_EDITABLE(self->search_entry)) : "";
+  if (!q || !*q) {
+    run_workspace_rg(self);
+    return;
+  }
+  self->search_debounce_id = g_timeout_add(180, on_search_debounce_cb, self);
+}
+
+static void
+on_search_activate(GtkSearchEntry *e G_GNUC_UNUSED, gpointer ud)
+{
+  KajoAmigaWindow *self = KAJO_AMIGA_WINDOW(ud);
+  g_clear_handle_id(&self->search_debounce_id, g_source_remove);
+  run_workspace_rg(self);
+}
+
+void
+amiga_window_search_clear_and_refocus(KajoAmigaWindow *self)
+{
+  if (!self) return;
+  g_clear_handle_id(&self->search_debounce_id, g_source_remove);
+  g_cancellable_cancel(self->search_cancel);
+  g_clear_object(&self->search_cancel);
+  if (self->search_entry)
+    gtk_editable_set_text(GTK_EDITABLE(self->search_entry), "");
+  clear_search_list(self);
+  if (self->search_status_lbl)
+    gtk_label_set_text(GTK_LABEL(self->search_status_lbl), "READY");
+  if (self->source_view)
+    gtk_widget_grab_focus(self->source_view);
+}
+
+static void
+on_search_stop(GtkSearchEntry *e G_GNUC_UNUSED, gpointer ud)
+{
+  amiga_window_search_clear_and_refocus(KAJO_AMIGA_WINDOW(ud));
 }
 
 GtkWidget *
 amiga_window_search_build_page(KajoAmigaWindow *self)
 {
   GtkWidget *srch_pg = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
-  self->search_entry = gtk_entry_new();
-  gtk_widget_add_css_class(self->search_entry, "amiga-entry");
-  gtk_entry_set_placeholder_text(GTK_ENTRY(self->search_entry), "rg workspace (Enter)");
+
+  GtkWidget *hdr = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
+  gtk_widget_set_valign(hdr, GTK_ALIGN_CENTER);
+  self->search_entry = gtk_search_entry_new();
+  gtk_widget_add_css_class(self->search_entry, "kajo-search-entry");
+  gtk_widget_set_hexpand(self->search_entry, TRUE);
+  gtk_widget_set_valign(self->search_entry, GTK_ALIGN_CENTER);
+  gtk_search_entry_set_placeholder_text(
+      GTK_SEARCH_ENTRY(self->search_entry), "Search workspace (rg)...");
+  g_signal_connect(self->search_entry, "search-changed", G_CALLBACK(on_search_changed), self);
   g_signal_connect(self->search_entry, "activate", G_CALLBACK(on_search_activate), self);
+  g_signal_connect(self->search_entry, "stop-search", G_CALLBACK(on_search_stop), self);
+
+  self->search_status_lbl = gtk_label_new("READY");
+  gtk_widget_add_css_class(self->search_status_lbl, "kajo-badge");
+  gtk_widget_set_valign(self->search_status_lbl, GTK_ALIGN_CENTER);
+
+  gtk_box_append(GTK_BOX(hdr), self->search_entry);
+  gtk_box_append(GTK_BOX(hdr), self->search_status_lbl);
+
   GtkWidget *sr_scr = gtk_scrolled_window_new();
   gtk_widget_set_vexpand(sr_scr, TRUE);
   self->search_list = gtk_list_box_new();
   gtk_widget_add_css_class(self->search_list, "amiga-diag-list");
   g_signal_connect(self->search_list, "row-activated", G_CALLBACK(on_search_row_activated), self);
   gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(sr_scr), self->search_list);
-  gtk_box_append(GTK_BOX(srch_pg), self->search_entry);
+  gtk_box_append(GTK_BOX(srch_pg), hdr);
   gtk_box_append(GTK_BOX(srch_pg), sr_scr);
   return srch_pg;
+}
+
+/* ─── In-Buffer Find Bar (Ctrl+F) ─── */
+
+static void
+find_bar_update_matches(KajoAmigaWindow *self, gboolean select_first_from_cursor)
+{
+  if (!self || !self->find_entry || !self->find_count_lbl) return;
+  const char *query = gtk_editable_get_text(GTK_EDITABLE(self->find_entry));
+  if (!self->active_buf || !query || !*query) {
+    gtk_label_set_text(GTK_LABEL(self->find_count_lbl), "0 / 0");
+    return;
+  }
+
+  GtkTextBuffer *tbuf = GTK_TEXT_BUFFER(ide_buffer_get_source_buffer(self->active_buf));
+  GtkTextSearchFlags flags =
+      self->find_case_sensitive ? (GtkTextSearchFlags)0 : GTK_TEXT_SEARCH_CASE_INSENSITIVE;
+
+  if (select_first_from_cursor) {
+    GtkTextIter cur, mstart, mend;
+    gtk_text_buffer_get_iter_at_mark(tbuf, &cur, gtk_text_buffer_get_insert(tbuf));
+    if (!gtk_text_iter_forward_search(&cur, query, flags, &mstart, &mend, NULL)) {
+      GtkTextIter start_it;
+      gtk_text_buffer_get_start_iter(tbuf, &start_it);
+      if (gtk_text_iter_forward_search(&start_it, query, flags, &mstart, &mend, NULL)) {
+        gtk_text_buffer_select_range(tbuf, &mend, &mstart);
+        if (self->source_view)
+          gtk_text_view_scroll_to_iter(GTK_TEXT_VIEW(self->source_view), &mstart, 0.2, FALSE, 0.0, 0.5);
+      }
+    } else {
+      gtk_text_buffer_select_range(tbuf, &mend, &mstart);
+      if (self->source_view)
+        gtk_text_view_scroll_to_iter(GTK_TEXT_VIEW(self->source_view), &mstart, 0.2, FALSE, 0.0, 0.5);
+    }
+  }
+
+  GtkTextIter sel_s, sel_e;
+  gboolean has_sel = gtk_text_buffer_get_selection_bounds(tbuf, &sel_s, &sel_e);
+  int sel_off = has_sel ? gtk_text_iter_get_offset(&sel_s) : -1;
+
+  guint total = 0, current = 0;
+  GtkTextIter scan, mstart, mend;
+  gtk_text_buffer_get_start_iter(tbuf, &scan);
+  while (total < 1000 &&
+         gtk_text_iter_forward_search(&scan, query, flags, &mstart, &mend, NULL)) {
+    total++;
+    if (current == 0 && sel_off >= 0 && gtk_text_iter_get_offset(&mstart) == sel_off)
+      current = total;
+    scan = mend;
+    if (gtk_text_iter_compare(&scan, &mstart) <= 0) {
+      if (!gtk_text_iter_forward_char(&scan)) break;
+    }
+  }
+
+  g_autofree char *lbl = (total >= 1000)
+      ? g_strdup_printf("%u / 999+", current)
+      : g_strdup_printf("%u / %u", current, total);
+  gtk_label_set_text(GTK_LABEL(self->find_count_lbl), lbl);
+}
+
+void
+amiga_window_refresh_find_bar_matches(KajoAmigaWindow *self)
+{
+  if (!self || !self->find_bar || !gtk_widget_get_visible(self->find_bar)) return;
+  find_bar_update_matches(self, FALSE);
+}
+
+void
+amiga_window_find_step(KajoAmigaWindow *self, gboolean forward, gboolean from_start)
+{
+  if (!self || !self->find_entry) return;
+  const char *query = gtk_editable_get_text(GTK_EDITABLE(self->find_entry));
+  if (!self->active_buf || !query || !*query) {
+    find_bar_update_matches(self, FALSE);
+    return;
+  }
+
+  GtkTextBuffer *tbuf = GTK_TEXT_BUFFER(ide_buffer_get_source_buffer(self->active_buf));
+  GtkTextSearchFlags flags =
+      self->find_case_sensitive ? (GtkTextSearchFlags)0 : GTK_TEXT_SEARCH_CASE_INSENSITIVE;
+  GtkTextIter anchor, mstart, mend;
+  gboolean found = FALSE;
+
+  if (from_start) {
+    gtk_text_buffer_get_start_iter(tbuf, &anchor);
+    found = gtk_text_iter_forward_search(&anchor, query, flags, &mstart, &mend, NULL);
+  } else if (forward) {
+    GtkTextIter s, e;
+    if (gtk_text_buffer_get_selection_bounds(tbuf, &s, &e)) {
+      anchor = e;
+    } else {
+      gtk_text_buffer_get_iter_at_mark(tbuf, &anchor, gtk_text_buffer_get_insert(tbuf));
+      gtk_text_iter_forward_char(&anchor);
+    }
+    found = gtk_text_iter_forward_search(&anchor, query, flags, &mstart, &mend, NULL);
+    if (!found) {
+      gtk_text_buffer_get_start_iter(tbuf, &anchor);
+      found = gtk_text_iter_forward_search(&anchor, query, flags, &mstart, &mend, NULL);
+    }
+  } else {
+    GtkTextIter s, e;
+    if (gtk_text_buffer_get_selection_bounds(tbuf, &s, &e)) {
+      anchor = s;
+    } else {
+      gtk_text_buffer_get_iter_at_mark(tbuf, &anchor, gtk_text_buffer_get_insert(tbuf));
+    }
+    found = gtk_text_iter_backward_search(&anchor, query, flags, &mstart, &mend, NULL);
+    if (!found) {
+      gtk_text_buffer_get_end_iter(tbuf, &anchor);
+      found = gtk_text_iter_backward_search(&anchor, query, flags, &mstart, &mend, NULL);
+    }
+  }
+
+  if (found) {
+    gtk_text_buffer_select_range(tbuf, &mend, &mstart);
+    if (self->source_view)
+      gtk_text_view_scroll_to_iter(GTK_TEXT_VIEW(self->source_view), &mstart, 0.2, FALSE, 0.0, 0.5);
+  }
+  find_bar_update_matches(self, FALSE);
+}
+
+static void on_find_changed(GtkEditable *e G_GNUC_UNUSED, gpointer ud) {
+  KajoAmigaWindow *self = KAJO_AMIGA_WINDOW(ud);
+  if (self->find_syncing) return;
+  find_bar_update_matches(self, TRUE);
+}
+
+static void on_find_activate(GtkEntry *e G_GNUC_UNUSED, gpointer ud) {
+  amiga_window_find_step(KAJO_AMIGA_WINDOW(ud), TRUE, FALSE);
+}
+
+static void on_find_prev(GtkButton *b G_GNUC_UNUSED, gpointer ud) {
+  amiga_window_find_step(KAJO_AMIGA_WINDOW(ud), FALSE, FALSE);
+}
+
+static void on_find_next(GtkButton *b G_GNUC_UNUSED, gpointer ud) {
+  amiga_window_find_step(KAJO_AMIGA_WINDOW(ud), TRUE, FALSE);
+}
+
+static void on_find_case_toggled(GtkToggleButton *tb, gpointer ud) {
+  KajoAmigaWindow *self = KAJO_AMIGA_WINDOW(ud);
+  self->find_case_sensitive = gtk_toggle_button_get_active(tb);
+  find_bar_update_matches(self, TRUE);
+}
+
+static void on_find_close(GtkButton *b G_GNUC_UNUSED, gpointer ud) {
+  amiga_window_close_find_bar(KAJO_AMIGA_WINDOW(ud));
+}
+
+GtkWidget *
+amiga_window_find_build_bar(KajoAmigaWindow *self)
+{
+  self->find_bar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+  gtk_widget_add_css_class(self->find_bar, "kajo-find-bar");
+  gtk_widget_set_valign(self->find_bar, GTK_ALIGN_CENTER);
+  gtk_widget_set_visible(self->find_bar, FALSE);
+
+  GtkWidget *fimg = gtk_image_new_from_icon_name("edit-find-symbolic");
+  gtk_image_set_pixel_size(GTK_IMAGE(fimg), 13);
+  gtk_widget_add_css_class(fimg, "kajo-find-tag");
+  gtk_widget_set_valign(fimg, GTK_ALIGN_CENTER);
+  GtkWidget *flbl = gtk_label_new("FIND");
+  gtk_widget_add_css_class(flbl, "kajo-find-tag");
+  gtk_widget_set_valign(flbl, GTK_ALIGN_CENTER);
+
+  self->find_entry = gtk_entry_new();
+  gtk_widget_add_css_class(self->find_entry, "kajo-entry");
+  gtk_widget_set_hexpand(self->find_entry, TRUE);
+  gtk_widget_set_valign(self->find_entry, GTK_ALIGN_CENTER);
+  gtk_editable_set_width_chars(GTK_EDITABLE(self->find_entry), 8);
+  gtk_entry_set_placeholder_text(GTK_ENTRY(self->find_entry), "Find in file...");
+  g_signal_connect(self->find_entry, "changed", G_CALLBACK(on_find_changed), self);
+  g_signal_connect(self->find_entry, "activate", G_CALLBACK(on_find_activate), self);
+
+  self->find_case_btn = gtk_toggle_button_new_with_label("Aa");
+  gtk_widget_set_focusable(self->find_case_btn, FALSE);
+  gtk_widget_add_css_class(self->find_case_btn, "kajo-tool-btn");
+  gtk_widget_add_css_class(self->find_case_btn, "compact");
+  gtk_widget_set_valign(self->find_case_btn, GTK_ALIGN_CENTER);
+  gtk_widget_set_tooltip_text(self->find_case_btn, "Match Case");
+  g_signal_connect(self->find_case_btn, "toggled", G_CALLBACK(on_find_case_toggled), self);
+
+  self->find_count_lbl = gtk_label_new("0 / 0");
+  gtk_widget_add_css_class(self->find_count_lbl, "kajo-badge");
+  gtk_widget_set_valign(self->find_count_lbl, GTK_ALIGN_CENTER);
+  gtk_widget_set_size_request(self->find_count_lbl, 50, -1);
+
+  GtkWidget *btn_prev = gtk_button_new_with_label("▲");
+  gtk_widget_set_focusable(btn_prev, FALSE);
+  gtk_widget_add_css_class(btn_prev, "kajo-tool-btn");
+  gtk_widget_add_css_class(btn_prev, "compact");
+  gtk_widget_set_valign(btn_prev, GTK_ALIGN_CENTER);
+  g_signal_connect(btn_prev, "clicked", G_CALLBACK(on_find_prev), self);
+
+  GtkWidget *btn_next = gtk_button_new_with_label("▼");
+  gtk_widget_set_focusable(btn_next, FALSE);
+  gtk_widget_add_css_class(btn_next, "kajo-tool-btn");
+  gtk_widget_add_css_class(btn_next, "compact");
+  gtk_widget_set_valign(btn_next, GTK_ALIGN_CENTER);
+  g_signal_connect(btn_next, "clicked", G_CALLBACK(on_find_next), self);
+
+  GtkWidget *btn_close = gtk_button_new_with_label("✕");
+  gtk_widget_set_focusable(btn_close, FALSE);
+  gtk_widget_add_css_class(btn_close, "kajo-tool-btn");
+  gtk_widget_add_css_class(btn_close, "compact");
+  gtk_widget_set_valign(btn_close, GTK_ALIGN_CENTER);
+  g_signal_connect(btn_close, "clicked", G_CALLBACK(on_find_close), self);
+
+  gtk_box_append(GTK_BOX(self->find_bar), fimg);
+  gtk_box_append(GTK_BOX(self->find_bar), flbl);
+  gtk_box_append(GTK_BOX(self->find_bar), self->find_entry);
+  gtk_box_append(GTK_BOX(self->find_bar), self->find_case_btn);
+  gtk_box_append(GTK_BOX(self->find_bar), self->find_count_lbl);
+  gtk_box_append(GTK_BOX(self->find_bar), btn_prev);
+  gtk_box_append(GTK_BOX(self->find_bar), btn_next);
+  gtk_box_append(GTK_BOX(self->find_bar), btn_close);
+  return self->find_bar;
+}
+
+void
+amiga_window_open_find_bar(KajoAmigaWindow *self)
+{
+  if (!self || !self->find_bar || !self->find_entry) return;
+  amiga_window_switch_center_page(self, "source");
+  if (self->active_buf) {
+    GtkTextBuffer *tbuf = GTK_TEXT_BUFFER(ide_buffer_get_source_buffer(self->active_buf));
+    GtkTextIter s, e;
+    if (gtk_text_buffer_get_selection_bounds(tbuf, &s, &e)) {
+      g_autofree char *sel = gtk_text_buffer_get_text(tbuf, &s, &e, FALSE);
+      if (sel && *sel && strchr(sel, '\n') == NULL && strlen(sel) <= 120) {
+        self->find_syncing = TRUE;
+        gtk_editable_set_text(GTK_EDITABLE(self->find_entry), sel);
+        self->find_syncing = FALSE;
+      }
+    }
+  }
+  gtk_widget_set_visible(self->find_bar, TRUE);
+  find_bar_update_matches(self, FALSE);
+  gtk_widget_grab_focus(self->find_entry);
+  gtk_editable_select_region(GTK_EDITABLE(self->find_entry), 0, -1);
+}
+
+void
+amiga_window_close_find_bar(KajoAmigaWindow *self)
+{
+  if (!self) return;
+  if (self->find_bar) gtk_widget_set_visible(self->find_bar, FALSE);
+  if (self->source_view) gtk_widget_grab_focus(self->source_view);
 }
 
 static gboolean
