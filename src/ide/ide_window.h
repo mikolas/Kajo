@@ -22,6 +22,9 @@ void           kajo_ide_window_open_files(KajoIdeWindow *self,
                                           GFile        **files,
                                           int            n_files);
 
+void           kajo_ide_window_set_simulated_column_width(KajoIdeWindow *self,
+                                                          int            width);
+
 G_END_DECLS
 
 #endif /* KAJO_IDE_WINDOW_H */

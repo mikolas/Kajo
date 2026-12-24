@@ -305,6 +305,12 @@ test_ide_window_lifecycle(void)
 {
     for (int cycle = 0; cycle < 2; cycle++) {
         KajoIdeWindow *win = kajo_ide_window_new(NULL, "/tmp");
+        if (cycle == 1) {
+            kajo_ide_window_set_simulated_column_width(win, 710);
+            drain_main_context();
+            kajo_ide_window_set_simulated_column_width(win, 480);
+            drain_main_context();
+        }
         dispose_twice_and_unref(GTK_WIDGET(win));
     }
 }

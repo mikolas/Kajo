@@ -54,6 +54,19 @@
 @define-color metro-paper-sepia   #f4ecd8;
 @define-color metro-paper-dark    #17191d;
 
+/* IDE syntax, tree, agent & status tones (60-ide.css) */
+@define-color metro-ide-tree-icon      #98a2b3;
+@define-color metro-ide-tree-folder    #e8a838;
+@define-color metro-ide-tree-code      #569cd6;
+@define-color metro-ide-tree-header    #c586c0;
+@define-color metro-ide-tree-config    #dcdcaa;
+@define-color metro-ide-tree-git       #f14c28;
+@define-color metro-ide-tree-untracked #75beff;
+@define-color metro-ide-agent-bg       #2a0d26;
+@define-color metro-ide-agent-fg       #e580ff;
+@define-color metro-ide-accept-bg      #0d3324;
+@define-color metro-ide-warning-bg     #2e2000;
+
 /* ═══════════════════════════════════════════════ */
 /* ─── Global Font Reset (Fira Code) ─── */
 /* ═══════════════════════════════════════════════ */

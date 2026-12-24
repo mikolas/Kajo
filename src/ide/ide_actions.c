@@ -127,14 +127,22 @@ static gboolean dispatch_layout_drawer_action(KajoIdeWindow   *self,
     case IDE_ACTION_TOGGLE_FILE_TREE:
       if (cur_st == IDE_STATE_TREE) {
         gtk_widget_set_visible(self->tree_container, TRUE);
+        self->tree_pane_state.user_visible = TRUE;
+        self->tree_pane_state.auto_collapsed = FALSE;
       } else {
-        gtk_widget_set_visible(self->tree_container,
-                               !gtk_widget_get_visible(self->tree_container));
+        gboolean in_compact =
+            self->resp_ctrl &&
+            (kajo_responsive_get_tier(self->resp_ctrl) <= KAJO_COL_M);
+        kajo_responsive_pane_toggle(&self->tree_pane_state,
+                                    self->tree_container,
+                                    in_compact);
         gtk_widget_grab_focus(self->source_view);
       }
       return TRUE;
     case IDE_ACTION_PANE_FOCUS_TREE:
       gtk_widget_set_visible(self->tree_container, TRUE);
+      self->tree_pane_state.user_visible = TRUE;
+      self->tree_pane_state.auto_collapsed = FALSE;
       return TRUE;
     case IDE_ACTION_PANE_FOCUS_BUFFER:
       if (ide_fsm_tree_prompt_active(self->fsm, ide_tree_prompt_is_visible(self->tree))) {
