@@ -4,7 +4,7 @@
 
 # Kajo — Native Desktop Suite & Wayland Environment
 
-**Kajo** is a self-contained suite of twelve lightweight C17/C++20 binaries—desktop applications, a custom scrollable-tiling Wayland compositor (**`kajo-comp`**), an `inotify` + SQLite FTS5 file index daemon (**`kajo-indexd`**), and session components—designed around a sharp `0px` dark **Aero + Metro** aesthetic ([`docs/design_system.md`](docs/design_system.md)), Nordic ergonomics, and first-class support for **`kajo-comp`** (`kajo.desktop`) and [Niri](https://github.com/niri-wm/niri) (`kajo-niri.desktop`).
+**Kajo** is a self-contained suite of eleven lightweight C17/C++20 desktop &amp; Wayland applications—including a custom scrollable-tiling Wayland compositor (**`kajo-comp`**)—backed by the `kajo-indexd` file index daemon and designed around a sharp `0px` dark **Aero + Metro** aesthetic ([`docs/design_system.md`](docs/design_system.md)), Nordic ergonomics, and first-class support for **`kajo-comp`** (`kajo.desktop`) and [Niri](https://github.com/niri-wm/niri) (`kajo-niri.desktop`).
 
 - **Unified Design:** Zero corner radius, dark `#111111`–`#1a1a1a` surfaces, `1px` live `@metro-accent` window borders, and `Fira Code` telemetry headers.
 - **Native Footprint:** Direct C17/GTK4/wlroots-Vulkan/libmpv/Chromium CEF binaries with popout/map-gated polling (`<0.05%` idle shell CPU).
@@ -130,7 +130,7 @@ kajo-session [--compositor kajo-comp|niri] [--profile release|debug|asan] \
 | :--- | :--- |
 | **[`docs/kajo_comp_cli.md`](docs/kajo_comp_cli.md)** | Complete `kajo-comp` CLI, `msg` IPC subcommands, all 59 actions, subscribe topics, and `kajo-session` options. |
 | **[`docs/design_system.md`](docs/design_system.md)** & **[`docs/ui-gallery.html`](docs/ui-gallery.html)** | Aero + Metro visual spec and interactive GTK4/HTML component gallery. |
-| **[`docs/brand-logo-gallery.html`](docs/brand-logo-gallery.html)** | Vector application icon gallery across all 10 Kajo binaries. |
+| **[`docs/brand-logo-gallery.html`](docs/brand-logo-gallery.html)** | Vector application icon gallery across all 11 Kajo suite applications. |
 | **[`docs/spec_kajo_comp.md`](docs/spec_kajo_comp.md)** | `kajo-comp` architecture (scrolling strip, springs, Wayland protocols, TOML, IPC). |
 | **[`docs/spec_comp_effects.md`](docs/spec_comp_effects.md)** & **[`spec_comp_hdr.md`](docs/spec_comp_hdr.md)** | Vulkan visual effects, 7 glass materials ([styles](docs/spec_comp_glass_styles.md)), transitions, `wlroots` fork ([spec](docs/spec_wlroots_fork.md)), HDR10 PQ pipeline, and [storyboard](docs/kajo-comp-storyboard.html). |
 | **[`docs/spec_toml_config.md`](docs/spec_toml_config.md)** | Per-domain TOML 1.1 config store and `conf.d/` overlay specification. |
