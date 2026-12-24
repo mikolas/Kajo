@@ -1,5 +1,8 @@
 #include "mod_window_private.h"
 #include "mod_library_model.h"
+#include "mod_index_enrich.h"
+#include "../common/kajo_match.h"
+#include "../common/kajo_search_db.h"
 
 /* =========================================================================
  * KajoModLibNode: GObject wrapper for Explorer tree & flat content models
@@ -16,6 +19,8 @@ struct _KajoModLibNode {
     gchar               *archive_member;
     KajoModEngineKind    engine;
     KajoModNfo          *nfo;
+    gchar               *meta_subtitle;
+    gchar               *rel_subpath;
     GListStore          *children; /* Container-only children for left tree */
     gboolean             loaded;
     gboolean             loading;
@@ -31,6 +36,8 @@ kajo_mod_lib_node_finalize(GObject *obj)
     g_free(self->name);
     g_free(self->path);
     g_free(self->archive_member);
+    g_free(self->meta_subtitle);
+    g_free(self->rel_subpath);
     if (self->nfo)
         kajo_mod_nfo_unref(self->nfo);
     g_clear_object(&self->children);
@@ -119,6 +126,8 @@ struct _KajoModLibraryView {
     GtkWidget             *btn_add_all;
     GtkWidget             *btn_eng[5];
     GtkWidget             *entry_search;
+    GtkWidget             *btn_scope_folder;
+    GtkWidget             *btn_scope_all;
     GtkWidget             *badge_lazy;
     GtkWidget             *content_list;
     GtkWidget             *lbl_content_empty;
@@ -141,6 +150,17 @@ struct _KajoModLibraryView {
     gboolean               content_pending;
 
     KajoModLibEngineFilter  eng_filter;
+    gboolean                search_all_roots;
+    gboolean                suppress_scope_cb;
+    guint                   all_roots_debounce_id;
+    guint64                 all_roots_gen;
+    GCancellable           *all_roots_cancellable;
+    GCancellable           *index_sync_cancel;
+    guint                   index_poll_id;
+    gboolean                index_daemon_online;
+    gboolean                index_daemon_scanning;
+    gboolean                index_was_scanning;
+    gint64                  index_files_count;
     gchar                  *search_low;
     gchar                  *selected_path;
     KajoModLibEntryKind     selected_kind;
@@ -182,18 +202,14 @@ engine_matches_filter(KajoModEngineKind kind, KajoModLibEngineFilter filter)
 }
 
 static gboolean
-node_text_matches(const KajoModLibNode *node, const gchar *q_low)
+node_text_matches(const KajoModLibNode *node, const gchar *q_fold)
 {
-    if (!q_low || !*q_low)
+    if (!q_fold || !*q_fold)
         return TRUE;
-    const gchar *fields[3] = { node->name, node->path, node->archive_member };
-    for (int i = 0; i < 3; i++) {
-        if (!fields[i] || !*fields[i]) continue;
-        g_autofree gchar *low = g_ascii_strdown(fields[i], -1);
-        if (strstr(low, q_low) != NULL)
-            return TRUE;
-    }
-    return FALSE;
+    const gchar *fields[4] = {
+        node->name, node->path, node->archive_member, node->meta_subtitle
+    };
+    return kajo_match_folded_fields(q_fold, fields, 4, KAJO_MATCH_SUBSTRING).matched;
 }
 
 static void
@@ -201,6 +217,20 @@ update_lazy_badge(KajoModLibraryView *lv)
 {
     if (!lv || !GTK_IS_LABEL(lv->badge_lazy))
         return;
+    if (lv->search_all_roots) {
+        if (lv->index_daemon_scanning || lv->content_pending) {
+            gtk_label_set_text(GTK_LABEL(lv->badge_lazy),
+                               lv->index_daemon_scanning ? "INDEXING..." : "SEARCHING...");
+            gtk_widget_add_css_class(lv->badge_lazy, "scanning");
+        } else if (!lv->index_daemon_online) {
+            gtk_label_set_text(GTK_LABEL(lv->badge_lazy), "OFFLINE");
+            gtk_widget_remove_css_class(lv->badge_lazy, "scanning");
+        } else {
+            gtk_label_set_text(GTK_LABEL(lv->badge_lazy), "INDEXED");
+            gtk_widget_remove_css_class(lv->badge_lazy, "scanning");
+        }
+        return;
+    }
     gboolean busy = (lv->tree_pending > 0 || lv->content_pending);
     if (busy) {
         gtk_label_set_text(GTK_LABEL(lv->badge_lazy), "SCANNING...");
@@ -224,6 +254,9 @@ content_filter_match_cb(gpointer item, gpointer user_data)
 
     KajoModLibraryView *lv = self->lib_view;
     KajoModLibNode *node = KAJO_MOD_LIB_NODE(item);
+
+    if (lv->search_all_roots)
+        return engine_matches_filter(node->engine, lv->eng_filter);
 
     if (node->kind == KAJO_MOD_LIB_DIR || node->kind == KAJO_MOD_LIB_ARCHIVE) {
         return (!lv->search_low || !*lv->search_low) || node_text_matches(node, lv->search_low);
@@ -495,9 +528,11 @@ update_content_empty_hint(KajoModLibraryView *lv, const gchar *custom_msg)
     guint n_vis = lv->content_filter_model
                 ? g_list_model_get_n_items(G_LIST_MODEL(lv->content_filter_model))
                 : 0;
-    if (n_vis == 0 && !lv->content_pending && lv->selected_path) {
-        gtk_label_set_text(GTK_LABEL(lv->lbl_content_empty),
-                           "No playable files or folders match the current filter.");
+    if (n_vis == 0 && !lv->content_pending && (lv->selected_path || lv->search_all_roots)) {
+        const gchar *msg = lv->search_all_roots
+            ? "No indexed tracks match across pinned roots."
+            : "No playable files or folders match the current filter.";
+        gtk_label_set_text(GTK_LABEL(lv->lbl_content_empty), msg);
         gtk_widget_set_visible(lv->lbl_content_empty, TRUE);
     } else {
         gtk_widget_set_visible(lv->lbl_content_empty, FALSE);
@@ -627,6 +662,30 @@ sync_explorer_nav_buttons(KajoModWindow *self)
 }
 
 static void
+sync_scope_ui_state(KajoModLibraryView *lv, gboolean is_all)
+{
+    if (!lv) return;
+    lv->search_all_roots = is_all;
+    lv->suppress_scope_cb = TRUE;
+    if (lv->btn_scope_folder && GTK_IS_TOGGLE_BUTTON(lv->btn_scope_folder)) {
+        gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(lv->btn_scope_folder), !is_all);
+        if (!is_all) gtk_widget_add_css_class(lv->btn_scope_folder, "active");
+        else         gtk_widget_remove_css_class(lv->btn_scope_folder, "active");
+    }
+    if (lv->btn_scope_all && GTK_IS_TOGGLE_BUTTON(lv->btn_scope_all)) {
+        gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(lv->btn_scope_all), is_all);
+        if (is_all) gtk_widget_add_css_class(lv->btn_scope_all, "active");
+        else        gtk_widget_remove_css_class(lv->btn_scope_all, "active");
+    }
+    lv->suppress_scope_cb = FALSE;
+    if (lv->entry_search && GTK_IS_SEARCH_ENTRY(lv->entry_search)) {
+        gtk_search_entry_set_placeholder_text(
+            GTK_SEARCH_ENTRY(lv->entry_search),
+            is_all ? "Search all roots (Ctrl+Shift+F)..." : "Filter folder (Ctrl+F)...");
+    }
+}
+
+static void
 select_container(KajoModWindow       *self,
                  const gchar         *path,
                  KajoModLibEntryKind  kind,
@@ -636,6 +695,15 @@ select_container(KajoModWindow       *self,
         return;
 
     KajoModLibraryView *lv = self->lib_view;
+    if (lv->search_all_roots) {
+        g_clear_handle_id(&lv->all_roots_debounce_id, g_source_remove);
+        if (lv->all_roots_cancellable) {
+            g_cancellable_cancel(lv->all_roots_cancellable);
+            g_clear_object(&lv->all_roots_cancellable);
+        }
+        lv->all_roots_gen++;
+        sync_scope_ui_state(lv, FALSE);
+    }
     if (lv->content_cancellable) {
         g_cancellable_cancel(lv->content_cancellable);
         g_clear_object(&lv->content_cancellable);
@@ -893,7 +961,9 @@ on_tree_factory_unbind(GtkSignalListItemFactory *factory G_GNUC_UNUSED,
 typedef struct {
     GtkWidget *hbox;
     GtkWidget *img_icon;
+    GtkWidget *vbox_text;
     GtkWidget *lbl_name;
+    GtkWidget *lbl_sub;
     GtkWidget *lbl_badge;
     GtkWidget *btn_play;
     GtkWidget *btn_add;
@@ -916,12 +986,27 @@ on_content_factory_setup(GtkSignalListItemFactory *factory G_GNUC_UNUSED,
     gtk_widget_add_css_class(icon, "mod-lib-icon");
     gtk_widget_set_valign(icon, GTK_ALIGN_CENTER);
 
+    GtkWidget *vbox_text = gtk_box_new(GTK_ORIENTATION_VERTICAL, 1);
+    gtk_widget_set_hexpand(vbox_text, TRUE);
+    gtk_widget_set_valign(vbox_text, GTK_ALIGN_CENTER);
+
     GtkWidget *name = gtk_label_new("");
     gtk_widget_add_css_class(name, "mod-lib-name");
     gtk_label_set_xalign(GTK_LABEL(name), 0.0f);
     gtk_label_set_ellipsize(GTK_LABEL(name), PANGO_ELLIPSIZE_END);
     gtk_widget_set_hexpand(name, TRUE);
     gtk_widget_set_valign(name, GTK_ALIGN_CENTER);
+
+    GtkWidget *sub = gtk_label_new("");
+    gtk_widget_add_css_class(sub, "mod-pl-meta");
+    gtk_label_set_xalign(GTK_LABEL(sub), 0.0f);
+    gtk_label_set_ellipsize(GTK_LABEL(sub), PANGO_ELLIPSIZE_MIDDLE);
+    gtk_widget_set_hexpand(sub, TRUE);
+    gtk_widget_set_valign(sub, GTK_ALIGN_CENTER);
+    gtk_widget_set_visible(sub, FALSE);
+
+    gtk_box_append(GTK_BOX(vbox_text), name);
+    gtk_box_append(GTK_BOX(vbox_text), sub);
 
     GtkWidget *badge = gtk_label_new("");
     gtk_widget_add_css_class(badge, "mod-lib-badge");
@@ -940,7 +1025,7 @@ on_content_factory_setup(GtkSignalListItemFactory *factory G_GNUC_UNUSED,
     g_signal_connect(btn_add, "clicked", G_CALLBACK(on_content_row_add_clicked), self);
 
     gtk_box_append(GTK_BOX(hbox), icon);
-    gtk_box_append(GTK_BOX(hbox), name);
+    gtk_box_append(GTK_BOX(hbox), vbox_text);
     gtk_box_append(GTK_BOX(hbox), badge);
     gtk_box_append(GTK_BOX(hbox), btn_play);
     gtk_box_append(GTK_BOX(hbox), btn_add);
@@ -949,7 +1034,9 @@ on_content_factory_setup(GtkSignalListItemFactory *factory G_GNUC_UNUSED,
     ContentRowWidgets *rw = g_new0(ContentRowWidgets, 1);
     rw->hbox      = hbox;
     rw->img_icon  = icon;
+    rw->vbox_text = vbox_text;
     rw->lbl_name  = name;
+    rw->lbl_sub   = sub;
     rw->lbl_badge = badge;
     rw->btn_play  = btn_play;
     rw->btn_add   = btn_add;
@@ -973,6 +1060,16 @@ on_content_factory_bind(GtkSignalListItemFactory *factory G_GNUC_UNUSED,
     else if (node->kind == KAJO_MOD_LIB_ARCHIVE) icon_name = "package-x-generic-symbolic";
     gtk_image_set_from_icon_name(GTK_IMAGE(rw->img_icon), icon_name);
     gtk_label_set_text(GTK_LABEL(rw->lbl_name), node->name ? node->name : "");
+
+    g_autoptr(GString) sub_str = g_string_new("");
+    if (node->meta_subtitle && *node->meta_subtitle)
+        g_string_append(sub_str, node->meta_subtitle);
+    if (node->rel_subpath && *node->rel_subpath) {
+        if (sub_str->len > 0) g_string_append(sub_str, "  •  ");
+        g_string_append(sub_str, node->rel_subpath);
+    }
+    gtk_label_set_text(GTK_LABEL(rw->lbl_sub), sub_str->str);
+    gtk_widget_set_visible(rw->lbl_sub, sub_str->len > 0);
 
     const gchar *bdg = badge_for_lib_node(node);
     gtk_label_set_text(GTK_LABEL(rw->lbl_badge), bdg);
@@ -1120,6 +1217,108 @@ ptr_array_has_str(const GPtrArray *arr, const gchar *s)
     return FALSE;
 }
 
+static void schedule_index_sync_pass(KajoModWindow *self);
+static guint schedule_index_poll_for_win(KajoModWindow *self, guint delay_ms);
+
+static void
+on_status_probe_done(GObject      *source G_GNUC_UNUSED,
+                     GAsyncResult *res,
+                     gpointer      user_data)
+{
+    GWeakRef *wr = (GWeakRef *)user_data;
+    g_autoptr(GError) err = NULL;
+    g_autoptr(KajoIndexStatus) st = g_task_propagate_pointer(G_TASK(res), &err);
+    g_autoptr(KajoModWindow) self = (!g_error_matches(err, G_IO_ERROR, G_IO_ERROR_CANCELLED) && wr)
+        ? g_weak_ref_get(wr) : NULL;
+    mod_window_weak_ref_free(wr);
+    if (!self || !self->lib_view)
+        return;
+
+    KajoModLibraryView *lv = self->lib_view;
+    if (st) {
+        lv->index_daemon_online   = st->online;
+        lv->index_daemon_scanning = st->scanning;
+        lv->index_files_count     = st->files_count;
+    }
+    update_lazy_badge(lv);
+
+    if (st && st->online && st->scanning) {
+        lv->index_was_scanning = TRUE;
+        if (lv->index_poll_id == 0) {
+            /* Poll periodically until initial Modland/HVSC walk completes */
+            schedule_index_poll_for_win(self, 3000);
+        }
+    } else if (st && st->online && !st->scanning && lv->index_was_scanning) {
+        lv->index_was_scanning = FALSE;
+        g_clear_handle_id(&lv->index_poll_id, g_source_remove);
+        /* Enrich any .sid / archives committed in the final walk chunk */
+        schedule_index_sync_pass(self);
+    } else {
+        lv->index_was_scanning = FALSE;
+        g_clear_handle_id(&lv->index_poll_id, g_source_remove);
+    }
+}
+
+static void
+status_probe_thread(GTask        *task,
+                    gpointer      src G_GNUC_UNUSED,
+                    gpointer      td G_GNUC_UNUSED,
+                    GCancellable *cancel G_GNUC_UNUSED)
+{
+    KajoIndexStatus *st = kajo_index_client_get_status(NULL);
+    g_task_return_pointer(task, st, (GDestroyNotify)kajo_index_status_free);
+}
+
+static void
+on_index_sync_done(GObject      *source G_GNUC_UNUSED,
+                   GAsyncResult *res,
+                   gpointer      user_data)
+{
+    GWeakRef *wr = (GWeakRef *)user_data;
+    (void)kajo_mod_index_sync_roots_finish(res, NULL);
+    g_autoptr(KajoModWindow) self = wr ? g_weak_ref_get(wr) : NULL;
+    mod_window_weak_ref_free(wr);
+    if (!self || !self->lib_view)
+        return;
+
+    KajoModLibraryView *lv = self->lib_view;
+    g_autoptr(GTask) task = g_task_new(NULL, lv->index_sync_cancel,
+                                       on_status_probe_done,
+                                       mod_window_weak_ref_new(self));
+    g_task_run_in_thread(task, status_probe_thread);
+}
+
+static void
+schedule_index_sync_pass(KajoModWindow *self)
+{
+    if (!self || !self->lib_view)
+        return;
+    KajoModLibraryView *lv = self->lib_view;
+    if (!lv->loaded_root_paths || lv->loaded_root_paths->len == 0)
+        return;
+
+    g_autoptr(KajoSearchCfgRef) scfg = kajo_config_store_acquire_search(NULL);
+    if (scfg && !scfg->enabled)
+        return;
+
+    if (lv->index_sync_cancel) {
+        g_cancellable_cancel(lv->index_sync_cancel);
+        g_clear_object(&lv->index_sync_cancel);
+    }
+    lv->index_sync_cancel = g_cancellable_new();
+
+    g_autoptr(KajoModCfgRef) cfg = kajo_config_store_acquire_mod(NULL);
+    gboolean index_stil = scfg ? scfg->index_sid_stil : FALSE;
+    const gchar *hvsc = (cfg && cfg->hvsc_path) ? cfg->hvsc_path : NULL;
+    g_autofree GStrv roots_v = g_new0(char *, lv->loaded_root_paths->len + 1);
+    for (guint i = 0; i < lv->loaded_root_paths->len; i++)
+        roots_v[i] = g_ptr_array_index(lv->loaded_root_paths, i);
+
+    kajo_mod_index_sync_roots_async(
+        (const char *const *)roots_v, hvsc, index_stil, lv->index_sync_cancel,
+        on_index_sync_done, mod_window_weak_ref_new(self));
+}
+
 void
 mod_library_view_refresh_roots(KajoModWindow *self)
 {
@@ -1231,6 +1430,14 @@ mod_library_view_refresh_roots(KajoModWindow *self)
 
     gtk_stack_set_visible_child_name(GTK_STACK(lv->list_stack),
                                      desired->len > 0 ? "explorer" : "empty");
+
+    g_clear_handle_id(&lv->index_poll_id, g_source_remove);
+    if (desired->len > 0) {
+        schedule_index_sync_pass(self);
+    } else if (lv->index_sync_cancel) {
+        g_cancellable_cancel(lv->index_sync_cancel);
+        g_clear_object(&lv->index_sync_cancel);
+    }
 }
 
 /* =========================================================================
@@ -1255,6 +1462,15 @@ mod_library_view_apply_tier(KajoModWindow *self, KajoColTier tier, int eff_w)
 
     if (lv->btn_nav_fwd)
         gtk_widget_set_visible(lv->btn_nav_fwd, !is_s);
+    gboolean is_compact = (tier < KAJO_COL_L);
+    if (lv->btn_scope_folder && GTK_IS_BUTTON(lv->btn_scope_folder))
+        gtk_button_set_label(GTK_BUTTON(lv->btn_scope_folder), is_compact ? "DIR" : "FOLDER");
+    if (lv->btn_scope_all && GTK_IS_BUTTON(lv->btn_scope_all))
+        gtk_button_set_label(GTK_BUTTON(lv->btn_scope_all), is_compact ? "ALL" : "ALL ROOTS");
+    if (lv->entry_search && GTK_IS_EDITABLE(lv->entry_search)) {
+        gtk_editable_set_width_chars(GTK_EDITABLE(lv->entry_search), is_compact ? 4 : 6);
+        gtk_editable_set_max_width_chars(GTK_EDITABLE(lv->entry_search), is_compact ? 10 : 20);
+    }
     if (lv->badge_lazy)
         gtk_widget_set_visible(lv->badge_lazy, tier >= KAJO_COL_L);
 }
@@ -1279,11 +1495,467 @@ mod_library_view_toggle_tree(KajoModWindow *self)
         gtk_widget_remove_css_class(lv->btn_tree_toggle, "active");
 }
 
+static KajoModEngineKind
+engine_kind_from_search_result(const KajoSearchResult *r)
+{
+    if (!r) return KAJO_MOD_ENGINE_NONE;
+    if (r->tags && *r->tags) {
+        if (g_str_has_prefix(r->tags, "UADE"))     return KAJO_MOD_ENGINE_UADE;
+        if (g_str_has_prefix(r->tags, "SID"))      return KAJO_MOD_ENGINE_SIDPLAYFP;
+        if (g_str_has_prefix(r->tags, "GME"))      return KAJO_MOD_ENGINE_GME;
+        if (g_str_has_prefix(r->tags, "MPT"))      return KAJO_MOD_ENGINE_OPENMPT;
+        if (g_str_has_prefix(r->tags, "XMP"))      return KAJO_MOD_ENGINE_XMP;
+    }
+    if (r->uri && g_str_has_prefix(r->uri, "archive://")) {
+        const char *hash = strchr(r->uri + 10, '#');
+        if (hash && hash[1] != '\0')
+            return kajo_mod_probe_filename(hash + 1, NULL);
+    }
+    const char *probe = (r->path && *r->path) ? r->path : r->uri;
+    return probe ? kajo_mod_probe_filename(probe, NULL) : KAJO_MOD_ENGINE_NONE;
+}
+
+static gboolean
+path_under_roots(const char *path, const GPtrArray *roots)
+{
+    if (!path || !*path) return FALSE;
+    if (!roots || roots->len == 0) return TRUE;
+    for (guint i = 0; i < roots->len; i++) {
+        const char *rp = g_ptr_array_index(roots, i);
+        if (!rp || !*rp) continue;
+        gsize rl = strlen(rp);
+        if (strncmp(path, rp, rl) == 0 &&
+            (path[rl] == '\0' || path[rl] == '/' || (rl == 1 && rp[0] == '/'))) {
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
+static KajoModLibNode *
+lib_node_new_from_search_result(const KajoSearchResult *r)
+{
+    KajoModLibNode *n = g_object_new(KAJO_TYPE_MOD_LIB_NODE, NULL);
+    if (r->uri && g_str_has_prefix(r->uri, "archive://")) {
+        const char *hash = strchr(r->uri + 10, '#');
+        if (hash && hash[1] != '\0') {
+            n->kind = KAJO_MOD_LIB_ARCHIVE_MEMBER;
+            n->path = g_strndup(r->uri + 10, (gsize)(hash - (r->uri + 10)));
+            n->archive_member = g_strdup(hash + 1);
+            n->name = (r->title && *r->title)
+                ? g_strdup(r->title)
+                : g_path_get_basename(n->archive_member);
+        }
+    }
+    if (!n->path) {
+        n->kind = KAJO_MOD_LIB_FILE;
+        n->path = g_strdup((r->path && *r->path) ? r->path : (r->uri ? r->uri : ""));
+        n->name = (r->title && *r->title)
+            ? g_strdup(r->title)
+            : g_path_get_basename(n->path);
+    }
+    n->engine = engine_kind_from_search_result(r);
+
+    g_autofree gchar *arch_base = (n->kind == KAJO_MOD_LIB_ARCHIVE_MEMBER && n->path)
+        ? g_path_get_basename(n->path) : NULL;
+    if (r->subtitle && *r->subtitle &&
+        !(arch_base && g_strcmp0(r->subtitle, arch_base) == 0)) {
+        n->meta_subtitle = g_strdup(r->subtitle);
+    }
+
+    if (n->path && *n->path) {
+        g_autofree gchar *dir = g_path_get_dirname(n->path);
+        const char *rel = NULL;
+        if (r->root_path && *r->root_path) {
+            gsize rl = strlen(r->root_path);
+            if (strncmp(dir, r->root_path, rl) == 0 &&
+                (dir[rl] == '\0' || dir[rl] == '/')) {
+                rel = dir + rl;
+                if (*rel == '/') rel++;
+            }
+        }
+        if (n->kind == KAJO_MOD_LIB_ARCHIVE_MEMBER && arch_base) {
+            n->rel_subpath = (rel && *rel)
+                ? g_strdup_printf("%s/%s", rel, arch_base)
+                : g_strdup(arch_base);
+        } else if (rel && *rel) {
+            n->rel_subpath = g_strdup(rel);
+        } else if (dir && g_strcmp0(dir, ".") != 0) {
+            n->rel_subpath = g_strdup(dir);
+        }
+    }
+    return n;
+}
+
+typedef struct {
+    GPtrArray *hits;
+    gboolean   daemon_online;
+    gboolean   daemon_scanning;
+    gint64     files_count;
+} AllRootsQueryOutcome;
+
+static void
+all_roots_query_outcome_free(gpointer data)
+{
+    AllRootsQueryOutcome *out = (AllRootsQueryOutcome *)data;
+    if (!out) return;
+    g_clear_pointer(&out->hits, g_ptr_array_unref);
+    g_free(out);
+}
+
+typedef struct {
+    GWeakRef   win_ref;
+    guint64    gen;
+    gchar     *query_text;
+    GPtrArray *roots_copy;
+} AllRootsQueryCtx;
+
+static void
+all_roots_query_ctx_free(gpointer data)
+{
+    AllRootsQueryCtx *ctx = (AllRootsQueryCtx *)data;
+    if (!ctx) return;
+    g_weak_ref_clear(&ctx->win_ref);
+    g_free(ctx->query_text);
+    g_clear_pointer(&ctx->roots_copy, g_ptr_array_unref);
+    g_free(ctx);
+}
+
+static void dispatch_all_roots_query_now(KajoModWindow *self, const char *q_text);
+
+static gboolean
+on_index_poll_timeout(gpointer user_data)
+{
+    GWeakRef *wr = (GWeakRef *)user_data;
+    g_autoptr(KajoModWindow) self = wr ? g_weak_ref_get(wr) : NULL;
+    if (!self || !self->lib_view)
+        return G_SOURCE_REMOVE;
+
+    KajoModLibraryView *lv = self->lib_view;
+    lv->index_poll_id = 0;
+
+    schedule_index_sync_pass(self);
+
+    if (lv->search_all_roots && lv->entry_search) {
+        g_autofree gchar *q = g_strdup(gtk_editable_get_text(GTK_EDITABLE(lv->entry_search)));
+        g_strstrip(q);
+        if (q[0] != '\0')
+            dispatch_all_roots_query_now(self, q);
+    }
+    return G_SOURCE_REMOVE;
+}
+
+static guint
+schedule_index_poll_for_win(KajoModWindow *self, guint delay_ms)
+{
+    if (!self || !self->lib_view)
+        return 0;
+    KajoModLibraryView *lv = self->lib_view;
+    if (lv->index_poll_id == 0) {
+        lv->index_poll_id = g_timeout_add_full(
+            G_PRIORITY_DEFAULT, delay_ms, on_index_poll_timeout,
+            mod_window_weak_ref_new(self), (GDestroyNotify)mod_window_weak_ref_free);
+    }
+    return lv->index_poll_id;
+}
+
+static void
+all_roots_query_thread(GTask        *task,
+                       gpointer      source G_GNUC_UNUSED,
+                       gpointer      task_data,
+                       GCancellable *cancellable G_GNUC_UNUSED)
+{
+    AllRootsQueryCtx *ctx = (AllRootsQueryCtx *)task_data;
+    g_autoptr(KajoIndexStatus) st = kajo_index_client_get_status(NULL);
+    const char *single_prefix = (ctx->roots_copy && ctx->roots_copy->len == 1)
+        ? g_ptr_array_index(ctx->roots_copy, 0) : NULL;
+
+    GError *err = NULL;
+    KajoSearchQuery q = {
+        .domain        = "mod",
+        .root_prefix   = single_prefix,
+        .query         = ctx->query_text,
+        .include_dirs  = FALSE,
+        .include_files = TRUE,
+        .limit         = 150,
+    };
+    g_autoptr(GPtrArray) raw = kajo_search_db_query(NULL, &q, &err);
+    if (err) {
+        g_task_return_error(task, err);
+        return;
+    }
+
+    GPtrArray *filtered = g_ptr_array_new_with_free_func(kajo_search_result_free);
+    if (raw) {
+        for (guint i = 0; i < raw->len; i++) {
+            KajoSearchResult *r = g_ptr_array_index(raw, i);
+            if (!r) continue;
+            const char *chk_path = (r->path && *r->path) ? r->path : r->uri;
+            if (g_str_has_prefix(chk_path ? chk_path : "", "archive://")) {
+                const char *hash = strchr(chk_path + 10, '#');
+                g_autofree char *arch = hash
+                    ? g_strndup(chk_path + 10, (gsize)(hash - (chk_path + 10)))
+                    : g_strdup(chk_path + 10);
+                if (!path_under_roots(arch, ctx->roots_copy))
+                    continue;
+            } else if (!path_under_roots(chk_path, ctx->roots_copy)) {
+                continue;
+            }
+            if (engine_kind_from_search_result(r) == KAJO_MOD_ENGINE_NONE)
+                continue;
+            g_ptr_array_index(raw, i) = NULL;
+            g_ptr_array_add(filtered, r);
+        }
+    }
+
+    AllRootsQueryOutcome *out = g_new0(AllRootsQueryOutcome, 1);
+    out->hits            = filtered;
+    out->daemon_online   = (st && st->online);
+    out->daemon_scanning = (st && st->scanning);
+    out->files_count     = st ? st->files_count : 0;
+    g_task_return_pointer(task, out, all_roots_query_outcome_free);
+}
+
+static void
+on_all_roots_query_done(GObject      *source G_GNUC_UNUSED,
+                        GAsyncResult *res,
+                        gpointer      user_data G_GNUC_UNUSED)
+{
+    GTask *task = G_TASK(res);
+    AllRootsQueryCtx *ctx = (AllRootsQueryCtx *)g_task_get_task_data(task);
+    g_autoptr(GError) err = NULL;
+    AllRootsQueryOutcome *out = g_task_propagate_pointer(task, &err);
+
+    if (g_error_matches(err, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
+        all_roots_query_outcome_free(out);
+        return;
+    }
+
+    g_autoptr(KajoModWindow) self = ctx ? g_weak_ref_get(&ctx->win_ref) : NULL;
+    if (!self || !self->lib_view || !self->lib_view->search_all_roots ||
+        ctx->gen != self->lib_view->all_roots_gen) {
+        all_roots_query_outcome_free(out);
+        return;
+    }
+
+    KajoModLibraryView *lv = self->lib_view;
+    lv->content_pending = FALSE;
+    if (out) {
+        lv->index_daemon_online   = out->daemon_online;
+        lv->index_daemon_scanning = out->daemon_scanning;
+        lv->index_files_count     = out->files_count;
+    }
+    update_lazy_badge(lv);
+
+    guint old_n = g_list_model_get_n_items(G_LIST_MODEL(lv->content_store));
+    if (err) {
+        g_list_store_splice(lv->content_store, 0, old_n, NULL, 0);
+        update_content_empty_hint(lv, err->message ? err->message : "Search query failed");
+        all_roots_query_outcome_free(out);
+        return;
+    }
+
+    GPtrArray *hits = out ? out->hits : NULL;
+    if (!hits || hits->len == 0) {
+        g_list_store_splice(lv->content_store, 0, old_n, NULL, 0);
+        if (out && !out->daemon_online) {
+            update_content_empty_hint(
+                lv,
+                "Search indexer (kajo-indexd) is offline — enable it in Kajo Settings → Search.");
+        } else if (out && out->daemon_scanning) {
+            g_autofree gchar *msg = g_strdup_printf(
+                "Indexing library roots in background (%" G_GINT64_FORMAT " files indexed)…",
+                out->files_count);
+            update_content_empty_hint(lv, msg);
+            schedule_index_poll_for_win(self, 2000);
+        } else if (out && out->files_count == 0) {
+            update_content_empty_hint(
+                lv,
+                "Search index is empty — check roots or Rebuild Index in Kajo Settings → Search.");
+        } else {
+            update_content_empty_hint(lv, NULL);
+        }
+        all_roots_query_outcome_free(out);
+        return;
+    }
+
+    guint n = hits->len;
+    g_autofree gpointer *arr = g_new0(gpointer, n);
+    for (guint i = 0; i < n; i++) {
+        const KajoSearchResult *r = g_ptr_array_index(hits, i);
+        arr[i] = lib_node_new_from_search_result(r);
+    }
+    g_list_store_splice(lv->content_store, 0, old_n, arr, n);
+    for (guint i = 0; i < n; i++)
+        g_object_unref(arr[i]);
+    update_content_empty_hint(lv, NULL);
+    if (out && out->daemon_scanning)
+        schedule_index_poll_for_win(self, 2000);
+    all_roots_query_outcome_free(out);
+}
+
+static void
+dispatch_all_roots_query_now(KajoModWindow *self, const char *q_text)
+{
+    if (!self || !self->lib_view) return;
+    KajoModLibraryView *lv = self->lib_view;
+
+    if (lv->all_roots_cancellable) {
+        g_cancellable_cancel(lv->all_roots_cancellable);
+        g_clear_object(&lv->all_roots_cancellable);
+    }
+    lv->all_roots_cancellable = g_cancellable_new();
+    lv->all_roots_gen++;
+    lv->content_pending = TRUE;
+    update_lazy_badge(lv);
+    gtk_widget_set_visible(lv->lbl_content_empty, FALSE);
+
+    AllRootsQueryCtx *ctx = g_new0(AllRootsQueryCtx, 1);
+    g_weak_ref_init(&ctx->win_ref, self);
+    ctx->gen = lv->all_roots_gen;
+    ctx->query_text = g_strdup(q_text);
+    ctx->roots_copy = g_ptr_array_new_with_free_func(g_free);
+    if (lv->loaded_root_paths) {
+        for (guint i = 0; i < lv->loaded_root_paths->len; i++) {
+            const char *rp = g_ptr_array_index(lv->loaded_root_paths, i);
+            if (rp && *rp)
+                g_ptr_array_add(ctx->roots_copy, g_strdup(rp));
+        }
+    }
+
+    g_autoptr(GTask) task = g_task_new(NULL, lv->all_roots_cancellable,
+                                       on_all_roots_query_done, NULL);
+    g_task_set_task_data(task, ctx, all_roots_query_ctx_free);
+    g_task_run_in_thread(task, all_roots_query_thread);
+}
+
+typedef struct {
+    GWeakRef win_ref;
+} AllRootsDebounceCtx;
+
+static void
+all_roots_debounce_ctx_free(gpointer data)
+{
+    AllRootsDebounceCtx *ctx = (AllRootsDebounceCtx *)data;
+    if (!ctx) return;
+    g_weak_ref_clear(&ctx->win_ref);
+    g_free(ctx);
+}
+
+static gboolean
+on_all_roots_debounce_fire(gpointer user_data)
+{
+    AllRootsDebounceCtx *ctx = (AllRootsDebounceCtx *)user_data;
+    g_autoptr(KajoModWindow) self = ctx ? g_weak_ref_get(&ctx->win_ref) : NULL;
+    if (!self || !self->lib_view)
+        return G_SOURCE_REMOVE;
+
+    KajoModLibraryView *lv = self->lib_view;
+    lv->all_roots_debounce_id = 0;
+    if (!lv->search_all_roots || !lv->entry_search)
+        return G_SOURCE_REMOVE;
+
+    g_autofree gchar *q = g_strdup(gtk_editable_get_text(GTK_EDITABLE(lv->entry_search)));
+    g_strstrip(q);
+    if (q[0] != '\0')
+        dispatch_all_roots_query_now(self, q);
+    return G_SOURCE_REMOVE;
+}
+
+static void
+schedule_all_roots_query(KajoModWindow *self, gboolean immediate)
+{
+    if (!self || !self->lib_view) return;
+    KajoModLibraryView *lv = self->lib_view;
+
+    g_clear_handle_id(&lv->all_roots_debounce_id, g_source_remove);
+    if (lv->all_roots_cancellable) {
+        g_cancellable_cancel(lv->all_roots_cancellable);
+        g_clear_object(&lv->all_roots_cancellable);
+    }
+
+    const gchar *raw = lv->entry_search
+        ? gtk_editable_get_text(GTK_EDITABLE(lv->entry_search))
+        : "";
+    g_autofree gchar *q = g_strdup(raw ? raw : "");
+    g_strstrip(q);
+
+    if (q[0] == '\0') {
+        lv->all_roots_gen++;
+        lv->content_pending = FALSE;
+        update_lazy_badge(lv);
+        guint old_n = g_list_model_get_n_items(G_LIST_MODEL(lv->content_store));
+        if (old_n > 0)
+            g_list_store_splice(lv->content_store, 0, old_n, NULL, 0);
+        update_content_empty_hint(
+            lv,
+            "Type to search across all pinned roots (ext:, artist:, chip:)");
+        return;
+    }
+
+    if (immediate) {
+        dispatch_all_roots_query_now(self, q);
+    } else {
+        AllRootsDebounceCtx *dctx = g_new0(AllRootsDebounceCtx, 1);
+        g_weak_ref_init(&dctx->win_ref, self);
+        lv->all_roots_debounce_id = g_timeout_add_full(
+            G_PRIORITY_DEFAULT, 60, on_all_roots_debounce_fire, dctx,
+            all_roots_debounce_ctx_free);
+    }
+}
+
+static void
+set_search_scope(KajoModWindow *self, gboolean is_all)
+{
+    if (!self || !self->lib_view) return;
+    KajoModLibraryView *lv = self->lib_view;
+
+    gboolean changed = (lv->search_all_roots != is_all);
+    g_clear_handle_id(&lv->all_roots_debounce_id, g_source_remove);
+    if (lv->all_roots_cancellable) {
+        g_cancellable_cancel(lv->all_roots_cancellable);
+        g_clear_object(&lv->all_roots_cancellable);
+    }
+    lv->all_roots_gen++;
+
+    sync_scope_ui_state(lv, is_all);
+    gtk_filter_changed(GTK_FILTER(lv->content_filter), GTK_FILTER_CHANGE_DIFFERENT);
+
+    if (is_all) {
+        schedule_all_roots_query(self, TRUE);
+    } else if (changed) {
+        mod_library_view_reload_current(self);
+    }
+}
+
+static void
+on_scope_toggled(GtkToggleButton *btn, gpointer user_data)
+{
+    KajoModWindow *self = KAJO_MOD_WINDOW(user_data);
+    if (!self || !self->lib_view) return;
+    KajoModLibraryView *lv = self->lib_view;
+    if (lv->suppress_scope_cb) return;
+    if (!gtk_toggle_button_get_active(btn)) return;
+
+    gboolean is_all = (GTK_WIDGET(btn) == lv->btn_scope_all);
+    set_search_scope(self, is_all);
+}
+
 void
 mod_library_view_focus_search(KajoModWindow *self)
 {
     if (!self || !self->lib_view || !self->lib_view->entry_search)
         return;
+    gtk_widget_grab_focus(self->lib_view->entry_search);
+    gtk_editable_select_region(GTK_EDITABLE(self->lib_view->entry_search), 0, -1);
+}
+
+void
+mod_library_view_focus_all_roots_search(KajoModWindow *self)
+{
+    if (!self || !self->lib_view || !self->lib_view->entry_search)
+        return;
+    set_search_scope(self, TRUE);
     gtk_widget_grab_focus(self->lib_view->entry_search);
     gtk_editable_select_region(GTK_EDITABLE(self->lib_view->entry_search), 0, -1);
 }
@@ -1294,6 +1966,18 @@ mod_library_view_handle_escape(KajoModWindow *self)
     if (!self || !self->lib_view)
         return FALSE;
     KajoModLibraryView *lv = self->lib_view;
+
+    if (lv->search_all_roots) {
+        set_search_scope(self, FALSE);
+        if (lv->entry_search) {
+            const char *q = gtk_editable_get_text(GTK_EDITABLE(lv->entry_search));
+            if (q && q[0] != '\0')
+                gtk_editable_set_text(GTK_EDITABLE(lv->entry_search), "");
+        }
+        if (lv->content_list)
+            gtk_widget_grab_focus(lv->content_list);
+        return TRUE;
+    }
 
     if (lv->entry_search) {
         const char *q = gtk_editable_get_text(GTK_EDITABLE(lv->entry_search));
@@ -1421,7 +2105,11 @@ on_lib_search_changed(GtkSearchEntry *entry, gpointer user_data)
 
     const gchar *q = gtk_editable_get_text(GTK_EDITABLE(entry));
     g_free(lv->search_low);
-    lv->search_low = g_strstrip(g_ascii_strdown(q ? q : "", -1));
+    lv->search_low = kajo_match_fold(q);
+    if (lv->search_all_roots) {
+        schedule_all_roots_query(self, FALSE);
+        return;
+    }
     gtk_filter_changed(GTK_FILTER(lv->content_filter), GTK_FILTER_CHANGE_DIFFERENT);
     update_content_empty_hint(lv, NULL);
 }
@@ -1435,6 +2123,16 @@ mod_library_view_dispose(KajoModWindow *self)
 {
     if (!self || !self->lib_view) return;
     KajoModLibraryView *lv = self->lib_view;
+    g_clear_handle_id(&lv->all_roots_debounce_id, g_source_remove);
+    g_clear_handle_id(&lv->index_poll_id, g_source_remove);
+    if (lv->all_roots_cancellable) {
+        g_cancellable_cancel(lv->all_roots_cancellable);
+        g_clear_object(&lv->all_roots_cancellable);
+    }
+    if (lv->index_sync_cancel) {
+        g_cancellable_cancel(lv->index_sync_cancel);
+        g_clear_object(&lv->index_sync_cancel);
+    }
     if (lv->tree_cancellable) {
         g_cancellable_cancel(lv->tree_cancellable);
         g_clear_object(&lv->tree_cancellable);
@@ -1619,6 +2317,32 @@ mod_library_view_build(KajoModWindow *self)
     gtk_widget_set_valign(lv->entry_search, GTK_ALIGN_CENTER);
     g_signal_connect(lv->entry_search, "search-changed", G_CALLBACK(on_lib_search_changed), self);
 
+    GtkWidget *scope_group = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+    gtk_widget_add_css_class(scope_group, "kajo-seg-group");
+    gtk_widget_set_valign(scope_group, GTK_ALIGN_CENTER);
+
+    lv->btn_scope_folder = gtk_toggle_button_new_with_label("FOLDER");
+    gtk_widget_add_css_class(lv->btn_scope_folder, "kajo-seg-btn");
+    gtk_widget_add_css_class(lv->btn_scope_folder, "active");
+    gtk_widget_set_tooltip_text(lv->btn_scope_folder, "Filter active folder (Ctrl+F)");
+    gtk_widget_set_valign(lv->btn_scope_folder, GTK_ALIGN_CENTER);
+    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(lv->btn_scope_folder), TRUE);
+
+    lv->btn_scope_all = gtk_toggle_button_new_with_label("ALL ROOTS");
+    gtk_widget_add_css_class(lv->btn_scope_all, "kajo-seg-btn");
+    gtk_widget_set_tooltip_text(
+        lv->btn_scope_all, "Search indexed tracks across all pinned roots (Ctrl+Shift+F)");
+    gtk_widget_set_valign(lv->btn_scope_all, GTK_ALIGN_CENTER);
+    gtk_toggle_button_set_group(
+        GTK_TOGGLE_BUTTON(lv->btn_scope_all),
+        GTK_TOGGLE_BUTTON(lv->btn_scope_folder));
+
+    g_signal_connect(lv->btn_scope_folder, "toggled", G_CALLBACK(on_scope_toggled), self);
+    g_signal_connect(lv->btn_scope_all,    "toggled", G_CALLBACK(on_scope_toggled), self);
+
+    gtk_box_append(GTK_BOX(scope_group), lv->btn_scope_folder);
+    gtk_box_append(GTK_BOX(scope_group), lv->btn_scope_all);
+
     lv->badge_lazy = gtk_label_new("LAZY FS");
     gtk_widget_add_css_class(lv->badge_lazy, "mod-lazy-badge");
     gtk_widget_set_tooltip_text(lv->badge_lazy,
@@ -1628,6 +2352,7 @@ mod_library_view_build(KajoModWindow *self)
     gtk_box_append(GTK_BOX(filter_bar), pills_box);
     gtk_box_append(GTK_BOX(filter_bar), spacer);
     gtk_box_append(GTK_BOX(filter_bar), lv->entry_search);
+    gtk_box_append(GTK_BOX(filter_bar), scope_group);
     gtk_box_append(GTK_BOX(filter_bar), lv->badge_lazy);
 
     lv->content_store = g_list_store_new(KAJO_TYPE_MOD_LIB_NODE);

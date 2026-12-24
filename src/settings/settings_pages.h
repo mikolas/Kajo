@@ -19,6 +19,7 @@ GtkWidget *build_page_ide(void);
 GtkWidget *build_page_mod(void);
 GtkWidget *build_page_web(void);
 GtkWidget *build_page_amiga(void);
+GtkWidget *build_page_search(void);
 GtkWidget *build_page_about(void);
 
 G_END_DECLS

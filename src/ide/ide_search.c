@@ -539,7 +539,8 @@ ide_search_drawer_new(const char       *workspace_root,
   drawer->find_entry = gtk_entry_new();
   gtk_widget_set_focusable(drawer->find_entry, FALSE);
   gtk_widget_set_hexpand(drawer->find_entry, TRUE);
-  gtk_widget_add_css_class(drawer->find_entry, "shell-launcher-input");
+  gtk_widget_add_css_class(drawer->find_entry, "kajo-entry");
+  gtk_widget_add_css_class(drawer->find_entry, "kajo-search-entry");
   gtk_box_append(GTK_BOX(inputs_row), drawer->find_entry);
 
   GtkWidget *rlbl = gtk_label_new("REPLACE:");
@@ -549,7 +550,7 @@ ide_search_drawer_new(const char       *workspace_root,
   drawer->replace_entry = gtk_entry_new();
   gtk_widget_set_focusable(drawer->replace_entry, FALSE);
   gtk_widget_set_hexpand(drawer->replace_entry, TRUE);
-  gtk_widget_add_css_class(drawer->replace_entry, "shell-launcher-input");
+  gtk_widget_add_css_class(drawer->replace_entry, "kajo-entry");
   gtk_box_append(GTK_BOX(inputs_row), drawer->replace_entry);
 
   gtk_box_append(GTK_BOX(drawer->replace_box), inputs_row);

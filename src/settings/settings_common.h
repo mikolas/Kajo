@@ -34,6 +34,7 @@ typedef struct {
     GtkWidget *main_paned;
     GtkWidget *sidebar_vbox;
     GtkWidget *sidebar_list;
+    GtkWidget *sidebar_empty_row;
     GtkWidget *right_viewport;
     GtkWidget *stack;
     GtkWidget *stack_scroll;

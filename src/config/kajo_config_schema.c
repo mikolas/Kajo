@@ -351,9 +351,10 @@ kajo_config_get_domain_schema(KajoConfigDomain domain)
     case KAJO_CONFIG_DOMAIN_IDE:   return kajo_schema_get_ide();
     case KAJO_CONFIG_DOMAIN_FILES: return kajo_schema_get_files();
     case KAJO_CONFIG_DOMAIN_MOD:   return kajo_schema_get_mod();
-    case KAJO_CONFIG_DOMAIN_WEB:   return kajo_schema_get_web();
-    case KAJO_CONFIG_DOMAIN_AMIGA: return kajo_schema_get_amiga();
-    default:                       return NULL;
+    case KAJO_CONFIG_DOMAIN_WEB:    return kajo_schema_get_web();
+    case KAJO_CONFIG_DOMAIN_AMIGA:  return kajo_schema_get_amiga();
+    case KAJO_CONFIG_DOMAIN_SEARCH: return kajo_schema_get_search();
+    default:                        return NULL;
     }
 }
 
@@ -499,6 +500,8 @@ kajo_cfg_domain_unref_rc(const KajoDomainSchema *schema, const void *rc_ptr)
         kajo_web_cfg_unref((const KajoWebCfg *)rc_ptr);
     } else if (schema == kajo_schema_get_amiga()) {
         kajo_amiga_cfg_unref((const KajoAmigaCfg *)rc_ptr);
+    } else if (schema == kajo_schema_get_search()) {
+        kajo_search_cfg_unref((const KajoSearchCfg *)rc_ptr);
     }
 }
 
@@ -1416,4 +1419,5 @@ DEFINE_DOMAIN_LIFECYCLE(KajoIdeCfg,   kajo_ide_cfg,   kajo_schema_get_ide)
 DEFINE_DOMAIN_LIFECYCLE(KajoFilesCfg, kajo_files_cfg, kajo_schema_get_files)
 DEFINE_DOMAIN_LIFECYCLE(KajoModCfg,   kajo_mod_cfg,   kajo_schema_get_mod)
 DEFINE_DOMAIN_LIFECYCLE(KajoWebCfg,   kajo_web_cfg,   kajo_schema_get_web)
-DEFINE_DOMAIN_LIFECYCLE(KajoAmigaCfg, kajo_amiga_cfg, kajo_schema_get_amiga)
+DEFINE_DOMAIN_LIFECYCLE(KajoAmigaCfg,  kajo_amiga_cfg,  kajo_schema_get_amiga)
+DEFINE_DOMAIN_LIFECYCLE(KajoSearchCfg, kajo_search_cfg, kajo_schema_get_search)

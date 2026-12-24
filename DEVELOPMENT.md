@@ -1,6 +1,6 @@
 # Developer Guide & Contribution Rules
 
-This document provides technical guidelines, architecture maps, testing workflows, and contribution standards for developers working on `kajo-comp`, `kajo`, `kajo-ide`, `kajo-amiga`, `kajo-settings`, `kajo-files`, `kajo-player`, `kajo-mod`, `kajo-web`, `kajo-viewer`, and `kajo-greeter`.
+This document provides technical guidelines, architecture maps, testing workflows, and contribution standards for developers working on `kajo-comp`, `kajo`, `kajo-indexd`, `kajo-ide`, `kajo-amiga`, `kajo-settings`, `kajo-files`, `kajo-player`, `kajo-mod`, `kajo-web`, `kajo-viewer`, and `kajo-greeter`.
 
 ---
 
@@ -17,7 +17,7 @@ src/
 ├── config.h                        Thin include of the per-domain TOML store in config/ (docs/spec_toml_config.md)
 ├── config/
 │   ├── kajo_config_store.h/c       Per-domain TOML 1.1 store, conf.d overlay merger, comment-preserving patcher & GFileMonitor
-│   └── schemas/schema_*.c          Domain schemas & defaults (theme, shell, ide, files, mod, web, amiga)
+│   └── schemas/schema_*.c          Domain schemas & defaults (theme, shell, ide, files, mod, web, amiga, search)
 ├── theme.h/c                       GTK CSS theme engine, override loader, GFileMonitor hot-reload, accent presets & shell_ide_font_stack()
 ├── theme_export.h/c                Opt-in revertible external GTK3/GTK4 & Qt 6 (qt6ct) theming with pre-Kajo snapshot backup/restore
 ├── app_init.h/c                    Standalone-app boot: kajo_app_init_theme() / kajo_app_shutdown_theme()
@@ -26,6 +26,8 @@ src/
 ├── audio/
 │   └── pa_conn.h/c                 Shared PulseAudio/PipeWire connection + 2s auto-reconnect (volume, control-center, media, settings audio)
 ├── common/
+│   ├── kajo_match.h/c              Shared UTF-8 casefolded substring, multi-token, glob & fuzzy matcher
+│   ├── kajo_search_db.h/c          SQLite WAL/FTS5 readonly search reader & $XDG_RUNTIME_DIR/kajo-index.sock client
 │   ├── pdf_render.h/c              Poppler page → GdkTexture (files Quick Look, IDE Markdown & kajo-viewer)
 │   └── spawn_detached.h/c          Detached app spawning (setsid + SIGPIPE reset + systemd-run app.slice scope)
 ├── comp/                           kajo-comp scrollable-tiling Wayland compositor (docs/spec_kajo_comp.md)
@@ -100,7 +102,13 @@ src/
 │   ├── hw_caps.h/c                 Runtime hardware capability probing (ISH hinge/accel, EC, LEDs)
 │   ├── kbd_backlight.h/c           Sysfs & HP EC (0x97 HKBL / 0x96 HKBT) keyboard backlight control
 │   └── touch_gestures.h/c          Edge layer-shell bezel swipe gesture recognizers
-├── ide/
+├── index/                          kajo-indexd thin inotify + SQLite WAL/FTS5 file index daemon (docs/spec_kajo_search.md)
+│   ├── main.c                      kajo-indexd entry point, CLI isolation flags & KajoConfigStore subscription
+│   ├── index_private.h             Daemon struct & internal helpers
+│   ├── index_ignore.c              Path expansion, built-in/user exclusions & per-folder .kajoignore loader
+│   ├── index_watcher.c             inotify watch manager, 400ms coalescer & G_PRIORITY_LOW chunked BFS reconciliation
+│   └── index_server.c              $XDG_RUNTIME_DIR/kajo-index.sock JSON server (status, register_root, upsert_app_entries, reindex)
+├── ide/                            kajo-ide modal editor & IDE (docs/kajo_ide_manual.md)
 │   ├── main.c                      kajo-ide standalone entry point (org.kajo.IDE)
 │   ├── ide_window.h/c              Main IDE window lifecycle, tab/document coordination & LSP/DAP/Strip wiring
 │   ├── ide_window_ui.c             3-zone header, tab ribbon, status bar, chord HUD & bottom drawers
@@ -216,14 +224,16 @@ src/
 │   ├── mod_backend_openmpt.c       Priority 4 & 5: libopenmpt + libxmp PC/extended tracker engines (XM, S3M, IT, MPTM, MED)
 │   ├── mod_archive.h/c             libarchive multi-file (.lha/.zip/.7z) extractor, companion filter & CP437 .nfo decoder
 │   ├── mod_playlist.h/c            KajoModPlaylist queue manager & recursive directory/archive scanner
+│   ├── mod_library_view.c          2-pane Explorer browser & [ FOLDER | ALL ROOTS ] cross-root FTS5 search
+│   ├── mod_index_enrich.h/c        Fast 124B PSID/RSID header parser, header-only archive indexer & async dirty sync
 │   └── mod_audio.h/c               libpulse 48 kHz S16LE synthesis worker thread, 512-pt Radix-2 FFT, stereo crossfeed & fade
 ├── settings/
 │   ├── main.c                      kajo-settings standalone entry point (org.kajo.Settings)
 │   ├── settings_window.h/c         Responsive 3-tier column shell, icon-rail/sidebar & GtkStack
 │   ├── settings_common.h/c         Shared Metro card, bento grid, tile, dropdown & IPC helpers
 │   └── pages/
-│       ├── page_*.c                14 modular preference pages (displays, network, bluetooth,
-│       │                           audio, theme, panel, widgets, notifications, ide, mod, web, amiga, niri, about)
+│       ├── page_*.c                16 modular preference pages (displays, input, network, bluetooth,
+│       │                           audio, theme, panel, widgets, notifications, niri, search, ide, mod, web, amiga, about)
 │       └── page_niri_effects.c     Compositor FX controls: shadows, glass materials & transitions (page_niri_private.h)
 ├── web/                            Shared GTK-free C17 core for kajo-web
 │   ├── web_model.h/c               Tab tree, pinned/group ordering, MRU/undo stacks, omnibar classifier, rail FSM & profile registry
@@ -270,7 +280,13 @@ data/
 ├── org.kajo.*.desktop              Desktop entries for kajo, kajo-ide, kajo-amiga, kajo-files, kajo-player, kajo-mod, kajo-web, kajo-viewer, kajo-settings
 ├── icons/
 │   └── *.svg                       Suite application & UI vector icons (kajo-comp.svg, kajo-web.svg, kajo-viewer.svg, kajo-ide.svg, etc.)
-├── ide/
+├── index/                          kajo-indexd thin inotify + SQLite WAL/FTS5 file index daemon (docs/spec_kajo_search.md)
+│   ├── main.c                      kajo-indexd entry point, CLI isolation flags & KajoConfigStore subscription
+│   ├── index_private.h             Daemon struct & internal helpers
+│   ├── index_ignore.c              Path expansion, built-in/user exclusions & per-folder .kajoignore loader
+│   ├── index_watcher.c             inotify watch manager, 400ms coalescer & G_PRIORITY_LOW chunked BFS reconciliation
+│   └── index_server.c              $XDG_RUNTIME_DIR/kajo-index.sock JSON server (status, register_root, upsert_app_entries, reindex)
+├── ide/                            kajo-ide modal editor & IDE (docs/kajo_ide_manual.md)
 │   └── *.xml                       5 bundled GtkSourceView-5 syntax schemes (kajo-metro-dark, etc.)
 ├── defaults/
 │   ├── {comp,outputs,binds,rules}.toml   Shipped kajo-comp TOML 1.1 default configurations
@@ -351,6 +367,9 @@ tests/
 ├── test_amiga_disasm.c             Amiga disassembler output parsing & LVO/symbol/HW-register enrichment tests
 ├── test_amiga_runner.c             Amiberry/FS-UAE argv builder, profile compatibility & async process log/exit forwarding tests
 ├── test_mod_router.c               Kajo Mod 5-tier format router, companion/NFO filter, archive extraction & live PCM synthesis tests
+├── test_mod_index.c                Kajo Mod 124B PSID/RSID header parser, STIL/noise guard, archive cascade delete & 60k-entry latency benchmark
+├── test_kajo_match.c               Shared UTF-8 diacritic folding, multi-token, glob & fuzzy scoring matcher tests
+├── test_search_db.c                kajo_search_db FTS5/trigram ranking, qualifiers, cascade delete & live kajo-indexd inotify/IPC tests
 ├── test_viewer_model.c             Kajo Viewer pure model: classification, natural sibling image sort, history, zoom math & MD headings
 ├── test_web_model.c                Kajo Web pure core: rail FSM, tab/MRU/undo, leave-time suspension, favicon persistence, omnibar bangs, profiles, SQLite FTS5 & merge tests
 ├── test_web_cef_adblock.cc         Kajo Web CEF ABP network filter, host-file, cosmetic CSS & allowlist tests
@@ -396,10 +415,10 @@ git clone --recursive https://github.com/mikolas/Kajo.git
 # Configure (defaults to prefix=~/.local)
 meson setup builddir
 
-# Compile all 11 targets (kajo-comp, kajo, kajo-ide, kajo-amiga, kajo-files, kajo-player, kajo-mod, kajo-web, kajo-viewer, kajo-settings, kajo-greeter)
+# Compile all targets (kajo-comp, kajo, kajo-indexd, kajo-ide, kajo-amiga, kajo-files, kajo-player, kajo-mod, kajo-web, kajo-viewer, kajo-settings, kajo-greeter)
 meson compile -C builddir
 
-# Run all 50 automated test suites
+# Run all 67 automated test suites
 meson test -C builddir
 
 # Install to ~/.local/bin and ~/.local/share/kajo. --skip-subprojects keeps the
@@ -440,6 +459,9 @@ systemctl --user restart xdg-desktop-portal
 | `portals` | `test-portals` | `org.freedesktop.impl.portal.Settings` (`ReadAll`, `Read`, `NotFound`, `SettingChanged` over private `GTestDBus`), `org.freedesktop.impl.portal.FileChooser` (`OpenFile`, `SaveFile`, `SaveFiles`, `Request.Close()`, glob/MIME filters, non-clobbering target URIs), and external GTK/Qt theme export (pre-Kajo backup snapshot, accent update, partial disable, bit-exact full revert). |
 | `player-queue` | `test-player-queue` | `kajo-player` time/size formatting, sibling-folder media detection and mpv track-label helpers. |
 | `mod-router` | `test-mod-router` | `kajo-mod` 5-tier format router (`UADE` vs `libsidplayfp` vs `libgme` vs `libopenmpt` vs `libxmp`), Amiga companion (`smpl.*`, `.ins`) & `.nfo` filtering, ProTracker sample header parsing, `libarchive` bundle extraction, and live non-zero PCM synthesis. |
+| `kajo-match` | `test-kajo-match` | Shared `kajo_match` UTF-8 casefolding/diacritics, multi-token matching, glob wildcards, and ranked fuzzy scoring. |
+| `search-db` | `test-search-db` | SQLite WAL/FTS5 (`fts_docs` + `fts_trigram`) ranking, qualifiers (`ext:`, `in:`, `artist:`, `chip:`), `ON DELETE CASCADE` trigger cleanup, idempotent `register_root`, and live `kajo-indexd` `inotify` + Unix socket IPC tests. |
+| `mod-index` | `test-mod-index` | Fast 124B PSID/RSID header parser, opt-in STIL & non-SID sample-noise guard, `get_dirty_files_for_exts()`, `archive://` virtual row `ON DELETE CASCADE`, raw-file search under `domain="mod"`, and 60,000-entry `<15 ms` query latency benchmark. |
 | `viewer-model` | `test-viewer-model` | `kajo-viewer` pure model: extension/MIME classification, natural sibling image scan & sorting, Back/Forward `ViewerHistory` stack, zoom stepping / `FIT` scale math, and fenced-code-safe Markdown heading outline extraction (`ide_markdown_extract_headings()`). |
 | `web-model` | `test-web-model` | Pure C `kajo-web` core: vertical rail autohide/reveal/hold/focus FSM, tab tree/pin/group/MRU/undo invariants, leave-time idle suspension & favicon persistence, omnibar URL & bang classifier, profile registry round-trip, SQLite WAL + FTS5 history/bookmarks/downloads/session storage, CRDT sync merge & E2EE envelope, and stream classifier helpers. |
 | `web-cef-adblock` | `test-web-cef-adblock` | `CefAdblockEngine` ABP network rules (`$third-party`, `$script`, `$domain=...`, multi-part eTLD+1 matching, strict option validation, exceptions `@@`), hosts-file rules, cosmetic element-hiding selectors, per-host shield pause/allowlist, and filter pack loading. |

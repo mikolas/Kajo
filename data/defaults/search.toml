@@ -1,0 +1,30 @@
+# search.toml — Kajo Unified File Index & Search Defaults
+
+enabled        = true
+max_watches    = 131072
+index_sid_stil = false
+
+roots = [
+    "~/Documents",
+    "~/Downloads",
+    "~/Music",
+    "~/Pictures",
+    "~/Videos",
+    "~/Desktop",
+]
+
+exclude_patterns = [
+    ".git",
+    "node_modules",
+    "builddir",
+    "build",
+    "target",
+    ".cache",
+    ".local/share/Trash",
+    ".wine",
+    ".steam",
+    "SteamLibrary",
+    "*.tmp",
+    "*.part",
+    "*.crdownload",
+]

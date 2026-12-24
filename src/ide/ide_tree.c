@@ -834,7 +834,7 @@ ide_tree_new(const char       *workspace_root,
 
   tree->prompt_entry = gtk_entry_new();
   gtk_widget_set_focusable(tree->prompt_entry, FALSE);
-  gtk_widget_add_css_class(tree->prompt_entry, "shell-launcher-input");
+  gtk_widget_add_css_class(tree->prompt_entry, "kajo-entry");
   gtk_box_append(GTK_BOX(pbox), tree->prompt_entry);
 
   gtk_revealer_set_child(GTK_REVEALER(tree->prompt_revealer), pbox);

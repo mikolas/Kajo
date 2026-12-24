@@ -971,13 +971,16 @@ on_window_key_pressed(GtkEventControllerKey *ctrl G_GNUC_UNUSED,
     }
 
     if (keyval == GDK_KEY_Escape) {
-        if (self->queue_search_entry && gtk_widget_has_focus(self->queue_search_entry)) {
+        if (self->queue_search_entry) {
             const char *q = gtk_editable_get_text(GTK_EDITABLE(self->queue_search_entry));
-            if (q && *q)
+            if (q && *q) {
                 gtk_editable_set_text(GTK_EDITABLE(self->queue_search_entry), "");
-            else
+                return TRUE;
+            }
+            if (gtk_widget_has_focus(self->queue_search_entry)) {
                 gtk_window_set_focus(GTK_WINDOW(self), NULL);
-            return TRUE;
+                return TRUE;
+            }
         }
         if (self->is_fullscreen) {
             set_fullscreen_mode(self, FALSE);

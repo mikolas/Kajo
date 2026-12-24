@@ -518,6 +518,7 @@ select_buffer(KajoAmigaWindow *self, IdeBuffer *buf, guint line_1based)
   }
   amiga_window_switch_center_page(self, "source");
   amiga_window_refresh_source_gutter_and_outline(self);
+  amiga_window_refresh_find_bar_matches(self);
   update_cursor_and_selection_cycles(self);
 }
 
@@ -942,9 +943,7 @@ on_source_key_pressed(GtkEventControllerKey *c G_GNUC_UNUSED, guint keyval,
         }
         break;
       case IDE_ACTION_SEARCH_OPEN:
-        gtk_widget_set_visible(self->sidebar_box, TRUE);
-        if (self->btn_sb_search) gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(self->btn_sb_search), TRUE);
-        if (self->search_entry) gtk_widget_grab_focus(self->search_entry);
+        amiga_window_open_find_bar(self);
         break;
       case IDE_ACTION_NEXT_ERROR:
       case IDE_ACTION_NEXT_DIAGNOSTIC:
@@ -1034,12 +1033,43 @@ on_window_key_pressed(GtkEventControllerKey *c G_GNUC_UNUSED, guint keyval,
   if (ctrl && shift && (keyval == GDK_KEY_P || keyval == GDK_KEY_p)) { amiga_window_open_setup_tab(self); return TRUE; }
   if (ctrl && shift && (keyval == GDK_KEY_A || keyval == GDK_KEY_a)) { amiga_window_act_attach(self); return TRUE; }
   if (ctrl && !alt && (keyval == GDK_KEY_F || keyval == GDK_KEY_f)) {
-    if (self->narrow_mode && self->btn_half_panes[0]) {
-      gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(self->btn_half_panes[0]), TRUE);
+    if (shift) {
+      if (self->narrow_mode && self->btn_half_panes[0]) {
+        gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(self->btn_half_panes[0]), TRUE);
+      }
+      gtk_widget_set_visible(self->sidebar_box, TRUE);
+      gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(self->btn_sb_search), TRUE);
+      if (self->search_entry) {
+        gtk_widget_grab_focus(self->search_entry);
+        gtk_editable_select_region(GTK_EDITABLE(self->search_entry), 0, -1);
+      }
+    } else {
+      amiga_window_open_find_bar(self);
     }
-    gtk_widget_set_visible(self->sidebar_box, TRUE);
-    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(self->btn_sb_search), TRUE);
-    gtk_widget_grab_focus(self->search_entry); return TRUE;
+    return TRUE;
+  }
+  {
+    GtkWidget *focus = gtk_window_get_focus(GTK_WINDOW(self));
+    if (focus && self->find_entry &&
+        (focus == self->find_entry || gtk_widget_is_ancestor(focus, self->find_entry))) {
+      if (keyval == GDK_KEY_Escape) {
+        amiga_window_close_find_bar(self);
+        return TRUE;
+      }
+      if (keyval == GDK_KEY_Return || keyval == GDK_KEY_KP_Enter) {
+        amiga_window_find_step(self, !shift, FALSE);
+        return TRUE;
+      }
+      return FALSE;
+    }
+    if (focus && self->search_entry &&
+        (focus == self->search_entry || gtk_widget_is_ancestor(focus, self->search_entry))) {
+      if (keyval == GDK_KEY_Escape) {
+        amiga_window_search_clear_and_refocus(self);
+        return TRUE;
+      }
+      return FALSE;
+    }
   }
   if (ctrl && shift && (keyval == GDK_KEY_I || keyval == GDK_KEY_i)) {
     amiga_window_lsp_format_active(self, false); return TRUE;
@@ -1159,6 +1189,7 @@ build_center_col(KajoAmigaWindow *self)
   gtk_box_append(GTK_BOX(self->center_tabs_bar), self->btn_step_granularity);
   gtk_box_append(GTK_BOX(self->center_tabs_bar), self->btn_toggle_disasm);
   gtk_box_append(GTK_BOX(self->center_col), self->center_tabs_bar);
+  gtk_box_append(GTK_BOX(self->center_col), amiga_window_find_build_bar(self));
 
   self->center_stack = gtk_stack_new();
   gtk_stack_set_vhomogeneous(GTK_STACK(self->center_stack), FALSE);
@@ -1349,6 +1380,7 @@ kajo_amiga_window_dispose(GObject *obj)
   g_clear_pointer(&self->resp_ctrl, kajo_responsive_detach);
   g_clear_handle_id(&self->toast_timer_id, g_source_remove);
   g_clear_handle_id(&self->leader_timer_id, g_source_remove);
+  g_clear_handle_id(&self->search_debounce_id, g_source_remove);
   if (self->build_cancel) { g_cancellable_cancel(self->build_cancel); g_clear_object(&self->build_cancel); }
   if (self->search_cancel) { g_cancellable_cancel(self->search_cancel); g_clear_object(&self->search_cancel); }
   if (self->disasm_cancel) { g_cancellable_cancel(self->disasm_cancel); g_clear_object(&self->disasm_cancel); }

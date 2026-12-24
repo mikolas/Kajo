@@ -704,7 +704,7 @@ ide_dap_ui_build_panels(IdeDapView *dap, GtkWidget *cols)
 
   dap->watch_entry = gtk_entry_new();
   gtk_entry_set_placeholder_text(GTK_ENTRY(dap->watch_entry), "Add watch expression...");
-  gtk_widget_add_css_class(dap->watch_entry, "shell-launcher-input");
+  gtk_widget_add_css_class(dap->watch_entry, "kajo-entry");
   g_signal_connect(dap->watch_entry, "activate", G_CALLBACK(on_watch_entry_activate), dap);
   gtk_box_append(GTK_BOX(c2), dap->watch_entry);
 

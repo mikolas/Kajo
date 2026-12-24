@@ -1,5 +1,7 @@
 #include "launcher_surface.h"
 #include "emoji_dataset.h"
+#include "../common/kajo_match.h"
+#include "../common/kajo_search_db.h"
 #include "../common/spawn_detached.h"
 #include "../compositor/compositor.h"
 #include "../icons.h"
@@ -16,7 +18,8 @@ typedef enum {
     LAUNCHER_ITEM_EMOJI,
     LAUNCHER_ITEM_CALC,
     LAUNCHER_ITEM_CMD,
-    LAUNCHER_ITEM_WINDOW
+    LAUNCHER_ITEM_WINDOW,
+    LAUNCHER_ITEM_FILE
 } LauncherItemType;
 
 typedef struct {
@@ -25,6 +28,9 @@ typedef struct {
     gchar *subtitle;
     gchar *icon;
     gchar *payload;
+    gchar *domain;
+    gchar *path;
+    gboolean non_activatable;
 } LauncherItem;
 
 typedef struct {
@@ -139,6 +145,8 @@ free_launcher_item(gpointer data)
         g_free(item->subtitle);
         g_free(item->icon);
         g_free(item->payload);
+        g_free(item->domain);
+        g_free(item->path);
         g_free(item);
     }
 }
@@ -262,13 +270,46 @@ copy_text_to_clipboard(GtkWidget *widget, const gchar *text)
 }
 
 static void
-on_row_activated(GtkListBox *box, GtkListBoxRow *row, gpointer user_data)
+open_launcher_file_item(const LauncherItem *item, gboolean reveal_in_files)
 {
-    ShellLauncherSurface *ls = user_data;
+    if (!item || !item->payload)
+        return;
+
+    const char *target = (item->path && *item->path) ? item->path : item->payload;
+    if (reveal_in_files) {
+        g_autofree gchar *dir = g_file_test(target, G_FILE_TEST_IS_DIR)
+            ? g_strdup(target)
+            : g_path_get_dirname(target);
+        const char *argv[] = { "kajo-files", dir, NULL };
+        kajo_spawn_detached_argv(NULL, argv, NULL, NULL);
+        return;
+    }
+
+    if (g_strcmp0(item->domain, "mod") == 0) {
+        const char *argv[] = { "kajo-mod", item->payload, NULL };
+        kajo_spawn_detached_argv(NULL, argv, NULL, NULL);
+        return;
+    }
+
+    g_autofree gchar *uri = g_path_is_absolute(target)
+        ? g_filename_to_uri(target, NULL, NULL)
+        : g_strdup(item->payload);
+    if (!uri || !g_app_info_launch_default_for_uri(uri, NULL, NULL)) {
+        const char *argv[] = { "xdg-open", target, NULL };
+        kajo_spawn_detached_argv(NULL, argv, NULL, NULL);
+    }
+}
+
+static void
+activate_launcher_row(ShellLauncherSurface *ls, GtkListBoxRow *row, gboolean reveal_in_files)
+{
     if (!row) return;
 
     LauncherItem *item = g_object_get_data(G_OBJECT(row), "launcher-item");
-    if (item && item->payload) {
+    if (!item || item->non_activatable)
+        return;
+
+    if (item->payload) {
         switch (item->type) {
             case LAUNCHER_ITEM_APP:
                 for (guint i = 0; i < ls->all_apps->len; i++) {
@@ -301,9 +342,18 @@ on_row_activated(GtkListBox *box, GtkListBoxRow *row, gpointer user_data)
                 }
                 break;
             }
+            case LAUNCHER_ITEM_FILE:
+                open_launcher_file_item(item, reveal_in_files);
+                break;
         }
     }
     shell_launcher_surface_hide(ls);
+}
+
+static void
+on_row_activated(GtkListBox *box G_GNUC_UNUSED, GtkListBoxRow *row, gpointer user_data)
+{
+    activate_launcher_row((ShellLauncherSurface *)user_data, row, FALSE);
 }
 
 static void
@@ -326,13 +376,30 @@ on_key_pressed(GtkEventControllerKey *controller,
     if (keyval == GDK_KEY_Escape) {
         shell_launcher_surface_hide(ls);
         return GDK_EVENT_STOP;
+    } else if ((state & GDK_CONTROL_MASK) != 0 &&
+               (keyval == GDK_KEY_c || keyval == GDK_KEY_C)) {
+        GtkListBoxRow *row = gtk_list_box_get_selected_row(GTK_LIST_BOX(ls->list_box));
+        if (!row)
+            row = gtk_list_box_get_row_at_index(GTK_LIST_BOX(ls->list_box), 0);
+        if (row) {
+            LauncherItem *item = g_object_get_data(G_OBJECT(row), "launcher-item");
+            if (item && item->type == LAUNCHER_ITEM_FILE && !item->non_activatable) {
+                const char *cp = (item->path && *item->path) ? item->path : item->payload;
+                if (cp && *cp) {
+                    copy_text_to_clipboard(GTK_WIDGET(ls->window), cp);
+                    shell_launcher_surface_hide(ls);
+                    return GDK_EVENT_STOP;
+                }
+            }
+        }
     } else if (keyval == GDK_KEY_Return || keyval == GDK_KEY_KP_Enter) {
         GtkListBoxRow *row = gtk_list_box_get_selected_row(GTK_LIST_BOX(ls->list_box));
         if (!row) {
             row = gtk_list_box_get_row_at_index(GTK_LIST_BOX(ls->list_box), 0);
         }
         if (row) {
-            on_row_activated(GTK_LIST_BOX(ls->list_box), row, ls);
+            gboolean shift_held = (state & GDK_SHIFT_MASK) != 0;
+            activate_launcher_row(ls, row, shift_held);
         }
         return GDK_EVENT_STOP;
     } else if (keyval == GDK_KEY_Down) {
@@ -379,13 +446,34 @@ on_key_pressed(GtkEventControllerKey *controller,
     return GDK_EVENT_PROPAGATE;
 }
 
+static gchar *
+abbreviate_home_path(const gchar *abs_path)
+{
+    if (!abs_path || !*abs_path)
+        return g_strdup("");
+    const char *home = g_get_home_dir();
+    if (home && *home && g_str_has_prefix(abs_path, home)) {
+        const char *rest = abs_path + strlen(home);
+        if (*rest == '\0')
+            return g_strdup("~");
+        if (*rest == '/')
+            return g_strdup_printf("~%s", rest);
+    }
+    return g_strdup(abs_path);
+}
+
 static void
 append_launcher_item(ShellLauncherSurface *ls, LauncherItem *item)
 {
     GtkWidget *list_row = gtk_list_box_row_new();
+    if (item->non_activatable) {
+        gtk_list_box_row_set_selectable(GTK_LIST_BOX_ROW(list_row), FALSE);
+        gtk_list_box_row_set_activatable(GTK_LIST_BOX_ROW(list_row), FALSE);
+    }
     g_object_set_data_full(G_OBJECT(list_row), "launcher-item", item, free_launcher_item);
 
     GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
+    gtk_widget_set_valign(row, GTK_ALIGN_CENTER);
     gtk_widget_add_css_class(row, "shell-launcher-row");
 
     GtkWidget *img = NULL;
@@ -397,18 +485,24 @@ append_launcher_item(ShellLauncherSurface *ls, LauncherItem *item)
     } else {
         img = shell_icons_create_icon_widget(item->icon, 24);
     }
+    gtk_widget_set_valign(img, GTK_ALIGN_CENTER);
 
     GtkWidget *vbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
     gtk_widget_set_hexpand(vbox, TRUE);
+    gtk_widget_set_valign(vbox, GTK_ALIGN_CENTER);
 
     GtkWidget *lbl = gtk_label_new(item->title);
     gtk_widget_set_halign(lbl, GTK_ALIGN_START);
+    gtk_label_set_ellipsize(GTK_LABEL(lbl), PANGO_ELLIPSIZE_END);
+    if (item->non_activatable)
+        gtk_widget_add_css_class(lbl, "kajo-muted-hint");
 
     gtk_box_append(GTK_BOX(vbox), lbl);
 
     if (item->subtitle && *item->subtitle) {
         GtkWidget *sub_lbl = gtk_label_new(item->subtitle);
         gtk_widget_set_halign(sub_lbl, GTK_ALIGN_START);
+        gtk_label_set_ellipsize(GTK_LABEL(sub_lbl), PANGO_ELLIPSIZE_END);
         gtk_widget_add_css_class(sub_lbl, "shell-popover-section-title");
         gtk_box_append(GTK_BOX(vbox), sub_lbl);
     }
@@ -418,6 +512,24 @@ append_launcher_item(ShellLauncherSurface *ls, LauncherItem *item)
 
     gtk_list_box_row_set_child(GTK_LIST_BOX_ROW(list_row), row);
     gtk_list_box_append(GTK_LIST_BOX(ls->list_box), list_row);
+}
+
+typedef struct {
+    gconstpointer ptr;
+    int           score;
+    guint         launch_count;
+} LauncherScoredHit;
+
+static gint
+cmp_scored_hits(gconstpointer a, gconstpointer b)
+{
+    const LauncherScoredHit *ha = (const LauncherScoredHit *)a;
+    const LauncherScoredHit *hb = (const LauncherScoredHit *)b;
+    if (hb->score != ha->score)
+        return (hb->score > ha->score) - (hb->score < ha->score);
+    if (hb->launch_count != ha->launch_count)
+        return (hb->launch_count > ha->launch_count) - (hb->launch_count < ha->launch_count);
+    return 0;
 }
 
 static void
@@ -434,29 +546,45 @@ update_launcher_results(ShellLauncherSurface *ls, const gchar *query)
 
     /* ── 1. Emoji Plugin (Prefix ':') ── */
     if (clean_query[0] == ':') {
-        gchar *eq = g_utf8_casefold(clean_query + 1, -1);
-        guint count = 0;
-        for (int i = 0; full_emoji_dataset[i].name != NULL && count < 100; i++) {
-            gchar *name_fold = g_utf8_casefold(full_emoji_dataset[i].name, -1);
-            gchar *kw_fold = full_emoji_dataset[i].keywords ? g_utf8_casefold(full_emoji_dataset[i].keywords, -1) : NULL;
+        g_autofree gchar *eq = kajo_match_fold(clean_query + 1);
+        g_autoptr(GArray) hits = g_array_new(FALSE, FALSE, sizeof(LauncherScoredHit));
 
-            if (*eq == '\0' ||
-                g_strrstr(name_fold, eq) != NULL ||
-                (kw_fold && g_strrstr(kw_fold, eq) != NULL)) {
-                LauncherItem *item = g_new0(LauncherItem, 1);
-                item->type = LAUNCHER_ITEM_EMOJI;
-                item->title = g_strdup_printf("%s  :%s:", full_emoji_dataset[i].emoji, full_emoji_dataset[i].name);
-                item->subtitle = NULL;
-                item->icon = g_strdup(full_emoji_dataset[i].emoji);
-                item->payload = g_strdup(full_emoji_dataset[i].emoji);
-                append_launcher_item(ls, item);
-                count++;
+        for (int i = 0; full_emoji_dataset[i].name != NULL; i++) {
+            int score = 1;
+            if (*eq != '\0') {
+                const char *fields[2] = {
+                    full_emoji_dataset[i].name,
+                    full_emoji_dataset[i].keywords,
+                };
+                KajoMatchResult mr = kajo_match_folded_fields(eq, fields, 2, KAJO_MATCH_FUZZY);
+                if (!mr.matched)
+                    continue;
+                score = mr.score;
             }
-
-            g_free(name_fold);
-            if (kw_fold) g_free(kw_fold);
+            LauncherScoredHit h = {
+                .ptr = &full_emoji_dataset[i],
+                .score = score,
+                .launch_count = 0,
+            };
+            g_array_append_val(hits, h);
+            if (*eq == '\0' && hits->len >= 100)
+                break;
         }
-        g_free(eq);
+        if (*eq != '\0' && hits->len > 1)
+            g_array_sort(hits, cmp_scored_hits);
+
+        guint limit = MIN(hits->len, 100u);
+        for (guint i = 0; i < limit; i++) {
+            const LauncherScoredHit *h = &g_array_index(hits, LauncherScoredHit, i);
+            const ShellEmojiItem *em = (const ShellEmojiItem *)h->ptr;
+            LauncherItem *item = g_new0(LauncherItem, 1);
+            item->type = LAUNCHER_ITEM_EMOJI;
+            item->title = g_strdup_printf("%s  :%s:", em->emoji, em->name);
+            item->subtitle = NULL;
+            item->icon = g_strdup(em->emoji);
+            item->payload = g_strdup(em->emoji);
+            append_launcher_item(ls, item);
+        }
     }
     /* ── 2. Calculator Plugin (Prefix '=') ── */
     else if (clean_query[0] == '=') {
@@ -492,58 +620,166 @@ update_launcher_results(ShellLauncherSurface *ls, const gchar *query)
     }
     /* ── 4. Window Switcher Plugin (Prefix 'w:') ── */
     else if ((clean_query[0] == 'w' || clean_query[0] == 'W') && clean_query[1] == ':') {
-        const gchar *wq = clean_query + 2;
-        gchar *wq_fold = g_utf8_casefold(wq, -1);
+        g_autofree gchar *wq_fold = kajo_match_fold(clean_query + 2);
         const GArray *windows = shell_compositor_get_windows(ls->compositor);
         if (windows) {
+            g_autoptr(GArray) hits = g_array_new(FALSE, FALSE, sizeof(LauncherScoredHit));
             for (guint i = 0; i < windows->len; i++) {
                 const CompositorWindow *win = &g_array_index(windows, CompositorWindow, i);
-                gchar *title_fold = win->title ? g_utf8_casefold(win->title, -1) : g_strdup("");
-                gchar *app_fold = win->app_id ? g_utf8_casefold(win->app_id, -1) : g_strdup("");
-
-                if (*wq_fold == '\0' ||
-                    g_strrstr(title_fold, wq_fold) != NULL ||
-                    g_strrstr(app_fold, wq_fold) != NULL) {
-                    LauncherItem *item = g_new0(LauncherItem, 1);
-                    item->type = LAUNCHER_ITEM_WINDOW;
-                    item->title = g_strdup_printf("%s — %s", win->app_id ? win->app_id : "Window", win->title ? win->title : "Untitled");
-                    item->subtitle = g_strdup_printf("Workspace #%" G_GUINT64_FORMAT " • Click or Enter to focus", win->workspace_id);
-                    item->icon = g_strdup(win->app_id ? win->app_id : "window-new-symbolic");
-                    item->payload = g_strdup_printf("%" G_GUINT64_FORMAT, win->id);
-                    append_launcher_item(ls, item);
+                int score = 1;
+                if (*wq_fold != '\0') {
+                    const char *fields[2] = { win->title, win->app_id };
+                    KajoMatchResult mr = kajo_match_folded_fields(wq_fold, fields, 2, KAJO_MATCH_FUZZY);
+                    if (!mr.matched)
+                        continue;
+                    score = mr.score;
                 }
-                g_free(title_fold);
-                g_free(app_fold);
+                LauncherScoredHit h = { .ptr = win, .score = score, .launch_count = 0 };
+                g_array_append_val(hits, h);
+            }
+            if (*wq_fold != '\0' && hits->len > 1)
+                g_array_sort(hits, cmp_scored_hits);
+
+            for (guint i = 0; i < hits->len; i++) {
+                const CompositorWindow *win = (const CompositorWindow *)g_array_index(hits, LauncherScoredHit, i).ptr;
+                LauncherItem *item = g_new0(LauncherItem, 1);
+                item->type = LAUNCHER_ITEM_WINDOW;
+                item->title = g_strdup_printf("%s — %s", win->app_id ? win->app_id : "Window", win->title ? win->title : "Untitled");
+                item->subtitle = g_strdup_printf("Workspace #%" G_GUINT64_FORMAT " • Click or Enter to focus", win->workspace_id);
+                item->icon = g_strdup(win->app_id ? win->app_id : "window-new-symbolic");
+                item->payload = g_strdup_printf("%" G_GUINT64_FORMAT, win->id);
+                append_launcher_item(ls, item);
             }
         }
-        g_free(wq_fold);
+    }
+    /* ── 4.5. Indexed File Search Plugin (Prefix '/') ── */
+    else if (clean_query[0] == '/') {
+        guint added = 0;
+
+        /* Direct path fast-path (/path/on/disk or /~/...) */
+        g_autofree gchar *direct_path = NULL;
+        if (g_str_has_prefix(clean_query, "/~") &&
+            (clean_query[2] == '\0' || clean_query[2] == '/')) {
+            direct_path = g_build_filename(g_get_home_dir(), clean_query + 2, NULL);
+        } else {
+            direct_path = g_strdup(clean_query);
+        }
+
+        if (direct_path && g_file_test(direct_path, G_FILE_TEST_EXISTS)) {
+            gboolean is_dir = g_file_test(direct_path, G_FILE_TEST_IS_DIR);
+            LauncherItem *item = g_new0(LauncherItem, 1);
+            item->type = LAUNCHER_ITEM_FILE;
+            item->title = g_strdup_printf("Open path: %s", direct_path);
+            item->subtitle = g_strdup(is_dir
+                ? "Directory • Enter open, Shift+Enter Files, Ctrl+C copy"
+                : "Filesystem path • Enter open, Shift+Enter reveal, Ctrl+C copy");
+            item->icon = g_strdup(is_dir ? "folder-symbolic" : "text-x-generic-symbolic");
+            item->payload = g_strdup(direct_path);
+            item->path = g_strdup(direct_path);
+            append_launcher_item(ls, item);
+            added++;
+        }
+
+        g_autofree gchar *fq = g_strdup(clean_query + 1);
+        g_strstrip(fq);
+        if (fq[0] != '\0') {
+            KajoSearchQuery sq = {
+                .domain        = NULL,
+                .root_prefix   = NULL,
+                .query         = fq,
+                .include_dirs  = TRUE,
+                .include_files = TRUE,
+                .limit         = 40,
+            };
+            g_autoptr(GPtrArray) hits = kajo_search_db_query(NULL, &sq, NULL);
+            for (guint i = 0; hits && i < hits->len; i++) {
+                const KajoSearchResult *res = g_ptr_array_index(hits, i);
+                if (direct_path && g_strcmp0(res->uri, direct_path) == 0)
+                    continue;
+
+                const char *display_path = (res->path && *res->path) ? res->path : res->uri;
+                g_autofree gchar *parent = display_path ? g_path_get_dirname(display_path) : g_strdup("");
+                g_autofree gchar *short_dir = abbreviate_home_path(parent);
+
+                LauncherItem *item = g_new0(LauncherItem, 1);
+                item->type = LAUNCHER_ITEM_FILE;
+                if (res->domain && *res->domain) {
+                    g_autofree gchar *dom_up = g_ascii_strup(res->domain, -1);
+                    item->title = g_strdup_printf("%s  [%s]",
+                                                  (res->title && *res->title) ? res->title : "File",
+                                                  dom_up);
+                } else {
+                    item->title = g_strdup((res->title && *res->title) ? res->title : display_path);
+                }
+
+                if (res->subtitle && *res->subtitle)
+                    item->subtitle = g_strdup_printf("%s • %s", res->subtitle, short_dir);
+                else
+                    item->subtitle = g_strdup(short_dir);
+
+                if (g_strcmp0(res->domain, "mod") == 0)
+                    item->icon = g_strdup("audio-x-generic-symbolic");
+                else if (res->is_dir)
+                    item->icon = g_strdup("folder-symbolic");
+                else
+                    item->icon = g_strdup("text-x-generic-symbolic");
+
+                item->payload = g_strdup(res->uri ? res->uri : display_path);
+                item->path = g_strdup(res->path ? res->path : "");
+                item->domain = g_strdup(res->domain ? res->domain : "");
+                append_launcher_item(ls, item);
+                added++;
+            }
+        }
+
+        if (added == 0) {
+            LauncherItem *hint = g_new0(LauncherItem, 1);
+            hint->type = LAUNCHER_ITEM_FILE;
+            hint->non_activatable = TRUE;
+            hint->title = g_strdup("No indexed files — check Settings → Search");
+            hint->subtitle = g_strdup("Type /name, ext:pdf, in:docs, or an exact /path");
+            hint->icon = g_strdup("edit-find-symbolic");
+            append_launcher_item(ls, hint);
+        }
     }
     /* ── 5. Applications Plugin (Bare Text) ── */
     else {
-        guint count = 0;
-        gchar *query_fold = clean_query ? g_utf8_casefold(clean_query, -1) : g_strdup("");
-        g_strstrip(query_fold);
+        g_autofree gchar *query_fold = kajo_match_fold(clean_query);
+        g_autoptr(GArray) hits = g_array_new(FALSE, FALSE, sizeof(LauncherScoredHit));
 
-        for (guint i = 0; i < ls->all_apps->len && count < 50; i++) {
+        for (guint i = 0; i < ls->all_apps->len; i++) {
             AppEntry *app = g_ptr_array_index(ls->all_apps, i);
-
+            int score = 1;
             if (*query_fold != '\0') {
-                if (!app->keywords || strstr(app->keywords, query_fold) == NULL) {
+                const char *fields[2] = { app->name, app->keywords };
+                KajoMatchResult mr = kajo_match_folded_fields(query_fold, fields, 2, KAJO_MATCH_FUZZY);
+                if (!mr.matched)
                     continue;
-                }
+                score = mr.score;
             }
+            LauncherScoredHit h = {
+                .ptr = app,
+                .score = score,
+                .launch_count = app->launch_count,
+            };
+            g_array_append_val(hits, h);
+            if (*query_fold == '\0' && hits->len >= 50)
+                break;
+        }
+        if (*query_fold != '\0' && hits->len > 1)
+            g_array_sort(hits, cmp_scored_hits);
 
+        guint limit = MIN(hits->len, 50u);
+        for (guint i = 0; i < limit; i++) {
+            AppEntry *app = (AppEntry *)g_array_index(hits, LauncherScoredHit, i).ptr;
             LauncherItem *item = g_new0(LauncherItem, 1);
             item->type = LAUNCHER_ITEM_APP;
             item->title = g_strdup(app->name);
             item->subtitle = NULL;
             item->icon = g_strdup(app->icon);
             item->payload = g_strdup(app->exec);
-
             append_launcher_item(ls, item);
-            count++;
         }
-        g_free(query_fold);
     }
 
     /* Auto select first item */

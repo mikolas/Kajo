@@ -13,9 +13,10 @@ typedef enum {
     KAJO_CONFIG_DOMAIN_IDE   = 1 << 2,
     KAJO_CONFIG_DOMAIN_FILES = 1 << 3,
     KAJO_CONFIG_DOMAIN_MOD   = 1 << 4,
-    KAJO_CONFIG_DOMAIN_WEB   = 1 << 5,
-    KAJO_CONFIG_DOMAIN_AMIGA = 1 << 6,
-    KAJO_CONFIG_DOMAIN_ALL   = (1 << 7) - 1,
+    KAJO_CONFIG_DOMAIN_WEB    = 1 << 5,
+    KAJO_CONFIG_DOMAIN_AMIGA  = 1 << 6,
+    KAJO_CONFIG_DOMAIN_SEARCH = 1 << 7,
+    KAJO_CONFIG_DOMAIN_ALL    = (1 << 8) - 1,
 } KajoConfigDomain;
 
 /* ─── Shell Enums ─── */
@@ -484,6 +485,16 @@ typedef struct {
     gboolean              inspector_visible;
 } KajoAmigaCfg;
 
+/* ─── 8. Search & File Index Domain (search.toml) ─── */
+
+typedef struct {
+    gboolean   enabled;
+    gint       max_watches;      /* [4096..262144], default 32768 */
+    gboolean   index_sid_stil;   /* default FALSE */
+    GPtrArray *roots;            /* gchar* paths/~/paths */
+    GPtrArray *exclude_patterns; /* gchar* globs/dir names */
+} KajoSearchCfg;
+
 /* ─── Refcounted Snapshot Lifecycle ─── */
 
 const KajoThemeCfg *kajo_theme_cfg_ref(const KajoThemeCfg *cfg);
@@ -504,8 +515,11 @@ void                kajo_mod_cfg_unref(const KajoModCfg *cfg);
 const KajoWebCfg   *kajo_web_cfg_ref(const KajoWebCfg *cfg);
 void                kajo_web_cfg_unref(const KajoWebCfg *cfg);
 
-const KajoAmigaCfg *kajo_amiga_cfg_ref(const KajoAmigaCfg *cfg);
-void                kajo_amiga_cfg_unref(const KajoAmigaCfg *cfg);
+const KajoAmigaCfg  *kajo_amiga_cfg_ref(const KajoAmigaCfg *cfg);
+void                 kajo_amiga_cfg_unref(const KajoAmigaCfg *cfg);
+
+const KajoSearchCfg *kajo_search_cfg_ref(const KajoSearchCfg *cfg);
+void                 kajo_search_cfg_unref(const KajoSearchCfg *cfg);
 
 /* Mutable deep-copy / default / free helpers for unit tests and mutators */
 KajoThemeCfg *kajo_theme_cfg_new_default(void);
@@ -532,9 +546,13 @@ KajoWebCfg   *kajo_web_cfg_new_default(void);
 KajoWebCfg   *kajo_web_cfg_copy(const KajoWebCfg *src);
 void          kajo_web_cfg_free(KajoWebCfg *cfg);
 
-KajoAmigaCfg *kajo_amiga_cfg_new_default(void);
-KajoAmigaCfg *kajo_amiga_cfg_copy(const KajoAmigaCfg *src);
-void          kajo_amiga_cfg_free(KajoAmigaCfg *cfg);
+KajoAmigaCfg  *kajo_amiga_cfg_new_default(void);
+KajoAmigaCfg  *kajo_amiga_cfg_copy(const KajoAmigaCfg *src);
+void           kajo_amiga_cfg_free(KajoAmigaCfg *cfg);
+
+KajoSearchCfg *kajo_search_cfg_new_default(void);
+KajoSearchCfg *kajo_search_cfg_copy(const KajoSearchCfg *src);
+void           kajo_search_cfg_free(KajoSearchCfg *cfg);
 
 /* Enum <-> String conversion helpers */
 const gchar       *shell_panel_position_to_string(ShellPanelPosition pos);
@@ -577,8 +595,9 @@ typedef const KajoShellCfg KajoShellCfgRef;
 typedef const KajoIdeCfg   KajoIdeCfgRef;
 typedef const KajoFilesCfg KajoFilesCfgRef;
 typedef const KajoModCfg   KajoModCfgRef;
-typedef const KajoWebCfg   KajoWebCfgRef;
-typedef const KajoAmigaCfg KajoAmigaCfgRef;
+typedef const KajoWebCfg    KajoWebCfgRef;
+typedef const KajoAmigaCfg  KajoAmigaCfgRef;
+typedef const KajoSearchCfg KajoSearchCfgRef;
 
 G_DEFINE_AUTOPTR_CLEANUP_FUNC(KajoThemeCfgRef, kajo_theme_cfg_unref)
 G_DEFINE_AUTOPTR_CLEANUP_FUNC(KajoShellCfgRef, kajo_shell_cfg_unref)
@@ -587,6 +606,7 @@ G_DEFINE_AUTOPTR_CLEANUP_FUNC(KajoFilesCfgRef, kajo_files_cfg_unref)
 G_DEFINE_AUTOPTR_CLEANUP_FUNC(KajoModCfgRef,   kajo_mod_cfg_unref)
 G_DEFINE_AUTOPTR_CLEANUP_FUNC(KajoWebCfgRef,   kajo_web_cfg_unref)
 G_DEFINE_AUTOPTR_CLEANUP_FUNC(KajoAmigaCfgRef, kajo_amiga_cfg_unref)
+G_DEFINE_AUTOPTR_CLEANUP_FUNC(KajoSearchCfgRef, kajo_search_cfg_unref)
 
 G_DEFINE_AUTOPTR_CLEANUP_FUNC(KajoThemeCfg, kajo_theme_cfg_free)
 G_DEFINE_AUTOPTR_CLEANUP_FUNC(KajoShellCfg, kajo_shell_cfg_free)
@@ -595,6 +615,7 @@ G_DEFINE_AUTOPTR_CLEANUP_FUNC(KajoFilesCfg, kajo_files_cfg_free)
 G_DEFINE_AUTOPTR_CLEANUP_FUNC(KajoModCfg,   kajo_mod_cfg_free)
 G_DEFINE_AUTOPTR_CLEANUP_FUNC(KajoWebCfg,   kajo_web_cfg_free)
 G_DEFINE_AUTOPTR_CLEANUP_FUNC(KajoAmigaCfg, kajo_amiga_cfg_free)
+G_DEFINE_AUTOPTR_CLEANUP_FUNC(KajoSearchCfg, kajo_search_cfg_free)
 
 #ifdef __cplusplus
 }

@@ -202,6 +202,7 @@ window.kajo-window togglebutton.kajo-seg-btn:hover {
 }
 
 window.kajo-window button.kajo-seg-btn.active,
+window.kajo-window button.kajo-seg-btn:checked,
 window.kajo-window togglebutton.kajo-seg-btn:checked {
     background-color: @metro-accent;
     color: @metro-fg-primary;
@@ -286,6 +287,20 @@ window.kajo-window .kajo-find-bar {
 window.kajo-window.col-m .kajo-find-bar,
 window.kajo-window.col-s .kajo-find-bar {
     padding: 4px 6px;
+}
+
+window.kajo-window .kajo-find-tag {
+    font-family: "Fira Code", "FiraCode Nerd Font", monospace;
+    font-size: 10px;
+    font-weight: 700;
+    color: @metro-fg-secondary;
+}
+
+window.kajo-window .kajo-muted-hint {
+    font-family: "Fira Code", "FiraCode Nerd Font", monospace;
+    font-size: 11px;
+    color: @metro-fg-secondary;
+    padding: 12px 10px;
 }
 
 /* Overflow Menu (⋯) & Shortcuts Dialog */

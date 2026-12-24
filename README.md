@@ -4,7 +4,7 @@
 
 # Kajo — Native Desktop Suite & Wayland Environment
 
-**Kajo** is a self-contained suite of eleven lightweight C17/C++20 applications, a custom scrollable-tiling Wayland compositor (**`kajo-comp`**), and Wayland session components—designed around a sharp `0px` dark **Aero + Metro** aesthetic ([`docs/design_system.md`](docs/design_system.md)), Nordic ergonomics, and first-class support for **`kajo-comp`** (`kajo.desktop`) and [Niri](https://github.com/niri-wm/niri) (`kajo-niri.desktop`).
+**Kajo** is a self-contained suite of twelve lightweight C17/C++20 binaries—desktop applications, a custom scrollable-tiling Wayland compositor (**`kajo-comp`**), an `inotify` + SQLite FTS5 file index daemon (**`kajo-indexd`**), and session components—designed around a sharp `0px` dark **Aero + Metro** aesthetic ([`docs/design_system.md`](docs/design_system.md)), Nordic ergonomics, and first-class support for **`kajo-comp`** (`kajo.desktop`) and [Niri](https://github.com/niri-wm/niri) (`kajo-niri.desktop`).
 
 - **Unified Design:** Zero corner radius, dark `#111111`–`#1a1a1a` surfaces, `1px` live `@metro-accent` window borders, and `Fira Code` telemetry headers.
 - **Native Footprint:** Direct C17/GTK4/wlroots-Vulkan/libmpv/Chromium CEF binaries with popout/map-gated polling (`<0.05%` idle shell CPU).
@@ -27,7 +27,7 @@ kajo-comp msg action <ACTION> [KEY=VALUE ...]   # 59 actions; see docs/kajo_comp
 ```
 
 ### `kajo` (`org.kajo.shell`) — Desktop Shell & Settings Portal
-Wayland panel with 22 widgets, `Mod+Space` multi-plugin launcher, 30 FPS popout FFT spectrum visualizer, SNI tray, notification daemon, `ShellOSK` virtual keyboard, bezel touch gestures, foldable posture manager, `org.freedesktop.impl.portal.Settings`, screensaver, and PAM session lock.
+Wayland panel with 22 widgets, `Mod+Space` multi-plugin launcher (including `/` indexed file & cross-domain search via `kajo-indexd` with `ext:`, `in:`, `artist:`, `chip:` qualifiers and direct `/path` fast-path), 30 FPS popout FFT spectrum visualizer, SNI tray, notification daemon, `ShellOSK` virtual keyboard, bezel touch gestures, foldable posture manager, `org.freedesktop.impl.portal.Settings`, screensaver, and PAM session lock.
 
 ```bash
 kajo                    # Start the shell daemon
@@ -75,7 +75,7 @@ kajo-player [FILE_OR_URI...]
 ```
 
 ### `kajo-mod` (`org.kajo.Mod`) — Retro Amiga, SID & Tracker Player
-5-tier retro audio router (`libuade` w/ full `eagleplayer.conf` format registry, `libsidplayfp`/reSIDfp + HVSC, `libgme`, `libopenmpt`, `libxmp`) with slim persistent transport strip, multi-view `DECK` / `PLAYLIST` / 2-pane Windows-Explorer `LIBRARY` / Vertical `SPLIT` (`≥ 600px`), pinned `mod.toml` `[library]` roots + `.lha`/`.zip` lazy browsing, Paula/SID filter switches, `$D400`/sample inspector, and gated 60 FPS oscilloscope + 16-band FFT ([Spec](docs/spec_kajo_mod.md)).
+5-tier retro audio router (`libuade` w/ full `eagleplayer.conf` format registry, `libsidplayfp`/reSIDfp + HVSC, `libgme`, `libopenmpt`, `libxmp`) with slim persistent transport strip, multi-view `DECK` / `PLAYLIST` / 2-pane Windows-Explorer `LIBRARY` / Vertical `SPLIT` (`≥ 600px`), pinned `mod.toml` `[library]` roots + `.lha`/`.zip` lazy browsing, `[ FOLDER | ALL ROOTS ]` cross-root indexed search (`Ctrl+Shift+F`, 124B PSID header & header-only archive indexing with direct `archive://` playback), Paula/SID filter switches, `$D400`/sample inspector, and gated 60 FPS oscilloscope + 16-band FFT ([Spec](docs/spec_kajo_mod.md)).
 
 ```bash
 kajo-mod [--column-width|--col-width <PX>] [--view deck|playlist|library|split] \
@@ -97,13 +97,20 @@ Strictly read-only viewer for continuous `1P`/`2P SPREAD` PDFs (`PAPER`/`SEPIA`/
 kajo-viewer [--preview-mode pdf|md|image] [FILE_OR_URI...]
 ```
 
-### `kajo-settings` (`org.kajo.Settings`) — 14-Page Control Deck
-Modular settings for displays (HDR/VRR/posture), NetworkManager Wi-Fi, BlueZ Bluetooth, PipeWire audio, Metro themes (+ revertible GTK/Qt external theming), panel/widgets, notifications, `kajo-comp`/Niri effects & shaders, IDE, Mod, Web, Amiga, and system telemetry.
+### `kajo-settings` (`org.kajo.Settings`) — 16-Page Control Deck
+Modular settings for displays (HDR/VRR/posture), keyboard/touchpad input, NetworkManager Wi-Fi, BlueZ Bluetooth, PipeWire audio, Metro themes (+ revertible GTK/Qt external theming), panel/widgets, notifications, `kajo-comp`/Niri effects & shaders, `kajo-indexd` search roots/exclusions, IDE, Mod, Web, Amiga, and system telemetry.
 
 ```bash
 kajo-settings [-p|--page <PAGE>] [-w|--column-width <PX>]
-# Pages: displays, network, bluetooth, audio, theme, panel, widgets,
-#        notifications, niri, ide, mod, web, amiga, about
+# Pages: displays, input, network, bluetooth, audio, theme, panel, widgets,
+#        notifications, niri, search, ide, mod, web, amiga, about
+```
+
+### `kajo-indexd` — Unified File & App-Domain Index Daemon
+Thin event-driven `inotify` + SQLite WAL/FTS5 (`unicode61` + `trigram`) background indexer (`kajo-indexd.service`) powering Launcher `/` search and `kajo-mod` cross-root `[ ALL ROOTS ]` lookup without format-parser bloat ([Spec](docs/spec_kajo_search.md)).
+
+```bash
+kajo-indexd [--db PATH] [--socket PATH] [--root DIR...]
 ```
 
 ### `kajo-greeter` & `kajo-session` — Login Greeter & Session Launcher
@@ -130,6 +137,7 @@ kajo-session [--compositor kajo-comp|niri] [--profile release|debug|asan] \
 | **[`docs/kajo_ide_manual.md`](docs/kajo_ide_manual.md)** & **[`spec_ide_code_strip.md`](docs/spec_ide_code_strip.md)** | `kajo-ide` manual, Call-Depth Code Strip spec, [mockup](docs/kajo-ide-strip-mockup.html), and [storyboard](docs/kajo-ide-strip-storyboard.html). |
 | **[`docs/spec_kajo_amiga.md`](docs/spec_kajo_amiga.md)** & **[`docs/kajo_amiga_toolchain.md`](docs/kajo_amiga_toolchain.md)** | `kajo-amiga` IDE/RSP architecture, `exe_dh0`/`exe_adf`/`flat_bin` targets, toolchain guide, [mastering note](docs/spec_kajo_amiga_mastering.md), and [mockup](docs/kajo-amiga-mockup.html). |
 | **[`docs/spec_kajo_mod.md`](docs/spec_kajo_mod.md)** / **[`spec_kajo_web.md`](docs/spec_kajo_web.md)** / **[`spec_kajo_viewer.md`](docs/spec_kajo_viewer.md)** | App specs (plus interactive mockups/storyboards under `docs/`). |
+| **[`docs/spec_kajo_search.md`](docs/spec_kajo_search.md)** | Unified search matcher (`kajo_match`), `kajo-indexd` WAL/FTS5 schema, Launcher `/`, `search.toml`, and `kajo-mod` integration. |
 | **[`docs/script_widgets.md`](docs/script_widgets.md)** | Custom panel script widget guide for `kajo`. |
 | **[`DEVELOPMENT.md`](DEVELOPMENT.md)** / **[`ROADMAP.md`](ROADMAP.md)** / **[`HARDWARE_FINDINGS.md`](HARDWARE_FINDINGS.md)** | Build/test handbook, roadmap, and 2-in-1 sensor/EC register notes. |
 
@@ -161,9 +169,10 @@ meson test -C builddir
 meson install -C builddir --skip-subprojects   # installs into ~/.local (or configured --prefix)
 ```
 
-If upgrading in a live session so portal updates take effect without logging out:
+If upgrading in a live session so portal and indexer updates take effect without logging out:
 ```bash
 systemctl --user daemon-reload && systemctl --user reload dbus-broker && systemctl --user restart xdg-desktop-portal
+systemctl --user enable --now kajo-indexd.service
 ```
 
 ---
@@ -175,7 +184,8 @@ Installed Wayland sessions (`data/session/`): **`kajo.desktop`** (`kajo-session`
 | Path | Managed By | Purpose |
 | :--- | :--- | :--- |
 | `~/.config/kajo/{comp,outputs,binds,rules}.toml` | `kajo-settings` / User | `kajo-comp` layout, animations, effects, outputs, keybinds, and window/layer rules. |
-| `~/.config/kajo/{theme,shell,ide,files,mod,web,amiga}.toml` | `kajo-settings` / User | Suite domain configs (`theme`, `shell`, `ide`, `files`, `mod`, `web`, `amiga`). |
+| `~/.config/kajo/{theme,shell,ide,files,mod,web,amiga,search}.toml` | `kajo-settings` / User | Suite domain configs (`theme`, `shell`, `ide`, `files`, `mod`, `web`, `amiga`, `search`). |
+| `~/.cache/kajo/index.db` | `kajo-indexd` | SQLite WAL + FTS5 persistent file index & app-domain metadata (`mod`, etc.). |
 | `~/.config/kajo/conf.d/*.toml` | User / Dotfiles | Lexicographical read-only drop-in overrides merged after base TOML files. |
 | `~/.config/kajo/style.d/00-accent.css` & `theme-override.css` | `kajo-settings` (`theme`) | Live `@metro-*` CSS tokens hot-reloaded across all Kajo processes. |
 | `~/.config/kajo/external-theme-backup.json` | `kajo-settings` (`theme`) | Bit-exact snapshot for opt-in external GTK/Qt app theme revert. |

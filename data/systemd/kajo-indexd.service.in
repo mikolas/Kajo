@@ -1,0 +1,16 @@
+[Unit]
+Description=Kajo Thin inotify File Index Daemon
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=@BINDIR@/kajo-indexd
+Restart=on-failure
+RestartSec=2
+Nice=19
+IOSchedulingClass=idle
+MemoryHigh=256M
+
+[Install]
+WantedBy=graphical-session.target

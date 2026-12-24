@@ -686,13 +686,16 @@ static gboolean dispatch_search_replace_action(KajoIdeWindow   *self,
     case IDE_ACTION_SEARCH_NEXT:
       if (buf && self->search_query->len > 0) {
         GtkTextBuffer *tbuf = GTK_TEXT_BUFFER(ide_buffer_get_source_buffer(buf));
+        GtkTextSearchFlags sflags = self->find_case_sensitive
+            ? (GtkTextSearchFlags)0
+            : GTK_TEXT_SEARCH_CASE_INSENSITIVE;
         GtkTextIter ins, mstart, mend;
         gtk_text_buffer_get_iter_at_mark(
             tbuf, &ins, gtk_text_buffer_get_insert(tbuf));
         gtk_text_iter_forward_char(&ins);
         if (!gtk_text_iter_forward_search(&ins,
                                           self->search_query->str,
-                                          GTK_TEXT_SEARCH_CASE_INSENSITIVE,
+                                          sflags,
                                           &mstart,
                                           &mend,
                                           NULL)) {
@@ -700,7 +703,7 @@ static gboolean dispatch_search_replace_action(KajoIdeWindow   *self,
           gtk_text_buffer_get_start_iter(tbuf, &start_it);
           if (!gtk_text_iter_forward_search(&start_it,
                                             self->search_query->str,
-                                            GTK_TEXT_SEARCH_CASE_INSENSITIVE,
+                                            sflags,
                                             &mstart,
                                             &mend,
                                             NULL)) {
@@ -715,6 +718,9 @@ static gboolean dispatch_search_replace_action(KajoIdeWindow   *self,
     case IDE_ACTION_SEARCH_PREV:
       if (buf && self->search_query->len > 0) {
         GtkTextBuffer *tbuf = GTK_TEXT_BUFFER(ide_buffer_get_source_buffer(buf));
+        GtkTextSearchFlags sflags = self->find_case_sensitive
+            ? (GtkTextSearchFlags)0
+            : GTK_TEXT_SEARCH_CASE_INSENSITIVE;
         GtkTextIter s_it, e_it, mstart, mend;
         if (!gtk_text_buffer_get_selection_bounds(tbuf, &s_it, &e_it)) {
           gtk_text_buffer_get_iter_at_mark(
@@ -722,7 +728,7 @@ static gboolean dispatch_search_replace_action(KajoIdeWindow   *self,
         }
         if (!gtk_text_iter_backward_search(&s_it,
                                            self->search_query->str,
-                                           GTK_TEXT_SEARCH_CASE_INSENSITIVE,
+                                           sflags,
                                            &mstart,
                                            &mend,
                                            NULL)) {
@@ -730,7 +736,7 @@ static gboolean dispatch_search_replace_action(KajoIdeWindow   *self,
           gtk_text_buffer_get_end_iter(tbuf, &end_it);
           if (!gtk_text_iter_backward_search(&end_it,
                                              self->search_query->str,
-                                             GTK_TEXT_SEARCH_CASE_INSENSITIVE,
+                                             sflags,
                                              &mstart,
                                              &mend,
                                              NULL)) {

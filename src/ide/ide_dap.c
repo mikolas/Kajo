@@ -809,7 +809,7 @@ build_console_column(IdeDapView *dap)
 
   dap->repl_entry = gtk_entry_new();
   gtk_entry_set_placeholder_text(GTK_ENTRY(dap->repl_entry), "Evaluate expression (p expr)...");
-  gtk_widget_add_css_class(dap->repl_entry, "shell-launcher-input");
+  gtk_widget_add_css_class(dap->repl_entry, "kajo-entry");
   g_signal_connect(dap->repl_entry, "activate", G_CALLBACK(on_repl_activate), dap);
   gtk_box_append(GTK_BOX(c3), dap->repl_entry);
 

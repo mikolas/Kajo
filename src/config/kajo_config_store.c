@@ -33,8 +33,9 @@ struct _KajoConfigStore {
     const KajoIdeCfg   *ide_snap;
     const KajoFilesCfg *files_snap;
     const KajoModCfg   *mod_snap;
-    const KajoWebCfg   *web_snap;
-    const KajoAmigaCfg *amiga_snap;
+    const KajoWebCfg    *web_snap;
+    const KajoAmigaCfg  *amiga_snap;
+    const KajoSearchCfg *search_snap;
 
     /* Directory monitors & debounce state */
     GFileMonitor       *base_monitor;
@@ -68,6 +69,7 @@ store_unref(KajoConfigStore *store)
     kajo_mod_cfg_unref(store->mod_snap);
     kajo_web_cfg_unref(store->web_snap);
     kajo_amiga_cfg_unref(store->amiga_snap);
+    kajo_search_cfg_unref(store->search_snap);
 
     g_free(store->config_dir);
     g_mutex_clear(&store->write_lock);
@@ -443,6 +445,31 @@ kajo_config_store_reload(KajoConfigStore *store, KajoConfigDomain domains)
         }
     }
 
+    if (domains & KAJO_CONFIG_DOMAIN_SEARCH) {
+        const KajoDomainSchema *s = kajo_schema_get_search();
+        g_mutex_lock(&store->lock);
+        gboolean fallback = (store->search_snap == NULL);
+        g_mutex_unlock(&store->lock);
+        const KajoSearchCfg *new_snap = (const KajoSearchCfg *)build_effective_rc_snapshot(store, s, fallback);
+        const KajoSearchCfg *old_snap = NULL;
+
+        if (new_snap) {
+            g_mutex_lock(&store->lock);
+            old_snap = store->search_snap;
+            if (!old_snap || !kajo_cfg_domain_equal(s, old_snap, new_snap)) {
+                store->search_snap = new_snap;
+                changed_mask |= KAJO_CONFIG_DOMAIN_SEARCH;
+                new_snap = NULL;
+            } else {
+                old_snap = NULL;
+            }
+            g_mutex_unlock(&store->lock);
+
+            if (old_snap) kajo_search_cfg_unref(old_snap);
+            if (new_snap) kajo_search_cfg_unref(new_snap);
+        }
+    }
+
     if (changed_mask != 0) {
         notify_subscribers(store, changed_mask);
     }
@@ -498,6 +525,8 @@ match_base_domain_gfile(GFile *f)
         return KAJO_CONFIG_DOMAIN_WEB;
     if (g_strcmp0(basename, KAJO_CFG_FILE_AMIGA) == 0)
         return KAJO_CONFIG_DOMAIN_AMIGA;
+    if (g_strcmp0(basename, KAJO_CFG_FILE_SEARCH) == 0)
+        return KAJO_CONFIG_DOMAIN_SEARCH;
     return 0;
 }
 
@@ -584,8 +613,9 @@ kajo_config_store_new_for_dir(const gchar *config_dir)
     store->ide_snap   = (const KajoIdeCfg *)build_effective_rc_snapshot(store, kajo_schema_get_ide(), TRUE);
     store->files_snap = (const KajoFilesCfg *)build_effective_rc_snapshot(store, kajo_schema_get_files(), TRUE);
     store->mod_snap   = (const KajoModCfg *)build_effective_rc_snapshot(store, kajo_schema_get_mod(), TRUE);
-    store->web_snap   = (const KajoWebCfg *)build_effective_rc_snapshot(store, kajo_schema_get_web(), TRUE);
-    store->amiga_snap = (const KajoAmigaCfg *)build_effective_rc_snapshot(store, kajo_schema_get_amiga(), TRUE);
+    store->web_snap    = (const KajoWebCfg *)build_effective_rc_snapshot(store, kajo_schema_get_web(), TRUE);
+    store->amiga_snap  = (const KajoAmigaCfg *)build_effective_rc_snapshot(store, kajo_schema_get_amiga(), TRUE);
+    store->search_snap = (const KajoSearchCfg *)build_effective_rc_snapshot(store, kajo_schema_get_search(), TRUE);
 
     /* Attach GFileMonitors to config_dir and config_dir/conf.d */
     g_autoptr(GFile) base_gfile = g_file_new_for_path(store->config_dir);
@@ -739,6 +769,17 @@ kajo_config_store_acquire_amiga(KajoConfigStore *store)
         store = kajo_config_store_get_default();
     g_mutex_lock(&store->lock);
     const KajoAmigaCfg *res = kajo_amiga_cfg_ref(store->amiga_snap);
+    g_mutex_unlock(&store->lock);
+    return res;
+}
+
+const KajoSearchCfg *
+kajo_config_store_acquire_search(KajoConfigStore *store)
+{
+    if (!store)
+        store = kajo_config_store_get_default();
+    g_mutex_lock(&store->lock);
+    const KajoSearchCfg *res = kajo_search_cfg_ref(store->search_snap);
     g_mutex_unlock(&store->lock);
     return res;
 }
@@ -987,6 +1028,28 @@ kajo_config_store_update_amiga(KajoConfigStore  *store,
 {
     AmigaMutCtx ctx = { mutate_fn, user_data };
     return update_domain_generic(store, kajo_schema_get_amiga(), amiga_mutate_trampoline, &ctx, error);
+}
+
+typedef struct {
+    KajoSearchMutateFn fn;
+    gpointer           ud;
+} SearchMutCtx;
+
+static void
+search_mutate_trampoline(void *draft, gpointer ud)
+{
+    SearchMutCtx *ctx = (SearchMutCtx *)ud;
+    ctx->fn((KajoSearchCfg *)draft, ctx->ud);
+}
+
+gboolean
+kajo_config_store_update_search(KajoConfigStore   *store,
+                                KajoSearchMutateFn mutate_fn,
+                                gpointer           user_data,
+                                GError           **error)
+{
+    SearchMutCtx ctx = { mutate_fn, user_data };
+    return update_domain_generic(store, kajo_schema_get_search(), search_mutate_trampoline, &ctx, error);
 }
 
 /* ─── Pub/Sub Subscription Management ─── */

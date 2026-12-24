@@ -203,7 +203,9 @@ struct _KajoAmigaWindow {
   IdeTree              *file_tree;
   GtkWidget            *outline_list;
   GtkWidget            *search_entry;
+  GtkWidget            *search_status_lbl;
   GtkWidget            *search_list;
+  guint                 search_debounce_id;
   AmigaDebugSidebar    *debug_sidebar;
 
   /* Center multi-tab ribbon & views */
@@ -212,6 +214,12 @@ struct _KajoAmigaWindow {
   GtkWidget            *center_tabs_box;  /* scrollable file tabs + setup tab */
   GtkWidget            *btn_step_granularity;
   GtkWidget            *btn_toggle_disasm;
+  GtkWidget            *find_bar;
+  GtkWidget            *find_entry;
+  GtkWidget            *find_case_btn;
+  GtkWidget            *find_count_lbl;
+  gboolean              find_case_sensitive;
+  gboolean              find_syncing;
   GtkWidget            *center_stack;     /* "source" | "disasm" | "setup" */
   GtkWidget            *source_view;
   KajoIdeGutterRenderer *gutter;
@@ -320,6 +328,12 @@ void       amiga_window_chrome_show_shortcuts(KajoAmigaWindow *self);
 /* Search, Outline & Quick-Doc (amiga_window_search.c) */
 GtkWidget *amiga_window_outline_build_box(KajoAmigaWindow *self);
 GtkWidget *amiga_window_search_build_page(KajoAmigaWindow *self);
+GtkWidget *amiga_window_find_build_bar(KajoAmigaWindow *self);
+void       amiga_window_open_find_bar(KajoAmigaWindow *self);
+void       amiga_window_close_find_bar(KajoAmigaWindow *self);
+void       amiga_window_find_step(KajoAmigaWindow *self, gboolean forward, gboolean from_start);
+void       amiga_window_refresh_find_bar_matches(KajoAmigaWindow *self);
+void       amiga_window_search_clear_and_refocus(KajoAmigaWindow *self);
 
 /* Bottom Drawer module (amiga_window_drawer.c) */
 GtkWidget *amiga_window_drawer_build(KajoAmigaWindow *self);

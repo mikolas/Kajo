@@ -1706,17 +1706,30 @@ kajo_mod_window_open_paths_mode(KajoModWindow      *self,
     g_return_if_fail(KAJO_IS_MOD_WINDOW(self));
     if (!paths || n_paths <= 0) return;
 
+    GPtrArray *archives = g_ptr_array_new_with_free_func(g_free);
     GPtrArray *copied = g_ptr_array_new_with_free_func(g_free);
     for (int i = 0; i < n_paths; i++) {
-        if (paths[i] && *paths[i])
-            g_ptr_array_add(copied, g_strdup(paths[i]));
+        const char *p = paths[i];
+        if (!p || !*p) continue;
+        if (g_str_has_prefix(p, "archive://") && strchr(p + 10, '#') != NULL)
+            g_ptr_array_add(archives, g_strdup(p));
+        else
+            g_ptr_array_add(copied, g_strdup(p));
     }
-    if (copied->len == 0) {
+    if (archives->len == 0 && copied->len == 0) {
+        g_ptr_array_unref(archives);
         g_ptr_array_unref(copied);
         return;
     }
 
-    mod_window_remember_browse_dir(self, (const char *)g_ptr_array_index(copied, 0));
+    if (copied->len > 0) {
+        mod_window_remember_browse_dir(self, (const char *)g_ptr_array_index(copied, 0));
+    } else if (archives->len > 0) {
+        const char *u = (const char *)g_ptr_array_index(archives, 0);
+        const char *hash = strchr(u + 10, '#');
+        g_autofree gchar *arch = g_strndup(u + 10, (gsize)(hash - (u + 10)));
+        mod_window_remember_browse_dir(self, arch);
+    }
 
     if (mode == KAJO_MOD_OPEN_REPLACE) {
         mod_window_cancel_pending_scans(self);
@@ -1731,6 +1744,26 @@ kajo_mod_window_open_paths_mode(KajoModWindow      *self,
         mod_window_reset_ui_to_idle(self);
     }
 
+    gboolean opened_any = FALSE;
+    for (guint i = 0; i < archives->len; i++) {
+        const char *u = (const char *)g_ptr_array_index(archives, i);
+        const char *hash = strchr(u + 10, '#');
+        g_autofree gchar *arch = g_strndup(u + 10, (gsize)(hash - (u + 10)));
+        const char *mem = hash + 1;
+        KajoModEngineKind kind = kajo_mod_probe_filename(mem, NULL);
+        if (kind == KAJO_MOD_ENGINE_NONE) kind = kajo_mod_probe_filename(arch, NULL);
+        KajoModOpenMode eff_mode = (!opened_any && mode != KAJO_MOD_OPEN_ENQUEUE)
+            ? KAJO_MOD_OPEN_APPEND_PLAY : KAJO_MOD_OPEN_ENQUEUE;
+        mod_window_open_archive_member(self, arch, mem, kind, NULL, eff_mode);
+        opened_any = TRUE;
+    }
+    g_ptr_array_unref(archives);
+
+    if (copied->len == 0) {
+        g_ptr_array_unref(copied);
+        return;
+    }
+
     if (!self->scan_cancellable)
         self->scan_cancellable = g_cancellable_new();
 
@@ -1742,7 +1775,7 @@ kajo_mod_window_open_paths_mode(KajoModWindow      *self,
     ScanTaskData *td = g_new0(ScanTaskData, 1);
     g_weak_ref_init(&td->win_ref, self);
     td->paths      = copied;
-    td->open_state = scan_open_state_new(mode != KAJO_MOD_OPEN_ENQUEUE);
+    td->open_state = scan_open_state_new(!opened_any && mode != KAJO_MOD_OPEN_ENQUEUE);
 
     g_autoptr(GTask) task = g_task_new(NULL, self->scan_cancellable, on_scan_paths_done, NULL);
     g_task_set_task_data(task, td, scan_task_data_free);
@@ -2295,8 +2328,8 @@ static const KajoShortcutEntry k_mod_shortcuts[] = {
     { "LIBRARY EXPLORER", "Alt+Up / Backspace", "Parent Folder Up" },
     { "LIBRARY EXPLORER", "Ctrl+R / F5", "Reload Current Library Folder" },
     { "QUEUE & FILTERING", "Ctrl+O / Ctrl+Shift+O", "Add Files / Add Folder to Queue" },
-    { "QUEUE & FILTERING", "Ctrl+F", "Focus Playlist or Library Filter" },
-    { "QUEUE & FILTERING", "Esc", "Clear Filter / Focus List / Close Drawer" },
+    { "QUEUE & FILTERING", "Ctrl+F / Ctrl+Shift+F", "Focus Folder Filter / Search All Roots" },
+    { "QUEUE & FILTERING", "Esc", "Clear Filter / Restore Folder / Focus List" },
 };
 
 void
@@ -2326,6 +2359,19 @@ focus_active_filter(KajoModWindow *self)
         mod_window_set_view_mode(self, target);
     }
     mod_library_view_focus_search(self);
+}
+
+static void
+focus_all_roots_filter(KajoModWindow *self)
+{
+    if (!self) return;
+    if (self->view_mode == KAJO_MOD_VIEW_DECK || self->view_mode == KAJO_MOD_VIEW_PLAYLIST) {
+        KajoModViewMode target = (self->effective_width >= 600)
+            ? KAJO_MOD_VIEW_SPLIT
+            : KAJO_MOD_VIEW_LIBRARY;
+        mod_window_set_view_mode(self, target);
+    }
+    mod_library_view_focus_all_roots_search(self);
 }
 
 static gboolean
@@ -2375,6 +2421,10 @@ on_key_pressed(GtkEventControllerKey *ctrl G_GNUC_UNUSED,
     }
     if (ctrl_mod && !shift_mod && !alt_mod && (keyval == GDK_KEY_f || keyval == GDK_KEY_F)) {
         focus_active_filter(self);
+        return TRUE;
+    }
+    if (ctrl_mod && shift_mod && !alt_mod && (keyval == GDK_KEY_f || keyval == GDK_KEY_F)) {
+        focus_all_roots_filter(self);
         return TRUE;
     }
     if (ctrl_mod && !shift_mod && !alt_mod && (keyval == GDK_KEY_b || keyval == GDK_KEY_B)) {
