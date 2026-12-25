@@ -8,6 +8,13 @@
 #define CASTV2_HEARTBEAT_INTERVAL_SEC 5
 #define CASTV2_HEARTBEAT_TIMEOUT_USEC (15 * G_USEC_PER_SEC)
 
+static gboolean
+cast_debug_enabled(void)
+{
+    const char *v = g_getenv("KAJO_CAST_DEBUG");
+    return v && v[0] != '\0';
+}
+
 GBytes *
 castv2_pack_frame(const char *source_id,
                   const char *destination_id,
@@ -257,6 +264,9 @@ handle_incoming_message(Castv2Channel *ch,
         }
         return;
     }
+
+    if (cast_debug_enabled())
+        g_printerr("[kajo-cast] RX [%s] %s\n", ns ? ns : "?", payload_utf8);
 
     if (g_strcmp0(ns, KAJO_CAST_NS_CONNECTION) == 0 && g_strcmp0(type, "CLOSE") == 0) {
         if (g_strcmp0(source_id, CASTV2_RECEIVER_ID) == 0) {
@@ -531,6 +541,9 @@ castv2_channel_send_json(Castv2Channel *ch,
     g_autofree char *payload = json_generator_to_data(gen, NULL);
     if (!payload)
         return FALSE;
+
+    if (cast_debug_enabled() && g_strcmp0(ns, KAJO_CAST_NS_HEARTBEAT) != 0)
+        g_printerr("[kajo-cast] TX [%s] %s\n", ns, payload);
 
     return enqueue_frame(ch, castv2_pack_frame(CASTV2_SENDER_ID, destination_id, ns, payload));
 }

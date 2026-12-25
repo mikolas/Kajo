@@ -233,8 +233,35 @@ test_cast_server(void)
     g_assert_true(memcmp(bdata, "CHUNK-ONE-CHUNK-TWO", blen) == 0);
 
     kajo_cast_byte_stream_unref(bs);
+
+    /* 8. Multi-chunk (> 256 KB, > 4 x 64 KB chunks) Direct Play + mid-file Range */
+    const gsize big_len = 300u * 1024u;
+    g_autofree guint8 *big_buf = g_malloc(big_len);
+    for (gsize i = 0; i < big_len; i++)
+        big_buf[i] = (guint8)((i * 31u + 17u) & 0xffu);
+    g_autofree char *big_path = g_build_filename(tmp_dir, "big.mp4", NULL);
+    g_assert_true(g_file_set_contents(big_path, (const char *)big_buf, (gssize)big_len, NULL));
+    g_autoptr(GFile) big_file = g_file_new_for_path(big_path);
+    g_autofree char *big_url = cast_server_set_file(srv, big_file, "video/mp4");
+
+    http_fetch(session, big_url, NULL, &r);
+    g_assert_no_error(r.err);
+    g_assert_cmpuint(r.status, ==, 200);
+    bdata = g_bytes_get_data(r.body, &blen);
+    g_assert_cmpuint(blen, ==, big_len);
+    g_assert_true(memcmp(bdata, big_buf, big_len) == 0);
+
+    http_fetch(session, big_url, "bytes=70000-210000", &r);
+    g_assert_no_error(r.err);
+    g_assert_cmpuint(r.status, ==, 206);
+    g_assert_cmpstr(r.content_range, ==, "bytes 70000-210000/307200");
+    bdata = g_bytes_get_data(r.body, &blen);
+    g_assert_cmpuint(blen, ==, 140001u);
+    g_assert_true(memcmp(bdata, big_buf + 70000u, 140001u) == 0);
+
     http_resp_clear(&r);
     cast_server_free(srv);
+    g_unlink(big_path);
     g_unlink(data_path);
     g_rmdir(tmp_dir);
 }

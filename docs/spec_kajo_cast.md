@@ -11,7 +11,8 @@ Reusable, **100% in-process** Google Cast (`CASTV2`) casting subsystem for the K
 1. **Zero Out-of-Process Helpers:** No `ffmpeg`, `ffprobe`, or `avahi-daemon` subprocesses and no temporary media files on disk. Everything runs in-process against dynamically linked native libraries.
 2. **Protocol-Agnostic Public API:** Consumers pass a `KajoCastSource` (`LOCAL_FILE`, `REMOTE_URL`, or `LIVE_STREAM`) to `KajoCastSession`. Wire framing, HTTP streaming, WebVTT extraction, and codec remuxing stay encapsulated in `src/cast/`.
 3. **FFmpeg Isolation for `kajo-web`:** `kajo_cast_core` has zero FFmpeg linkage so future `kajo-web` (`libcef.so`) integration can cast direct `REMOTE_URL` sources without symbol collisions.
-4. **Zero Background Activity:** `libmicrodns` discovery runs in a stoppable worker `GThread` strictly while the Cast popover is mapped (`map` → start, `unmap` → stop). The `libsoup-3.0` HTTP server binds an ephemeral port strictly while a Cast session is active and locks access to a 256-bit random token plus the active receiver's peer IP.
+4. **Zero Background Activity:** `libmicrodns` discovery runs in a stoppable worker `GThread` strictly while the Cast popover is mapped (`map` → start, `unmap` → stop). The `libsoup-3.0` HTTP server listens strictly while a Cast session is active—trying ports **`8090–8099`** in order on non-loopback LAN interfaces (falling back to ephemeral port `0` if busy; always `0` on loopback) so a single firewall rule covers receiver callbacks—and locks access to a 256-bit random token plus the active receiver's peer IP.
+5. **Opt-In Protocol Tracing:** Set `KAJO_CAST_DEBUG=1` to log HTTP server listen URL, incoming requests (`method`, `remote`, `Range`, status), and non-heartbeat `CASTV2` TX/RX JSON messages to `stderr`.
 
 ---
 

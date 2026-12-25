@@ -6,6 +6,12 @@
 
 G_BEGIN_DECLS
 
+/* Fixed LAN HTTP port range tried first for non-loopback binds so a single
+ * firewall rule (e.g. ufw allow 8090:8099/tcp) covers Cast callbacks.
+ * Falls back to ephemeral port 0 if all ports in this range are busy. */
+#define KAJO_CAST_HTTP_PORT_MIN 8090
+#define KAJO_CAST_HTTP_PORT_MAX 8099
+
 typedef struct _CastServer CastServer;
 
 CastServer *cast_server_new(void);

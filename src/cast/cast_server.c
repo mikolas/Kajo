@@ -5,6 +5,13 @@
 
 #define CAST_SERVER_CHUNK_BYTES (64u * 1024u)
 
+static gboolean
+cast_debug_enabled(void)
+{
+    const char *v = g_getenv("KAJO_CAST_DEBUG");
+    return v && v[0] != '\0';
+}
+
 struct _CastServer {
     SoupServer *soup;
     char *bind_ip;
@@ -396,28 +403,31 @@ on_http_request(SoupServer *server G_GNUC_UNUSED,
                 gpointer user_data)
 {
     CastServer *srv = user_data;
+    const char *method = soup_server_message_get_method(msg);
+    const char *remote = soup_server_message_get_remote_host(msg);
+    const char *range_hdr = soup_message_headers_get_one(
+        soup_server_message_get_request_headers(msg), "Range");
     add_cors_headers(msg);
 
     if (!check_peer_allowed(srv, msg)) {
         soup_server_message_set_status(msg, SOUP_STATUS_FORBIDDEN, NULL);
-        return;
+        goto log_out;
     }
 
-    const char *method = soup_server_message_get_method(msg);
     if (g_strcmp0(method, "OPTIONS") == 0) {
         soup_server_message_set_status(msg, SOUP_STATUS_NO_CONTENT, NULL);
-        return;
+        goto log_out;
     }
 
     if (g_strcmp0(method, "GET") != 0 && g_strcmp0(method, "HEAD") != 0) {
         soup_server_message_set_status(msg, SOUP_STATUS_METHOD_NOT_ALLOWED, NULL);
-        return;
+        goto log_out;
     }
 
     const char *rest = NULL;
     if (!parse_token_path(srv, path, &rest)) {
         soup_server_message_set_status(msg, SOUP_STATUS_FORBIDDEN, NULL);
-        return;
+        goto log_out;
     }
 
     if (g_strcmp0(rest, "media") == 0) {
@@ -429,6 +439,15 @@ on_http_request(SoupServer *server G_GNUC_UNUSED,
         serve_subtitle(srv, msg, method, rest + 4);
     } else {
         soup_server_message_set_status(msg, SOUP_STATUS_NOT_FOUND, NULL);
+    }
+
+log_out:
+    if (cast_debug_enabled()) {
+        g_printerr("[kajo-cast] HTTP %s from=%s range=%s -> %u\n",
+                   method ? method : "?",
+                   remote ? remote : "?",
+                   range_hdr ? range_hdr : "-",
+                   soup_server_message_get_status(msg));
     }
 }
 
@@ -470,13 +489,28 @@ cast_server_start(CastServer *srv,
         return FALSE;
     }
 
-    g_autoptr(GSocketAddress) saddr = g_inet_socket_address_new(ia, 0);
     SoupServer *soup = soup_server_new("server-header", "KajoCast", NULL);
     soup_server_add_handler(soup, "/cast", on_http_request, srv, NULL);
 
-    if (!soup_server_listen(soup, saddr, 0, error)) {
-        g_object_unref(soup);
-        return FALSE;
+    gboolean listened = FALSE;
+    gboolean is_loopback = (g_strcmp0(ip, "127.0.0.1") == 0 || g_strcmp0(ip, "::1") == 0);
+    if (!is_loopback) {
+        for (guint16 p = KAJO_CAST_HTTP_PORT_MIN; p <= KAJO_CAST_HTTP_PORT_MAX; p++) {
+            g_autoptr(GSocketAddress) saddr = g_inet_socket_address_new(ia, p);
+            g_autoptr(GError) try_err = NULL;
+            if (soup_server_listen(soup, saddr, 0, &try_err)) {
+                listened = TRUE;
+                break;
+            }
+        }
+    }
+
+    if (!listened) {
+        g_autoptr(GSocketAddress) saddr = g_inet_socket_address_new(ia, 0);
+        if (!soup_server_listen(soup, saddr, 0, error)) {
+            g_object_unref(soup);
+            return FALSE;
+        }
     }
 
     GSList *uris = soup_server_get_uris(soup);
@@ -489,7 +523,7 @@ cast_server_start(CastServer *srv,
         soup_server_disconnect(soup);
         g_object_unref(soup);
         g_set_error(error, G_IO_ERROR, G_IO_ERROR_FAILED,
-                    "Failed to determine ephemeral HTTP port");
+                    "Failed to determine HTTP server port");
         return FALSE;
     }
 
@@ -503,6 +537,12 @@ cast_server_start(CastServer *srv,
     else
         srv->base_url = g_strdup_printf("http://%s:%u/cast/%s", ip, port, srv->token);
     srv->running = TRUE;
+
+    if (cast_debug_enabled()) {
+        g_printerr("[kajo-cast] HTTP listen %s (allowed_peer=%s)\n",
+                   srv->base_url,
+                   srv->allowed_peer_ip ? srv->allowed_peer_ip : "*");
+    }
     return TRUE;
 }
 
