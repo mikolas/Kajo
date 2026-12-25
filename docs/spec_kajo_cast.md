@@ -41,16 +41,19 @@ Reusable, **100% in-process** Google Cast (`CASTV2`) casting subsystem for the K
 
 - **Header Control:** Shared Cast `GtkMenuButton` inserted after `STATS` (label hidden at `col <= KAJO_COL_M`, icon visible at all tiers), shortcut **`C`**, and overflow menu entry `"Cast to Device…"`.
 - **Seamless Local ↔ TV Handoff:** Starting a cast captures `libmpv` position, pauses local playback, connects TLS `:8009`, launches `CC1AD845`, swaps the stage to `KajoCastStageCard`, and loads at the captured offset. Stopping (`STOP CASTING & RESUME HERE` or `DISCONNECT`) captures the Cast position, sends `STOP`, restores the local video stage, seeks `libmpv`, and resumes.
-- **Full Control Routing:** Play/Pause (`Space`/`K`), Seek (`Left`/`Right`/scrubber), Volume/Mute, Queue auto-advance on `idleReason: "FINISHED"`, `SUBS`/`AUDIO` popovers, drag-and-drop external subtitles, `STATS` telemetry OSD, and MPRIS2 all route to the active Cast session.
+- **Full Control Routing:** Play/Pause (`Space`/`K`), Seek (`Left`/`Right` immediate, scrubber drags debounced by **120 ms** with `in_seek_handler` / `in_vol_handler` re-entrancy guards so GTK4 `GtkRange::value-changed` never feedback-loops), Volume/Mute, Queue auto-advance on `idleReason: "FINISHED"`, `SUBS`/`AUDIO` popovers, drag-and-drop external subtitles, `STATS` telemetry OSD, and MPRIS2 all route to the active Cast session.
+- **Pure Position Updates:** Pure `KAJO_CAST_DIRTY_POSITION` ticks call `player_window_refresh_position_ui()` so track popovers are not rebuilt every 250 ms.
 
 ---
 
-## 5. Verification
+## 5. Verification & Known Follow-Ups
 
 - Unit + integration suite: `tests/test_cast.c` (`kajo:cast`), covering:
   - `CASTV2` `CastMessage` protobuf pack/unpack + 4-byte BE framing
   - mDNS TXT record parsing (`fn`, `md`, `id`, `ca`, `rs`)
-  - `CastServer` HTTP `403` token/peer-IP checks, `200`, `206 Range`, `416`, CORS `text/vtt`, and chunked `KajoCastByteStream` streaming
+  - `CastServer` HTTP `403` token/peer-IP checks, `200`, `206 Range`, `416`, CORS `text/vtt`, multi-chunk (`300 KB`) Direct Play + mid-file Range, and chunked `KajoCastByteStream` streaming
   - `kajo_cast_av` SRT/ASS → WebVTT conversion, synthetic WAV (`DIRECT PLAY`) and AC-3/MKV (`AUDIO REMUX` → valid `ftyp` fragmented MP4)
   - End-to-end `KajoCastSession` over loopback `GTlsServerConnection` mock Castv2 receiver (`CONNECT`, `LAUNCH`, `LOAD`, `PAUSE`, `SEEK`, `SET_VOLUME`, `EDIT_TRACKS_INFO`, `FINISHED` EOF, `STOP`)
-- **Not verified automatically:** Live LAN discovery and playback against a physical Google TV Streamer hardware device (requires physical receiver on the user's LAN).
+- **Live Hardware Verified:** Confirmed LAN mDNS discovery, TLS `:8009` control channel, Direct Play MP4 streaming over firewall-allowed TCP `8090–8099`, and debounced seeking on a physical **Google TV Streamer**.
+- **Known Follow-Up (Planned):** Third-party TV Cast receivers (e.g. **LG webOS** TVs advertising `_googlecast._tcp`) can play audio with a black screen when `cast_av_probe.c` sends progressive video codecs (`AV1`, `HEVC`, `VP9`, or 10-bit `H.264`) as `DIRECT PLAY`. Planned fix: receiver-aware codec policy + a `Force H.264 Compatibility` toggle in the Cast popover routing unsupported video through `cast_av_remux.c`.
+- **Firewall Note:** Hosts running an active firewall (e.g. `ufw`) must allow inbound LAN TCP `8090:8099` from the Cast receiver(s) so they can fetch media and WebVTT callbacks.

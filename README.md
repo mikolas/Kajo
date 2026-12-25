@@ -68,7 +68,7 @@ kajo-files --chooser-preview [DIR]         # Preview FileChooser dialog standalo
 ```
 
 ### `kajo-player` (`org.kajo.Player`) — Hardware Video & Audio Player
-Hardware-accelerated `libmpv` + `GtkGLArea` player with subtitle/audio stream selectors, external `.srt`/`.ass` loading, sync delay, chapters, sibling folder queue, fullscreen HUD, and MPRIS2 integration.
+Hardware-accelerated `libmpv` + `GtkGLArea` player with subtitle/audio stream selectors, external `.srt`/`.ass` loading, sync delay, chapters, sibling folder queue, fullscreen HUD, MPRIS2 integration, and built-in **in-process Google Cast** (`CASTV2`, header `CAST` / `C`, Direct Play `206 Range` + FFmpeg audio remux/WebVTT subtitles + seamless local ↔ TV handoff; [Spec](docs/spec_kajo_cast.md)).
 
 ```bash
 kajo-player [FILE_OR_URI...]
@@ -138,6 +138,7 @@ kajo-session [--compositor kajo-comp|niri] [--profile release|debug|asan] \
 | **[`docs/spec_kajo_amiga.md`](docs/spec_kajo_amiga.md)** & **[`docs/kajo_amiga_toolchain.md`](docs/kajo_amiga_toolchain.md)** | `kajo-amiga` IDE/RSP architecture, `exe_dh0`/`exe_adf`/`flat_bin` targets, toolchain guide, [mastering note](docs/spec_kajo_amiga_mastering.md), and [mockup](docs/kajo-amiga-mockup.html). |
 | **[`docs/spec_kajo_mod.md`](docs/spec_kajo_mod.md)** / **[`spec_kajo_web.md`](docs/spec_kajo_web.md)** / **[`spec_kajo_viewer.md`](docs/spec_kajo_viewer.md)** | App specs (plus interactive mockups/storyboards under `docs/`). |
 | **[`docs/spec_kajo_search.md`](docs/spec_kajo_search.md)** | Unified search matcher (`kajo_match`), `kajo-indexd` WAL/FTS5 schema, Launcher `/`, `search.toml`, and `kajo-mod` integration. |
+| **[`docs/spec_kajo_cast.md`](docs/spec_kajo_cast.md)** | Reusable in-process Google Cast (`CASTV2`) subsystem (`src/cast/`), HTTP `8090–8099` range/remux server, WebVTT, and `kajo-player` handoff. |
 | **[`docs/script_widgets.md`](docs/script_widgets.md)** | Custom panel script widget guide for `kajo`. |
 | **[`DEVELOPMENT.md`](DEVELOPMENT.md)** / **[`ROADMAP.md`](ROADMAP.md)** / **[`HARDWARE_FINDINGS.md`](HARDWARE_FINDINGS.md)** | Build/test handbook, roadmap, and 2-in-1 sensor/EC register notes. |
 
@@ -151,6 +152,7 @@ sudo pacman -S --needed gtk4 gtksourceview5 gtk4-layer-shell wayland wayland-pro
     libdrm seatd libdisplay-info libliftoff lcms2 pixman mesa vulkan-headers glslang hwdata \
     libxcb xcb-util-wm xcb-util-renderutil xcb-util-errors \
     xorg-xwayland json-glib glib2 libpulse pam poppler-glib libarchive mpv sqlite \
+    libsoup3 libmicrodns protobuf-c ffmpeg \
     libgcrypt libsidplayfp libgme libopenmpt libxmp gvfs gvfs-smb udisks2 \
     blueprint-compiler meson ninja cmake \
     tree-sitter tree-sitter-c tree-sitter-bash tree-sitter-javascript tree-sitter-lua tree-sitter-rust

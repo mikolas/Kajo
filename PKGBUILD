@@ -20,6 +20,10 @@ depends=(
     'poppler-glib'
     'libarchive'
     'mpv'
+    'libsoup3'
+    'libmicrodns'
+    'protobuf-c'
+    'ffmpeg'
     # kajo-ide tree-sitter engine. The first six are in the official/CachyOS
     # repositories, the rest are AUR packages (install with an AUR helper).
     # Each grammar is optional at build time; a missing one only disables

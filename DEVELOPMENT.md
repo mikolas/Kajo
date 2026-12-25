@@ -6,7 +6,7 @@ This document provides technical guidelines, architecture maps, testing workflow
 
 ## 1. Architecture & Source File Map
 
-The codebase is written in standard C17 (`-std=c17`, plus C++20 `-std=c++20` for `src/mod/mod_backend_sid.cpp` and `src/web_cef/`) using `wlroots-0.20`, `wayland-server`, `wayland-client`, `talloc`, `libinput`, `libpcre2-8`, `xkbcommon`, `cairo`, `pangocairo`, `libpng`, GTK4, `gtksourceview-5`, `gtk4-layer-shell-0` (including `gtk4-session-lock`), `json-glib-1.0`, `gio-2.0`, `libmpv`, `sqlite3`, `libgcrypt`, `adflib` (system or CMake wrap), `libuade`, `bencodetools`, `libsidplayfp`, `libstilview`, `libgme`, `libopenmpt`, `libxmp`, `libpulse`, `libpulse-mainloop-glib`, `libpam`, `poppler-glib`, `libarchive` (plus optional `glycin-2`, `glycin-gtk4-2`, `librsvg-2.0`, `libexif` for `kajo-viewer`, and optional `libelf`/`libdw` `elfutils` for `kajo-amiga`), and the Chromium Embedded Framework (`CEF`, Alloy Views) for `kajo-web`.
+The codebase is written in standard C17 (`-std=c17`, plus C++20 `-std=c++20` for `src/mod/mod_backend_sid.cpp` and `src/web_cef/`) using `wlroots-0.20`, `wayland-server`, `wayland-client`, `talloc`, `libinput`, `libpcre2-8`, `xkbcommon`, `cairo`, `pangocairo`, `libpng`, GTK4, `gtksourceview-5`, `gtk4-layer-shell-0` (including `gtk4-session-lock`), `json-glib-1.0`, `gio-2.0`, `libsoup-3.0`, `microdns`, `libprotobuf-c` (`protoc-c`), `libavformat`/`libavcodec`/`libavutil`/`libswresample`/`libswscale`, `libmpv`, `sqlite3`, `libgcrypt`, `adflib` (system or CMake wrap), `libuade`, `bencodetools`, `libsidplayfp`, `libstilview`, `libgme`, `libopenmpt`, `libxmp`, `libpulse`, `libpulse-mainloop-glib`, `libpam`, `poppler-glib`, `libarchive` (plus optional `glycin-2`, `glycin-gtk4-2`, `librsvg-2.0`, `libexif` for `kajo-viewer`, and optional `libelf`/`libdw` `elfutils` for `kajo-amiga`), and the Chromium Embedded Framework (`CEF`, Alloy Views) for `kajo-web`.
 
 ```
 src/
@@ -25,6 +25,17 @@ src/
 ├── dbus_helpers.h/c                Shared GDBus helpers (NetworkManager, BlueZ, UPower)
 ├── audio/
 │   └── pa_conn.h/c                 Shared PulseAudio/PipeWire connection + 2s auto-reconnect (volume, control-center, media, settings audio)
+├── cast/                           Reusable in-process Google Cast (CASTV2) libraries (docs/spec_kajo_cast.md)
+│   ├── kajo_cast_source.h/c        KajoCastSource, KajoCastMediaProvider hook & bounded 1 MB KajoCastByteStream
+│   ├── kajo_cast_discovery.h/c     Map-gated libmicrodns _googlecast._tcp.local scanner & TXT parser
+│   ├── cast_server.h/c             libsoup-3.0 HTTP server (ports 8090–8099, 256-bit token, peer lock, 206 Range, CORS VTT)
+│   ├── castv2_channel.h/c          GTlsClientConnection :8009, protobuf-c framing, 5s heartbeat, CC1AD845 JSON & graceful STOP
+│   ├── kajo_cast_session.h/c       Protocol-agnostic session FSM, 250ms position interpolation & remux-restart seeking
+│   ├── kajo_cast_av.h              Public header for the FFmpeg-backed kajo_cast_av media provider
+│   ├── cast_av_probe.c             libavformat stream probe & DIRECT / REMUX_AUDIO / TRANSCODE classifier
+│   ├── cast_av_vtt.c               In-RAM SRT/ASS/SSA/VTT & embedded text subtitle -> WebVTT converter
+│   ├── cast_av_remux.c             Custom 64 KB AVIOContext fMP4 writer (zero-copy video + AAC / libx264 fallback)
+│   └── kajo_cast_ui.h/c            Shared Aero + Metro header CAST button, device picker popover & stage overlay card
 ├── common/
 │   ├── kajo_match.h/c              Shared UTF-8 casefolded substring, multi-token, glob & fuzzy matcher
 │   ├── kajo_search_db.h/c          SQLite WAL/FTS5 readonly search reader & $XDG_RUNTIME_DIR/kajo-index.sock client
@@ -209,6 +220,7 @@ src/
 │   ├── main.c                      kajo-player standalone entry point (org.kajo.Player)
 │   ├── player_window.h/c           Main window, fullscreen overlay HUD & playback controls
 │   ├── player_popovers.c           Subtitle, audio track, speed & chapter popovers (player_window_private.h)
+│   ├── player_cast.h/c             KajoPlayerWindow <-> KajoCastSession bridge (local <-> TV handoff, track/MPRIS routing)
 │   ├── player_mpv.h/c              libmpv + GtkGLArea OpenGL/EGL engine, track/chapter/telemetry parser
 │   ├── player_queue.h/c            Sibling folder media scanner, KajoMediaTrack & queue drawer
 │   └── player_mpris.h/c            MPRIS2 D-Bus server (org.mpris.MediaPlayer2.kajo_player)
@@ -347,6 +359,7 @@ tests/
 ├── test_files_model.c              KajoFileItem formatting, sorting, filtering & async file op tests
 ├── test_portals.c                  Settings & FileChooser D-Bus portal backend tests + external GTK/Qt theme backup/revert tests
 ├── test_player_queue.c             KajoPlayer time/size formatting, media detection & mpv track label tests
+├── test_cast.c                     Castv2 framing, TXT parse, HTTP Range/CORS/stream, WebVTT, fMP4 remux & mock TLS tests
 ├── test_ide_fsm.c                  Kajo IDE 10-state modal FSM, Nordic text objects & chord tests
 ├── test_dap_client.c               DAP client against tests/mock_dap_adapter.py + launch resolution
 ├── mock_dap_adapter.py             Scripted debug adapter used by the DAP tests
@@ -458,6 +471,7 @@ systemctl --user restart xdg-desktop-portal
 | `files-model` | `test-files-model` | `KajoFileItem` formatting, sorting and filtering, async file operations (non-clobbering move, cancellation), Wayland Drag-and-Drop validation and same-fs move / cross-fs copy / Trash action logic (`files_dnd.c`), breadcrumb chain and selection restore, clipboard parsing and 4 MB cap, executable toggle, `archive://` URI round-trip and path normalizer, archive listing/extraction/compression hardening (symlinked destination, hardlinks, `..`/absolute entries, modes, preview cache), disk-image classification and UDisks2 reply helpers. |
 | `portals` | `test-portals` | `org.freedesktop.impl.portal.Settings` (`ReadAll`, `Read`, `NotFound`, `SettingChanged` over private `GTestDBus`), `org.freedesktop.impl.portal.FileChooser` (`OpenFile`, `SaveFile`, `SaveFiles`, `Request.Close()`, glob/MIME filters, non-clobbering target URIs), and external GTK/Qt theme export (pre-Kajo backup snapshot, accent update, partial disable, bit-exact full revert). |
 | `player-queue` | `test-player-queue` | `kajo-player` time/size formatting, sibling-folder media detection and mpv track-label helpers. |
+| `cast` | `test-cast` | `CASTV2` protobuf framing, mDNS TXT parsing, `CastServer` HTTP auth/Range/416/CORS WebVTT/multi-chunk/stream, SRT/ASS→WebVTT, synthetic WAV & AC-3/MKV fMP4 remux, and mock `GTlsServerConnection` receiver end-to-end session test. |
 | `mod-router` | `test-mod-router` | `kajo-mod` 5-tier format router (`UADE` vs `libsidplayfp` vs `libgme` vs `libopenmpt` vs `libxmp`), Amiga companion (`smpl.*`, `.ins`) & `.nfo` filtering, ProTracker sample header parsing, `libarchive` bundle extraction, and live non-zero PCM synthesis. |
 | `kajo-match` | `test-kajo-match` | Shared `kajo_match` UTF-8 casefolding/diacritics, multi-token matching, glob wildcards, and ranked fuzzy scoring. |
 | `search-db` | `test-search-db` | SQLite WAL/FTS5 (`fts_docs` + `fts_trigram`) ranking, qualifiers (`ext:`, `in:`, `artist:`, `chip:`), `ON DELETE CASCADE` trigger cleanup, idempotent `register_root`, and live `kajo-indexd` `inotify` + Unix socket IPC tests. |
