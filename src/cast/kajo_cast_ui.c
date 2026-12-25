@@ -25,6 +25,7 @@ struct _KajoCastUi {
     GtkWidget *devices_listbox;
 
     gboolean suppress_vol_signal;
+    gboolean in_vol_handler;
     gboolean is_active;
 };
 
@@ -200,13 +201,15 @@ static void
 on_vol_value_changed(GtkRange *range, gpointer user_data)
 {
     KajoCastUi *ui = user_data;
-    if (!ui || ui->detached || ui->suppress_vol_signal)
+    if (!ui || ui->detached || ui->suppress_vol_signal || ui->in_vol_handler)
         return;
+    ui->in_vol_handler = TRUE;
     double pct = gtk_range_get_value(range);
     g_autofree char *lbl = g_strdup_printf("%d%%", (int)round(pct));
     gtk_label_set_text(GTK_LABEL(ui->vol_pct_lbl), lbl);
     if (ui->cbs.on_volume_changed)
         ui->cbs.on_volume_changed(pct / 100.0, ui->user_data);
+    ui->in_vol_handler = FALSE;
 }
 
 KajoCastUi *
@@ -448,12 +451,14 @@ kajo_cast_ui_update_state(KajoCastUi *ui, const KajoCastState *state)
                            state->device_name ? state->device_name : "Cast Receiver");
         gtk_label_set_text(GTK_LABEL(ui->active_state_lbl), conn_state_text(state->conn_state));
 
-        ui->suppress_vol_signal = TRUE;
-        double pct = CLAMP(state->volume * 100.0, 0.0, 100.0);
-        gtk_range_set_value(GTK_RANGE(ui->vol_scale), pct);
-        g_autofree char *vl = g_strdup_printf("%d%%", (int)round(pct));
-        gtk_label_set_text(GTK_LABEL(ui->vol_pct_lbl), vl);
-        ui->suppress_vol_signal = FALSE;
+        if (!ui->in_vol_handler) {
+            ui->suppress_vol_signal = TRUE;
+            double pct = CLAMP(state->volume * 100.0, 0.0, 100.0);
+            gtk_range_set_value(GTK_RANGE(ui->vol_scale), pct);
+            g_autofree char *vl = g_strdup_printf("%d%%", (int)round(pct));
+            gtk_label_set_text(GTK_LABEL(ui->vol_pct_lbl), vl);
+            ui->suppress_vol_signal = FALSE;
+        }
     }
 }
 

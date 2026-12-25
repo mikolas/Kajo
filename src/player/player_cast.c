@@ -189,7 +189,10 @@ on_cast_state_changed(const KajoCastState *state,
         pc->win->muted = state->muted;
     }
 
-    player_window_refresh_playback_ui(pc->win);
+    if (dirty == KAJO_CAST_DIRTY_POSITION)
+        player_window_refresh_position_ui(pc->win);
+    else
+        player_window_refresh_playback_ui(pc->win);
 }
 
 KajoPlayerCast *

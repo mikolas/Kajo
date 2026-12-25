@@ -240,6 +240,43 @@ player_window_refresh_playback_ui(KajoPlayerWindow *self)
     sync_mpris_state(self);
 }
 
+void
+player_window_refresh_position_ui(KajoPlayerWindow *self)
+{
+    if (!self || self->template_disposed)
+        return;
+    update_transport_position_ui(self);
+    sync_mpris_state(self);
+}
+
+static void
+cancel_pending_cast_seek(KajoPlayerWindow *self)
+{
+    if (self->cast_seek_timer_id > 0) {
+        g_source_remove(self->cast_seek_timer_id);
+        self->cast_seek_timer_id = 0;
+    }
+}
+
+static void
+set_seek_scale_range_if_changed(KajoPlayerWindow *self, double dur_sec)
+{
+    if (fabs(dur_sec - self->last_seek_range_sec) > 0.01) {
+        self->last_seek_range_sec = dur_sec;
+        gtk_range_set_range(GTK_RANGE(self->seek_scale), 0.0, dur_sec);
+    }
+}
+
+static gboolean
+on_cast_seek_debounce(gpointer user_data)
+{
+    KajoPlayerWindow *self = user_data;
+    self->cast_seek_timer_id = 0;
+    if (!self->template_disposed && player_cast_is_active(self->cast))
+        player_cast_seek_absolute_usec(self->cast, self->pending_cast_seek_usec);
+    return G_SOURCE_REMOVE;
+}
+
 static void
 update_stream_badge(KajoPlayerWindow *self)
 {
@@ -318,10 +355,11 @@ update_transport_position_ui(KajoPlayerWindow *self)
         gtk_label_set_text(GTK_LABEL(self->time_elapsed_lbl), pos_str);
     }
 
-    if (dur_us > 0) {
+    if (dur_us > 0 && !self->in_seek_handler && self->cast_seek_timer_id == 0) {
         double dur_sec = (double)dur_us / 1000000.0;
         double pos_sec = (double)pos_us / 1000000.0;
         self->suppress_seek_signal = TRUE;
+        set_seek_scale_range_if_changed(self, dur_sec);
         gtk_range_set_value(GTK_RANGE(self->seek_scale), CLAMP(pos_sec, 0.0, dur_sec));
         self->suppress_seek_signal = FALSE;
     }
@@ -346,23 +384,27 @@ update_transport_ui(KajoPlayerWindow *self)
         gtk_label_set_text(GTK_LABEL(self->time_elapsed_lbl), pos_str);
         gtk_label_set_text(GTK_LABEL(self->time_total_lbl), dur_str);
 
-        self->suppress_seek_signal = TRUE;
-        if (dur_us > 0) {
-            double dur_sec = (double)dur_us / 1000000.0;
-            double pos_sec = (double)pos_us / 1000000.0;
-            gtk_range_set_range(GTK_RANGE(self->seek_scale), 0.0, dur_sec);
-            gtk_range_set_value(GTK_RANGE(self->seek_scale), CLAMP(pos_sec, 0.0, dur_sec));
-        } else {
-            gtk_range_set_range(GTK_RANGE(self->seek_scale), 0.0, 100.0);
-            gtk_range_set_value(GTK_RANGE(self->seek_scale), 0.0);
+        if (!self->in_seek_handler && self->cast_seek_timer_id == 0) {
+            self->suppress_seek_signal = TRUE;
+            if (dur_us > 0) {
+                double dur_sec = (double)dur_us / 1000000.0;
+                double pos_sec = (double)pos_us / 1000000.0;
+                set_seek_scale_range_if_changed(self, dur_sec);
+                gtk_range_set_value(GTK_RANGE(self->seek_scale), CLAMP(pos_sec, 0.0, dur_sec));
+            } else {
+                set_seek_scale_range_if_changed(self, 100.0);
+                gtk_range_set_value(GTK_RANGE(self->seek_scale), 0.0);
+            }
+            self->suppress_seek_signal = FALSE;
         }
-        self->suppress_seek_signal = FALSE;
 
-        self->suppress_vol_signal = TRUE;
-        gtk_range_set_value(GTK_RANGE(self->volume_scale), self->volume * 100.0);
-        g_autofree char *pct = g_strdup_printf("%d%%", (int)round(self->volume * 100.0));
-        gtk_label_set_text(GTK_LABEL(self->volume_pct_lbl), pct);
-        self->suppress_vol_signal = FALSE;
+        if (!self->in_vol_handler) {
+            self->suppress_vol_signal = TRUE;
+            gtk_range_set_value(GTK_RANGE(self->volume_scale), self->volume * 100.0);
+            g_autofree char *pct = g_strdup_printf("%d%%", (int)round(self->volume * 100.0));
+            gtk_label_set_text(GTK_LABEL(self->volume_pct_lbl), pct);
+            self->suppress_vol_signal = FALSE;
+        }
 
         if (self->toast_message) {
             gtk_label_set_text(GTK_LABEL(self->transport_status_lbl), self->toast_message);
@@ -403,17 +445,19 @@ update_transport_ui(KajoPlayerWindow *self)
     gtk_label_set_text(GTK_LABEL(self->time_elapsed_lbl), pos_str);
     gtk_label_set_text(GTK_LABEL(self->time_total_lbl), dur_str);
 
-    self->suppress_seek_signal = TRUE;
-    if (st->duration_usec > 0) {
-        double dur_sec = (double)st->duration_usec / 1000000.0;
-        double pos_sec = (double)st->position_usec / 1000000.0;
-        gtk_range_set_range(GTK_RANGE(self->seek_scale), 0.0, dur_sec);
-        gtk_range_set_value(GTK_RANGE(self->seek_scale), CLAMP(pos_sec, 0.0, dur_sec));
-    } else {
-        gtk_range_set_range(GTK_RANGE(self->seek_scale), 0.0, 100.0);
-        gtk_range_set_value(GTK_RANGE(self->seek_scale), 0.0);
+    if (!self->in_seek_handler && self->cast_seek_timer_id == 0) {
+        self->suppress_seek_signal = TRUE;
+        if (st->duration_usec > 0) {
+            double dur_sec = (double)st->duration_usec / 1000000.0;
+            double pos_sec = (double)st->position_usec / 1000000.0;
+            set_seek_scale_range_if_changed(self, dur_sec);
+            gtk_range_set_value(GTK_RANGE(self->seek_scale), CLAMP(pos_sec, 0.0, dur_sec));
+        } else {
+            set_seek_scale_range_if_changed(self, 100.0);
+            gtk_range_set_value(GTK_RANGE(self->seek_scale), 0.0);
+        }
+        self->suppress_seek_signal = FALSE;
     }
-    self->suppress_seek_signal = FALSE;
 
     if (self->toast_message) {
         gtk_label_set_text(GTK_LABEL(self->transport_status_lbl), self->toast_message);
@@ -529,6 +573,7 @@ on_queue_track_selected(const KajoMediaTrack *track,
 {
     KajoPlayerWindow *self = user_data;
 
+    cancel_pending_cast_seek(self);
     self->last_eof_reached = FALSE;
     self->last_mpris_duration_usec = -1;
     self->last_tracks_hash = 0;
@@ -830,15 +875,19 @@ static void
 on_seek_scale_value_changed(GtkRange *range, gpointer user_data)
 {
     KajoPlayerWindow *self = user_data;
-    if (self->suppress_seek_signal)
+    if (self->suppress_seek_signal || self->in_seek_handler)
         return;
 
+    self->in_seek_handler = TRUE;
     double sec = gtk_range_get_value(range);
     gint64 target_us = (gint64)(sec * 1000000.0);
-    if (player_cast_is_active(self->cast))
-        player_cast_seek_absolute_usec(self->cast, target_us);
-    else
+    if (player_cast_is_active(self->cast)) {
+        self->pending_cast_seek_usec = target_us;
+        cancel_pending_cast_seek(self);
+        self->cast_seek_timer_id = g_timeout_add(120, on_cast_seek_debounce, self);
+    } else {
         kajo_player_mpv_seek_absolute_usec(self->mpv, target_us);
+    }
 
     self->last_elapsed_sec = MAX(0, target_us) / G_USEC_PER_SEC;
     g_autofree char *pos_str = kajo_player_format_time(target_us);
@@ -846,20 +895,23 @@ on_seek_scale_value_changed(GtkRange *range, gpointer user_data)
 
     if (self->is_fullscreen)
         schedule_hud_hide(self, 2500);
+    self->in_seek_handler = FALSE;
 }
 
 static void
 on_volume_scale_value_changed(GtkRange *range, gpointer user_data)
 {
     KajoPlayerWindow *self = user_data;
-    if (self->suppress_vol_signal)
+    if (self->suppress_vol_signal || self->in_vol_handler)
         return;
 
+    self->in_vol_handler = TRUE;
     double pct = gtk_range_get_value(range);
     set_volume_level(self, pct / 100.0);
 
     if (self->is_fullscreen)
         schedule_hud_hide(self, 2500);
+    self->in_vol_handler = FALSE;
 }
 
 static void
@@ -1417,6 +1469,7 @@ kajo_player_window_dispose(GObject *object)
     /* Phase 1: detach responsive controller, cancel timers, stop MPRIS, and detach
      * subviews while template widgets are still alive. */
     g_clear_pointer(&self->resp, kajo_responsive_detach);
+    cancel_pending_cast_seek(self);
     if (self->hud_hide_timer_id > 0) {
         g_source_remove(self->hud_hide_timer_id);
         self->hud_hide_timer_id = 0;
@@ -1621,6 +1674,7 @@ kajo_player_window_init(KajoPlayerWindow *self)
                             player_cast_get_stage_widget(self->cast));
 
     /* Configure Scrubber & Volume Scales */
+    self->last_seek_range_sec = 100.0;
     gtk_range_set_range(GTK_RANGE(self->seek_scale), 0.0, 100.0);
     gtk_range_set_value(GTK_RANGE(self->seek_scale), 0.0);
 
