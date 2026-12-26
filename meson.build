@@ -69,6 +69,16 @@ glycin_gtk4_dep = dependency('glycin-gtk4-2', required: false)
 rsvg_dep = dependency('librsvg-2.0', required: false)
 exif_dep = dependency('libexif', required: false)
 
+soup_dep = dependency('libsoup-3.0')
+microdns_dep = dependency('microdns')
+protobuf_c_dep = dependency('libprotobuf-c')
+protoc_c = find_program('protoc-c', required: true)
+avformat_dep = dependency('libavformat')
+avcodec_dep = dependency('libavcodec')
+avutil_dep = dependency('libavutil')
+swresample_dep = dependency('libswresample')
+swscale_dep = dependency('libswscale')
+
 cpp = meson.get_compiler('cpp')
 dl_dep = cc.find_library('dl', required: true)
 threads_dep = dependency('threads')
@@ -493,10 +503,75 @@ install_data(
   install_dir: get_option('datadir') / 'applications',
 )
 
+cast_channel_proto = custom_target(
+  'cast-channel-proto',
+  input: files('protocol/cast_channel.proto'),
+  output: ['cast_channel.pb-c.c', 'cast_channel.pb-c.h'],
+  command: [
+    protoc_c,
+    '--proto_path=' + (meson.current_source_dir() / 'protocol'),
+    '--c_out=@OUTDIR@',
+    '@PLAINNAME@',
+  ],
+)
+
+kajo_cast_proto = static_library(
+  'kajo-cast-proto',
+  cast_channel_proto,
+  c_args: ['-w'],
+  dependencies: [protobuf_c_dep],
+)
+
+kajo_cast_core_lib = static_library(
+  'kajo-cast-core',
+  files(
+    'src/cast/kajo_cast_source.c',
+    'src/cast/kajo_cast_discovery.c',
+    'src/cast/cast_server.c',
+    'src/cast/castv2_channel.c',
+    'src/cast/kajo_cast_session.c',
+  ),
+  cast_channel_proto[1],
+  dependencies: [gio_dep, gio_unix_dep, json_glib_dep, soup_dep, microdns_dep, protobuf_c_dep, threads_dep, m_dep],
+  link_with: kajo_cast_proto,
+)
+kajo_cast_core_dep = declare_dependency(
+  link_with: [kajo_cast_core_lib, kajo_cast_proto],
+  sources: cast_channel_proto[1],
+  dependencies: [gio_dep, gio_unix_dep, json_glib_dep, soup_dep, microdns_dep, protobuf_c_dep, threads_dep, m_dep],
+)
+
+kajo_cast_av_lib = static_library(
+  'kajo-cast-av',
+  files(
+    'src/cast/cast_av_probe.c',
+    'src/cast/cast_av_vtt.c',
+    'src/cast/cast_av_remux.c',
+  ),
+  dependencies: [kajo_cast_core_dep, avformat_dep, avcodec_dep, avutil_dep, swresample_dep, swscale_dep, m_dep],
+)
+kajo_cast_av_dep = declare_dependency(
+  link_with: kajo_cast_av_lib,
+  dependencies: [kajo_cast_core_dep, avformat_dep, avcodec_dep, avutil_dep, swresample_dep, swscale_dep, m_dep],
+)
+
+kajo_cast_ui_lib = static_library(
+  'kajo-cast-ui',
+  files(
+    'src/cast/kajo_cast_ui.c',
+  ),
+  dependencies: [gtk4_dep, kajo_cast_core_dep],
+)
+kajo_cast_ui_dep = declare_dependency(
+  link_with: kajo_cast_ui_lib,
+  dependencies: [gtk4_dep, kajo_cast_core_dep],
+)
+
 player_sources = files(
   'src/player/main.c',
   'src/player/player_window.c',
   'src/player/player_popovers.c',
+  'src/player/player_cast.c',
   'src/player/player_mpv.c',
   'src/player/player_queue.c',
   'src/player/player_mpris.c',
@@ -516,6 +591,8 @@ executable(
     egl_dep,
     glesv2_dep,
     m_dep,
+    kajo_cast_ui_dep,
+    kajo_cast_av_dep,
   ],
   link_with: kajo_core,
   install: true,
@@ -1243,6 +1320,14 @@ test_player_queue_exe = executable(
 )
 test('player-queue', test_player_queue_exe)
 
+test_cast_exe = executable(
+  'test-cast',
+  files('tests/test_cast.c'),
+  dependencies: [kajo_cast_core_dep, kajo_cast_av_dep],
+  build_by_default: false,
+)
+test('cast', test_cast_exe, timeout: 60)
+
 test_niri_exe = executable(
   'test-niri',
   files('tests/test_niri.c', 'src/compositor/niri.c', 'src/compositor/kajo_comp_ipc.c'),
@@ -1580,6 +1665,7 @@ test_window_lifecycle_exe = executable(
     'src/comp/core/comp_spring.c',
     'src/player/player_window.c',
     'src/player/player_popovers.c',
+    'src/player/player_cast.c',
     'src/player/player_mpv.c',
     'src/player/player_queue.c',
     'src/player/player_mpris.c',
@@ -1603,7 +1689,7 @@ test_window_lifecycle_exe = executable(
   ),
   shell_resources,
   c_args: viewer_c_args,
-  dependencies: viewer_deps + [gtk4_wayland_dep, mpv_dep, egl_dep, glesv2_dep],
+  dependencies: viewer_deps + [gtk4_wayland_dep, mpv_dep, egl_dep, glesv2_dep, kajo_cast_ui_dep, kajo_cast_av_dep],
   link_with: kajo_core,
   build_by_default: false,
 )

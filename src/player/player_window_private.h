@@ -15,6 +15,8 @@
 
 G_BEGIN_DECLS
 
+typedef struct _KajoPlayerCast KajoPlayerCast;
+
 struct _KajoPlayerWindow {
     GtkApplicationWindow parent_instance;
 
@@ -128,6 +130,7 @@ struct _KajoPlayerWindow {
     KajoPlayerMpv *mpv;
     KajoPlayerQueue *queue;
     KajoPlayerMpris *mpris;
+    KajoPlayerCast *cast;
 
     double volume;
     gboolean muted;
@@ -159,6 +162,11 @@ struct _KajoPlayerWindow {
 
     gboolean suppress_seek_signal;
     gboolean suppress_vol_signal;
+    gboolean in_seek_handler;
+    gboolean in_vol_handler;
+    double last_seek_range_sec;
+    guint cast_seek_timer_id;
+    gint64 pending_cast_seek_usec;
     gboolean suppress_track_select;
     gboolean suppress_chapter_select;
 
@@ -171,6 +179,8 @@ struct _KajoPlayerWindow {
 
 /* Shared helpers defined in player_window.c */
 void          player_window_show_status_toast(KajoPlayerWindow *self, const char *msg);
+void          player_window_refresh_playback_ui(KajoPlayerWindow *self);
+void          player_window_refresh_position_ui(KajoPlayerWindow *self);
 GCancellable *player_window_reset_file_dialog_cancellable(KajoPlayerWindow *self);
 
 /* Popovers, chapters & stats HUD (defined in player_popovers.c) */

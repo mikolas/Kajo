@@ -1181,3 +1181,74 @@ dropdown listview row:selected {
     margin: 0 1px;
 }
 
+/* ═══════════════════════════════════════════════ */
+/* ─── Shared Cast Device Picker & Stage Card ─── */
+/* ═══════════════════════════════════════════════ */
+
+popover.cast-popover > contents {
+    background: none;
+    background-image: none;
+    background-color: transparent;
+    border: none;
+    border-radius: 0px;
+    padding: 0;
+}
+
+.cast-active-box {
+    background-color: @metro-surface-2;
+    border-bottom: 1px solid @metro-border;
+    padding: 8px 10px;
+}
+
+.cast-active-title {
+    color: @metro-telemetry;
+    font-weight: 700;
+    font-size: 12px;
+}
+
+button.cast-disconnect-btn {
+    border-color: @metro-urgent-border;
+    color: @metro-urgent-text;
+}
+
+button.cast-disconnect-btn:hover {
+    background: none;
+    background-image: none;
+    background-color: @metro-urgent-bg;
+    border-color: @metro-urgent;
+    color: @metro-fg-primary;
+}
+
+.cast-device-list row {
+    border-radius: 0px;
+    border-bottom: 1px solid @metro-border-subtle;
+}
+
+.cast-device-list row:hover {
+    background-color: @metro-surface-hover;
+}
+
+.cast-stage-card {
+    background-color: @metro-surface-1;
+    border: 1px solid @metro-accent;
+    border-radius: 0px;
+    padding: 28px 36px;
+    min-width: 320px;
+}
+
+.cast-stage-icon {
+    color: @metro-telemetry;
+}
+
+.cast-stage-title {
+    color: @metro-fg-primary;
+    font-size: 15px;
+    font-weight: 700;
+}
+
+.cast-mode-badge {
+    border-color: @metro-telemetry;
+    color: @metro-telemetry;
+}
+
+
