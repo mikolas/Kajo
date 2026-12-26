@@ -35,6 +35,21 @@ Reusable, **100% in-process** Google Cast (`CASTV2`) casting subsystem for the K
 - **Seeking on Remux / Transcode:** Restarts the in-process worker at `av_seek_frame(..., AVSEEK_FLAG_BACKWARD)` and records `base_offset_usec`, so the scrubber and MPRIS position always reflect the true media timestamp.
 - **Subtitles (WebVTT + CORS):** External `.srt`/`.ass`/`.ssa`/`.vtt` and embedded text subtitle streams (`SUBRIP`, `ASS`, `SSA`, `MOV_TEXT`, `WEBVTT`, `TEXT`) are converted to WebVTT `GBytes` in RAM and served with `Content-Type: text/vtt; charset=utf-8` and `Access-Control-Allow-Origin: *`. Live track switching uses `EDIT_TRACKS_INFO`.
 
+### 3.1 Network & Firewall Requirements
+
+| Direction | Protocol / Port | Purpose |
+| :--- | :--- | :--- |
+| LAN Multicast | UDP `5353` (`224.0.0.251`) | On-demand `_googlecast._tcp.local` mDNS discovery while Cast popover is open. |
+| Outbound | TCP `8009` | `CASTV2` TLS control channel (self-signed receiver certificate accepted on LAN). |
+| Inbound (LAN) | TCP `8090–8099` *(fallback `0`)* | Receiver HTTP `GET`/`HEAD` callbacks for `/cast/<token>/media` and `/cast/<token>/sub/<id>.vtt`. |
+
+- Sender and receiver must share the same LAN subnet (AP isolation / VLAN filtering breaks mDNS and HTTP callbacks).
+- On hosts with an active firewall (e.g. `ufw`), allow inbound LAN traffic to the Cast HTTP port range using your subnet CIDR:
+  ```bash
+  sudo ufw allow from 192.168.1.0/24 to any port 8090:8099 proto tcp
+  ```
+- Each HTTP session remains locked to both a 256-bit random URL token and the active Cast receiver's peer IP (`403 Forbidden` otherwise).
+
 ---
 
 ## 4. `kajo-player` Integration (`src/player/player_cast.{c,h}`)

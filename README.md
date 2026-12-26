@@ -70,6 +70,10 @@ kajo-files --chooser-preview [DIR]         # Preview FileChooser dialog standalo
 ### `kajo-player` (`org.kajo.Player`) — Hardware Video & Audio Player
 Hardware-accelerated `libmpv` + `GtkGLArea` player with subtitle/audio stream selectors, external `.srt`/`.ass` loading, sync delay, chapters, sibling folder queue, fullscreen HUD, MPRIS2 integration, and built-in **in-process Google Cast** (`CASTV2`, header `CAST` / `C`, Direct Play `206 Range` + FFmpeg audio remux/WebVTT subtitles + seamless local ↔ TV handoff; [Spec](docs/spec_kajo_cast.md)).
 
+- **Google Cast Streaming & Requirements:** Runs 100% in-process against the Default Media Receiver (`CC1AD845`) with no external daemons or subprocesses (`libmicrodns`, `libsoup-3.0`, `libprotobuf-c`, `libav*`).
+  - **Delivery modes:** `DIRECT PLAY` (`MP4`/`MOV`/`MKV`/`WebM`/`MP3`/`FLAC`/`Ogg`/`WAV` with `H.264`/`HEVC`/`VP9`/`AV1` + `AAC`/`MP3`/`Opus`/`FLAC`/`Vorbis`/`PCM`, `206 Range`), `AUDIO REMUX` (zero-copy video + 48 kHz AAC fMP4 for `DTS`/`TrueHD`/`AC-3`), `TRANSCODE` fallback (`libx264` + AAC fMP4), and in-RAM `.srt`/`.ass`/MKV → CORS WebVTT subtitles.
+  - **Network & firewall:** Same LAN subnet as the receiver; UDP `5353` multicast (`224.0.0.251`) for mDNS discovery, outbound TCP `8009` (`CASTV2` TLS), and inbound LAN TCP `8090–8099` allowed in any host firewall (e.g. `sudo ufw allow from 192.168.1.0/24 to any port 8090:8099 proto tcp`).
+
 ```bash
 kajo-player [FILE_OR_URI...]
 ```
