@@ -31,9 +31,21 @@ struct _KajoCastSession {
     KajoCastConnState conn_state;
     KajoCastPlayerState player_state;
     KajoCastDeliveryMode delivery_mode;
+    KajoCastProfileOverride profile_override;
+    KajoCastProfileCaps active_caps;
     char *content_type;
+    char *delivery_reason;
+    char *status_notice;
     char *idle_reason;
     char *error_message;
+
+    gboolean source_has_video;
+    int reported_video_width;
+    int reported_video_height;
+    gboolean fallback_attempted;
+    gboolean force_transcode_once;
+    guint blackscreen_timeout_ms;
+    guint blackscreen_timer_id;
 
     GPtrArray *tracks; /* ElementType: KajoCastTrack* */
     int active_sub_id;
@@ -58,10 +70,14 @@ sync_public_state(KajoCastSession *self)
     self->public_state.conn_state = self->conn_state;
     self->public_state.player_state = self->player_state;
     self->public_state.delivery_mode = self->delivery_mode;
+    self->public_state.profile_tier = self->active_caps.tier;
+    self->public_state.profile_override = self->profile_override;
     self->public_state.device_name = self->device ? self->device->friendly_name : NULL;
     self->public_state.device_host = self->device ? self->device->host : NULL;
     self->public_state.media_title = self->current_source ? self->current_source->title : NULL;
     self->public_state.content_type = self->content_type;
+    self->public_state.delivery_reason = self->delivery_reason;
+    self->public_state.status_notice = self->status_notice;
     self->public_state.position_usec = pos;
     self->public_state.duration_usec = self->duration_usec;
     self->public_state.volume = self->volume;
@@ -91,11 +107,104 @@ set_error(KajoCastSession *self, const char *msg)
 }
 
 static void
+set_notice(KajoCastSession *self, const char *msg)
+{
+    char *copy = g_strdup(msg);
+    g_free(self->status_notice);
+    self->status_notice = copy;
+}
+
+static void
 stop_pos_timer(KajoCastSession *self)
 {
     if (self->pos_timer_id > 0) {
         g_source_remove(self->pos_timer_id);
         self->pos_timer_id = 0;
+    }
+}
+
+static void
+stop_blackscreen_timer(KajoCastSession *self)
+{
+    if (self->blackscreen_timer_id > 0) {
+        g_source_remove(self->blackscreen_timer_id);
+        self->blackscreen_timer_id = 0;
+    }
+}
+
+static gboolean
+dispatch_load_source(KajoCastSession *self,
+                     const KajoCastSource *src,
+                     gint64 start_pos_usec,
+                     int keep_audio_stream_idx,
+                     int keep_sub_track_id,
+                     const char *activate_ext_sub_path);
+
+static gboolean
+can_auto_fallback(const KajoCastSession *self)
+{
+    return (self &&
+            !self->detached &&
+            !self->fallback_attempted &&
+            self->source_has_video &&
+            self->active_caps.allow_video &&
+            self->delivery_mode != KAJO_CAST_DELIVERY_TRANSCODE &&
+            self->profile_override != KAJO_CAST_OVERRIDE_FORCE_DIRECT &&
+            self->current_source &&
+            self->current_source->kind == KAJO_CAST_SOURCE_LOCAL_FILE &&
+            self->has_provider &&
+            self->conn_state == KAJO_CAST_CONN_READY &&
+            self->transport_id != NULL);
+}
+
+static gboolean
+trigger_compat_fallback(KajoCastSession *self)
+{
+    if (!can_auto_fallback(self))
+        return FALSE;
+
+    stop_blackscreen_timer(self);
+    stop_pos_timer(self);
+
+    gint64 resume_pos = kajo_cast_session_get_position_usec(self);
+    self->fallback_attempted = TRUE;
+    self->force_transcode_once = TRUE;
+    self->active_caps = kajo_cast_profile_caps_for_tier(KAJO_CAST_PROFILE_LEGACY_1080P);
+    set_notice(self, "AUTO-SWITCHED TO H.264 COMPAT");
+    emit_state(self, KAJO_CAST_DIRTY_NOTICE);
+
+    return dispatch_load_source(self, self->current_source, resume_pos,
+                                self->active_audio_stream_idx,
+                                self->active_sub_id, NULL);
+}
+
+static gboolean
+on_blackscreen_timeout(gpointer user_data)
+{
+    KajoCastSession *self = user_data;
+    self->blackscreen_timer_id = 0;
+    if (self->detached ||
+        self->player_state != KAJO_CAST_PLAYER_PLAYING ||
+        self->reported_video_width > 0) {
+        return G_SOURCE_REMOVE;
+    }
+    trigger_compat_fallback(self);
+    return G_SOURCE_REMOVE;
+}
+
+static void
+sync_blackscreen_timer(KajoCastSession *self)
+{
+    gboolean should_arm = (self->player_state == KAJO_CAST_PLAYER_PLAYING &&
+                           self->reported_video_width == 0 &&
+                           can_auto_fallback(self));
+    if (should_arm) {
+        if (self->blackscreen_timer_id == 0) {
+            guint ms = self->blackscreen_timeout_ms > 0 ? self->blackscreen_timeout_ms : 3000;
+            self->blackscreen_timer_id = g_timeout_add(ms, on_blackscreen_timeout, self);
+        }
+    } else {
+        stop_blackscreen_timer(self);
     }
 }
 
@@ -166,6 +275,11 @@ dispatch_load_source(KajoCastSession *self,
     self->reported_pos_usec = 0;
     self->reported_at_mono = g_get_monotonic_time();
     self->duration_usec = 0;
+    self->source_has_video = FALSE;
+    self->reported_video_width = 0;
+    self->reported_video_height = 0;
+    stop_blackscreen_timer(self);
+    g_clear_pointer(&self->delivery_reason, g_free);
     g_clear_pointer(&self->idle_reason, g_free);
     g_clear_pointer(&self->error_message, g_free);
 
@@ -198,13 +312,16 @@ dispatch_load_source(KajoCastSession *self,
         g_autofree char *local_path = g_file_get_path(src->file);
         KajoCastMediaInfo *info = NULL;
         if (local_path && self->has_provider && self->provider.probe_file) {
-            info = self->provider.probe_file(local_path, src->ext_sub_files, &err,
+            info = self->provider.probe_file(local_path, src->ext_sub_files,
+                                             &self->active_caps, &err,
                                              self->provider.user_data);
             g_clear_error(&err);
         }
 
         if (info) {
             mode = info->mode;
+            self->source_has_video = info->has_video;
+            self->delivery_reason = g_strdup(info->reason);
             content_type = g_strdup(src->content_type ? src->content_type : info->content_type);
             self->duration_usec = info->duration_usec;
             for (guint i = 0; i < info->tracks->len; i++) {
@@ -237,6 +354,15 @@ dispatch_load_source(KajoCastSession *self,
                                                       : (guessed ? guessed : "video/mp4"));
         }
 
+        if (self->force_transcode_once) {
+            self->force_transcode_once = FALSE;
+            if (self->source_has_video && self->active_caps.allow_video) {
+                mode = KAJO_CAST_DELIVERY_TRANSCODE;
+                g_free(self->delivery_reason);
+                self->delivery_reason = g_strdup("Auto-fallback H.264 Compat");
+            }
+        }
+
         if (mode == KAJO_CAST_DELIVERY_DIRECT) {
             media_url = cast_server_set_file(self->server, src->file, content_type);
             cast_start_sec = MAX(0.0, (double)start_pos_usec / 1000000.0);
@@ -245,14 +371,14 @@ dispatch_load_source(KajoCastSession *self,
             gint64 req_start = MAX(0, start_pos_usec);
             KajoCastByteStream *bs = self->provider.start_stream(
                 local_path, mode, self->active_audio_stream_idx, req_start,
-                &err, self->provider.user_data);
+                &self->active_caps, &err, self->provider.user_data);
             if (!bs) {
                 set_error(self, err ? err->message : "Failed to start in-process media remux");
                 emit_state(self, KAJO_CAST_DIRTY_ERROR);
                 return FALSE;
             }
             g_free(content_type);
-            content_type = g_strdup("video/mp4");
+            content_type = g_strdup(self->active_caps.allow_video ? "video/mp4" : "audio/mp4");
             media_url = cast_server_set_stream(self->server, bs, content_type);
             kajo_cast_byte_stream_unref(bs);
             self->base_offset_usec = req_start;
@@ -353,6 +479,7 @@ on_ch_disconnected(const char *err_msg, gpointer user_data)
 {
     KajoCastSession *self = user_data;
     stop_pos_timer(self);
+    stop_blackscreen_timer(self);
     cast_server_stop(self->server);
     g_clear_pointer(&self->transport_id, g_free);
     g_clear_pointer(&self->app_session_id, g_free);
@@ -473,6 +600,18 @@ handle_media_status(KajoCastSession *self, JsonObject *obj)
         }
     }
 
+    if (json_object_has_member(ms, "videoInfo")) {
+        JsonObject *vi = json_object_get_object_member(ms, "videoInfo");
+        if (vi) {
+            if (json_object_has_member(vi, "width"))
+                self->reported_video_width = (int)json_object_get_int_member(vi, "width");
+            if (json_object_has_member(vi, "height"))
+                self->reported_video_height = (int)json_object_get_int_member(vi, "height");
+            if (self->reported_video_width > 0)
+                stop_blackscreen_timer(self);
+        }
+    }
+
     const char *ps = json_object_get_string_member_with_default(ms, "playerState", "");
     KajoCastPlayerState next = self->player_state;
     if (g_strcmp0(ps, "PLAYING") == 0)
@@ -491,6 +630,8 @@ handle_media_status(KajoCastSession *self, JsonObject *obj)
         dirty |= KAJO_CAST_DIRTY_PLAYBACK;
     }
 
+    sync_blackscreen_timer(self);
+
     if (next == KAJO_CAST_PLAYER_IDLE && json_object_has_member(ms, "idleReason")) {
         const char *reason = json_object_get_string_member(ms, "idleReason");
         char *copy = g_strdup(reason);
@@ -499,6 +640,8 @@ handle_media_status(KajoCastSession *self, JsonObject *obj)
         if (g_strcmp0(reason, "FINISHED") == 0)
             dirty |= KAJO_CAST_DIRTY_EOF;
         else if (g_strcmp0(reason, "ERROR") == 0) {
+            if (trigger_compat_fallback(self))
+                return;
             set_error(self, "Cast receiver reported playback error");
             dirty |= KAJO_CAST_DIRTY_ERROR;
         }
@@ -533,6 +676,9 @@ on_ch_message(const char *source_id G_GNUC_UNUSED,
         } else if (g_strcmp0(type, "LOAD_FAILED") == 0 ||
                    g_strcmp0(type, "INVALID_REQUEST") == 0 ||
                    g_strcmp0(type, "LOAD_CANCELLED") == 0) {
+            if (g_strcmp0(type, "LOAD_FAILED") == 0 && trigger_compat_fallback(self))
+                return;
+            stop_blackscreen_timer(self);
             g_autofree char *msg = g_strdup_printf("Cast media error: %s", type);
             set_error(self, msg);
             self->player_state = KAJO_CAST_PLAYER_IDLE;
@@ -553,6 +699,8 @@ kajo_cast_session_new(KajoCastStateChangedFunc cb, gpointer user_data)
     self->tracks = g_ptr_array_new_with_free_func((GDestroyNotify)kajo_cast_track_free);
     self->active_audio_stream_idx = -1;
     self->volume = 1.0;
+    self->blackscreen_timeout_ms = 3000;
+    self->active_caps = kajo_cast_profile_caps_for_tier(KAJO_CAST_PROFILE_SMART_TV_STANDARD);
 
     Castv2ChannelCallbacks cbs = {
         .on_connected = on_ch_connected,
@@ -573,6 +721,7 @@ kajo_cast_session_detach(KajoCastSession *self)
     self->cb = NULL;
     self->user_data = NULL;
     stop_pos_timer(self);
+    stop_blackscreen_timer(self);
 }
 
 void
@@ -594,6 +743,8 @@ kajo_cast_session_free(KajoCastSession *self)
     g_clear_pointer(&self->current_source, kajo_cast_source_free);
     g_clear_pointer(&self->pending_source, kajo_cast_source_free);
     g_clear_pointer(&self->content_type, g_free);
+    g_clear_pointer(&self->delivery_reason, g_free);
+    g_clear_pointer(&self->status_notice, g_free);
     g_clear_pointer(&self->idle_reason, g_free);
     g_clear_pointer(&self->error_message, g_free);
     g_clear_pointer(&self->tracks, g_ptr_array_unref);
@@ -623,11 +774,18 @@ kajo_cast_session_connect(KajoCastSession *self, const KajoCastDevice *device)
     g_return_if_fail(self != NULL && device != NULL && device->host != NULL);
 
     stop_pos_timer(self);
+    stop_blackscreen_timer(self);
     cast_server_stop(self->server);
     g_clear_pointer(&self->device, kajo_cast_device_free);
     self->device = kajo_cast_device_copy(device);
+    const char *store_id = (device->id && device->id[0]) ? device->id : device->host;
+    self->profile_override = kajo_cast_profile_store_get(store_id);
+    self->active_caps = kajo_cast_profile_resolve(self->device, self->profile_override);
+    self->fallback_attempted = FALSE;
+    self->force_transcode_once = FALSE;
     g_clear_pointer(&self->transport_id, g_free);
     g_clear_pointer(&self->app_session_id, g_free);
+    g_clear_pointer(&self->status_notice, g_free);
     g_clear_pointer(&self->error_message, g_free);
     self->media_session_id = 0;
     self->player_state = KAJO_CAST_PLAYER_IDLE;
@@ -644,6 +802,7 @@ kajo_cast_session_disconnect(KajoCastSession *self, gboolean stop_remote)
         return;
 
     stop_pos_timer(self);
+    stop_blackscreen_timer(self);
     if (stop_remote && castv2_channel_is_connected(self->channel)) {
         if (self->transport_id)
             castv2_channel_media_cmd(self->channel, self->transport_id, "STOP",
@@ -681,6 +840,10 @@ kajo_cast_session_load(KajoCastSession *self,
     g_return_val_if_fail(self != NULL && source != NULL, FALSE);
 
     if (self->conn_state == KAJO_CAST_CONN_READY && self->transport_id) {
+        self->fallback_attempted = FALSE;
+        self->force_transcode_once = FALSE;
+        if (self->device)
+            self->active_caps = kajo_cast_profile_resolve(self->device, self->profile_override);
         g_clear_pointer(&self->current_source, kajo_cast_source_free);
         self->current_source = kajo_cast_source_copy(source);
         self->has_pending_load = FALSE;
@@ -749,6 +912,7 @@ kajo_cast_session_stop_media(KajoCastSession *self)
     if (!self)
         return;
     stop_pos_timer(self);
+    stop_blackscreen_timer(self);
     cast_server_clear_media(self->server);
     if (self->transport_id && castv2_channel_is_connected(self->channel)) {
         castv2_channel_media_cmd(self->channel, self->transport_id, "STOP",
@@ -862,8 +1026,42 @@ kajo_cast_session_get_position_usec(const KajoCastSession *self)
 }
 
 void
+kajo_cast_session_set_profile_override(KajoCastSession *self,
+                                       KajoCastProfileOverride override)
+{
+    if (!self)
+        return;
+
+    self->profile_override = override;
+    self->fallback_attempted = FALSE;
+    self->force_transcode_once = FALSE;
+
+    if (self->device) {
+        const char *store_id = (self->device->id && self->device->id[0])
+            ? self->device->id : self->device->host;
+        kajo_cast_profile_store_set(store_id, override);
+        self->active_caps = kajo_cast_profile_resolve(self->device, override);
+    }
+
+    if (self->conn_state == KAJO_CAST_CONN_READY && self->transport_id && self->current_source) {
+        gint64 cur = kajo_cast_session_get_position_usec(self);
+        dispatch_load_source(self, self->current_source, cur,
+                             self->active_audio_stream_idx, self->active_sub_id, NULL);
+    } else {
+        emit_state(self, KAJO_CAST_DIRTY_CONNECTION);
+    }
+}
+
+void
 kajo_cast_session_set_test_bind_loopback(KajoCastSession *self, gboolean enabled)
 {
     if (self)
         self->test_bind_loopback = enabled;
+}
+
+void
+kajo_cast_session_set_test_blackscreen_timeout_ms(KajoCastSession *self, guint ms)
+{
+    if (self)
+        self->blackscreen_timeout_ms = ms;
 }

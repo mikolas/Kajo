@@ -2,6 +2,7 @@
 #define KAJO_CAST_SOURCE_H
 
 #include <gio/gio.h>
+#include "kajo_cast_profile.h"
 
 G_BEGIN_DECLS
 
@@ -48,9 +49,13 @@ typedef struct {
     char *audio_codec;
     int video_width;
     int video_height;
+    int video_bit_depth;
+    int video_level;
+    gboolean is_hdr;
     gint64 duration_usec;
     gboolean has_video;
     gboolean has_audio;
+    char *reason;         /* Human-readable rationale for remux/transcode/override */
     GPtrArray *tracks;    /* ElementType: KajoCastTrack* */
 } KajoCastMediaInfo;
 
@@ -119,6 +124,7 @@ void            kajo_cast_source_free(KajoCastSource *src);
 typedef struct {
     KajoCastMediaInfo *(*probe_file)(const char *path,
                                      const GPtrArray *ext_sub_files,
+                                     const KajoCastProfileCaps *caps,
                                      GError **error,
                                      gpointer user_data);
     GBytes *(*extract_sub_vtt)(const char *media_path,
@@ -129,6 +135,7 @@ typedef struct {
                                         KajoCastDeliveryMode mode,
                                         int audio_stream_index,
                                         gint64 start_usec,
+                                        const KajoCastProfileCaps *caps,
                                         GError **error,
                                         gpointer user_data);
     gpointer user_data;

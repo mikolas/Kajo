@@ -21,11 +21,14 @@ struct _KajoCastUi {
     GtkWidget *active_state_lbl;
     GtkWidget *vol_scale;
     GtkWidget *vol_pct_lbl;
+    GtkWidget *profile_dropdown;
     GtkWidget *disconnect_btn;
     GtkWidget *devices_listbox;
 
     gboolean suppress_vol_signal;
     gboolean in_vol_handler;
+    gboolean suppress_profile_signal;
+    gboolean in_profile_handler;
     gboolean is_active;
 };
 
@@ -212,6 +215,19 @@ on_vol_value_changed(GtkRange *range, gpointer user_data)
     ui->in_vol_handler = FALSE;
 }
 
+static void
+on_profile_selected_changed(GObject *obj, GParamSpec *pspec G_GNUC_UNUSED, gpointer user_data)
+{
+    KajoCastUi *ui = user_data;
+    if (!ui || ui->detached || ui->suppress_profile_signal || ui->in_profile_handler)
+        return;
+    ui->in_profile_handler = TRUE;
+    guint sel = gtk_drop_down_get_selected(GTK_DROP_DOWN(obj));
+    if (sel <= KAJO_CAST_OVERRIDE_FORCE_DIRECT && ui->cbs.on_profile_changed)
+        ui->cbs.on_profile_changed((KajoCastProfileOverride)sel, ui->user_data);
+    ui->in_profile_handler = FALSE;
+}
+
 KajoCastUi *
 kajo_cast_ui_new(const KajoCastUiCallbacks *cbs, gpointer user_data)
 {
@@ -335,6 +351,25 @@ kajo_cast_ui_new(const KajoCastUiCallbacks *cbs, gpointer user_data)
     gtk_box_append(GTK_BOX(vol_row), ui->vol_pct_lbl);
     gtk_box_append(GTK_BOX(ui->active_box), vol_row);
 
+    GtkWidget *prof_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_widget_set_valign(prof_row, GTK_ALIGN_CENTER);
+    GtkWidget *prof_lbl = gtk_label_new("PROFILE");
+    gtk_widget_set_valign(prof_lbl, GTK_ALIGN_CENTER);
+    gtk_widget_add_css_class(prof_lbl, "kajo-badge");
+
+    const char *const profile_items[] = {
+        "AUTO", "MAX QUALITY", "H.264 COMPAT", "FORCE DIRECT", NULL
+    };
+    ui->profile_dropdown = gtk_drop_down_new_from_strings(profile_items);
+    gtk_widget_set_hexpand(ui->profile_dropdown, TRUE);
+    gtk_widget_set_valign(ui->profile_dropdown, GTK_ALIGN_CENTER);
+    gtk_widget_set_focus_on_click(ui->profile_dropdown, FALSE);
+    gtk_widget_add_css_class(ui->profile_dropdown, "cast-profile-dropdown");
+
+    gtk_box_append(GTK_BOX(prof_row), prof_lbl);
+    gtk_box_append(GTK_BOX(prof_row), ui->profile_dropdown);
+    gtk_box_append(GTK_BOX(ui->active_box), prof_row);
+
     gtk_box_append(GTK_BOX(card), ui->active_box);
 
     /* Status line */
@@ -370,6 +405,8 @@ kajo_cast_ui_new(const KajoCastUiCallbacks *cbs, gpointer user_data)
     g_signal_connect(ui->devices_listbox, "row-activated", G_CALLBACK(on_device_row_activated), ui);
     g_signal_connect(ui->disconnect_btn, "clicked", G_CALLBACK(on_disconnect_clicked), ui);
     g_signal_connect(ui->vol_scale, "value-changed", G_CALLBACK(on_vol_value_changed), ui);
+    g_signal_connect(ui->profile_dropdown, "notify::selected",
+                     G_CALLBACK(on_profile_selected_changed), ui);
 
     rebuild_device_rows(ui);
     return ui;
@@ -449,7 +486,10 @@ kajo_cast_ui_update_state(KajoCastUi *ui, const KajoCastState *state)
     if (active) {
         gtk_label_set_text(GTK_LABEL(ui->active_name_lbl),
                            state->device_name ? state->device_name : "Cast Receiver");
-        gtk_label_set_text(GTK_LABEL(ui->active_state_lbl), conn_state_text(state->conn_state));
+        g_autofree char *st_text = g_strdup_printf("%s • %s",
+            conn_state_text(state->conn_state),
+            kajo_cast_profile_tier_label(state->profile_tier));
+        gtk_label_set_text(GTK_LABEL(ui->active_state_lbl), st_text);
 
         if (!ui->in_vol_handler) {
             ui->suppress_vol_signal = TRUE;
@@ -458,6 +498,17 @@ kajo_cast_ui_update_state(KajoCastUi *ui, const KajoCastState *state)
             g_autofree char *vl = g_strdup_printf("%d%%", (int)round(pct));
             gtk_label_set_text(GTK_LABEL(ui->vol_pct_lbl), vl);
             ui->suppress_vol_signal = FALSE;
+        }
+
+        if (!ui->in_profile_handler && ui->profile_dropdown) {
+            guint want = (guint)CLAMP(state->profile_override,
+                                      KAJO_CAST_OVERRIDE_AUTO,
+                                      KAJO_CAST_OVERRIDE_FORCE_DIRECT);
+            if (gtk_drop_down_get_selected(GTK_DROP_DOWN(ui->profile_dropdown)) != want) {
+                ui->suppress_profile_signal = TRUE;
+                gtk_drop_down_set_selected(GTK_DROP_DOWN(ui->profile_dropdown), want);
+                ui->suppress_profile_signal = FALSE;
+            }
         }
     }
 }
@@ -546,6 +597,9 @@ kajo_cast_stage_card_update(KajoCastStageCard *card,
     g_autofree char *mode_txt = g_strdup_printf("[ %s ]",
         kajo_cast_delivery_mode_label(state->delivery_mode));
     gtk_label_set_text(GTK_LABEL(card->mode_badge), mode_txt);
+    gtk_widget_set_tooltip_text(card->mode_badge,
+                                (state->delivery_reason && state->delivery_reason[0])
+                                    ? state->delivery_reason : NULL);
 
     const char *st_txt = conn_state_text(state->conn_state);
     if (state->conn_state == KAJO_CAST_CONN_READY) {

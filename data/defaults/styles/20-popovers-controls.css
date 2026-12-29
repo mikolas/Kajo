@@ -1251,4 +1251,31 @@ button.cast-disconnect-btn:hover {
     color: @metro-telemetry;
 }
 
+dropdown.cast-profile-dropdown > button {
+    background: none;
+    background-image: none;
+    background-color: @metro-surface-4;
+    color: @metro-fg-primary;
+    border: 1px solid @metro-border-strong;
+    border-radius: 0px;
+    padding: 3px 8px;
+    min-height: 26px;
+    font-family: "Fira Code", "FiraCode Nerd Font", monospace;
+    font-size: 11px;
+    font-weight: 600;
+}
+
+dropdown.cast-profile-dropdown > button:hover {
+    background: none;
+    background-image: none;
+    background-color: @metro-surface-hover;
+    border-color: @metro-accent;
+}
+
+dropdown.cast-profile-dropdown > popover > contents {
+    background-color: @metro-surface-1;
+    border: 1px solid @metro-accent;
+    border-radius: 0px;
+}
+
 

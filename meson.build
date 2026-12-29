@@ -526,6 +526,7 @@ kajo_cast_core_lib = static_library(
   'kajo-cast-core',
   files(
     'src/cast/kajo_cast_source.c',
+    'src/cast/kajo_cast_profile.c',
     'src/cast/kajo_cast_discovery.c',
     'src/cast/cast_server.c',
     'src/cast/castv2_channel.c',

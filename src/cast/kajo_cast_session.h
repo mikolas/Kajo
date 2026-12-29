@@ -2,6 +2,7 @@
 #define KAJO_CAST_SESSION_H
 
 #include "kajo_cast_discovery.h"
+#include "kajo_cast_profile.h"
 #include "kajo_cast_source.h"
 
 G_BEGIN_DECLS
@@ -31,18 +32,23 @@ typedef enum {
     KAJO_CAST_DIRTY_TRACKS     = 1u << 4,
     KAJO_CAST_DIRTY_EOF        = 1u << 5,
     KAJO_CAST_DIRTY_ERROR      = 1u << 6,
-    KAJO_CAST_DIRTY_ALL        = (1u << 7) - 1u,
+    KAJO_CAST_DIRTY_NOTICE     = 1u << 7,
+    KAJO_CAST_DIRTY_ALL        = (1u << 8) - 1u,
 } KajoCastDirtyFlags;
 
 typedef struct {
     KajoCastConnState conn_state;
     KajoCastPlayerState player_state;
     KajoCastDeliveryMode delivery_mode;
+    KajoCastProfileTier profile_tier;
+    KajoCastProfileOverride profile_override;
 
     const char *device_name;
     const char *device_host;
     const char *media_title;
     const char *content_type;
+    const char *delivery_reason;
+    const char *status_notice;
 
     gint64 position_usec;
     gint64 duration_usec;
@@ -95,11 +101,16 @@ void     kajo_cast_session_set_sub_track(KajoCastSession *self, int track_id);
 gboolean kajo_cast_session_add_external_sub(KajoCastSession *self, const char *path);
 void     kajo_cast_session_set_audio_track(KajoCastSession *self, int track_id);
 
+/* Profile Override (persisted per receiver id; reloads active media cleanly). */
+void kajo_cast_session_set_profile_override(KajoCastSession *self,
+                                            KajoCastProfileOverride override);
+
 const KajoCastState *kajo_cast_session_get_state(const KajoCastSession *self);
 gint64               kajo_cast_session_get_position_usec(const KajoCastSession *self);
 
-/* Test helper: bind CastServer to 127.0.0.1 and allow loopback peer checks. */
+/* Test helpers */
 void kajo_cast_session_set_test_bind_loopback(KajoCastSession *self, gboolean enabled);
+void kajo_cast_session_set_test_blackscreen_timeout_ms(KajoCastSession *self, guint ms);
 
 G_END_DECLS
 

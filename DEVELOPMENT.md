@@ -27,15 +27,16 @@ src/
 │   └── pa_conn.h/c                 Shared PulseAudio/PipeWire connection + 2s auto-reconnect (volume, control-center, media, settings audio)
 ├── cast/                           Reusable in-process Google Cast (CASTV2) libraries (docs/spec_kajo_cast.md)
 │   ├── kajo_cast_source.h/c        KajoCastSource, KajoCastMediaProvider hook & bounded 1 MB KajoCastByteStream
+│   ├── kajo_cast_profile.h/c       Receiver tier detection, capability caps & cast_profiles.ini override store
 │   ├── kajo_cast_discovery.h/c     Map-gated libmicrodns _googlecast._tcp.local scanner & TXT parser
 │   ├── cast_server.h/c             libsoup-3.0 HTTP server (ports 8090–8099, 256-bit token, peer lock, 206 Range, CORS VTT)
 │   ├── castv2_channel.h/c          GTlsClientConnection :8009, protobuf-c framing, 5s heartbeat, CC1AD845 JSON & graceful STOP
-│   ├── kajo_cast_session.h/c       Protocol-agnostic session FSM, 250ms position interpolation & remux-restart seeking
+│   ├── kajo_cast_session.h/c       Protocol-agnostic session FSM, 250ms interpolation, black-screen fallback & remux seeking
 │   ├── kajo_cast_av.h              Public header for the FFmpeg-backed kajo_cast_av media provider
-│   ├── cast_av_probe.c             libavformat stream probe & DIRECT / REMUX_AUDIO / TRANSCODE classifier
+│   ├── cast_av_probe.c             Profile-aware libavformat probe (level/bit-depth/chroma/HDR) & delivery classifier
 │   ├── cast_av_vtt.c               In-RAM SRT/ASS/SSA/VTT & embedded text subtitle -> WebVTT converter
-│   ├── cast_av_remux.c             Custom 64 KB AVIOContext fMP4 writer (zero-copy video + AAC / libx264 fallback)
-│   └── kajo_cast_ui.h/c            Shared Aero + Metro header CAST button, device picker popover & stage overlay card
+│   ├── cast_av_remux.c             Custom 64 KB AVIOContext fMP4 writer (zero-copy video + AAC / VA-API & libx264 transcode)
+│   └── kajo_cast_ui.h/c            Shared Aero + Metro header CAST button, device/profile popover & stage overlay card
 ├── common/
 │   ├── kajo_match.h/c              Shared UTF-8 casefolded substring, multi-token, glob & fuzzy matcher
 │   ├── kajo_search_db.h/c          SQLite WAL/FTS5 readonly search reader & $XDG_RUNTIME_DIR/kajo-index.sock client
@@ -471,7 +472,7 @@ systemctl --user restart xdg-desktop-portal
 | `files-model` | `test-files-model` | `KajoFileItem` formatting, sorting and filtering, async file operations (non-clobbering move, cancellation), Wayland Drag-and-Drop validation and same-fs move / cross-fs copy / Trash action logic (`files_dnd.c`), breadcrumb chain and selection restore, clipboard parsing and 4 MB cap, executable toggle, `archive://` URI round-trip and path normalizer, archive listing/extraction/compression hardening (symlinked destination, hardlinks, `..`/absolute entries, modes, preview cache), disk-image classification and UDisks2 reply helpers. |
 | `portals` | `test-portals` | `org.freedesktop.impl.portal.Settings` (`ReadAll`, `Read`, `NotFound`, `SettingChanged` over private `GTestDBus`), `org.freedesktop.impl.portal.FileChooser` (`OpenFile`, `SaveFile`, `SaveFiles`, `Request.Close()`, glob/MIME filters, non-clobbering target URIs), and external GTK/Qt theme export (pre-Kajo backup snapshot, accent update, partial disable, bit-exact full revert). |
 | `player-queue` | `test-player-queue` | `kajo-player` time/size formatting, sibling-folder media detection and mpv track-label helpers. |
-| `cast` | `test-cast` | `CASTV2` protobuf framing, mDNS TXT parsing, `CastServer` HTTP auth/Range/416/CORS WebVTT/multi-chunk/stream, SRT/ASS→WebVTT, synthetic WAV & AC-3/MKV fMP4 remux, and mock `GTlsServerConnection` receiver end-to-end session test. |
+| `cast` | `test-cast` | `CASTV2` protobuf framing, mDNS TXT parsing, receiver profiles + `cast_profiles.ini` persistence, `CastServer` HTTP auth/Range/416/CORS WebVTT/multi-chunk/stream, SRT/ASS→WebVTT, profile-aware probing & VA-API/`libx264` fMP4 transcode, and mock `GTlsServerConnection` receiver end-to-end + black-screen fallback tests. |
 | `mod-router` | `test-mod-router` | `kajo-mod` 5-tier format router (`UADE` vs `libsidplayfp` vs `libgme` vs `libopenmpt` vs `libxmp`), Amiga companion (`smpl.*`, `.ins`) & `.nfo` filtering, ProTracker sample header parsing, `libarchive` bundle extraction, and live non-zero PCM synthesis. |
 | `kajo-match` | `test-kajo-match` | Shared `kajo_match` UTF-8 casefolding/diacritics, multi-token matching, glob wildcards, and ranked fuzzy scoring. |
 | `search-db` | `test-search-db` | SQLite WAL/FTS5 (`fts_docs` + `fts_trigram`) ranking, qualifiers (`ext:`, `in:`, `artist:`, `chip:`), `ON DELETE CASCADE` trigger cleanup, idempotent `register_root`, and live `kajo-indexd` `inotify` + Unix socket IPC tests. |

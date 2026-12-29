@@ -136,6 +136,18 @@ on_ui_volume_changed(double vol, gpointer user_data)
 }
 
 static void
+on_ui_profile_changed(KajoCastProfileOverride override, gpointer user_data)
+{
+    KajoPlayerCast *pc = user_data;
+    if (pc->detached)
+        return;
+    kajo_cast_session_set_profile_override(pc->session, override);
+    g_autofree char *msg = g_strdup_printf("CAST PROFILE: %s",
+                                           kajo_cast_profile_override_label(override));
+    player_window_show_status_toast(pc->win, msg);
+}
+
+static void
 on_cast_state_changed(const KajoCastState *state,
                       KajoCastDirtyFlags dirty,
                       gpointer user_data)
@@ -165,6 +177,10 @@ on_cast_state_changed(const KajoCastState *state,
     if ((dirty & KAJO_CAST_DIRTY_ERROR) && state->error_message) {
         g_autofree char *msg = g_strdup_printf("CAST: %s", state->error_message);
         player_window_show_status_toast(pc->win, msg);
+    }
+
+    if ((dirty & KAJO_CAST_DIRTY_NOTICE) && state->status_notice) {
+        player_window_show_status_toast(pc->win, state->status_notice);
     }
 
     if (dirty & KAJO_CAST_DIRTY_EOF) {
@@ -209,6 +225,7 @@ player_cast_new(KajoPlayerWindow *win)
         .on_device_selected = on_ui_device_selected,
         .on_disconnect = on_ui_disconnect,
         .on_volume_changed = on_ui_volume_changed,
+        .on_profile_changed = on_ui_profile_changed,
     };
     pc->ui = kajo_cast_ui_new(&cbs, pc);
     pc->stage = kajo_cast_stage_card_new(G_CALLBACK(on_stop_stage_clicked), pc);

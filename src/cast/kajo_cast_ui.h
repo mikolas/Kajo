@@ -13,6 +13,7 @@ typedef struct {
     void (*on_device_selected)(const KajoCastDevice *device, gpointer user_data);
     void (*on_disconnect)(gpointer user_data);
     void (*on_volume_changed)(double volume_0_to_1, gpointer user_data);
+    void (*on_profile_changed)(KajoCastProfileOverride override, gpointer user_data);
 } KajoCastUiCallbacks;
 
 /* Creates a reusable Aero + Metro Cast header button + map-gated mDNS device popover.

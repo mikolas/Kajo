@@ -73,6 +73,7 @@ kajo_cast_media_info_free(KajoCastMediaInfo *info)
     g_free(info->content_type);
     g_free(info->video_codec);
     g_free(info->audio_codec);
+    g_free(info->reason);
     g_clear_pointer(&info->tracks, g_ptr_array_unref);
     g_free(info);
 }
