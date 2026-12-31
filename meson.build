@@ -936,6 +936,29 @@ install_data(
   install_dir: get_option('datadir') / 'applications',
 )
 
+monitor_sources = files(
+  'src/monitor/main.c',
+  'src/monitor/monitor_sys.c',
+  'src/monitor/monitor_graph.c',
+  'src/monitor/monitor_window.c',
+  'src/monitor/monitor_procs.c',
+  'src/monitor/monitor_perf.c',
+)
+
+executable(
+  'kajo-monitor',
+  monitor_sources,
+  shell_resources,
+  dependencies: [gtk4_dep, json_glib_dep, gio_dep, gio_unix_dep, m_dep],
+  link_with: kajo_core,
+  install: true,
+)
+
+install_data(
+  'data/org.kajo.Monitor.desktop',
+  install_dir: get_option('datadir') / 'applications',
+)
+
 install_data(
   'data/session/kajo-session',
   'data/greetd/kajo-greeter-session',
@@ -1041,6 +1064,7 @@ install_data(
   'data/icons/kajo-mod.svg',
   'data/icons/kajo-web.svg',
   'data/icons/kajo-viewer.svg',
+  'data/icons/kajo-monitor.svg',
   'data/icons/kajo-settings.svg',
   'data/icons/kajo-greeter.svg',
   install_dir: get_option('datadir') / 'icons' / 'hicolor' / 'scalable' / 'apps',
@@ -1601,6 +1625,23 @@ test_viewer_model_exe = executable(
   build_by_default: false,
 )
 test('viewer-model', test_viewer_model_exe)
+
+test_monitor_exe = executable(
+  'test-monitor',
+  files(
+    'tests/test_monitor.c',
+    'src/monitor/monitor_sys.c',
+    'src/monitor/monitor_graph.c',
+    'src/monitor/monitor_window.c',
+    'src/monitor/monitor_procs.c',
+    'src/monitor/monitor_perf.c',
+  ),
+  shell_resources,
+  dependencies: [gtk4_dep, json_glib_dep, gio_dep, gio_unix_dep, m_dep],
+  link_with: kajo_core,
+  build_by_default: false,
+)
+test('monitor', test_monitor_exe)
 
 test_viewer_pdf_exe = executable(
   'test-viewer-pdf',

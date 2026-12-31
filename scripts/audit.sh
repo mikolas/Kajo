@@ -266,6 +266,7 @@ apps = {
     "mod":      "src/mod/mod_window.c",
     "ide":      "src/ide/ide_window.c",
     "amiga":    "src/amiga/amiga_window.c",
+    "monitor":  "src/monitor/monitor_window.c",
 }
 print("app global shortcut conformance (Ctrl+Q / Ctrl+F / Ctrl+B):")
 for app, path in apps.items():

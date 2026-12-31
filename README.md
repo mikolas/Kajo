@@ -101,6 +101,13 @@ Strictly read-only viewer for continuous `1P`/`2P SPREAD` PDFs (`PAPER`/`SEPIA`/
 kajo-viewer [--preview-mode pdf|md|image] [FILE_OR_URI...]
 ```
 
+### `kajo-monitor` (`org.kajo.Monitor`) — System Monitor & Process Manager
+Option A (`PROCESSES | PERFORMANCE`) companion to the panel `cpu-mem` widget with virtualized process table, systemd scope tree grouping, inline signal confirm, collapsible `Ctrl+I` inspector, and live Cairo hardware charts ([Spec](docs/spec_kajo_monitor.md)).
+
+```bash
+kajo-monitor [--tab processes|performance] [--column-width PX]
+```
+
 ### `kajo-settings` (`org.kajo.Settings`) — 16-Page Control Deck
 Modular settings for displays (HDR/VRR/posture), keyboard/touchpad input, NetworkManager Wi-Fi, BlueZ Bluetooth, PipeWire audio, Metro themes (+ revertible GTK/Qt external theming), panel/widgets, notifications, `kajo-comp`/Niri effects & shaders, `kajo-indexd` search roots/exclusions, IDE, Mod, Web, Amiga, and system telemetry.
 
