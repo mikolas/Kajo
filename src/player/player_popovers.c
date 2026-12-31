@@ -1,4 +1,5 @@
 #include "player_window_private.h"
+#include "player_cast.h"
 
 gboolean
 player_popovers_any_open(KajoPlayerWindow *self)
@@ -9,7 +10,8 @@ player_popovers_any_open(KajoPlayerWindow *self)
     return (self->speed_popover && gtk_widget_get_visible(GTK_WIDGET(self->speed_popover))) ||
            (self->subs_popover && gtk_widget_get_visible(GTK_WIDGET(self->subs_popover))) ||
            (self->audio_popover && gtk_widget_get_visible(GTK_WIDGET(self->audio_popover))) ||
-           (overflow_pop && gtk_widget_get_visible(GTK_WIDGET(overflow_pop)));
+           (overflow_pop && gtk_widget_get_visible(GTK_WIDGET(overflow_pop))) ||
+           player_cast_is_popover_open(self->cast);
 }
 
 /* --- Subtitle & Audio Track Popover Builders --- */
@@ -70,6 +72,67 @@ create_track_row(const char *label_text, gboolean selected, int track_id, KajoMp
 void
 player_popovers_rebuild_tracks_ui(KajoPlayerWindow *self)
 {
+    if (player_cast_is_active(self->cast)) {
+        const KajoCastState *cst = player_cast_get_state(self->cast);
+        guint new_hash = 0xCAFE0000u ^ (guint)(cst ? (cst->active_sub_id * 17 + cst->active_audio_id * 31) : 0);
+        if (cst && cst->tracks) {
+            for (guint i = 0; i < cst->tracks->len; i++) {
+                const KajoCastTrack *t = g_ptr_array_index(cst->tracks, i);
+                new_hash ^= (guint)(t->id * 131 + (t->is_sub ? 7 : 3));
+            }
+        }
+        if (new_hash == self->last_tracks_hash)
+            return;
+        self->last_tracks_hash = new_hash;
+
+        self->suppress_track_select = TRUE;
+        clear_listbox(self->subs_listbox);
+        clear_listbox(self->audio_listbox);
+
+        int active_sub = cst ? cst->active_sub_id : 0;
+        int active_aud = cst ? cst->active_audio_id : 0;
+        guint n_subs = 0, n_audio = 0;
+
+        GtkWidget *off_row = create_track_row("Subtitles Disabled (Off)", active_sub <= 0, 0, KAJO_MPV_TRACK_SUB);
+        gtk_list_box_append(self->subs_listbox, off_row);
+        if (active_sub <= 0)
+            gtk_list_box_select_row(self->subs_listbox, GTK_LIST_BOX_ROW(off_row));
+
+        if (cst && cst->tracks) {
+            for (guint i = 0; i < cst->tracks->len; i++) {
+                const KajoCastTrack *t = g_ptr_array_index(cst->tracks, i);
+                const char *lbl = t->label ? t->label : (t->is_sub ? "Subtitle" : "Audio");
+                if (t->is_sub) {
+                    n_subs++;
+                    gboolean sel = (t->id == active_sub);
+                    GtkWidget *row = create_track_row(lbl, sel, t->id, KAJO_MPV_TRACK_SUB);
+                    gtk_list_box_append(self->subs_listbox, row);
+                    if (sel)
+                        gtk_list_box_select_row(self->subs_listbox, GTK_LIST_BOX_ROW(row));
+                } else {
+                    n_audio++;
+                    gboolean sel = (t->id == active_aud);
+                    GtkWidget *row = create_track_row(lbl, sel, t->id, KAJO_MPV_TRACK_AUDIO);
+                    gtk_list_box_append(self->audio_listbox, row);
+                    if (sel)
+                        gtk_list_box_select_row(self->audio_listbox, GTK_LIST_BOX_ROW(row));
+                }
+            }
+        }
+
+        g_autofree char *sb = active_sub > 0
+            ? g_strdup_printf("[ #%d • %u ]", active_sub, n_subs)
+            : g_strdup_printf("[ OFF • %u ]", n_subs);
+        gtk_label_set_text(GTK_LABEL(self->subs_badge_lbl), sb);
+
+        g_autofree char *ab = active_aud > 0
+            ? g_strdup_printf("[ #%d • %u ]", active_aud, n_audio)
+            : g_strdup_printf("[ %u ]", n_audio);
+        gtk_label_set_text(GTK_LABEL(self->audio_badge_lbl), ab);
+        self->suppress_track_select = FALSE;
+        return;
+    }
+
     const KajoMpvState *st = kajo_player_mpv_get_state(self->mpv);
     guint new_hash = compute_tracks_hash(st);
 
@@ -188,7 +251,10 @@ on_subs_row_activated(GtkListBox *box G_GNUC_UNUSED, GtkListBoxRow *row, gpointe
         return;
 
     int id = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(row), "track-id")) - 1000;
-    kajo_player_mpv_set_sid(self->mpv, id);
+    if (player_cast_is_active(self->cast))
+        player_cast_set_sid(self->cast, id);
+    else
+        kajo_player_mpv_set_sid(self->mpv, id);
     self->last_tracks_hash = 0;
 }
 
@@ -200,7 +266,10 @@ on_audio_row_activated(GtkListBox *box G_GNUC_UNUSED, GtkListBoxRow *row, gpoint
         return;
 
     int id = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(row), "track-id")) - 1000;
-    kajo_player_mpv_set_aid(self->mpv, id);
+    if (player_cast_is_active(self->cast))
+        player_cast_set_aid(self->cast, id);
+    else
+        kajo_player_mpv_set_aid(self->mpv, id);
     self->last_tracks_hash = 0;
 }
 
@@ -263,6 +332,28 @@ player_popovers_update_stats_osd(KajoPlayerWindow *self)
         return;
 
     const KajoMediaTrack *track = kajo_player_queue_get_current(self->queue);
+    if (player_cast_is_active(self->cast)) {
+        const KajoCastState *cst = player_cast_get_state(self->cast);
+        g_autofree char *text = g_strdup_printf(
+            "MODE       GOOGLE CAST (%s)\n"
+            "RECEIVER   %s (%s)\n"
+            "FILE       %s\n"
+            "DELIVERY   %s  •  %s\n"
+            "VOLUME     %d%%  •  %s\n"
+            "SUBTITLE   %s",
+            cst ? kajo_cast_delivery_mode_label(cst->delivery_mode) : "CAST",
+            (cst && cst->device_name) ? cst->device_name : "Unknown",
+            (cst && cst->device_host) ? cst->device_host : "?",
+            track ? track->display_name : "None",
+            cst ? kajo_cast_delivery_mode_label(cst->delivery_mode) : "n/a",
+            (cst && cst->content_type) ? cst->content_type : "n/a",
+            cst ? (int)round(cst->volume * 100.0) : 0,
+            (cst && cst->muted) ? "MUTED" : "ACTIVE",
+            (cst && cst->active_sub_id > 0) ? "WEBVTT ON" : "OFF");
+        gtk_label_set_text(GTK_LABEL(self->stats_osd_label), text);
+        return;
+    }
+
     const KajoMpvState *st = kajo_player_mpv_get_state(self->mpv);
 
     if (!track || !st || !st->has_media) {
@@ -329,6 +420,7 @@ on_sub_file_dialog_opened(GObject *source_object, GAsyncResult *res, gpointer us
     g_autofree char *path = g_file_get_path(file);
     if (path) {
         kajo_player_mpv_add_subtitle_file(self->mpv, path);
+        player_cast_add_subtitle_file(self->cast, path);
         g_autofree char *base = g_path_get_basename(path);
         g_autofree char *msg = g_strdup_printf("SUBTITLE LOADED: %s", base);
         player_window_show_status_toast(self, msg);

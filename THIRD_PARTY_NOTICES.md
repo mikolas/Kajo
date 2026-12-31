@@ -17,15 +17,16 @@ License section of the [README](README.md).
 | tinyexpr (expression evaluator) | `src/vendor/tinyexpr/` | Zlib, Copyright (c) 2015-2020 Lewis Van Winkle | header of `tinyexpr.h` / `tinyexpr.c` (`SPDX-License-Identifier: Zlib`) |
 | wlroots (Kajo's fork, linked statically into `kajo-comp`) | `subprojects/wlroots/` (git submodule of `https://github.com/mikolas/wlroots`) | MIT, Copyright (c) 2017, 2018 Drew DeVault, Copyright (c) 2014 Jari Vetoniemi, Copyright (c) 2023 The wlroots contributors | `subprojects/wlroots/LICENSE`, installed by `PKGBUILD` as `wlroots-LICENSE` |
 
-## Wayland protocol definitions
+## Wayland & Cast protocol definitions
 
-`protocol/*.xml` are unmodified protocol descriptions. Each file keeps its own
-`<copyright>` block with the copyright holders and the permission notice
-(MIT-style):
+`protocol/*.xml` and `protocol/*.proto` are unmodified protocol descriptions.
+Each file keeps its own `<copyright>` / license header block with the copyright
+holders and permission notice:
 
-- `input-method-unstable-v2.xml`, `virtual-keyboard-unstable-v1.xml`
+- `input-method-unstable-v2.xml`, `virtual-keyboard-unstable-v1.xml` (MIT-style)
 - `wlr-layer-shell-unstable-v1.xml`, `wlr-output-power-management-unstable-v1.xml`,
-  `wlr-screencopy-unstable-v1.xml`
+  `wlr-screencopy-unstable-v1.xml` (MIT-style)
+- `cast_channel.proto` (BSD-3-Clause, Copyright 2013 The Chromium Authors)
 
 ## Icons (`data/icons/hicolor/scalable/apps/`)
 
