@@ -54,7 +54,7 @@ All Kajo components and standalone applications share a unified design language:
 | **Unified Search Extensions (`kajo-files`, `kajo-web`)** | 📋 Planned | `kajo-files` `Ctrl+Shift+F` `kajo-indexd` fast-path on indexed local roots, and `kajo-web` bookmarks/history (`domain = 'web'`) surfaced in Launcher `/` ([`docs/spec_kajo_search.md`](docs/spec_kajo_search.md) §4.4) |
 | **Kajo Cast: Receiver Profiles & Suite Reuse** | 🟡 In Progress | [`docs/spec_kajo_cast.md`](docs/spec_kajo_cast.md) — Receiver capability profiles (`4K HDR`/`SMART TV`/`1080P LEGACY`/`AUDIO ONLY`), per-device overrides (`cast_profiles.ini`), VA-API / `libx264` CRF 19 transcoding, and black-screen auto-fallback implemented (live third-party TV re-check pending); future `kajo-mod` live PCM and `kajo-viewer` image casting planned |
 | **Kajo Document & Image Viewer** | ✅ Implemented (Beta) | `kajo-viewer` (`org.kajo.Viewer`, [`docs/spec_kajo_viewer.md`](docs/spec_kajo_viewer.md)) |
-| **Kajo System Monitor** | 💡 Idea | `kajo-monitor` (`org.kajo.Monitor`, postponed; §3.4) |
+| **Kajo System Monitor** | 🚀 Beta | `kajo-monitor` (`org.kajo.Monitor`, [`docs/spec_kajo_monitor.md`](docs/spec_kajo_monitor.md)) — Option A `PROCESSES | PERFORMANCE` companion to panel `cpu-mem` |
 | **Kajo Capture** | 💡 Idea | `kajo-capture` (`org.kajo.Capture`, postponed; §3.5) |
 | **kajo-comp: wlroots fork for visual effects** | ✅ Done | `kajo-comp` — see §3.6 below (fork branch `kajo/0.20.2`, built as a static submodule) |
 | **kajo-comp: HDR10 output & mixed SDR/HDR pipeline** | ✅ Done | `kajo-comp` + `kajo-settings` (`kajo-0.20.2-fx11`) — [`docs/spec_comp_hdr.md`](docs/spec_comp_hdr.md) (DisplayID 2.0 CTA fallback, 10-bit PQ KMS cascade, `auto` 2s hysteresis, FP16 screenshot tonemap, `$KAJO_COMP_SOCKET` IPC, Displays HDR UI, verified on Host A bare-metal OLED; §3.7.1) |
@@ -86,11 +86,10 @@ All Kajo components and standalone applications share a unified design language:
 
 ---
 
-### 3.4 [IDEA — POSTPONED] Kajo System Monitor (`kajo-monitor`, `org.kajo.Monitor`)
-- Full-window companion to the panel `cpu-mem` telemetry widget:
-  - Live per-core CPU frequency & utilization grid.
-  - Memory, ZRAM/Swap, GPU, and NVMe I/O graphs.
-  - Searchable process table with tree view, CPU/RSS sorting, and `[ SIGTERM ]` / `[ SIGKILL ]` / `nice` priority controls.
+### 3.4 [DONE — BETA] Kajo System Monitor (`kajo-monitor`, `org.kajo.Monitor`)
+- Implemented in `src/monitor/` ([`docs/spec_kajo_monitor.md`](docs/spec_kajo_monitor.md), [`docs/kajo-monitor-mockup.html`](docs/kajo-monitor-mockup.html), [`data/icons/kajo-monitor.svg`](data/icons/kajo-monitor.svg)) as an Option A (`PROCESSES | PERFORMANCE`) companion to the panel `cpu-mem` popover (`MONITOR ↗` launcher button):
+  - Virtualized `GtkColumnView` process table with `APPS`/`USER`/`ALL` scopes, systemd unit `TREE`/`FLAT` grouping, live `kajo_match` search, heat-tinted cells, inline `SIGTERM`/`SIGKILL` confirm banner, and collapsible `Ctrl+I` Process Inspector (`nice` slider, PSS/Swap/FDs/exe/cmdline, signals).
+  - Live Cairo rolling charts & sparkline rail across `CPU` (`OVERALL`/`LOGICAL`), `MEMORY & ZRAM`, `GPU` (DRM sysfs, honest `N/A` when absent), `DISK & STORAGE`, `NETWORK`, and `THERMALS & POWER`.
 
 ---
 

@@ -12,6 +12,7 @@
 #include "widget.h"
 #include "cpu_mem_private.h"
 #include "../common/alive_token.h"
+#include "../common/spawn_detached.h"
 #include "../compositor/compositor.h"
 #include "../hardware/hw_caps.h"
 
@@ -1294,6 +1295,7 @@ typedef struct _ShellCpuMemPopover {
     GtkWidget *power_label;
     GtkWidget *status_badge;
     GtkWidget *power_badge;
+    GtkWidget *open_monitor_btn;
     gboolean   template_disposed;
 } ShellCpuMemPopover;
 
@@ -1344,6 +1346,17 @@ shell_cpu_mem_popover_class_init(ShellCpuMemPopoverClass *klass)
     gtk_widget_class_bind_template_child(widget_class, ShellCpuMemPopover, power_label);
     gtk_widget_class_bind_template_child(widget_class, ShellCpuMemPopover, status_badge);
     gtk_widget_class_bind_template_child(widget_class, ShellCpuMemPopover, power_badge);
+    gtk_widget_class_bind_template_child(widget_class, ShellCpuMemPopover, open_monitor_btn);
+}
+
+static void
+on_open_monitor_clicked(GtkButton *btn G_GNUC_UNUSED, gpointer user_data)
+{
+    CpuMemWidget *cm = user_data;
+    if (cm && cm->popover)
+        gtk_popover_popdown(GTK_POPOVER(cm->popover));
+    const gchar *argv[] = { "kajo-monitor", NULL };
+    kajo_spawn_detached_argv(NULL, argv, NULL, NULL);
 }
 
 /* --- Widget interface --- */
@@ -1405,6 +1418,9 @@ cpu_mem_create(ShellCompositor *compositor G_GNUC_UNUSED)
     cm->power_label = popover->power_label;
     cm->status_badge = popover->status_badge;
     cm->power_badge = popover->power_badge;
+    if (popover->open_monitor_btn)
+        g_signal_connect(popover->open_monitor_btn, "clicked",
+                         G_CALLBACK(on_open_monitor_clicked), cm);
 
     /* Pre-create 5 reusable process row labels */
     for (gint i = 0; i < TOP_PROCS; i++) {

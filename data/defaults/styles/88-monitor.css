@@ -1,0 +1,478 @@
+/* Kajo Monitor — Option A (PROCESSES | PERFORMANCE) Aero + Metro Stylesheet
+ * Token-only, 0px corners everywhere. High specificity under window.shell-monitor-window
+ * so base button/entry/columnview rules never leak Adwaita padding or gradients.
+ */
+
+window.shell-monitor-window {
+    background-color: @metro-surface-bg;
+    border: 1px solid @metro-accent;
+    border-radius: 0px;
+}
+
+/* Zone 1: Header Bar & Mode Tabs */
+window.shell-monitor-window .kajo-header-bar {
+    min-height: 36px;
+    padding: 0 6px 0 10px;
+}
+
+window.shell-monitor-window.col-m .kajo-header-bar,
+window.shell-monitor-window.col-s .kajo-header-bar {
+    padding: 0 4px 0 6px;
+}
+
+window.shell-monitor-window button.kajo-mode-tab {
+    background: none;
+    background-image: none;
+    background-color: transparent;
+    border: none;
+    border-left: 1px solid @metro-border-subtle;
+    border-bottom: 2px solid transparent;
+    border-radius: 0px;
+    box-shadow: none;
+    min-height: 36px;
+    padding: 0 14px;
+    color: @metro-fg-secondary;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.7px;
+}
+
+window.shell-monitor-window button.kajo-mode-tab:last-child {
+    border-right: 1px solid @metro-border-subtle;
+}
+
+window.shell-monitor-window button.kajo-mode-tab:hover {
+    background-color: @metro-surface-hover;
+    color: @metro-fg-primary;
+}
+
+window.shell-monitor-window button.kajo-mode-tab.active,
+window.shell-monitor-window button.kajo-mode-tab:checked {
+    background-color: rgba(0, 120, 212, 0.14);
+    border-bottom: 2px solid @metro-accent;
+    color: @metro-fg-primary;
+}
+
+window.shell-monitor-window.col-m button.kajo-mode-tab,
+window.shell-monitor-window.col-s button.kajo-mode-tab {
+    padding: 0 8px;
+}
+
+.mon-summary-badge {
+    border-color: @metro-accent;
+    color: @metro-telemetry;
+}
+
+.mon-live {
+    border-color: @metro-success;
+    color: @metro-success-text;
+}
+
+.mon-paused {
+    border-color: @metro-warning;
+    color: @metro-warning;
+}
+
+.mon-sb-muted {
+    color: @metro-fg-secondary;
+    font-size: 11px;
+}
+
+.mon-sb-accent,
+.mon-sb-toast {
+    color: @metro-telemetry;
+    font-size: 11px;
+    font-weight: 600;
+}
+
+window.shell-monitor-window dropdown.mon-rate-dropdown {
+    margin: 0;
+    padding: 0;
+    min-height: 24px;
+}
+
+window.shell-monitor-window dropdown.mon-rate-dropdown > button {
+    background: none;
+    background-image: none;
+    background-color: @metro-surface-4;
+    color: @metro-fg-soft;
+    border: 1px solid @metro-border;
+    border-radius: 0px;
+    box-shadow: none;
+    padding: 1px 6px;
+    min-height: 22px;
+    margin: 0;
+    font-family: "Fira Code", "FiraCode Nerd Font", monospace;
+    font-size: 11px;
+    font-weight: 600;
+}
+
+window.shell-monitor-window dropdown.mon-rate-dropdown > button:hover {
+    background-color: @metro-surface-hover;
+    border-color: @metro-accent;
+}
+
+window.shell-monitor-window dropdown.mon-rate-dropdown > popover > contents {
+    background-color: @metro-surface-3;
+    border: 1px solid @metro-accent;
+    border-radius: 0px;
+}
+
+/* Zone 2: Ribbon */
+window.shell-monitor-window .kajo-ribbon {
+    min-height: 32px;
+    padding: 4px 10px;
+    background-color: @metro-surface-2;
+    border-bottom: 1px solid @metro-border;
+}
+
+window.shell-monitor-window .kajo-ribbon searchentry.kajo-search-entry {
+    min-height: 24px;
+    padding: 1px 8px;
+    font-size: 11.5px;
+}
+
+/* Processes Tab: Dense 26px GtkColumnView Table */
+window.shell-monitor-window columnview.mon-proc-table {
+    background-color: @metro-surface-0;
+    color: @metro-fg-bright;
+    border: none;
+    font-size: 11.5px;
+}
+
+window.shell-monitor-window columnview.mon-proc-table > header > button {
+    background: none;
+    background-image: none;
+    background-color: @metro-surface-3;
+    color: @metro-fg-secondary;
+    border: none;
+    border-bottom: 1px solid @metro-border;
+    border-right: 1px solid @metro-border-subtle;
+    border-radius: 0px;
+    box-shadow: none;
+    padding: 4px 8px;
+    min-height: 26px;
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.6px;
+}
+
+window.shell-monitor-window columnview.mon-proc-table > header > button:hover {
+    background-color: @metro-surface-hover;
+    color: @metro-fg-primary;
+}
+
+window.shell-monitor-window columnview.mon-proc-table > listview {
+    background-color: @metro-surface-0;
+}
+
+window.shell-monitor-window columnview.mon-proc-table > listview > row {
+    background: none;
+    background-image: none;
+    background-color: @metro-surface-0;
+    border-bottom: 1px solid @metro-border-subtle;
+    border-radius: 0px;
+    min-height: 26px;
+    padding: 0;
+}
+
+window.shell-monitor-window columnview.mon-proc-table > listview > row > cell {
+    padding: 0;
+    margin: 0;
+    border-right: 1px solid @metro-border-subtle;
+}
+
+window.shell-monitor-window columnview.mon-proc-table > listview > row:hover {
+    background-color: @metro-surface-hover;
+}
+
+window.shell-monitor-window columnview.mon-proc-table > listview > row:selected {
+    background: none;
+    background-image: none;
+    background-color: rgba(0, 120, 212, 0.22);
+    box-shadow: inset 3px 0 0 @metro-accent;
+}
+
+.mon-cell {
+    padding: 4px 8px;
+    border-radius: 0px;
+}
+
+.mon-group-cell {
+    background-color: @metro-surface-2;
+    color: @metro-fg-primary;
+    font-weight: 700;
+}
+
+.mon-row-group {
+    font-weight: 700;
+    color: @metro-fg-primary;
+}
+
+.mon-stat-R {
+    color: @metro-telemetry;
+    font-weight: 700;
+}
+
+.mon-stat-T {
+    color: @metro-warning;
+    font-weight: 700;
+}
+
+.mon-stat-S {
+    color: @metro-fg-dim;
+}
+
+/* Windows Task Manager flat flush heat tints */
+.mon-heat-0 {
+    color: @metro-fg-dim;
+}
+
+.mon-heat-1 {
+    background-color: rgba(0, 120, 212, 0.16);
+    color: @metro-fg-bright;
+}
+
+.mon-heat-2 {
+    background-color: rgba(255, 140, 0, 0.22);
+    color: @metro-warning;
+}
+
+.mon-heat-3 {
+    background-color: rgba(232, 17, 35, 0.30);
+    color: @metro-urgent-text;
+}
+
+/* Process Inspector Drawer */
+.mon-inspector {
+    background-color: @metro-surface-bg;
+    border-left: 1px solid @metro-border;
+}
+
+.mon-insp-hdr {
+    background-color: @metro-surface-3;
+    border-bottom: 1px solid @metro-border;
+    padding: 6px 10px;
+}
+
+.mon-insp-title {
+    color: @metro-telemetry;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.6px;
+}
+
+.mon-insp-sec {
+    padding: 8px 10px;
+    border-bottom: 1px solid @metro-border-subtle;
+}
+
+.mon-insp-sec-lbl {
+    color: @metro-fg-dim;
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.6px;
+}
+
+.mon-insp-k {
+    color: @metro-fg-secondary;
+    font-size: 11px;
+}
+
+.mon-insp-v {
+    color: @metro-fg-bright;
+    font-size: 11px;
+}
+
+.mon-insp-cmd {
+    background-color: @metro-surface-0;
+    border: 1px solid @metro-border-subtle;
+    padding: 6px;
+    color: @metro-fg-body;
+    font-size: 10.5px;
+}
+
+/* Performance Tab */
+.mon-perf-rail {
+    background-color: @metro-surface-bg;
+    border-right: 1px solid @metro-border;
+}
+
+.mon-compact .mon-perf-rail {
+    border-right: none;
+    border-bottom: 1px solid @metro-border;
+}
+
+window.shell-monitor-window button.mon-perf-tile {
+    background: none;
+    background-image: none;
+    background-color: transparent;
+    border: none;
+    border-left: 4px solid transparent;
+    border-bottom: 1px solid @metro-border-subtle;
+    border-radius: 0px;
+    box-shadow: none;
+    padding: 8px 10px 8px 8px;
+}
+
+window.shell-monitor-window .mon-compact button.mon-perf-tile {
+    border-left: none;
+    border-right: 1px solid @metro-border-subtle;
+    border-bottom: 3px solid transparent;
+    padding: 6px 8px 4px 8px;
+}
+
+window.shell-monitor-window button.mon-perf-tile:hover {
+    background: none;
+    background-image: none;
+    background-color: @metro-surface-hover;
+}
+
+window.shell-monitor-window button.mon-perf-tile:checked {
+    background: none;
+    background-image: none;
+    background-color: rgba(0, 120, 212, 0.16);
+    border-left: 4px solid @metro-accent;
+}
+
+window.shell-monitor-window .mon-compact button.mon-perf-tile:checked {
+    border-left: none;
+    border-bottom: 3px solid @metro-accent;
+}
+
+.mon-tile-name {
+    color: @metro-fg-bright;
+    font-size: 11px;
+    font-weight: 700;
+}
+
+.mon-tile-val {
+    color: @metro-telemetry;
+    font-size: 11px;
+    font-weight: 600;
+}
+
+.mon-tile-sub {
+    color: @metro-fg-dim;
+    font-size: 9.5px;
+}
+
+.mon-graph-area {
+    border: 1px solid @metro-border;
+    background-color: @metro-surface-0;
+}
+
+.mon-pd-page {
+    padding: 14px 16px;
+    background-color: @metro-surface-0;
+}
+
+.mon-pd-header {
+    padding-bottom: 8px;
+    border-bottom: 1px solid @metro-border;
+}
+
+.mon-pd-title {
+    color: @metro-fg-primary;
+    font-size: 18px;
+    font-weight: 700;
+    letter-spacing: 0.6px;
+}
+
+.mon-pd-sub {
+    color: @metro-fg-secondary;
+    font-size: 11.5px;
+}
+
+.mon-chart-box {
+    background-color: @metro-surface-1;
+    border: 1px solid @metro-border;
+    padding: 8px;
+}
+
+.mon-chart-leg {
+    color: @metro-fg-secondary;
+    font-size: 10.5px;
+    font-weight: 600;
+}
+
+.mon-core-cell {
+    background-color: @metro-surface-2;
+    border: 1px solid @metro-border-subtle;
+    padding: 5px 7px;
+}
+
+.mon-core-id {
+    color: @metro-fg-bright;
+    font-size: 10px;
+    font-weight: 700;
+}
+
+.mon-core-val {
+    color: @metro-fg-secondary;
+    font-size: 10px;
+}
+
+.mon-core-lbl {
+    color: @metro-fg-body;
+    font-size: 10px;
+}
+
+levelbar.mon-core-bar trough {
+    background-color: @metro-surface-0;
+    border: 1px solid @metro-border-subtle;
+    border-radius: 0px;
+    min-height: 6px;
+}
+
+levelbar.mon-core-bar block.filled {
+    background-color: @metro-accent;
+    border-radius: 0px;
+}
+
+levelbar.mon-core-bar.mon-bar-med block.filled {
+    background-color: @metro-warning;
+}
+
+levelbar.mon-core-bar.mon-bar-high block.filled {
+    background-color: @metro-urgent;
+}
+
+levelbar.mon-core-bar block.empty {
+    background-color: transparent;
+    border-radius: 0px;
+}
+
+.mon-stat-card {
+    background-color: @metro-surface-2;
+    border: 1px solid @metro-border-subtle;
+    padding: 8px 10px;
+}
+
+.mon-stat-k {
+    color: @metro-fg-dim;
+    font-size: 9.5px;
+    font-weight: 700;
+    letter-spacing: 0.5px;
+}
+
+.mon-stat-v {
+    color: @metro-fg-bright;
+    font-size: 14px;
+    font-weight: 700;
+}
+
+.mon-stat-v.mon-accent-val {
+    color: @metro-telemetry;
+}
+
+.mon-stat-s {
+    color: @metro-fg-secondary;
+    font-size: 10px;
+}
+
+.mon-meter-row {
+    background-color: @metro-surface-2;
+    border: 1px solid @metro-border-subtle;
+    padding: 7px 10px;
+}

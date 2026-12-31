@@ -1,0 +1,1712 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>KAJO MONITOR — Option A (Task Manager Style) Interactive Mockup</title>
+  <style>
+    :root {
+      --metro-accent: #0078d4;
+      --metro-accent-hover: #1084df;
+      --metro-accent-rgb: 0, 120, 212;
+      --metro-telemetry: #00d8f0;
+      --metro-telemetry-rgb: 0, 216, 240;
+      --metro-success: #10893e;
+      --metro-success-text: #73c991;
+      --metro-warning: #ff8c00;
+      --metro-warning-rgb: 255, 140, 0;
+      --metro-urgent: #e81123;
+      --metro-urgent-text: #ff6b6b;
+      --metro-urgent-bg: #1f1214;
+      --metro-urgent-border: #4a1c20;
+      --metro-magenta: #b4009e;
+
+      --surface-0: #101010;
+      --surface-1: #121212;
+      --surface-bg: #141414;
+      --surface-2: #161616;
+      --surface-3: #181818;
+      --surface-4: #1a1a1a;
+      --surface-hover: #222222;
+      --surface-active: #282828;
+
+      --border-subtle: #242424;
+      --border-struct: #2b2b2b;
+      --border-strong: #333333;
+
+      --text-primary: #ffffff;
+      --text-bright: #f0f0f0;
+      --text-soft: #e0e0e0;
+      --text-body: #cccccc;
+      --text-secondary: #a0a0a0;
+      --text-muted: #999999;
+      --text-dim: #777777;
+
+      --font-mono: 'Fira Code', 'FiraCode Nerd Font', ui-monospace, monospace;
+    }
+
+    * { box-sizing: border-box; border-radius: 0 !important; margin: 0; padding: 0; }
+    html, body {
+      width: 100%; height: 100vh; overflow: hidden;
+      background: #070707; color: var(--text-primary);
+      font-family: var(--font-mono); font-size: 12px; line-height: 1.35;
+      -webkit-font-smoothing: antialiased;
+    }
+    button, input, select { font-family: var(--font-mono); outline: none; color: inherit; }
+    ::-webkit-scrollbar { width: 6px; height: 6px; background: var(--surface-0); }
+    ::-webkit-scrollbar-thumb { background: var(--border-strong); }
+    ::-webkit-scrollbar-thumb:hover { background: var(--metro-accent); }
+    .hidden { display: none !important; }
+    .tnum { font-variant-numeric: tabular-nums; }
+
+    /* Outside Demo Control Strip */
+    .demo-shell { display: flex; flex-direction: column; width: 100%; height: 100vh; }
+    .demo-bar {
+      height: 30px; flex-shrink: 0; background: #0b0b0b; border-bottom: 1px solid #222;
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 0 10px; gap: 10px; font-size: 10px; color: var(--text-muted);
+      user-select: none; overflow-x: auto;
+    }
+    .demo-group { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
+    .demo-lbl { font-size: 9.5px; letter-spacing: 0.7px; text-transform: uppercase; color: var(--text-dim); margin-right: 3px; }
+    .demo-btn {
+      background: #151515; border: 1px solid #2b2b2b; color: var(--text-secondary);
+      padding: 2px 7px; font-size: 10px; font-weight: 700; cursor: pointer; white-space: nowrap;
+    }
+    .demo-btn:hover { background: #222; border-color: var(--metro-accent); color: #fff; }
+    .demo-btn.active { background: var(--metro-accent); border-color: var(--metro-accent); color: #fff; }
+    .demo-btn.spike.active { background: var(--metro-warning); border-color: var(--metro-warning); color: #000; }
+    .swatch-dot { width: 13px; height: 13px; border: 1px solid #333; cursor: pointer; }
+    .swatch-dot.active { border: 1px solid #fff; box-shadow: inset 0 0 0 2px #0b0b0b; }
+
+    .stage {
+      flex: 1; min-height: 0; display: flex; align-items: stretch; justify-content: center;
+      background: radial-gradient(circle at 18% 0%, rgba(var(--metro-accent-rgb), 0.10), transparent 50%), #070707;
+      overflow: hidden;
+    }
+    .stage.floating { padding: 14px 18px; }
+
+    /* Main Aero + Metro Window */
+    .mon-window {
+      width: 100%; height: 100%; display: flex; flex-direction: column;
+      background: var(--surface-bg); border: 1px solid var(--metro-accent);
+      overflow: hidden; position: relative; transition: width 140ms ease;
+    }
+    .stage.floating .mon-window { box-shadow: 0 20px 60px rgba(0, 0, 0, 0.85); }
+    .mon-window.col-xl { width: 1440px; max-width: 100%; }
+    .mon-window.col-l  { width: 1080px; max-width: 100%; }
+    .mon-window.col-m  { width: 720px;  max-width: 100%; }
+    .mon-window.col-s  { width: 480px;  max-width: 100%; }
+
+    /* Zone 1: Header Bar (36px) */
+    .kajo-header-bar {
+      min-height: 36px; height: 36px; flex-shrink: 0;
+      background: var(--surface-3); border-bottom: 1px solid var(--border-struct);
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 0 6px 0 10px; gap: 8px; user-select: none;
+    }
+    .col-m .kajo-header-bar, .col-s .kajo-header-bar { padding: 0 4px 0 6px; gap: 5px; }
+    .hdr-left, .hdr-right { display: flex; align-items: center; gap: 5px; min-width: 0; flex-shrink: 0; }
+    .hdr-center { display: flex; align-items: stretch; justify-content: center; flex: 1; height: 100%; min-width: 0; }
+    .hdr-brand {
+      display: flex; align-items: center; gap: 6px;
+      font-weight: 700; font-size: 12px; letter-spacing: 0.9px; color: var(--text-primary);
+      white-space: nowrap;
+    }
+    .hdr-brand .glyph { color: var(--metro-accent); font-size: 13px; }
+    .brand-prefix { display: inline; }
+    .col-m .brand-prefix, .col-s .brand-prefix { display: none; }
+
+    .kajo-badge {
+      display: inline-flex; align-items: center; gap: 4px;
+      background: var(--surface-0); border: 1px solid var(--border-struct);
+      color: var(--text-secondary); padding: 2px 6px;
+      font-size: 10.5px; font-weight: 600; white-space: nowrap;
+    }
+    .kajo-badge.accent { border-color: var(--metro-accent); color: var(--metro-telemetry); }
+    .kajo-badge.live { border-color: var(--metro-success); color: var(--metro-success-text); }
+    .kajo-badge.paused { border-color: var(--metro-warning); color: var(--metro-warning); }
+    .hdr-summary { display: inline-flex; }
+    .col-m .hdr-summary, .col-s .hdr-summary { display: none; }
+
+    .kajo-mode-tabs { display: flex; align-items: stretch; height: 100%; gap: 0; }
+    .kajo-mode-tab {
+      background: transparent; border: none; border-bottom: 2px solid transparent;
+      padding: 0 14px; font-size: 11px; font-weight: 700; letter-spacing: 0.7px;
+      color: var(--text-secondary); cursor: pointer; display: inline-flex; align-items: center; gap: 6px;
+      white-space: nowrap;
+    }
+    .col-m .kajo-mode-tab, .col-s .kajo-mode-tab { padding: 0 9px; font-size: 10.5px; }
+    .kajo-mode-tab:hover { background: var(--surface-hover); color: var(--text-primary); }
+    .kajo-mode-tab.active {
+      color: var(--text-primary); border-bottom-color: var(--metro-accent);
+      background: rgba(var(--metro-accent-rgb), 0.12);
+    }
+
+    .kajo-tool-btn, .kajo-btn-primary, .kajo-btn-danger, .kajo-close-btn {
+      min-height: 26px; min-width: 26px; padding: 2px 8px;
+      background: var(--surface-4); border: 1px solid var(--border-struct);
+      color: var(--text-soft); font-size: 11px; font-weight: 600;
+      cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+      white-space: nowrap;
+    }
+    .kajo-tool-btn:hover { background: var(--surface-hover); border-color: var(--metro-accent); color: #fff; }
+    .kajo-tool-btn.active { background: rgba(var(--metro-accent-rgb), 0.24); border-color: var(--metro-accent); color: #fff; }
+    .kajo-tool-btn.compact { min-height: 22px; min-width: 22px; padding: 1px 6px; font-size: 10.5px; }
+    .kajo-btn-danger { border-color: var(--metro-urgent-border); color: var(--metro-urgent-text); }
+    .kajo-btn-danger:hover { background: var(--metro-urgent); border-color: var(--metro-urgent); color: #fff; }
+    .kajo-btn-danger:disabled, .kajo-tool-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+    .kajo-close-btn { background: transparent; border-color: transparent; color: var(--text-secondary); padding: 0 7px; }
+    .kajo-close-btn:hover { background: var(--metro-urgent); color: #fff; }
+
+    select.kajo-select {
+      height: 26px; padding: 0 20px 0 8px;
+      background-color: var(--surface-4); border: 1px solid var(--border-struct);
+      color: var(--text-soft); font-size: 11px; font-weight: 600; cursor: pointer;
+      -webkit-appearance: none; appearance: none;
+      background-image: linear-gradient(45deg, transparent 50%, var(--text-secondary) 50%),
+                        linear-gradient(135deg, var(--text-secondary) 50%, transparent 50%);
+      background-position: calc(100% - 10px) 50%, calc(100% - 6px) 50%;
+      background-size: 4px 4px; background-repeat: no-repeat;
+    }
+    select.kajo-select:hover, select.kajo-select:focus { border-color: var(--metro-accent); background-color: var(--surface-hover); }
+
+    .rail-toggle-btn { display: none; }
+    .col-m .rail-toggle-btn, .col-s .rail-toggle-btn { display: inline-flex; }
+    .col-s .hide-s { display: none !important; }
+    .col-m .hide-m { display: none !important; }
+    .only-s { display: none !important; }
+    .col-s .only-s { display: inline-flex !important; }
+    .float-lbl { display: inline; }
+    .col-m .float-lbl, .col-s .float-lbl { display: none; }
+
+    /* Overflow menu popover */
+    .overflow-pop {
+      position: absolute; top: 38px; right: 6px; z-index: 50;
+      width: 210px; background: var(--surface-3); border: 1px solid var(--metro-accent);
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.85);
+      display: flex; flex-direction: column; padding: 6px; gap: 4px;
+    }
+    .overflow-pop-row {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 5px 6px; font-size: 11px; color: var(--text-soft); border-bottom: 1px solid var(--border-subtle);
+    }
+
+    /* Zone 2: Ribbon & Workspace */
+    .kajo-ribbon {
+      min-height: 32px; flex-shrink: 0;
+      background: var(--surface-2); border-bottom: 1px solid var(--border-struct);
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 3px 10px; gap: 8px; flex-wrap: nowrap;
+    }
+    .col-m .kajo-ribbon, .col-s .kajo-ribbon { padding: 3px 6px; gap: 5px; }
+    .rib-group { display: flex; align-items: center; gap: 6px; min-width: 0; }
+
+    .kajo-search-wrap {
+      display: flex; align-items: center; background: var(--surface-1);
+      border: 1px solid var(--border-strong); height: 24px; padding: 0 6px; gap: 5px; width: 220px;
+    }
+    .col-m .kajo-search-wrap { width: 150px; }
+    .col-s .kajo-search-wrap { width: 110px; }
+    .kajo-search-wrap:focus-within { border-color: var(--metro-accent); background: var(--surface-hover); }
+    .kajo-search-wrap input {
+      background: transparent; border: none; color: var(--text-primary);
+      font-size: 11px; width: 100%; min-width: 0;
+    }
+    .kajo-search-wrap .s-icon { color: var(--text-dim); font-size: 11px; }
+    .kajo-search-clear {
+      background: transparent; border: none; color: var(--text-dim);
+      cursor: pointer; font-size: 11px; padding: 0 2px;
+    }
+    .kajo-search-clear:hover { color: var(--text-primary); }
+
+    .kajo-seg-group { display: inline-flex; border: 1px solid var(--border-strong); background: var(--surface-0); }
+    .kajo-seg-btn {
+      background: transparent; border: none; border-right: 1px solid var(--border-subtle);
+      color: var(--text-secondary); padding: 2px 8px; min-height: 22px;
+      font-size: 10.5px; font-weight: 700; cursor: pointer; white-space: nowrap;
+    }
+    .kajo-seg-btn:last-child { border-right: none; }
+    .kajo-seg-btn:hover { background: var(--surface-hover); color: #fff; }
+    .kajo-seg-btn.active { background: var(--metro-accent); color: #fff; }
+
+    /* Inline Confirm Banner */
+    .kajo-inline-banner {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 6px 12px; background: var(--surface-3); border-bottom: 1px solid var(--border-struct);
+      border-left: 3px solid var(--metro-accent); font-size: 11px; flex-shrink: 0;
+    }
+    .kajo-inline-banner.urgent {
+      background: var(--metro-urgent-bg); border-bottom-color: var(--metro-urgent-border);
+      border-left-color: var(--metro-urgent); color: var(--text-bright);
+    }
+
+    /* Main Workspace Body */
+    .workspace { flex: 1; min-height: 0; display: flex; overflow: hidden; position: relative; }
+    .view-pane { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+
+    /* ==================== PROCESSES VIEW ==================== */
+    .proc-body { flex: 1; min-height: 0; display: flex; overflow: hidden; }
+    .proc-table-wrap { flex: 1; min-width: 0; overflow: auto; background: var(--surface-0); }
+    table.proc-table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 11.5px; }
+    table.proc-table thead { position: sticky; top: 0; z-index: 4; background: var(--surface-3); }
+    table.proc-table th {
+      text-align: left; font-size: 10px; font-weight: 700; letter-spacing: 0.6px;
+      color: var(--text-secondary); padding: 6px 8px;
+      border-bottom: 1px solid var(--border-struct); border-right: 1px solid var(--border-subtle);
+      cursor: pointer; user-select: none; white-space: nowrap; overflow: hidden;
+    }
+    table.proc-table th:hover { background: var(--surface-hover); color: #fff; }
+    table.proc-table th.num, table.proc-table td.num { text-align: right; }
+    table.proc-table th.sorted { color: var(--metro-telemetry); border-bottom-color: var(--metro-accent); }
+    table.proc-table td {
+      padding: 4px 8px; border-bottom: 1px solid #1b1b1b; border-right: 1px solid #1a1a1a;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis; vertical-align: middle;
+    }
+    table.proc-table tbody tr { background: var(--surface-0); cursor: pointer; }
+    table.proc-table tbody tr:hover td { background: var(--surface-hover); }
+    table.proc-table tbody tr.selected td {
+      background: rgba(var(--metro-accent-rgb), 0.22);
+      border-bottom-color: rgba(var(--metro-accent-rgb), 0.45);
+    }
+    table.proc-table tbody tr.group-row td { background: var(--surface-2); font-weight: 700; color: var(--text-bright); }
+    table.proc-table tbody tr.group-row.selected td { background: rgba(var(--metro-accent-rgb), 0.28); }
+    table.proc-table tbody tr.selected td:first-child { box-shadow: inset 3px 0 0 var(--metro-accent); }
+    table.proc-table tbody tr.child-row td:first-child { color: var(--text-body); }
+
+    /* Column width defaults & responsive shedding */
+    col.c-name   { width: 32%; }
+    col.c-pid    { width: 68px; }
+    col.c-stat   { width: 72px; }
+    col.c-cpu    { width: 74px; }
+    col.c-mem    { width: 88px; }
+    col.c-disk   { width: 92px; }
+    col.c-gpu    { width: 66px; }
+    col.c-user   { width: 86px; }
+
+    .col-l col.c-user, .col-l th.c-user, .col-l td.c-user { display: none; }
+    .col-m col.c-user, .col-m th.c-user, .col-m td.c-user,
+    .col-m col.c-disk, .col-m th.c-disk, .col-m td.c-disk,
+    .col-m col.c-gpu,  .col-m th.c-gpu,  .col-m td.c-gpu,
+    .col-m col.c-stat, .col-m th.c-stat, .col-m td.c-stat { display: none; }
+    .col-s col.c-user, .col-s th.c-user, .col-s td.c-user,
+    .col-s col.c-disk, .col-s th.c-disk, .col-s td.c-disk,
+    .col-s col.c-gpu,  .col-s th.c-gpu,  .col-s td.c-gpu,
+    .col-s col.c-stat, .col-s th.c-stat, .col-s td.c-stat,
+    .col-s col.c-pid,  .col-s th.c-pid,  .col-s td.c-pid { display: none; }
+    .col-s col.c-name { width: auto; }
+    .col-s col.c-cpu  { width: 66px; }
+    .col-s col.c-mem  { width: 76px; }
+
+    /* Windows Task Manager flat heat tint cells */
+    .heat-0 { background: transparent; color: var(--text-dim); }
+    .heat-1 { background: rgba(var(--metro-accent-rgb), 0.14) !important; color: var(--text-bright); }
+    .heat-2 { background: rgba(var(--metro-warning-rgb), 0.22) !important; color: #ffd494; }
+    .heat-3 { background: rgba(232, 17, 35, 0.30) !important; color: #ff9aa2; }
+
+    .tree-caret {
+      display: inline-block; width: 14px; text-align: center; color: var(--text-muted);
+      cursor: pointer; margin-right: 4px; font-size: 10px;
+    }
+    .tree-caret:hover { color: #fff; }
+    .proc-icon {
+      display: inline-flex; width: 16px; height: 16px; align-items: center; justify-content: center;
+      margin-right: 6px; font-size: 9px; font-weight: 800; color: #fff;
+      border: 1px solid rgba(255,255,255,0.18); flex-shrink: 0;
+    }
+    .name-cell { display: flex; align-items: center; min-width: 0; }
+    .name-txt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .scope-count { color: var(--text-dim); font-size: 10px; margin-left: 6px; font-weight: 400; }
+    .stat-pill { font-size: 10px; font-weight: 700; padding: 1px 4px; border: 1px solid var(--border-struct); }
+    .stat-R { color: var(--metro-telemetry); border-color: rgba(var(--metro-telemetry-rgb), 0.5); }
+    .stat-S { color: var(--text-dim); }
+    .stat-T { color: var(--metro-warning); border-color: rgba(var(--metro-warning-rgb), 0.5); }
+
+    /* Process Inspector Drawer (Ctrl+I) */
+    .inspector {
+      width: 292px; flex-shrink: 0; background: var(--surface-bg);
+      border-left: 1px solid var(--border-struct);
+      display: flex; flex-direction: column; overflow-y: auto;
+    }
+    .col-m .inspector, .col-s .inspector {
+      position: absolute; top: 0; right: 0; bottom: 0; z-index: 30;
+      width: 292px; max-width: 92%; box-shadow: -12px 0 36px rgba(0, 0, 0, 0.85);
+      border-left-color: var(--metro-accent);
+    }
+    .insp-hdr {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 8px 10px; background: var(--surface-3); border-bottom: 1px solid var(--border-struct);
+    }
+    .insp-title { font-size: 11px; font-weight: 700; letter-spacing: 0.7px; color: var(--metro-telemetry); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .insp-sec { padding: 8px 10px; border-bottom: 1px solid var(--border-subtle); display: flex; flex-direction: column; gap: 6px; }
+    .insp-sec-lbl { font-size: 9.5px; font-weight: 700; letter-spacing: 0.7px; color: var(--text-dim); text-transform: uppercase; }
+    .insp-kv { display: flex; justify-content: space-between; gap: 8px; font-size: 11px; }
+    .insp-k { color: var(--text-secondary); flex-shrink: 0; }
+    .insp-v { color: var(--text-bright); text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .insp-cmd {
+      background: var(--surface-0); border: 1px solid var(--border-subtle);
+      padding: 6px; font-size: 10px; color: var(--text-body); word-break: break-all; line-height: 1.4;
+    }
+    .insp-canvas { width: 100%; height: 64px; background: var(--surface-0); border: 1px solid var(--border-struct); display: block; }
+    .nice-row { display: flex; align-items: center; gap: 6px; }
+    .nice-row input[type="range"] { flex: 1; accent-color: var(--metro-accent); }
+    .insp-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; }
+
+    /* ==================== PERFORMANCE VIEW ==================== */
+    .perf-body { flex: 1; min-height: 0; display: flex; overflow: hidden; background: var(--surface-0); }
+    .perf-rail {
+      width: 236px; flex-shrink: 0; background: var(--surface-bg);
+      border-right: 1px solid var(--border-struct);
+      overflow-y: auto; display: flex; flex-direction: column;
+    }
+    .col-m .perf-body, .col-s .perf-body { flex-direction: column; }
+    .col-m .perf-rail, .col-s .perf-rail {
+      width: 100%; border-right: none; border-bottom: 1px solid var(--border-struct);
+      flex-direction: row; overflow-x: auto; overflow-y: hidden; flex-shrink: 0;
+    }
+    .col-m .perf-rail.drawer-closed, .col-s .perf-rail.drawer-closed { display: none; }
+
+    .perf-tile {
+      display: flex; align-items: center; gap: 8px;
+      padding: 8px 10px; background: transparent; border: none;
+      border-bottom: 1px solid var(--border-subtle); border-left: 4px solid transparent;
+      cursor: pointer; text-align: left; width: 100%;
+    }
+    .col-m .perf-tile, .col-s .perf-tile {
+      width: 148px; flex-shrink: 0; border-right: 1px solid var(--border-subtle);
+      border-bottom: 3px solid transparent; border-left: none; padding: 6px 8px;
+    }
+    .perf-tile:hover { background: var(--surface-hover); }
+    .perf-tile.active {
+      background: rgba(var(--metro-accent-rgb), 0.14);
+      border-left-color: var(--metro-accent);
+    }
+    .col-m .perf-tile.active, .col-s .perf-tile.active {
+      border-left-color: transparent; border-bottom-color: var(--metro-accent);
+    }
+    .perf-tile canvas { width: 64px; height: 34px; background: var(--surface-0); border: 1px solid var(--border-struct); flex-shrink: 0; display: block; }
+    .col-m .perf-tile canvas, .col-s .perf-tile canvas { width: 44px; height: 28px; }
+    .perf-tile-meta { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 1px; }
+    .perf-tile-name { font-size: 11px; font-weight: 700; color: var(--text-bright); letter-spacing: 0.4px; }
+    .perf-tile-val { font-size: 11px; color: var(--metro-telemetry); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .perf-tile-sub { font-size: 9.5px; color: var(--text-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+    .perf-detail {
+      flex: 1; min-width: 0; min-height: 0; overflow-y: auto;
+      padding: 14px 16px; display: flex; flex-direction: column; gap: 12px;
+      background: var(--surface-0);
+    }
+    .col-s .perf-detail { padding: 10px; gap: 10px; }
+    .pd-header {
+      display: flex; align-items: flex-end; justify-content: space-between; gap: 12px;
+      border-bottom: 1px solid var(--border-struct); padding-bottom: 8px; flex-wrap: wrap;
+    }
+    .pd-title { font-size: 18px; font-weight: 700; letter-spacing: 0.6px; color: var(--text-primary); }
+    .pd-sub { font-size: 11.5px; color: var(--text-secondary); }
+    .pd-chart-box {
+      position: relative; background: var(--surface-1); border: 1px solid var(--border-struct);
+      padding: 8px; display: flex; flex-direction: column; gap: 6px;
+    }
+    .pd-chart-top {
+      display: flex; align-items: center; justify-content: space-between;
+      font-size: 10px; color: var(--text-secondary); gap: 8px; flex-wrap: wrap;
+    }
+    .legend { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .leg-item { display: inline-flex; align-items: center; gap: 5px; font-size: 10px; color: var(--text-body); }
+    .leg-swatch { width: 10px; height: 3px; display: inline-block; }
+    .pd-canvas-wrap { position: relative; width: 100%; height: 220px; }
+    .col-m .pd-canvas-wrap { height: 180px; }
+    .col-s .pd-canvas-wrap { height: 160px; }
+    .pd-canvas-wrap canvas { width: 100%; height: 100%; display: block; }
+    .hover-readout {
+      position: absolute; top: 6px; right: 8px;
+      background: rgba(16, 16, 16, 0.92); border: 1px solid var(--metro-accent);
+      padding: 2px 6px; font-size: 10px; color: var(--text-bright); pointer-events: none;
+    }
+
+    /* Core Matrix & Logical Processor Grid */
+    .core-matrix {
+      display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px;
+    }
+    .col-m .core-matrix { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .col-s .core-matrix { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .core-cell {
+      background: var(--surface-2); border: 1px solid var(--border-subtle);
+      padding: 5px 7px; display: flex; flex-direction: column; gap: 4px;
+    }
+    .core-cell-top { display: flex; justify-content: space-between; font-size: 10px; }
+    .core-bar-bg { height: 6px; background: var(--surface-0); border: 1px solid var(--border-subtle); overflow: hidden; }
+    .core-bar-fill { height: 100%; transition: width 180ms linear; }
+    .lp-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+    .col-m .lp-grid, .col-s .lp-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .lp-cell { background: var(--surface-1); border: 1px solid var(--border-struct); padding: 4px; display: flex; flex-direction: column; gap: 3px; }
+    .lp-cell canvas { width: 100%; height: 48px; display: block; }
+
+    /* Stacked Composition Bar */
+    .comp-bar {
+      height: 28px; width: 100%; display: flex; border: 1px solid var(--border-struct);
+      background: var(--surface-0); overflow: hidden;
+    }
+    .comp-seg { height: 100%; transition: width 200ms linear; border-right: 1px solid var(--surface-0); }
+    .comp-seg:last-child { border-right: none; }
+
+    /* Stat Grid */
+    .stat-grid {
+      display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px;
+    }
+    .col-m .stat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .col-s .stat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .stat-card {
+      background: var(--surface-2); border: 1px solid var(--border-subtle);
+      padding: 8px 10px; display: flex; flex-direction: column; gap: 2px;
+    }
+    .stat-k { font-size: 9.5px; color: var(--text-dim); letter-spacing: 0.5px; text-transform: uppercase; }
+    .stat-v { font-size: 14px; font-weight: 700; color: var(--text-bright); }
+    .stat-s { font-size: 10px; color: var(--text-secondary); }
+
+    /* Partition / Sensor rows */
+    .meter-list { display: flex; flex-direction: column; gap: 6px; }
+    .meter-row {
+      background: var(--surface-2); border: 1px solid var(--border-subtle);
+      padding: 7px 10px; display: flex; flex-direction: column; gap: 5px;
+    }
+    .meter-row-top { display: flex; justify-content: space-between; font-size: 11px; gap: 8px; }
+
+    /* Zone 3: Footer Status Bar (24px) */
+    .kajo-status-bar {
+      height: 24px; min-height: 24px; flex-shrink: 0;
+      background: var(--surface-2); border-top: 1px solid var(--border-struct);
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 0 10px; gap: 10px; font-size: 10.5px; color: var(--text-secondary);
+      user-select: none; overflow: hidden;
+    }
+    .sb-group { display: flex; align-items: center; gap: 10px; white-space: nowrap; }
+    .sb-toast { color: var(--metro-telemetry); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .col-s .sb-hide-s { display: none; }
+    .col-m .sb-hide-m { display: none; }
+  </style>
+</head>
+<body>
+<div class="demo-shell">
+  <!-- Outside Mockup Controls -->
+  <div class="demo-bar">
+    <div class="demo-group">
+      <span class="demo-lbl">MOCKUP:</span>
+      <strong style="color:#fff;">KAJO-MONITOR OPTION A</strong>
+      <span style="color:#666;">•</span>
+      <span class="demo-lbl">WIDTH:</span>
+      <button class="demo-btn" data-col="col-xl">XL 1440</button>
+      <button class="demo-btn active" data-col="col-l">L 1080</button>
+      <button class="demo-btn" data-col="col-m">M 720</button>
+      <button class="demo-btn" data-col="col-s">S 480</button>
+    </div>
+    <div class="demo-group">
+      <button class="demo-btn" id="btnFloat">FLOATING</button>
+      <button class="demo-btn spike" id="btnSpike">⚡ SPIKE TEST</button>
+      <span class="demo-lbl" style="margin-left:6px;">ACCENT:</span>
+      <div class="swatch-dot active" style="background:#0078d4" data-accent="#0078d4" data-rgb="0, 120, 212" data-hover="#1084df" title="Cobalt"></div>
+      <div class="swatch-dot" style="background:#00b7c3" data-accent="#00b7c3" data-rgb="0, 183, 195" data-hover="#12cdd9" title="Cyan"></div>
+      <div class="swatch-dot" style="background:#10893e" data-accent="#10893e" data-rgb="16, 137, 62" data-hover="#15a14a" title="Emerald"></div>
+      <div class="swatch-dot" style="background:#ff8c00" data-accent="#ff8c00" data-rgb="255, 140, 0" data-hover="#ffa024" title="Amber"></div>
+      <div class="swatch-dot" style="background:#e81123" data-accent="#e81123" data-rgb="232, 17, 35" data-hover="#f52838" title="Crimson"></div>
+      <div class="swatch-dot" style="background:#b4009e" data-accent="#b4009e" data-rgb="180, 0, 158" data-hover="#cc1ab4" title="Magenta"></div>
+    </div>
+  </div>
+
+  <div class="stage" id="stage">
+    <div class="mon-window col-l" id="monWindow">
+      <!-- Zone 1: Header Bar -->
+      <header class="kajo-header-bar">
+        <div class="hdr-left">
+          <button class="kajo-tool-btn compact rail-toggle-btn" id="btnRailToggle" title="Toggle Metric Rail (Ctrl+B)">☰</button>
+          <div class="hdr-brand">
+            <span class="glyph">▮</span>
+            <span><span class="brand-prefix">KAJO </span>MONITOR</span>
+          </div>
+          <span class="kajo-badge accent hdr-summary tnum" id="hdrSummary">CPU 16% • RAM 10.4G</span>
+        </div>
+
+        <div class="hdr-center">
+          <nav class="kajo-mode-tabs" role="tablist">
+            <button class="kajo-mode-tab active" data-tab="processes" title="Processes (1)">PROCESSES</button>
+            <button class="kajo-mode-tab" data-tab="performance" title="Performance (2)">PERFORMANCE</button>
+          </nav>
+        </div>
+
+        <div class="hdr-right">
+          <button class="kajo-tool-btn compact" id="btnPause" title="Pause / Resume Sampling (Space)">⏸ <span class="hide-m hide-s">PAUSE</span></button>
+          <select class="kajo-select hide-s" id="selRate" title="Refresh Interval">
+            <option value="1000" selected>1s</option>
+            <option value="2000">2s</option>
+            <option value="5000">5s</option>
+          </select>
+          <button class="kajo-tool-btn compact only-s" id="btnOverflow" title="More Actions">⋯</button>
+          <button class="kajo-tool-btn compact" id="btnWinFloat" title="Float / Tile Window">🗗 <span class="float-lbl">FLOAT / TILE</span></button>
+          <button class="kajo-close-btn" id="btnClose" title="Close (Ctrl+Q)">✕</button>
+        </div>
+      </header>
+
+      <!-- Narrow Overflow Popover -->
+      <div class="overflow-pop hidden" id="overflowPop">
+        <div class="overflow-pop-row">
+          <span>REFRESH</span>
+          <select class="kajo-select" id="selRateOv" style="height:22px;">
+            <option value="1000" selected>1s</option>
+            <option value="2000">2s</option>
+            <option value="5000">5s</option>
+          </select>
+        </div>
+        <div class="overflow-pop-row">
+          <span>INSPECTOR</span>
+          <button class="kajo-tool-btn compact" id="btnInspOv">CTRL+I</button>
+        </div>
+        <div class="overflow-pop-row" style="border-bottom:none;">
+          <span>HINT</span>
+          <span style="color:#888; font-size:10px;">1/2 TABS • SPACE</span>
+        </div>
+      </div>
+
+      <!-- Zone 2: Main Workspace -->
+      <div class="workspace">
+        <!-- TAB 1: PROCESSES -->
+        <section class="view-pane" id="viewProcesses">
+          <div class="kajo-ribbon">
+            <div class="rib-group">
+              <div class="kajo-search-wrap" id="searchWrap">
+                <span class="s-icon">⌕</span>
+                <input type="text" id="procSearch" placeholder="Filter name, PID, user…" />
+                <button class="kajo-search-clear hidden" id="btnSearchClear" title="Clear (Esc)">✕</button>
+              </div>
+              <div class="kajo-seg-group hide-s" id="scopeGroup">
+                <button class="kajo-seg-btn active" data-scope="apps">APPS</button>
+                <button class="kajo-seg-btn" data-scope="user">MY USER</button>
+                <button class="kajo-seg-btn" data-scope="all">ALL</button>
+              </div>
+              <div class="kajo-seg-group hide-m hide-s" id="layoutGroup">
+                <button class="kajo-seg-btn active" data-layout="tree">TREE</button>
+                <button class="kajo-seg-btn" data-layout="flat">FLAT</button>
+              </div>
+            </div>
+            <div class="rib-group">
+              <button class="kajo-tool-btn compact hide-s" id="btnInspect" disabled>INSPECT</button>
+              <button class="kajo-tool-btn compact" id="btnTerm" disabled>TERM</button>
+              <button class="kajo-btn-danger compact" id="btnKill" disabled>KILL</button>
+            </div>
+          </div>
+
+          <div class="kajo-inline-banner urgent hidden" id="confirmBanner">
+            <span id="confirmText">Send SIGTERM to process?</span>
+            <div style="display:flex; gap:6px; flex-shrink:0;">
+              <button class="kajo-tool-btn compact" id="btnCancelConfirm">CANCEL</button>
+              <button class="kajo-btn-danger compact" id="btnDoConfirm">CONFIRM</button>
+            </div>
+          </div>
+
+          <div class="proc-body">
+            <div class="proc-table-wrap">
+              <table class="proc-table">
+                <colgroup>
+                  <col class="c-name" />
+                  <col class="c-pid" />
+                  <col class="c-stat" />
+                  <col class="c-cpu" />
+                  <col class="c-mem" />
+                  <col class="c-disk" />
+                  <col class="c-gpu" />
+                  <col class="c-user" />
+                </colgroup>
+                <thead id="procThead">
+                  <tr>
+                    <th class="c-name" data-sort="name">NAME</th>
+                    <th class="c-pid num" data-sort="pid">PID</th>
+                    <th class="c-stat" data-sort="state">STATE</th>
+                    <th class="c-cpu num sorted" data-sort="cpu">CPU % ▼</th>
+                    <th class="c-mem num" data-sort="mem">MEMORY</th>
+                    <th class="c-disk num" data-sort="disk">DISK R/W</th>
+                    <th class="c-gpu num" data-sort="gpu">GPU %</th>
+                    <th class="c-user" data-sort="user">USER</th>
+                  </tr>
+                </thead>
+                <tbody id="procTbody"></tbody>
+              </table>
+            </div>
+
+            <!-- Collapsible Process Inspector Drawer (Ctrl+I) -->
+            <aside class="inspector hidden" id="inspector">
+              <div class="insp-hdr">
+                <span class="insp-title" id="inspTitle">PROCESS INSPECTOR</span>
+                <button class="kajo-close-btn" id="btnCloseInsp" title="Close (Esc)">✕</button>
+              </div>
+              <div class="insp-sec">
+                <div class="insp-sec-lbl">CPU &amp; Memory (60s)</div>
+                <canvas class="insp-canvas" id="inspCanvas"></canvas>
+                <div style="display:flex; justify-content:space-between; font-size:10px; color:var(--text-secondary);" class="tnum">
+                  <span style="color:var(--metro-telemetry);">■ CPU: <b id="inspCpuVal">0.0%</b></span>
+                  <span style="color:var(--metro-accent);">■ RSS: <b id="inspMemVal">0 MiB</b></span>
+                </div>
+              </div>
+              <div class="insp-sec tnum">
+                <div class="insp-sec-lbl">Details</div>
+                <div class="insp-kv"><span class="insp-k">PID / PPID</span><span class="insp-v" id="inspPid">-</span></div>
+                <div class="insp-kv"><span class="insp-k">User</span><span class="insp-v" id="inspUser">-</span></div>
+                <div class="insp-kv"><span class="insp-k">State / Threads</span><span class="insp-v" id="inspState">-</span></div>
+                <div class="insp-kv"><span class="insp-k">RSS / PSS</span><span class="insp-v" id="inspRssPss">-</span></div>
+                <div class="insp-kv"><span class="insp-k">Swap</span><span class="insp-v" id="inspSwap">-</span></div>
+                <div class="insp-kv"><span class="insp-k">Open FDs</span><span class="insp-v" id="inspFds">-</span></div>
+                <div class="insp-kv"><span class="insp-k">Systemd Unit</span><span class="insp-v" id="inspUnit">-</span></div>
+                <div class="insp-kv"><span class="insp-k">Executable</span><span class="insp-v" id="inspExe">-</span></div>
+              </div>
+              <div class="insp-sec">
+                <div class="insp-sec-lbl">Command Line</div>
+                <div class="insp-cmd" id="inspCmd">-</div>
+              </div>
+              <div class="insp-sec">
+                <div class="insp-sec-lbl">Priority (Nice): <span id="inspNiceVal" style="color:#fff;">0</span></div>
+                <div class="nice-row">
+                  <span style="font-size:9.5px; color:#777;">-20</span>
+                  <input type="range" id="niceSlider" min="-20" max="19" step="1" value="0" />
+                  <span style="font-size:9.5px; color:#777;">19</span>
+                </div>
+              </div>
+              <div class="insp-sec" style="border-bottom:none;">
+                <div class="insp-sec-lbl">Signals</div>
+                <div class="insp-actions">
+                  <button class="kajo-tool-btn compact" id="btnInspStop">SIGSTOP</button>
+                  <button class="kajo-tool-btn compact" id="btnInspCont">SIGCONT</button>
+                  <button class="kajo-tool-btn compact" id="btnInspTerm">SIGTERM</button>
+                  <button class="kajo-btn-danger compact" id="btnInspKill">SIGKILL</button>
+                </div>
+              </div>
+            </aside>
+          </div>
+        </section>
+
+        <!-- TAB 2: PERFORMANCE -->
+        <section class="view-pane hidden" id="viewPerformance">
+          <div class="perf-body">
+            <aside class="perf-rail" id="perfRail"></aside>
+            <div class="perf-detail" id="perfDetail"></div>
+          </div>
+        </section>
+      </div>
+
+      <!-- Zone 3: Footer Status Bar -->
+      <footer class="kajo-status-bar tnum">
+        <div class="sb-group">
+          <span class="kajo-badge live" id="sbLiveBadge" style="padding:1px 5px; font-size:9.5px;">LIVE • 1.0s</span>
+          <span class="sb-hide-s">UP 04:18:22</span>
+          <span class="sb-hide-m sb-hide-s" id="sbLoad">LOAD 0.84 0.72 0.65</span>
+        </div>
+        <div class="sb-toast" id="sbToast"></div>
+        <div class="sb-group">
+          <span id="sbCounts">128 PROCS • 842 THR</span>
+          <span class="sb-hide-s" id="sbPwrTemp" style="color:var(--metro-telemetry);">11.4W • 49°C</span>
+        </div>
+      </footer>
+    </div>
+  </div>
+</div>
+
+<script>
+(() => {
+  const N = 60;
+  const CORES = 16;
+  const state = {
+    tab: 'processes',
+    metric: 'cpu',
+    cpuSubView: 'overall',
+    netIface: 'wlan0',
+    scope: 'apps',
+    layout: 'tree',
+    sortKey: 'cpu',
+    sortDir: -1,
+    search: '',
+    paused: false,
+    rateMs: 1000,
+    spikeTicks: 0,
+    selectedId: 'grp-web',
+    inspectorOpen: false,
+    pendingSignal: null,
+    expanded: { 'grp-web': true, 'grp-ide': true, 'grp-kajo': false },
+    tick: 0,
+    hoverIdx: null,
+  };
+
+  /* Generic synthetic processes (zero personal paths/device names) */
+  const groups = [
+    {
+      id: 'grp-kajo', name: 'Kajo Desktop', unit: 'kajo-session.slice', icon: 'K', color: '#0078d4', user: 'user',
+      children: [
+        { id: 'p-1042', pid: 1042, ppid: 980, name: 'kajo-comp', state: 'R', cpu: 3.8, mem: 312, pss: 288, swap: 0, disk: 0.2, gpu: 5.4, threads: 12, fds: 164, nice: -10, user: 'user', exe: '/usr/local/bin/kajo-comp', unit: 'kajo-comp.service', cmd: 'kajo-comp --renderer vulkan' },
+        { id: 'p-1120', pid: 1120, ppid: 1042, name: 'kajo', state: 'S', cpu: 1.4, mem: 146, pss: 128, swap: 0, disk: 0.1, gpu: 0.6, threads: 8, fds: 74, nice: 0, user: 'user', exe: '/usr/local/bin/kajo', unit: 'kajo-shell.service', cmd: 'kajo --panel' },
+        { id: 'p-1198', pid: 1198, ppid: 980, name: 'kajo-indexd', state: 'S', cpu: 0.2, mem: 48, pss: 44, swap: 2, disk: 0.4, gpu: 0.0, threads: 3, fds: 29, nice: 10, user: 'user', exe: '/usr/local/bin/kajo-indexd', unit: 'kajo-indexd.service', cmd: 'kajo-indexd --socket /run/user/1000/kajo-index.sock' },
+      ],
+    },
+    {
+      id: 'grp-web', name: 'kajo-web', unit: 'app-kajo-web.scope', icon: 'W', color: '#00b7c3', user: 'user',
+      children: [
+        { id: 'p-2410', pid: 2410, ppid: 1042, name: 'kajo-web (browser)', state: 'S', cpu: 2.2, mem: 420, pss: 360, swap: 14, disk: 1.8, gpu: 0.8, threads: 34, fds: 212, nice: 0, user: 'user', exe: '/usr/local/bin/kajo-web', unit: 'app-kajo-web.scope', cmd: 'kajo-web --enable-features=UseOzonePlatform' },
+        { id: 'p-2448', pid: 2448, ppid: 2410, name: 'web-gpu-process', state: 'R', cpu: 4.1, mem: 510, pss: 472, swap: 0, disk: 0.0, gpu: 8.6, threads: 18, fds: 96, nice: 0, user: 'user', exe: '/usr/local/bin/kajo-web', unit: 'app-kajo-web.scope', cmd: 'kajo-web --type=gpu-process --use-gl=angle' },
+        { id: 'p-2512', pid: 2512, ppid: 2410, name: 'web-renderer (tab 1)', state: 'S', cpu: 2.9, mem: 690, pss: 620, swap: 22, disk: 0.3, gpu: 0.0, threads: 21, fds: 52, nice: 0, user: 'user', exe: '/usr/local/bin/kajo-web', unit: 'app-kajo-web.scope', cmd: 'kajo-web --type=renderer --site-per-process' },
+        { id: 'p-2580', pid: 2580, ppid: 2410, name: 'web-renderer (tab 2)', state: 'S', cpu: 0.8, mem: 380, pss: 340, swap: 48, disk: 0.0, gpu: 0.0, threads: 16, fds: 41, nice: 5, user: 'user', exe: '/usr/local/bin/kajo-web', unit: 'app-kajo-web.scope', cmd: 'kajo-web --type=renderer --num-raster-threads=4' },
+      ],
+    },
+    {
+      id: 'grp-ide', name: 'kajo-ide', unit: 'app-kajo-ide.scope', icon: 'I', color: '#b4009e', user: 'user',
+      children: [
+        { id: 'p-3104', pid: 3104, ppid: 1042, name: 'kajo-ide', state: 'S', cpu: 1.9, mem: 268, pss: 245, swap: 0, disk: 0.6, gpu: 0.4, threads: 11, fds: 88, nice: 0, user: 'user', exe: '/usr/local/bin/kajo-ide', unit: 'app-kajo-ide.scope', cmd: 'kajo-ide ~/projects/sample-app' },
+        { id: 'p-3162', pid: 3162, ppid: 3104, name: 'clangd', state: 'R', cpu: 3.4, mem: 840, pss: 812, swap: 0, disk: 4.2, gpu: 0.0, threads: 10, fds: 64, nice: 0, user: 'user', exe: '/usr/bin/clangd', unit: 'app-kajo-ide.scope', cmd: 'clangd --background-index -j=4' },
+      ],
+    },
+  ];
+
+  const standaloneProcs = [
+    { id: 'p-4020', pid: 4020, ppid: 1042, name: 'kajo-player', icon: 'P', color: '#10893e', state: 'S', cpu: 1.1, mem: 244, pss: 210, swap: 0, disk: 2.1, gpu: 2.4, threads: 14, fds: 58, nice: 0, user: 'user', exe: '/usr/local/bin/kajo-player', unit: 'app-kajo-player.scope', cmd: 'kajo-player ~/Videos/sample_clip.mp4' },
+    { id: 'p-1420', pid: 1420, ppid: 980, name: 'pipewire', icon: 'A', color: '#ff8c00', state: 'S', cpu: 0.5, mem: 36, pss: 28, swap: 0, disk: 0.0, gpu: 0.0, threads: 4, fds: 68, nice: -11, user: 'user', exe: '/usr/bin/pipewire', unit: 'pipewire.service', cmd: '/usr/bin/pipewire' },
+    { id: 'p-4190', pid: 4190, ppid: 1042, name: 'kajo-files', icon: 'F', color: '#0078d4', state: 'S', cpu: 0.3, mem: 92, pss: 78, swap: 0, disk: 0.5, gpu: 0.1, threads: 6, fds: 44, nice: 0, user: 'user', exe: '/usr/local/bin/kajo-files', unit: 'app-kajo-files.scope', cmd: 'kajo-files' },
+    { id: 'p-488', pid: 488, ppid: 1, name: 'systemd-journald', icon: 'S', color: '#555555', state: 'S', cpu: 0.2, mem: 64, pss: 54, swap: 0, disk: 0.4, gpu: 0.0, threads: 1, fds: 48, nice: 0, user: 'root', exe: '/usr/lib/systemd/systemd-journald', unit: 'systemd-journald.service', cmd: '/usr/lib/systemd/systemd-journald' },
+    { id: 'p-612', pid: 612, ppid: 1, name: 'NetworkManager', icon: 'N', color: '#555555', state: 'S', cpu: 0.1, mem: 24, pss: 18, swap: 0, disk: 0.0, gpu: 0.0, threads: 4, fds: 31, nice: 0, user: 'root', exe: '/usr/bin/NetworkManager', unit: 'NetworkManager.service', cmd: '/usr/bin/NetworkManager --no-daemon' },
+    { id: 'p-1', pid: 1, ppid: 0, name: 'systemd', icon: 'S', color: '#555555', state: 'S', cpu: 0.0, mem: 16, pss: 12, swap: 0, disk: 0.0, gpu: 0.0, threads: 1, fds: 112, nice: 0, user: 'root', exe: '/usr/lib/systemd/systemd', unit: 'init.scope', cmd: '/sbin/init' },
+  ];
+
+  const allProcsMap = new Map();
+  const procHist = new Map();
+  function indexProcs() {
+    allProcsMap.clear();
+    for (const g of groups) {
+      for (const c of g.children) {
+        c.icon = c.icon || g.icon;
+        c.color = c.color || g.color;
+        allProcsMap.set(c.id, c);
+      }
+    }
+    for (const p of standaloneProcs) allProcsMap.set(p.id, p);
+  }
+  indexProcs();
+
+  const mkArr = (val, n = N) => Array.from({ length: n }, () => val);
+  const hist = {
+    cpuTotal: mkArr(16), cpuKernel: mkArr(4),
+    cores: Array.from({ length: CORES }, (_, i) => mkArr(8 + (i % 5) * 6)),
+    coreFreq: Array.from({ length: CORES }, (_, i) => 2.1 + (i % 4) * 0.3),
+    memPct: mkArr(34),
+    memActive: 6.4, memCache: 3.1, memBuf: 0.6, memZram: 0.8, memTotal: 32.0,
+    gpu3d: mkArr(14), gpuDecode: mkArr(6), gpuCopy: mkArr(3), gpuMemGb: 2.1, gpuMemTotal: 8.0,
+    diskRead: mkArr(12), diskWrite: mkArr(4), diskActive: 6,
+    net: {
+      wlan0: { rx: mkArr(4.2), tx: mkArr(0.9), label: 'Wi-Fi 6E (wlan0)', ip: '192.0.2.42', link: '1200 Mbps', ssid: 'Example-WLAN' },
+      eth0:  { rx: mkArr(0.2), tx: mkArr(0.1), label: 'Ethernet (eth0)',  ip: '198.51.100.14', link: 'Disconnected', ssid: '—' },
+      wg0:   { rx: mkArr(0.8), tx: mkArr(0.4), label: 'WireGuard (wg0)',  ip: '203.0.113.7', link: 'Tunnel Up', ssid: 'peer0' },
+    },
+    tempCpu: mkArr(49), tempNvme: mkArr(38), tempGpu: mkArr(45),
+    fan1: 1850, fan2: 1790, pkgWatts: 11.4, batWatts: 12.8, batPct: 82,
+  };
+
+  for (const [id, p] of allProcsMap) {
+    procHist.set(id, {
+      cpu: Array.from({ length: N }, (_, i) => Math.max(0.1, p.cpu + Math.sin(i * 0.4 + p.pid) * 0.8)),
+      mem: mkArr(p.mem),
+    });
+  }
+
+  // Warm up realistic initial wave
+  for (let i = 0; i < N; i++) stepMetrics(true);
+
+  function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
+  function push(arr, v) { arr.push(v); if (arr.length > N) arr.shift(); }
+  function jitter(base, amp) { return base + (Math.random() - 0.5) * 2 * amp; }
+
+  function stepMetrics(warmup = false) {
+    state.tick++;
+    const spike = state.spikeTicks > 0 ? (state.spikeTicks--, 1) : 0;
+    const t = state.tick * 0.25;
+
+    let cpuSum = 0;
+    for (let i = 0; i < CORES; i++) {
+      const target = spike
+        ? (i < 8 ? 82 + Math.sin(t + i) * 14 : 46 + Math.sin(t + i * 0.6) * 22)
+        : 10 + (i % 3) * 6 + Math.sin(t + i * 0.7) * 5 + Math.random() * 4;
+      const v = clamp(target, 1, 99);
+      push(hist.cores[i], v);
+      hist.coreFreq[i] = clamp(1.2 + (v / 100) * 3.4 + (Math.random() - 0.5) * 0.12, 0.8, 4.9);
+      cpuSum += v;
+    }
+    const totalCpu = clamp(cpuSum / CORES, 2, 99);
+    const kernelCpu = clamp(totalCpu * (spike ? 0.22 : 0.28) + jitter(0, 1.2), 1, totalCpu * 0.6);
+    push(hist.cpuTotal, totalCpu);
+    push(hist.cpuKernel, kernelCpu);
+
+    hist.memActive = clamp(hist.memActive + jitter(spike ? 0.18 : 0, 0.08), 4.5, 18.0);
+    hist.memCache = clamp(hist.memCache + jitter(0, 0.05), 2.0, 7.5);
+    hist.memZram = clamp(hist.memZram + jitter(0, 0.02), 0.3, 2.2);
+    const usedGb = hist.memActive + hist.memCache + hist.memBuf;
+    push(hist.memPct, clamp((usedGb / hist.memTotal) * 100, 10, 95));
+
+    push(hist.gpu3d, clamp((spike ? 68 : 13) + Math.sin(t * 0.9) * 6 + jitter(0, 4), 1, 98));
+    push(hist.gpuDecode, clamp((spike ? 24 : 7) + jitter(0, 2), 0, 60));
+    push(hist.gpuCopy, clamp((spike ? 14 : 3) + jitter(0, 1.5), 0, 40));
+    hist.gpuMemGb = clamp(hist.gpuMemGb + jitter(spike ? 0.1 : 0, 0.03), 1.1, 6.8);
+
+    push(hist.diskRead, clamp((spike ? 420 : 12) + Math.abs(Math.sin(t * 0.6)) * (spike ? 600 : 28) + jitter(0, 6), 0, 2400));
+    push(hist.diskWrite, clamp((spike ? 180 : 4) + Math.abs(Math.cos(t * 0.5)) * (spike ? 210 : 14) + jitter(0, 3), 0, 1600));
+    hist.diskActive = clamp((spike ? 64 : 6) + Math.round(Math.random() * 8), 0, 100);
+
+    push(hist.net.wlan0.rx, clamp((spike ? 48 : 3.8) + Math.abs(Math.sin(t * 0.8)) * (spike ? 42 : 7), 0.1, 140));
+    push(hist.net.wlan0.tx, clamp((spike ? 12 : 0.9) + Math.abs(Math.cos(t * 0.6)) * (spike ? 14 : 2.1), 0.05, 60));
+    push(hist.net.eth0.rx, clamp(0.1 + Math.random() * 0.2, 0, 2));
+    push(hist.net.eth0.tx, clamp(0.05 + Math.random() * 0.1, 0, 1));
+    push(hist.net.wg0.rx, clamp((spike ? 8 : 0.7) + Math.random() * 1.1, 0, 30));
+    push(hist.net.wg0.tx, clamp((spike ? 4 : 0.35) + Math.random() * 0.5, 0, 15));
+
+    push(hist.tempCpu, clamp((spike ? 78 : 49) + Math.sin(t * 0.4) * 3 + jitter(0, 1), 32, 95));
+    push(hist.tempGpu, clamp((spike ? 71 : 45) + Math.sin(t * 0.35) * 2.5 + jitter(0, 0.8), 30, 90));
+    push(hist.tempNvme, clamp((spike ? 49 : 38) + jitter(0, 0.5), 30, 68));
+    hist.pkgWatts = clamp((spike ? 34.5 : 11.4) + jitter(0, 0.8), 5.0, 45.0);
+    hist.fan1 = Math.round(clamp((spike ? 3850 : 1850) + jitter(0, 80), 0, 5200));
+    hist.fan2 = Math.round(clamp((spike ? 3720 : 1790) + jitter(0, 80), 0, 5200));
+
+    if (!warmup) {
+      for (const [id, p] of allProcsMap) {
+        if (p.state === 'T') continue;
+        const boost = spike && (id === 'p-3162' || id === 'p-2448') ? 32 : 0;
+        const drift = jitter(0, p.cpu > 2 ? 0.9 : 0.15);
+        p.cpu = clamp(Number((p.cpu + drift + (boost ? (boost - p.cpu) * 0.35 : (p.cpu > 14 ? -3.2 : 0))).toFixed(1)), 0.0, 99.0);
+        if (p.gpu > 0 || boost) {
+          p.gpu = clamp(Number((p.gpu + jitter(0, 0.6) + (id === 'p-2448' && spike ? 18 : 0) - (p.gpu > 14 && !spike ? 2 : 0)).toFixed(1)), 0.0, 99.0);
+        }
+        p.disk = clamp(Number((p.disk + jitter(0, 0.4) + (id === 'p-3162' && spike ? 45 : 0)).toFixed(1)), 0.0, 900.0);
+        if (p.disk > 20 && !spike) p.disk = Number((p.disk * 0.5).toFixed(1));
+        const ph = procHist.get(id);
+        if (ph) { push(ph.cpu, p.cpu); push(ph.mem, p.mem); }
+      }
+    }
+  }
+
+  /* Toast */
+  let toastTimer = null;
+  function showToast(msg) {
+    const el = document.getElementById('sbToast');
+    el.textContent = msg;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { el.textContent = ''; }, 3200);
+  }
+
+  /* Helpers */
+  const accentHex = () => getComputedStyle(document.documentElement).getPropertyValue('--metro-accent').trim() || '#0078d4';
+  const accentRgb = () => getComputedStyle(document.documentElement).getPropertyValue('--metro-accent-rgb').trim() || '0, 120, 212';
+  function heatClassCpu(v) { return v >= 45 ? 'heat-3' : v >= 15 ? 'heat-2' : v >= 3 ? 'heat-1' : 'heat-0'; }
+  function heatClassMem(mb) { return mb >= 1400 ? 'heat-3' : mb >= 650 ? 'heat-2' : mb >= 200 ? 'heat-1' : 'heat-0'; }
+  function fmtMem(mb) { return mb >= 1024 ? (mb / 1024).toFixed(2) + ' G' : Math.round(mb) + ' M'; }
+  function last(a) { return a[a.length - 1]; }
+
+  function groupTotals(g) {
+    const kids = g.children.filter(c => matchesSearch(c));
+    return {
+      cpu: kids.reduce((s, c) => s + c.cpu, 0),
+      mem: kids.reduce((s, c) => s + c.mem, 0),
+      disk: kids.reduce((s, c) => s + c.disk, 0),
+      gpu: kids.reduce((s, c) => s + c.gpu, 0),
+      count: kids.length,
+    };
+  }
+
+  function matchesSearch(p) {
+    if (!state.search) return true;
+    const q = state.search.toLowerCase();
+    return p.name.toLowerCase().includes(q) || String(p.pid).includes(q) ||
+           p.user.toLowerCase().includes(q) || (p.cmd && p.cmd.toLowerCase().includes(q)) ||
+           (p.unit && p.unit.toLowerCase().includes(q));
+  }
+
+  function matchesScope(p) {
+    if (state.scope === 'user') return p.user === 'user';
+    return true;
+  }
+
+  function sortVal(item, key) {
+    if (key === 'name') return item.name.toLowerCase();
+    if (key === 'state') return item.state || '';
+    if (key === 'user') return item.user || '';
+    return Number(item[key] || 0);
+  }
+
+  function compareItems(a, b) {
+    const va = sortVal(a, state.sortKey);
+    const vb = sortVal(b, state.sortKey);
+    if (va < vb) return -1 * state.sortDir;
+    if (va > vb) return 1 * state.sortDir;
+    return 0;
+  }
+
+  function renderProcTable() {
+    const tbody = document.getElementById('procTbody');
+    const rows = [];
+
+    if (state.scope === 'apps' && state.layout === 'tree') {
+      const items = [];
+      for (const g of groups) {
+        const kids = g.children.filter(c => matchesSearch(c) && matchesScope(c));
+        if (kids.length === 0) continue;
+        const tot = groupTotals(g);
+        items.push({ kind: 'group', g, kids, ...tot, name: g.name, pid: kids[0].pid, state: kids.some(k => k.state === 'R') ? 'R' : 'S', user: g.user });
+      }
+      for (const p of standaloneProcs) {
+        if (p.user !== 'user') continue;
+        if (!matchesSearch(p)) continue;
+        items.push({ kind: 'proc', p, ...p });
+      }
+      items.sort(compareItems);
+
+      for (const it of items) {
+        if (it.kind === 'group') {
+          const isExp = !!state.expanded[it.g.id] || state.search.length > 0;
+          const sel = state.selectedId === it.g.id ? 'selected' : '';
+          rows.push(`<tr class="group-row ${sel}" data-id="${it.g.id}" data-group="1">
+            <td class="c-name"><div class="name-cell">
+              <span class="tree-caret" data-toggle="${it.g.id}">${isExp ? '▾' : '▸'}</span>
+              <span class="proc-icon" style="background:${it.g.color}">${it.g.icon}</span>
+              <span class="name-txt">${it.g.name}</span>
+              <span class="scope-count">(${it.count})</span>
+            </div></td>
+            <td class="c-pid num tnum" style="color:#777;">scope</td>
+            <td class="c-stat"><span class="stat-pill stat-${it.state}">${it.state}</span></td>
+            <td class="c-cpu num tnum ${heatClassCpu(it.cpu)}">${it.cpu.toFixed(1)}%</td>
+            <td class="c-mem num tnum ${heatClassMem(it.mem)}">${fmtMem(it.mem)}</td>
+            <td class="c-disk num tnum">${it.disk.toFixed(1)} MB/s</td>
+            <td class="c-gpu num tnum ${heatClassCpu(it.gpu)}">${it.gpu > 0 ? it.gpu.toFixed(1) + '%' : '—'}</td>
+            <td class="c-user">${it.g.user}</td>
+          </tr>`);
+          if (isExp) {
+            it.kids.sort(compareItems);
+            for (const c of it.kids) rows.push(renderProcRow(c, 1));
+          }
+        } else {
+          rows.push(renderProcRow(it.p, 0));
+        }
+      }
+    } else {
+      const flat = [];
+      for (const p of allProcsMap.values()) {
+        if (!matchesScope(p) || !matchesSearch(p)) continue;
+        flat.push(p);
+      }
+      flat.sort(compareItems);
+      for (const p of flat) rows.push(renderProcRow(p, 0));
+    }
+
+    tbody.innerHTML = rows.join('') || `<tr><td colspan="8" style="text-align:center; padding:24px; color:#777;">No matching processes</td></tr>`;
+    updateSelectionButtons();
+    renderInspector();
+  }
+
+  function renderProcRow(p, indent) {
+    const sel = state.selectedId === p.id ? 'selected' : '';
+    const padLeft = indent ? 28 : 8;
+    return `<tr class="${indent ? 'child-row' : ''} ${sel}" data-id="${p.id}">
+      <td class="c-name" style="padding-left:${padLeft}px;"><div class="name-cell">
+        <span class="proc-icon" style="background:${p.color}">${p.icon}</span>
+        <span class="name-txt">${p.name}</span>
+      </div></td>
+      <td class="c-pid num tnum" style="color:var(--text-secondary);">${p.pid}</td>
+      <td class="c-stat"><span class="stat-pill stat-${p.state}">${p.state}</span></td>
+      <td class="c-cpu num tnum ${heatClassCpu(p.cpu)}">${p.cpu.toFixed(1)}%</td>
+      <td class="c-mem num tnum ${heatClassMem(p.mem)}">${fmtMem(p.mem)}</td>
+      <td class="c-disk num tnum">${p.disk.toFixed(1)} MB/s</td>
+      <td class="c-gpu num tnum ${heatClassCpu(p.gpu)}">${p.gpu > 0 ? p.gpu.toFixed(1) + '%' : '—'}</td>
+      <td class="c-user" style="color:var(--text-secondary);">${p.user}</td>
+    </tr>`;
+  }
+
+  function getSelectedTarget() {
+    if (!state.selectedId) return null;
+    const g = groups.find(x => x.id === state.selectedId);
+    if (g) return { isGroup: true, obj: g };
+    const p = allProcsMap.get(state.selectedId);
+    if (p) return { isGroup: false, obj: p };
+    return null;
+  }
+
+  function updateSelectionButtons() {
+    const t = getSelectedTarget();
+    const ok = !!t;
+    document.getElementById('btnInspect').disabled = !ok || t.isGroup;
+    document.getElementById('btnTerm').disabled = !ok;
+    document.getElementById('btnKill').disabled = !ok;
+  }
+
+  function renderInspector() {
+    const insp = document.getElementById('inspector');
+    if (!state.inspectorOpen) { insp.classList.add('hidden'); return; }
+    const t = getSelectedTarget();
+    const p = t && !t.isGroup ? t.obj : (t && t.isGroup ? t.obj.children[0] : null);
+    if (!p) { insp.classList.add('hidden'); return; }
+    insp.classList.remove('hidden');
+
+    document.getElementById('inspTitle').textContent = `${p.name.toUpperCase()} (${p.pid})`;
+    document.getElementById('inspCpuVal').textContent = `${p.cpu.toFixed(1)}%`;
+    document.getElementById('inspMemVal').textContent = `${Math.round(p.mem)} MiB`;
+    document.getElementById('inspPid').textContent = `${p.pid} / ${p.ppid}`;
+    document.getElementById('inspUser').textContent = p.user;
+    document.getElementById('inspState').textContent = `${p.state} • ${p.threads} thr`;
+    document.getElementById('inspRssPss').textContent = `${p.mem} / ${p.pss} MiB`;
+    document.getElementById('inspSwap').textContent = `${p.swap} MiB`;
+    document.getElementById('inspFds').textContent = String(p.fds);
+    document.getElementById('inspUnit').textContent = p.unit;
+    document.getElementById('inspExe').textContent = p.exe;
+    document.getElementById('inspCmd').textContent = p.cmd;
+    document.getElementById('inspNiceVal').textContent = String(p.nice);
+    document.getElementById('niceSlider').value = String(p.nice);
+
+    const canvas = document.getElementById('inspCanvas');
+    const ph = procHist.get(p.id) || { cpu: mkArr(0), mem: mkArr(0) };
+    drawMultiChart(canvas, [
+      { data: ph.cpu, color: '#00d8f0', fill: 'rgba(0,216,240,0.16)', max: 100 },
+      { data: ph.mem.map(m => (m / 1200) * 100), color: accentHex(), fill: null, max: 100 },
+    ], { gridY: 2 });
+  }
+
+  /* Canvas Chart Renderer */
+  function drawMultiChart(canvas, seriesList, opts = {}) {
+    if (!canvas) return;
+    const dpr = window.devicePixelRatio || 1;
+    const w = canvas.clientWidth || canvas.width || 64;
+    const h = canvas.clientHeight || canvas.height || 34;
+    if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+      canvas.width = Math.round(w * dpr);
+      canvas.height = Math.round(h * dpr);
+    }
+    const ctx = canvas.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+
+    // Background grid
+    ctx.strokeStyle = '#202020';
+    ctx.lineWidth = 1;
+    const gy = opts.gridY || 4;
+    const gx = opts.gridX || 0;
+    for (let i = 1; i < gy; i++) {
+      const y = Math.round((h / gy) * i) + 0.5;
+      ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke();
+    }
+    for (let i = 1; i < gx; i++) {
+      const x = Math.round((w / gx) * i) + 0.5;
+      ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, h); ctx.stroke();
+    }
+
+    for (const s of seriesList) {
+      const arr = s.data;
+      if (!arr || arr.length < 2) continue;
+      const maxVal = s.max || 100;
+      const step = w / (arr.length - 1);
+      ctx.beginPath();
+      for (let i = 0; i < arr.length; i++) {
+        const x = i * step;
+        const y = h - clamp(arr[i] / maxVal, 0, 1) * (h - 2) - 1;
+        if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      }
+      ctx.strokeStyle = s.color;
+      ctx.lineWidth = s.width || 1.5;
+      ctx.stroke();
+
+      if (s.fill) {
+        ctx.lineTo(w, h);
+        ctx.lineTo(0, h);
+        ctx.closePath();
+        ctx.fillStyle = s.fill;
+        ctx.fill();
+      }
+    }
+
+    if (opts.hoverIdx !== null && opts.hoverIdx !== undefined) {
+      const x = (opts.hoverIdx / (N - 1)) * w;
+      ctx.strokeStyle = 'rgba(255,255,255,0.35)';
+      ctx.setLineDash([3, 3]);
+      ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, h); ctx.stroke();
+      ctx.setLineDash([]);
+    }
+  }
+
+  /* Performance View */
+  function metricTiles() {
+    const net = hist.net[state.netIface];
+    const usedGb = hist.memActive + hist.memCache + hist.memBuf;
+    return [
+      { id: 'cpu',  name: 'CPU', val: `${Math.round(last(hist.cpuTotal))}% ${(hist.coreFreq.reduce((a,b)=>a+b,0)/CORES).toFixed(2)} GHz`, sub: `${Math.round(last(hist.tempCpu))}°C • ${hist.pkgWatts.toFixed(1)}W`, data: hist.cpuTotal, color: '#00d8f0', fill: 'rgba(0,216,240,0.16)', max: 100 },
+      { id: 'mem',  name: 'MEMORY', val: `${usedGb.toFixed(1)} / ${hist.memTotal.toFixed(0)} GiB`, sub: `${Math.round(last(hist.memPct))}% • ZRAM ${hist.memZram.toFixed(1)}G`, data: hist.memPct, color: accentHex(), fill: `rgba(${accentRgb()},0.18)`, max: 100 },
+      { id: 'gpu',  name: 'GPU 0', val: `${Math.round(last(hist.gpu3d))}%`, sub: `VRAM ${hist.gpuMemGb.toFixed(1)} / ${hist.gpuMemTotal.toFixed(0)}G`, data: hist.gpu3d, color: '#b4009e', fill: 'rgba(180,0,158,0.16)', max: 100 },
+      { id: 'disk', name: 'DISK 0 (NVMe)', val: `${Math.round(hist.diskActive)}% active`, sub: `R ${Math.round(last(hist.diskRead))} / W ${Math.round(last(hist.diskWrite))} MB/s`, data: hist.diskRead, color: '#73c991', fill: 'rgba(115,201,145,0.16)', max: 1200 },
+      { id: 'net',  name: `NET (${state.netIface})`, val: `↓ ${last(net.rx).toFixed(1)} MB/s`, sub: `↑ ${last(net.tx).toFixed(1)} MB/s`, data: net.rx, color: '#ff8c00', fill: 'rgba(255,140,0,0.16)', max: 100 },
+      { id: 'therm', name: 'THERMALS', val: `${Math.round(last(hist.tempCpu))}°C • ${hist.pkgWatts.toFixed(1)}W`, sub: `FAN ${hist.fan1} RPM • BAT ${hist.batPct}%`, data: hist.tempCpu, color: '#ff6b6b', fill: 'rgba(232,17,35,0.16)', max: 100 },
+    ];
+  }
+
+  function renderPerfRail() {
+    const rail = document.getElementById('perfRail');
+    const tiles = metricTiles();
+    if (rail.children.length !== tiles.length) {
+      rail.innerHTML = tiles.map(t => `
+        <button class="perf-tile" data-metric="${t.id}">
+          <canvas id="spark-${t.id}"></canvas>
+          <div class="perf-tile-meta">
+            <div class="perf-tile-name">${t.name}</div>
+            <div class="perf-tile-val tnum" id="tv-${t.id}"></div>
+            <div class="perf-tile-sub tnum" id="ts-${t.id}"></div>
+          </div>
+        </button>`).join('');
+      rail.querySelectorAll('.perf-tile').forEach(btn => {
+        btn.addEventListener('click', () => {
+          state.metric = btn.dataset.metric;
+          state.hoverIdx = null;
+          renderPerfDetail();
+          renderPerfRail();
+        });
+      });
+    }
+    for (const t of tiles) {
+      const btn = rail.querySelector(`[data-metric="${t.id}"]`);
+      btn.classList.toggle('active', t.id === state.metric);
+      btn.querySelector('.perf-tile-name').textContent = t.name;
+      document.getElementById(`tv-${t.id}`).textContent = t.val;
+      document.getElementById(`ts-${t.id}`).textContent = t.sub;
+      drawMultiChart(document.getElementById(`spark-${t.id}`), [{ data: t.data, color: t.color, fill: t.fill, max: t.max, width: 1.25 }], { gridY: 2 });
+    }
+  }
+
+  function renderPerfDetail() {
+    const el = document.getElementById('perfDetail');
+    const m = state.metric;
+
+    if (m === 'cpu') {
+      const avgG = (hist.coreFreq.reduce((a, b) => a + b, 0) / CORES).toFixed(2);
+      el.innerHTML = `
+        <div class="pd-header">
+          <div>
+            <div class="pd-title">CPU</div>
+            <div class="pd-sub">Generic 16-Thread Mobile Processor • x86_64 • governor: powersave</div>
+          </div>
+          <div class="kajo-seg-group">
+            <button class="kajo-seg-btn ${state.cpuSubView === 'overall' ? 'active' : ''}" data-cpuv="overall">OVERALL</button>
+            <button class="kajo-seg-btn ${state.cpuSubView === 'logical' ? 'active' : ''}" data-cpuv="logical">LOGICAL PROCESSORS</button>
+          </div>
+        </div>
+        ${state.cpuSubView === 'overall' ? `
+          <div class="pd-chart-box">
+            <div class="pd-chart-top">
+              <div class="legend">
+                <span class="leg-item"><span class="leg-swatch" style="background:#00d8f0"></span>TOTAL (${last(hist.cpuTotal).toFixed(1)}%)</span>
+                <span class="leg-item"><span class="leg-swatch" style="background:#ff8c00"></span>KERNEL (${last(hist.cpuKernel).toFixed(1)}%)</span>
+              </div>
+              <span class="tnum">60s window • 0–100%</span>
+            </div>
+            <div class="pd-canvas-wrap">
+              <canvas id="pdMainCanvas"></canvas>
+              <div class="hover-readout hidden tnum" id="hoverReadout"></div>
+            </div>
+          </div>
+          <div class="core-matrix">
+            ${hist.cores.map((c, i) => {
+              const v = last(c);
+              const col = v >= 75 ? '#e81123' : v >= 45 ? '#ff8c00' : accentHex();
+              return `<div class="core-cell tnum">
+                <div class="core-cell-top"><span>C${i}</span><span style="color:var(--text-secondary);">${hist.coreFreq[i].toFixed(2)} GHz • <b style="color:#fff;">${Math.round(v)}%</b></span></div>
+                <div class="core-bar-bg"><div class="core-bar-fill" style="width:${v.toFixed(0)}%; background:${col};"></div></div>
+              </div>`;
+            }).join('')}
+          </div>
+        ` : `
+          <div class="lp-grid">
+            ${hist.cores.map((c, i) => `<div class="lp-cell tnum">
+              <div style="display:flex; justify-content:space-between; font-size:9.5px; color:var(--text-secondary);">
+                <span>CPU ${i}</span><span style="color:#fff;">${Math.round(last(c))}%</span>
+              </div>
+              <canvas id="lp-${i}"></canvas>
+            </div>`).join('')}
+          </div>
+        `}
+        <div class="stat-grid tnum">
+          <div class="stat-card"><span class="stat-k">Utilization</span><span class="stat-v" style="color:var(--metro-telemetry);">${Math.round(last(hist.cpuTotal))}%</span><span class="stat-s">Kernel ${last(hist.cpuKernel).toFixed(1)}%</span></div>
+          <div class="stat-card"><span class="stat-k">Avg Clock</span><span class="stat-v">${avgG} GHz</span><span class="stat-s">Boost 4.90 GHz</span></div>
+          <div class="stat-card"><span class="stat-k">Package Temp</span><span class="stat-v">${Math.round(last(hist.tempCpu))}°C</span><span class="stat-s">Power ${hist.pkgWatts.toFixed(1)} W</span></div>
+          <div class="stat-card"><span class="stat-k">Processes</span><span class="stat-v">128</span><span class="stat-s">842 threads • 4.18h up</span></div>
+        </div>`;
+      el.querySelectorAll('[data-cpuv]').forEach(b => b.addEventListener('click', () => {
+        state.cpuSubView = b.dataset.cpuv;
+        renderPerfDetail();
+      }));
+      if (state.cpuSubView === 'overall') {
+        const cv = document.getElementById('pdMainCanvas');
+        drawMultiChart(cv, [
+          { data: hist.cpuTotal, color: '#00d8f0', fill: 'rgba(0,216,240,0.16)', max: 100 },
+          { data: hist.cpuKernel, color: '#ff8c00', fill: 'rgba(255,140,0,0.14)', max: 100 },
+        ], { gridY: 4, gridX: 6, hoverIdx: state.hoverIdx });
+        bindHover(cv, i => `T-${N - 1 - i}s  TOTAL ${hist.cpuTotal[i].toFixed(1)}%  KERN ${hist.cpuKernel[i].toFixed(1)}%`);
+      } else {
+        for (let i = 0; i < CORES; i++) {
+          drawMultiChart(document.getElementById(`lp-${i}`), [{ data: hist.cores[i], color: '#00d8f0', fill: 'rgba(0,216,240,0.15)', max: 100, width: 1.2 }], { gridY: 2 });
+        }
+      }
+      return;
+    }
+
+    if (m === 'mem') {
+      const used = hist.memActive + hist.memCache + hist.memBuf;
+      const pct = v => `${((v / hist.memTotal) * 100).toFixed(1)}%`;
+      el.innerHTML = `
+        <div class="pd-header">
+          <div><div class="pd-title">MEMORY &amp; ZRAM</div><div class="pd-sub">32.0 GiB LPDDR5x • zram0 compressed swap enabled</div></div>
+          <span class="kajo-badge accent tnum">${used.toFixed(1)} / ${hist.memTotal.toFixed(0)} GiB (${Math.round(last(hist.memPct))}%)</span>
+        </div>
+        <div class="pd-chart-box">
+          <div class="pd-chart-top"><span>COMPOSITION</span><span class="tnum">Active ${hist.memActive.toFixed(1)}G • Cache ${hist.memCache.toFixed(1)}G • Buf ${hist.memBuf.toFixed(1)}G • ZRAM ${hist.memZram.toFixed(1)}G</span></div>
+          <div class="comp-bar">
+            <div class="comp-seg" style="width:${pct(hist.memActive)}; background:${accentHex()};" title="Active"></div>
+            <div class="comp-seg" style="width:${pct(hist.memCache)}; background:#00d8f0;" title="Page Cache"></div>
+            <div class="comp-seg" style="width:${pct(hist.memBuf)}; background:#73c991;" title="Buffers"></div>
+            <div class="comp-seg" style="width:${pct(hist.memZram)}; background:#ff8c00;" title="ZRAM"></div>
+          </div>
+          <div class="legend" style="margin-top:2px;">
+            <span class="leg-item"><span class="leg-swatch" style="background:${accentHex()}"></span>ACTIVE</span>
+            <span class="leg-item"><span class="leg-swatch" style="background:#00d8f0"></span>PAGE CACHE</span>
+            <span class="leg-item"><span class="leg-swatch" style="background:#73c991"></span>BUFFERS</span>
+            <span class="leg-item"><span class="leg-swatch" style="background:#ff8c00"></span>ZRAM SWAP</span>
+            <span class="leg-item"><span class="leg-swatch" style="background:#2b2b2b"></span>FREE</span>
+          </div>
+        </div>
+        <div class="pd-chart-box">
+          <div class="pd-chart-top"><span>MEMORY UTILIZATION</span><span class="tnum">60s window</span></div>
+          <div class="pd-canvas-wrap"><canvas id="pdMainCanvas"></canvas><div class="hover-readout hidden tnum" id="hoverReadout"></div></div>
+        </div>
+        <div class="stat-grid tnum">
+          <div class="stat-card"><span class="stat-k">In Use</span><span class="stat-v">${hist.memActive.toFixed(2)} GiB</span><span class="stat-s">Anonymous + slab</span></div>
+          <div class="stat-card"><span class="stat-k">Available</span><span class="stat-v">${(hist.memTotal - used).toFixed(2)} GiB</span><span class="stat-s">Reclaimable cache</span></div>
+          <div class="stat-card"><span class="stat-k">ZRAM Swap</span><span class="stat-v">${hist.memZram.toFixed(2)} GiB</span><span class="stat-s">Ratio ~3.1:1 (zstd)</span></div>
+          <div class="stat-card"><span class="stat-k">Dirty / Writeback</span><span class="stat-v">14.2 MiB</span><span class="stat-s">0 MiB writeback</span></div>
+        </div>`;
+      const cv = document.getElementById('pdMainCanvas');
+      drawMultiChart(cv, [{ data: hist.memPct, color: accentHex(), fill: `rgba(${accentRgb()},0.18)`, max: 100 }], { gridY: 4, gridX: 6, hoverIdx: state.hoverIdx });
+      bindHover(cv, i => `T-${N - 1 - i}s  USED ${hist.memPct[i].toFixed(1)}%`);
+      return;
+    }
+
+    if (m === 'gpu') {
+      el.innerHTML = `
+        <div class="pd-header">
+          <div><div class="pd-title">GPU 0</div><div class="pd-sub">Integrated Graphics • DRM / fdinfo engine counters • Vulkan 1.4</div></div>
+          <span class="kajo-badge accent tnum">${Math.round(last(hist.gpu3d))}% 3D • ${Math.round(last(hist.tempGpu))}°C</span>
+        </div>
+        <div class="pd-chart-box">
+          <div class="pd-chart-top">
+            <div class="legend">
+              <span class="leg-item"><span class="leg-swatch" style="background:#b4009e"></span>RENDER/3D (${Math.round(last(hist.gpu3d))}%)</span>
+              <span class="leg-item"><span class="leg-swatch" style="background:#00d8f0"></span>VIDEO DEC (${Math.round(last(hist.gpuDecode))}%)</span>
+              <span class="leg-item"><span class="leg-swatch" style="background:#73c991"></span>COPY (${Math.round(last(hist.gpuCopy))}%)</span>
+            </div>
+            <span class="tnum">60s window</span>
+          </div>
+          <div class="pd-canvas-wrap"><canvas id="pdMainCanvas"></canvas><div class="hover-readout hidden tnum" id="hoverReadout"></div></div>
+        </div>
+        <div class="stat-grid tnum">
+          <div class="stat-card"><span class="stat-k">Render / 3D</span><span class="stat-v" style="color:#d670c7;">${Math.round(last(hist.gpu3d))}%</span><span class="stat-s">Compositor + WebGL</span></div>
+          <div class="stat-card"><span class="stat-k">Video Decode</span><span class="stat-v">${Math.round(last(hist.gpuDecode))}%</span><span class="stat-s">VA-API active</span></div>
+          <div class="stat-card"><span class="stat-k">Shared / VRAM</span><span class="stat-v">${hist.gpuMemGb.toFixed(1)} GiB</span><span class="stat-s">of ${hist.gpuMemTotal.toFixed(1)} GiB</span></div>
+          <div class="stat-card"><span class="stat-k">Core Clock</span><span class="stat-v">1,350 MHz</span><span class="stat-s">Temp ${Math.round(last(hist.tempGpu))}°C</span></div>
+        </div>`;
+      const cv = document.getElementById('pdMainCanvas');
+      drawMultiChart(cv, [
+        { data: hist.gpu3d, color: '#b4009e', fill: 'rgba(180,0,158,0.16)', max: 100 },
+        { data: hist.gpuDecode, color: '#00d8f0', fill: null, max: 100 },
+        { data: hist.gpuCopy, color: '#73c991', fill: null, max: 100 },
+      ], { gridY: 4, gridX: 6, hoverIdx: state.hoverIdx });
+      bindHover(cv, i => `T-${N - 1 - i}s  3D ${hist.gpu3d[i].toFixed(0)}%  DEC ${hist.gpuDecode[i].toFixed(0)}%`);
+      return;
+    }
+
+    if (m === 'disk') {
+      el.innerHTML = `
+        <div class="pd-header">
+          <div><div class="pd-title">DISK 0 (NVMe)</div><div class="pd-sub">/dev/nvme0n1 • PCIe 4.0 x4 • SMART OK</div></div>
+          <span class="kajo-badge accent tnum">${Math.round(hist.diskActive)}% ACTIVE • ${Math.round(last(hist.tempNvme))}°C</span>
+        </div>
+        <div class="pd-chart-box">
+          <div class="pd-chart-top">
+            <div class="legend">
+              <span class="leg-item"><span class="leg-swatch" style="background:#73c991"></span>READ (${last(hist.diskRead).toFixed(1)} MB/s)</span>
+              <span class="leg-item"><span class="leg-swatch" style="background:#ff8c00"></span>WRITE (${last(hist.diskWrite).toFixed(1)} MB/s)</span>
+            </div>
+            <span class="tnum">Scale 0–1200 MB/s</span>
+          </div>
+          <div class="pd-canvas-wrap"><canvas id="pdMainCanvas"></canvas><div class="hover-readout hidden tnum" id="hoverReadout"></div></div>
+        </div>
+        <div class="meter-list tnum">
+          <div class="meter-row">
+            <div class="meter-row-top"><span><b>/</b> (btrfs • nvme0n1p2)</span><span>184 / 512 GiB (36%)</span></div>
+            <div class="core-bar-bg"><div class="core-bar-fill" style="width:36%; background:${accentHex()};"></div></div>
+          </div>
+          <div class="meter-row">
+            <div class="meter-row-top"><span><b>/home</b> (btrfs subvol)</span><span>312 / 1,000 GiB (31%)</span></div>
+            <div class="core-bar-bg"><div class="core-bar-fill" style="width:31%; background:#00d8f0;"></div></div>
+          </div>
+          <div class="meter-row">
+            <div class="meter-row-top"><span><b>/boot</b> (vfat • nvme0n1p1)</span><span>182 / 1,024 MiB (18%)</span></div>
+            <div class="core-bar-bg"><div class="core-bar-fill" style="width:18%; background:#73c991;"></div></div>
+          </div>
+        </div>`;
+      const cv = document.getElementById('pdMainCanvas');
+      drawMultiChart(cv, [
+        { data: hist.diskRead, color: '#73c991', fill: 'rgba(115,201,145,0.16)', max: 1200 },
+        { data: hist.diskWrite, color: '#ff8c00', fill: 'rgba(255,140,0,0.14)', max: 1200 },
+      ], { gridY: 4, gridX: 6, hoverIdx: state.hoverIdx });
+      bindHover(cv, i => `T-${N - 1 - i}s  R ${hist.diskRead[i].toFixed(1)}  W ${hist.diskWrite[i].toFixed(1)} MB/s`);
+      return;
+    }
+
+    if (m === 'net') {
+      const ni = hist.net[state.netIface];
+      el.innerHTML = `
+        <div class="pd-header">
+          <div><div class="pd-title">NETWORK</div><div class="pd-sub">${ni.label} • ${ni.ip} (RFC 5737 example)</div></div>
+          <div class="kajo-seg-group">
+            ${Object.keys(hist.net).map(k => `<button class="kajo-seg-btn ${state.netIface === k ? 'active' : ''}" data-if="${k}">${k}</button>`).join('')}
+          </div>
+        </div>
+        <div class="pd-chart-box">
+          <div class="pd-chart-top">
+            <div class="legend">
+              <span class="leg-item"><span class="leg-swatch" style="background:#ff8c00"></span>RX (${last(ni.rx).toFixed(2)} MB/s)</span>
+              <span class="leg-item"><span class="leg-swatch" style="background:#00d8f0"></span>TX (${last(ni.tx).toFixed(2)} MB/s)</span>
+            </div>
+            <span class="tnum">Scale 0–100 MB/s</span>
+          </div>
+          <div class="pd-canvas-wrap"><canvas id="pdMainCanvas"></canvas><div class="hover-readout hidden tnum" id="hoverReadout"></div></div>
+        </div>
+        <div class="stat-grid tnum">
+          <div class="stat-card"><span class="stat-k">Interface</span><span class="stat-v">${state.netIface}</span><span class="stat-s">${ni.ssid}</span></div>
+          <div class="stat-card"><span class="stat-k">Link</span><span class="stat-v">${ni.link}</span><span class="stat-s">MTU 1500</span></div>
+          <div class="stat-card"><span class="stat-k">RX Now</span><span class="stat-v" style="color:var(--metro-warning);">${last(ni.rx).toFixed(2)}</span><span class="stat-s">MB/s</span></div>
+          <div class="stat-card"><span class="stat-k">TX Now</span><span class="stat-v" style="color:var(--metro-telemetry);">${last(ni.tx).toFixed(2)}</span><span class="stat-s">MB/s</span></div>
+        </div>`;
+      el.querySelectorAll('[data-if]').forEach(b => b.addEventListener('click', () => {
+        state.netIface = b.dataset.if;
+        renderPerfRail();
+        renderPerfDetail();
+      }));
+      const cv = document.getElementById('pdMainCanvas');
+      drawMultiChart(cv, [
+        { data: ni.rx, color: '#ff8c00', fill: 'rgba(255,140,0,0.16)', max: 100 },
+        { data: ni.tx, color: '#00d8f0', fill: null, max: 100 },
+      ], { gridY: 4, gridX: 6, hoverIdx: state.hoverIdx });
+      bindHover(cv, i => `T-${N - 1 - i}s  ↓ ${ni.rx[i].toFixed(2)}  ↑ ${ni.tx[i].toFixed(2)} MB/s`);
+      return;
+    }
+
+    if (m === 'therm') {
+      el.innerHTML = `
+        <div class="pd-header">
+          <div><div class="pd-title">THERMALS &amp; POWER</div><div class="pd-sub">hwmon sensors • RAPL package power • UPower battery telemetry</div></div>
+          <span class="kajo-badge accent tnum">${hist.pkgWatts.toFixed(1)}W PKG • BAT ${hist.batPct}%</span>
+        </div>
+        <div class="pd-chart-box">
+          <div class="pd-chart-top">
+            <div class="legend">
+              <span class="leg-item"><span class="leg-swatch" style="background:#ff6b6b"></span>CPU (${Math.round(last(hist.tempCpu))}°C)</span>
+              <span class="leg-item"><span class="leg-swatch" style="background:#ff8c00"></span>GPU (${Math.round(last(hist.tempGpu))}°C)</span>
+              <span class="leg-item"><span class="leg-swatch" style="background:#73c991"></span>NVMe (${Math.round(last(hist.tempNvme))}°C)</span>
+            </div>
+            <span class="tnum">Scale 0–100°C</span>
+          </div>
+          <div class="pd-canvas-wrap"><canvas id="pdMainCanvas"></canvas><div class="hover-readout hidden tnum" id="hoverReadout"></div></div>
+        </div>
+        <div class="meter-list tnum">
+          <div class="meter-row">
+            <div class="meter-row-top"><span>FAN 1 (CPU)</span><span>${hist.fan1} / 5,200 RPM</span></div>
+            <div class="core-bar-bg"><div class="core-bar-fill" style="width:${(hist.fan1/5200*100).toFixed(0)}%; background:#00d8f0;"></div></div>
+          </div>
+          <div class="meter-row">
+            <div class="meter-row-top"><span>FAN 2 (SYS)</span><span>${hist.fan2} / 5,200 RPM</span></div>
+            <div class="core-bar-bg"><div class="core-bar-fill" style="width:${(hist.fan2/5200*100).toFixed(0)}%; background:${accentHex()};"></div></div>
+          </div>
+        </div>
+        <div class="stat-grid tnum">
+          <div class="stat-card"><span class="stat-k">CPU Package</span><span class="stat-v">${hist.pkgWatts.toFixed(1)} W</span><span class="stat-s">RAPL PL1/PL2</span></div>
+          <div class="stat-card"><span class="stat-k">Battery Rate</span><span class="stat-v">${hist.batWatts.toFixed(1)} W</span><span class="stat-s">Discharging</span></div>
+          <div class="stat-card"><span class="stat-k">Charge</span><span class="stat-v" style="color:var(--metro-success-text);">${hist.batPct}%</span><span class="stat-s">~4h 12m remaining</span></div>
+          <div class="stat-card"><span class="stat-k">Health</span><span class="stat-v">96.4%</span><span class="stat-s">42 cycles</span></div>
+        </div>`;
+      const cv = document.getElementById('pdMainCanvas');
+      drawMultiChart(cv, [
+        { data: hist.tempCpu, color: '#ff6b6b', fill: 'rgba(232,17,35,0.14)', max: 100 },
+        { data: hist.tempGpu, color: '#ff8c00', fill: null, max: 100 },
+        { data: hist.tempNvme, color: '#73c991', fill: null, max: 100 },
+      ], { gridY: 4, gridX: 6, hoverIdx: state.hoverIdx });
+      bindHover(cv, i => `T-${N - 1 - i}s  CPU ${hist.tempCpu[i].toFixed(0)}°C  GPU ${hist.tempGpu[i].toFixed(0)}°C`);
+    }
+  }
+
+  function bindHover(canvas, fmtFn) {
+    const out = document.getElementById('hoverReadout');
+    if (!canvas || !out) return;
+    canvas.addEventListener('mousemove', e => {
+      const r = canvas.getBoundingClientRect();
+      const idx = clamp(Math.round(((e.clientX - r.left) / r.width) * (N - 1)), 0, N - 1);
+      state.hoverIdx = idx;
+      out.textContent = fmtFn(idx);
+      out.classList.remove('hidden');
+    });
+    canvas.addEventListener('mouseleave', () => {
+      state.hoverIdx = null;
+      out.classList.add('hidden');
+    });
+  }
+
+  function updateChromeSummary() {
+    const used = hist.memActive + hist.memCache + hist.memBuf;
+    document.getElementById('hdrSummary').textContent =
+      `CPU ${Math.round(last(hist.cpuTotal))}% • RAM ${used.toFixed(1)}G`;
+    const badge = document.getElementById('sbLiveBadge');
+    if (state.paused) {
+      badge.className = 'kajo-badge paused';
+      badge.textContent = 'PAUSED';
+    } else {
+      badge.className = 'kajo-badge live';
+      badge.textContent = `LIVE • ${(state.rateMs / 1000).toFixed(1)}s`;
+    }
+    document.getElementById('sbPwrTemp').textContent = `${hist.pkgWatts.toFixed(1)}W • ${Math.round(last(hist.tempCpu))}°C`;
+    document.getElementById('btnPause').innerHTML = state.paused
+      ? '▶ <span class="hide-m hide-s">RESUME</span>'
+      : '⏸ <span class="hide-m hide-s">PAUSE</span>';
+  }
+
+  function renderAll() {
+    updateChromeSummary();
+    if (state.tab === 'processes') renderProcTable();
+    else { renderPerfRail(); renderPerfDetail(); }
+  }
+
+  function setTab(tab) {
+    state.tab = tab;
+    document.querySelectorAll('.kajo-mode-tab').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
+    document.getElementById('viewProcesses').classList.toggle('hidden', tab !== 'processes');
+    document.getElementById('viewPerformance').classList.toggle('hidden', tab !== 'performance');
+    renderAll();
+  }
+
+  function openConfirm(sig) {
+    const t = getSelectedTarget();
+    if (!t) return;
+    state.pendingSignal = sig;
+    const label = t.isGroup ? `${t.obj.name} (${t.obj.children.length} processes)` : `${t.obj.name} (PID ${t.obj.pid})`;
+    document.getElementById('confirmText').textContent = `Send ${sig} to ${label}?`;
+    document.getElementById('confirmBanner').classList.remove('hidden');
+  }
+
+  function applySignal(sig) {
+    const t = getSelectedTarget();
+    if (!t) return;
+    const targets = t.isGroup ? t.obj.children : [t.obj];
+    for (const p of targets) {
+      if (sig === 'SIGSTOP') { p.state = 'T'; p.cpu = 0.0; }
+      else if (sig === 'SIGCONT') { p.state = 'S'; p.cpu = Math.max(0.2, p.cpu); }
+    }
+    if (sig === 'SIGTERM' || sig === 'SIGKILL') {
+      showToast(`DEMO: SENT ${sig} TO ${t.isGroup ? t.obj.name : 'PID ' + t.obj.pid}`);
+    } else {
+      showToast(`SENT ${sig} TO ${t.isGroup ? t.obj.name : 'PID ' + t.obj.pid}`);
+    }
+    state.pendingSignal = null;
+    document.getElementById('confirmBanner').classList.add('hidden');
+    renderProcTable();
+  }
+
+  /* Wiring */
+  document.querySelectorAll('.kajo-mode-tab').forEach(b => b.addEventListener('click', () => setTab(b.dataset.tab)));
+  document.getElementById('btnPause').addEventListener('click', () => { state.paused = !state.paused; updateChromeSummary(); showToast(state.paused ? 'SAMPLING PAUSED' : 'SAMPLING RESUMED'); });
+  document.getElementById('btnOverflow').addEventListener('click', () => document.getElementById('overflowPop').classList.toggle('hidden'));
+  document.getElementById('btnInspOv').addEventListener('click', () => { document.getElementById('overflowPop').classList.add('hidden'); state.inspectorOpen = !state.inspectorOpen; renderInspector(); });
+  document.getElementById('btnRailToggle').addEventListener('click', () => {
+    if (state.tab !== 'performance') setTab('performance');
+    document.getElementById('perfRail').classList.toggle('drawer-closed');
+  });
+
+  function setRate(ms) {
+    state.rateMs = ms;
+    document.getElementById('selRate').value = String(ms);
+    document.getElementById('selRateOv').value = String(ms);
+    restartTimer();
+    updateChromeSummary();
+  }
+  document.getElementById('selRate').addEventListener('change', e => setRate(Number(e.target.value)));
+  document.getElementById('selRateOv').addEventListener('change', e => setRate(Number(e.target.value)));
+
+  document.getElementById('procSearch').addEventListener('input', e => {
+    state.search = e.target.value.trim();
+    document.getElementById('btnSearchClear').classList.toggle('hidden', !state.search);
+    renderProcTable();
+  });
+  document.getElementById('btnSearchClear').addEventListener('click', () => {
+    state.search = '';
+    document.getElementById('procSearch').value = '';
+    document.getElementById('btnSearchClear').classList.add('hidden');
+    renderProcTable();
+  });
+
+  document.querySelectorAll('#scopeGroup .kajo-seg-btn').forEach(b => b.addEventListener('click', () => {
+    state.scope = b.dataset.scope;
+    document.querySelectorAll('#scopeGroup .kajo-seg-btn').forEach(x => x.classList.toggle('active', x === b));
+    renderProcTable();
+  }));
+  document.querySelectorAll('#layoutGroup .kajo-seg-btn').forEach(b => b.addEventListener('click', () => {
+    state.layout = b.dataset.layout;
+    document.querySelectorAll('#layoutGroup .kajo-seg-btn').forEach(x => x.classList.toggle('active', x === b));
+    renderProcTable();
+  }));
+
+  document.querySelectorAll('#procThead th').forEach(th => th.addEventListener('click', () => {
+    const k = th.dataset.sort;
+    if (!k) return;
+    if (state.sortKey === k) state.sortDir *= -1;
+    else { state.sortKey = k; state.sortDir = k === 'name' || k === 'user' || k === 'state' ? 1 : -1; }
+    document.querySelectorAll('#procThead th').forEach(x => {
+      x.classList.remove('sorted');
+      x.textContent = x.textContent.replace(/ [▲▼]$/, '');
+    });
+    th.classList.add('sorted');
+    th.textContent += state.sortDir > 0 ? ' ▲' : ' ▼';
+    renderProcTable();
+  }));
+
+  document.getElementById('procTbody').addEventListener('click', e => {
+    const tg = e.target.closest('[data-toggle]');
+    if (tg) {
+      const id = tg.dataset.toggle;
+      state.expanded[id] = !state.expanded[id];
+      renderProcTable();
+      return;
+    }
+    const tr = e.target.closest('tr[data-id]');
+    if (!tr) return;
+    state.selectedId = tr.dataset.id;
+    renderProcTable();
+  });
+
+  document.getElementById('procTbody').addEventListener('dblclick', e => {
+    const tr = e.target.closest('tr[data-id]');
+    if (!tr) return;
+    if (tr.dataset.group) {
+      state.expanded[tr.dataset.id] = !state.expanded[tr.dataset.id];
+      renderProcTable();
+    } else {
+      state.selectedId = tr.dataset.id;
+      state.inspectorOpen = true;
+      renderInspector();
+    }
+  });
+
+  document.getElementById('btnInspect').addEventListener('click', () => { state.inspectorOpen = !state.inspectorOpen; renderInspector(); });
+  document.getElementById('btnCloseInsp').addEventListener('click', () => { state.inspectorOpen = false; renderInspector(); });
+  document.getElementById('btnTerm').addEventListener('click', () => openConfirm('SIGTERM'));
+  document.getElementById('btnKill').addEventListener('click', () => openConfirm('SIGKILL'));
+  document.getElementById('btnInspStop').addEventListener('click', () => applySignal('SIGSTOP'));
+  document.getElementById('btnInspCont').addEventListener('click', () => applySignal('SIGCONT'));
+  document.getElementById('btnInspTerm').addEventListener('click', () => openConfirm('SIGTERM'));
+  document.getElementById('btnInspKill').addEventListener('click', () => openConfirm('SIGKILL'));
+  document.getElementById('btnCancelConfirm').addEventListener('click', () => { state.pendingSignal = null; document.getElementById('confirmBanner').classList.add('hidden'); });
+  document.getElementById('btnDoConfirm').addEventListener('click', () => applySignal(state.pendingSignal || 'SIGTERM'));
+  document.getElementById('niceSlider').addEventListener('input', e => {
+    const t = getSelectedTarget();
+    if (!t || t.isGroup) return;
+    t.obj.nice = Number(e.target.value);
+    document.getElementById('inspNiceVal').textContent = String(t.obj.nice);
+    showToast(`NICE ${t.obj.nice} → PID ${t.obj.pid}`);
+  });
+  document.getElementById('btnClose').addEventListener('click', () => showToast('DEMO: WINDOW CLOSE (CTRL+Q)'));
+
+  /* Outside Demo Controls */
+  document.querySelectorAll('[data-col]').forEach(b => b.addEventListener('click', () => {
+    const win = document.getElementById('monWindow');
+    win.classList.remove('col-xl', 'col-l', 'col-m', 'col-s');
+    win.classList.add(b.dataset.col);
+    document.querySelectorAll('[data-col]').forEach(x => x.classList.toggle('active', x === b));
+    setTimeout(renderAll, 150);
+  }));
+  function toggleFloat() {
+    document.getElementById('stage').classList.toggle('floating');
+    document.getElementById('btnFloat').classList.toggle('active');
+    setTimeout(renderAll, 150);
+  }
+  document.getElementById('btnFloat').addEventListener('click', toggleFloat);
+  document.getElementById('btnWinFloat').addEventListener('click', toggleFloat);
+  document.getElementById('btnSpike').addEventListener('click', e => {
+    state.spikeTicks = 6;
+    e.currentTarget.classList.add('active');
+    setTimeout(() => e.currentTarget.classList.remove('active'), 6000);
+    showToast('INJECTING 6s CPU/GPU/DISK SPIKE');
+  });
+  document.querySelectorAll('[data-accent]').forEach(dot => dot.addEventListener('click', () => {
+    const r = document.documentElement.style;
+    r.setProperty('--metro-accent', dot.dataset.accent);
+    r.setProperty('--metro-accent-rgb', dot.dataset.rgb);
+    r.setProperty('--metro-accent-hover', dot.dataset.hover);
+    document.querySelectorAll('[data-accent]').forEach(d => d.classList.toggle('active', d === dot));
+    renderAll();
+  }));
+
+  /* Keyboard shortcuts */
+  window.addEventListener('keydown', e => {
+    const inInput = document.activeElement && document.activeElement.tagName === 'INPUT';
+    if ((e.ctrlKey && e.key.toLowerCase() === 'f') || (!inInput && e.key === '/')) {
+      e.preventDefault();
+      if (state.tab !== 'processes') setTab('processes');
+      document.getElementById('procSearch').focus();
+      return;
+    }
+    if (e.ctrlKey && e.key.toLowerCase() === 'i') {
+      e.preventDefault();
+      state.inspectorOpen = !state.inspectorOpen;
+      renderInspector();
+      return;
+    }
+    if (e.key === 'Escape') {
+      document.getElementById('overflowPop').classList.add('hidden');
+      if (!document.getElementById('confirmBanner').classList.contains('hidden')) {
+        state.pendingSignal = null;
+        document.getElementById('confirmBanner').classList.add('hidden');
+      } else if (state.inspectorOpen) {
+        state.inspectorOpen = false;
+        renderInspector();
+      } else if (state.search) {
+        state.search = '';
+        document.getElementById('procSearch').value = '';
+        document.getElementById('btnSearchClear').classList.add('hidden');
+        renderProcTable();
+      }
+      return;
+    }
+    if (inInput) return;
+    if (e.key === '1') setTab('processes');
+    else if (e.key === '2') setTab('performance');
+    else if (e.key === ' ') {
+      e.preventDefault();
+      state.paused = !state.paused;
+      updateChromeSummary();
+      showToast(state.paused ? 'SAMPLING PAUSED' : 'SAMPLING RESUMED');
+    }
+  });
+
+  window.addEventListener('resize', () => renderAll());
+
+  let timer = null;
+  function restartTimer() {
+    clearInterval(timer);
+    timer = setInterval(() => {
+      if (state.paused) return;
+      stepMetrics(false);
+      renderAll();
+    }, state.rateMs);
+  }
+
+  renderAll();
+  restartTimer();
+})();
+</script>
+</body>
+</html>

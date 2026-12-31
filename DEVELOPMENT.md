@@ -271,6 +271,13 @@ src/
 │   ├── cef_ipc.h/cc                Per-profile single-instance UNIX domain socket server & URL/WebApp forwarder
 │   ├── cef_site_util.h             Pure eTLD+1 site matching, private-host check, color/href sanitization, origin favicon fallback & ComputeChromeUiMetrics
 │   └── cef_prefs_helper.h/cc       Per-site permission JSON store, log severity, same-site cookie & user script loader
+├── monitor/                        System monitor & task manager (kajo-monitor, docs/spec_kajo_monitor.md)
+│   ├── main.c                      kajo-monitor entry point (org.kajo.Monitor, --tab, --column-width)
+│   ├── monitor_sys.h/c             GTK-free /proc + /sys telemetry collector, MonitorRing & signal/nice helpers
+│   ├── monitor_graph.h/c           Reusable Cairo rolling graph widget with hover crosshair
+│   ├── monitor_window.h/c          KajoMonitorWindow, map-gated async sampling & global shortcuts
+│   ├── monitor_procs.c             PROCESSES tab (GtkColumnView, systemd scope tree, inline confirm & inspector)
+│   └── monitor_perf.c              PERFORMANCE tab (sparkline rail + CPU/MEM/GPU/DISK/NET/THERMALS pages)
 ├── viewer/                         Read-only Aero + Metro PDF, Markdown & Image viewer (kajo-viewer, docs/spec_kajo_viewer.md)
 │   ├── main.c                      kajo-viewer standalone entry point (org.kajo.Viewer, --preview-mode)
 │   ├── viewer_window.h/c           Main frameless window, mode ribbon, Back/Forward history, Ctrl+F & unlock bar
@@ -478,6 +485,7 @@ systemctl --user restart xdg-desktop-portal
 | `search-db` | `test-search-db` | SQLite WAL/FTS5 (`fts_docs` + `fts_trigram`) ranking, qualifiers (`ext:`, `in:`, `artist:`, `chip:`), `ON DELETE CASCADE` trigger cleanup, idempotent `register_root`, and live `kajo-indexd` `inotify` + Unix socket IPC tests. |
 | `mod-index` | `test-mod-index` | Fast 124B PSID/RSID header parser, opt-in STIL & non-SID sample-noise guard, `get_dirty_files_for_exts()`, `archive://` virtual row `ON DELETE CASCADE`, raw-file search under `domain="mod"`, and 60,000-entry `<15 ms` query latency benchmark. |
 | `viewer-model` | `test-viewer-model` | `kajo-viewer` pure model: extension/MIME classification, natural sibling image scan & sorting, Back/Forward `ViewerHistory` stack, zoom stepping / `FIT` scale math, and fenced-code-safe Markdown heading outline extraction (`ide_markdown_extract_headings()`). |
+| `monitor` | `test-monitor` | `kajo-monitor` `MonitorRing` wraparound, systemd cgroup unit parsing, mock `/proc`+`/sys` CPU/memory/ZRAM/net/process collector deltas, and `KajoMonitorWindow` lifecycle across tabs and responsive widths. |
 | `web-model` | `test-web-model` | Pure C `kajo-web` core: vertical rail autohide/reveal/hold/focus FSM, tab tree/pin/group/MRU/undo invariants, leave-time idle suspension & favicon persistence, omnibar URL & bang classifier, profile registry round-trip, SQLite WAL + FTS5 history/bookmarks/downloads/session storage, CRDT sync merge & E2EE envelope, and stream classifier helpers. |
 | `web-cef-adblock` | `test-web-cef-adblock` | `CefAdblockEngine` ABP network rules (`$third-party`, `$script`, `$domain=...`, multi-part eTLD+1 matching, strict option validation, exceptions `@@`), hosts-file rules, cosmetic element-hiding selectors, per-host shield pause/allowlist, and filter pack loading. |
 | `web-cef-core` | `test-web-cef-core` | CEF preference/helper logic: permission store persistence & revocation, permission key/label formatting, same-site cookie matching, `IsLocalOrPrivateHost`, `SanitizeSafeHref`, `DeriveOriginFaviconFallback`, `ComputeChromeUiMetrics`, `ProfileIpcServer` URL & WebApp forwarding round-trip, `WebAppStore`/manifest parsing/scope & auth matching/XDG desktop+icon install, `~/.config/kajo/web/scripts/*.{js,css}` loader, and log severity parsing. |

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Name=Kajo Monitor
+Comment=Process manager and live hardware telemetry for the Kajo Desktop
+Exec=kajo-monitor
+Icon=kajo-monitor
+Terminal=false
+Type=Application
+Categories=System;Monitor;GTK;
+StartupNotify=true
+StartupWMClass=org.kajo.Monitor
+Keywords=monitor;task;process;cpu;memory;gpu;disk;network;sensors;kajo;

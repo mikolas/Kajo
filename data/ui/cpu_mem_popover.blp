@@ -50,6 +50,18 @@ template $ShellCpuMemPopover : Popover {
           "shell-popover-badge",
         ]
       }
+
+      Button open_monitor_btn {
+        label: "MONITOR ↗";
+        tooltip-text: "Open Kajo System Monitor";
+        valign: center;
+        focus-on-click: false;
+
+        styles [
+          "kajo-tool-btn",
+          "compact",
+        ]
+      }
     }
 
     /* Zone 2: Body */
