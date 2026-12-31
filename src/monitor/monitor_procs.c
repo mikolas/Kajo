@@ -82,6 +82,72 @@ clear_heat_classes(GtkWidget *w)
     gtk_widget_remove_css_class(w, "mon-heat-3");
 }
 
+static void
+apply_group_cell_class(GtkWidget *lbl, gboolean is_group)
+{
+    if (is_group)
+        gtk_widget_add_css_class(lbl, "mon-group-cell");
+    else
+        gtk_widget_remove_css_class(lbl, "mon-group-cell");
+}
+
+static char *
+format_group_display_name(const char *unit, const GPtrArray *kids)
+{
+    if (!unit || !unit[0])
+        return g_strdup("App");
+
+    /* Transient systemd-run scopes: show the heaviest/primary child process name */
+    if (g_str_has_prefix(unit, "run-p") && kids && kids->len > 0) {
+        const KajoMonProcRow *best = g_ptr_array_index(kids, 0);
+        for (guint i = 1; i < kids->len; i++) {
+            const KajoMonProcRow *c = g_ptr_array_index(kids, i);
+            if (c->rss_kb > best->rss_kb)
+                best = c;
+        }
+        if (best && best->name && best->name[0])
+            return g_strdup(best->name);
+    }
+
+    char *work = g_strdup(unit);
+    if (g_str_has_prefix(work, "app-")) {
+        char *rest = g_strdup(work + 4);
+        g_free(work);
+        work = rest;
+    }
+
+    /* Strip .scope / .service */
+    char *dot_ext = g_strrstr(work, ".scope");
+    if (!dot_ext)
+        dot_ext = g_strrstr(work, ".service");
+    if (dot_ext)
+        *dot_ext = '\0';
+
+    /* Strip trailing -<pid> suffix from app-foo-1234 */
+    char *last_dash = strrchr(work, '-');
+    if (last_dash && last_dash[1] != '\0') {
+        gboolean all_digits = TRUE;
+        for (const char *p = last_dash + 1; *p; p++) {
+            if (!g_ascii_isdigit(*p)) {
+                all_digits = FALSE;
+                break;
+            }
+        }
+        if (all_digits)
+            *last_dash = '\0';
+    }
+
+    /* Strip reverse-DNS prefix (e.g. org.chromium.Chromium -> Chromium) */
+    char *last_dot = strrchr(work, '.');
+    if (last_dot && last_dot[1] != '\0') {
+        char *short_name = g_strdup(last_dot + 1);
+        g_free(work);
+        work = short_name;
+    }
+
+    return work;
+}
+
 static char *
 format_mem_kb(guint64 kb)
 {
@@ -303,7 +369,7 @@ monitor_procs_update(KajoMonitorWindow *win, const MonitorSnapshot *snap)
             grp->is_group = TRUE;
             grp->child_count = (int)kids->len;
             grp->expanded = force_expand || g_hash_table_contains(win->expanded_groups, unit);
-            grp->name = g_strdup(unit);
+            grp->name = format_group_display_name(unit, kids);
             grp->unit = g_strdup(unit);
             grp->state = 'S';
             for (guint j = 0; j < kids->len; j++) {
@@ -371,7 +437,10 @@ setup_label_cell(GtkListItemFactory *f G_GNUC_UNUSED, GtkListItem *item, gpointe
     GtkWidget *lbl = gtk_label_new("");
     gtk_label_set_xalign(GTK_LABEL(lbl), right ? 1.0f : 0.0f);
     gtk_label_set_ellipsize(GTK_LABEL(lbl), PANGO_ELLIPSIZE_END);
-    gtk_widget_set_valign(lbl, GTK_ALIGN_CENTER);
+    gtk_widget_set_hexpand(lbl, TRUE);
+    gtk_widget_set_vexpand(lbl, TRUE);
+    gtk_widget_set_halign(lbl, GTK_ALIGN_FILL);
+    gtk_widget_set_valign(lbl, GTK_ALIGN_FILL);
     gtk_widget_add_css_class(lbl, "mon-cell");
     gtk_list_item_set_child(item, lbl);
 }
@@ -382,18 +451,20 @@ bind_name_cell(GtkListItemFactory *f G_GNUC_UNUSED, GtkListItem *item, gpointer 
     KajoMonProcRow *r = gtk_list_item_get_item(item);
     GtkWidget *lbl = gtk_list_item_get_child(item);
     gtk_widget_remove_css_class(lbl, "mon-row-group");
+    apply_group_cell_class(lbl, r->is_group);
     if (r->is_group) {
         g_autofree char *txt = g_strdup_printf("%s %s (%d)",
                                                r->expanded ? "▾" : "▸", r->name, r->child_count);
         gtk_label_set_text(GTK_LABEL(lbl), txt);
         gtk_widget_add_css_class(lbl, "mon-row-group");
-        gtk_widget_set_margin_start(lbl, 2);
+        gtk_widget_set_margin_start(lbl, 0);
     } else if (r->is_child) {
-        gtk_label_set_text(GTK_LABEL(lbl), r->name);
-        gtk_widget_set_margin_start(lbl, 18);
+        g_autofree char *txt = g_strdup_printf("  %s", r->name);
+        gtk_label_set_text(GTK_LABEL(lbl), txt);
+        gtk_widget_set_margin_start(lbl, 0);
     } else {
         gtk_label_set_text(GTK_LABEL(lbl), r->name);
-        gtk_widget_set_margin_start(lbl, 4);
+        gtk_widget_set_margin_start(lbl, 0);
     }
 }
 
@@ -402,6 +473,7 @@ bind_pid_cell(GtkListItemFactory *f G_GNUC_UNUSED, GtkListItem *item, gpointer u
 {
     KajoMonProcRow *r = gtk_list_item_get_item(item);
     GtkWidget *lbl = gtk_list_item_get_child(item);
+    apply_group_cell_class(lbl, r->is_group);
     if (r->is_group) {
         gtk_label_set_text(GTK_LABEL(lbl), "scope");
     } else {
@@ -416,6 +488,16 @@ bind_state_cell(GtkListItemFactory *f G_GNUC_UNUSED, GtkListItem *item, gpointer
 {
     KajoMonProcRow *r = gtk_list_item_get_item(item);
     GtkWidget *lbl = gtk_list_item_get_child(item);
+    apply_group_cell_class(lbl, r->is_group);
+    gtk_widget_remove_css_class(lbl, "mon-stat-R");
+    gtk_widget_remove_css_class(lbl, "mon-stat-T");
+    gtk_widget_remove_css_class(lbl, "mon-stat-S");
+    if (r->state == 'R')
+        gtk_widget_add_css_class(lbl, "mon-stat-R");
+    else if (r->state == 'T' || r->state == 'Z' || r->state == 'D')
+        gtk_widget_add_css_class(lbl, "mon-stat-T");
+    else
+        gtk_widget_add_css_class(lbl, "mon-stat-S");
     char buf[4] = { r->state, '\0' };
     gtk_label_set_text(GTK_LABEL(lbl), buf);
 }
@@ -425,6 +507,7 @@ bind_cpu_cell(GtkListItemFactory *f G_GNUC_UNUSED, GtkListItem *item, gpointer u
 {
     KajoMonProcRow *r = gtk_list_item_get_item(item);
     GtkWidget *lbl = gtk_list_item_get_child(item);
+    apply_group_cell_class(lbl, r->is_group);
     char buf[24];
     g_snprintf(buf, sizeof(buf), "%.1f%%", r->cpu_pct);
     gtk_label_set_text(GTK_LABEL(lbl), buf);
@@ -437,6 +520,7 @@ bind_mem_cell(GtkListItemFactory *f G_GNUC_UNUSED, GtkListItem *item, gpointer u
 {
     KajoMonProcRow *r = gtk_list_item_get_item(item);
     GtkWidget *lbl = gtk_list_item_get_child(item);
+    apply_group_cell_class(lbl, r->is_group);
     g_autofree char *s = format_mem_kb(r->rss_kb);
     gtk_label_set_text(GTK_LABEL(lbl), s);
     clear_heat_classes(lbl);
@@ -448,6 +532,7 @@ bind_disk_cell(GtkListItemFactory *f G_GNUC_UNUSED, GtkListItem *item, gpointer 
 {
     KajoMonProcRow *r = gtk_list_item_get_item(item);
     GtkWidget *lbl = gtk_list_item_get_child(item);
+    apply_group_cell_class(lbl, r->is_group);
     if (r->disk_mb_s >= 0.05) {
         g_autofree char *s = g_strdup_printf("%.1f M/s", r->disk_mb_s);
         gtk_label_set_text(GTK_LABEL(lbl), s);
@@ -461,6 +546,7 @@ bind_gpu_cell(GtkListItemFactory *f G_GNUC_UNUSED, GtkListItem *item, gpointer u
 {
     KajoMonProcRow *r = gtk_list_item_get_item(item);
     GtkWidget *lbl = gtk_list_item_get_child(item);
+    apply_group_cell_class(lbl, r->is_group);
     if (r->gpu_pct >= 0.1) {
         g_autofree char *s = g_strdup_printf("%.1f%%", r->gpu_pct);
         gtk_label_set_text(GTK_LABEL(lbl), s);
@@ -474,11 +560,19 @@ bind_user_cell(GtkListItemFactory *f G_GNUC_UNUSED, GtkListItem *item, gpointer 
 {
     KajoMonProcRow *r = gtk_list_item_get_item(item);
     GtkWidget *lbl = gtk_list_item_get_child(item);
+    apply_group_cell_class(lbl, r->is_group);
     gtk_label_set_text(GTK_LABEL(lbl), r->user ? r->user : "—");
 }
 
+static int
+noop_sort_cmp(gconstpointer a G_GNUC_UNUSED, gconstpointer b G_GNUC_UNUSED, gpointer d G_GNUC_UNUSED)
+{
+    return 0;
+}
+
 static GtkColumnViewColumn *
-make_col(const char *title, GCallback bind_cb, gboolean right, int fixed_w, gboolean expand)
+make_col(const char *title, GCallback bind_cb, gboolean right, int fixed_w, gboolean expand,
+         MonitorSortCol sort_col)
 {
     GtkListItemFactory *fac = gtk_signal_list_item_factory_new();
     g_signal_connect(fac, "setup", G_CALLBACK(setup_label_cell), GINT_TO_POINTER(right));
@@ -487,6 +581,10 @@ make_col(const char *title, GCallback bind_cb, gboolean right, int fixed_w, gboo
     gtk_column_view_column_set_expand(col, expand);
     if (fixed_w > 0)
         gtk_column_view_column_set_fixed_width(col, fixed_w);
+    GtkSorter *dummy = GTK_SORTER(gtk_custom_sorter_new(noop_sort_cmp, NULL, NULL));
+    gtk_column_view_column_set_sorter(col, dummy);
+    g_object_unref(dummy);
+    g_object_set_data(G_OBJECT(col), "sort-col", GINT_TO_POINTER(sort_col));
     return col;
 }
 
@@ -531,6 +629,7 @@ on_row_activate(GtkColumnView *cv G_GNUC_UNUSED, guint pos, gpointer user_data)
     } else if (!r->is_group) {
         win->sel_pid = r->pid;
         win->inspector_open = TRUE;
+        monitor_procs_apply_tier(win, win->tier);
         update_inspector(win, win->last_snap);
     }
     g_object_unref(r);
@@ -574,16 +673,19 @@ on_layout_toggled(GtkToggleButton *btn, gpointer user_data)
 }
 
 static void
-on_sort_clicked(GtkButton *btn, gpointer user_data)
+on_col_sorter_changed(GtkSorter *sorter, GtkSorterChange change G_GNUC_UNUSED, gpointer user_data)
 {
     KajoMonitorWindow *win = user_data;
-    MonitorSortCol col = (MonitorSortCol)GPOINTER_TO_INT(g_object_get_data(G_OBJECT(btn), "sort-col"));
-    if (win->sort_col == col) {
-        win->sort_desc = !win->sort_desc;
-    } else {
-        win->sort_col = col;
-        win->sort_desc = (col != MON_SORT_NAME && col != MON_SORT_USER && col != MON_SORT_STATE);
-    }
+    if (win->disposed || !GTK_IS_COLUMN_VIEW_SORTER(sorter))
+        return;
+    GtkColumnViewColumn *pcol = gtk_column_view_sorter_get_primary_sort_column(
+        GTK_COLUMN_VIEW_SORTER(sorter));
+    if (!pcol)
+        return;
+    GtkSortType order = gtk_column_view_sorter_get_primary_sort_order(
+        GTK_COLUMN_VIEW_SORTER(sorter));
+    win->sort_col = (MonitorSortCol)GPOINTER_TO_INT(g_object_get_data(G_OBJECT(pcol), "sort-col"));
+    win->sort_desc = (order == GTK_SORT_DESCENDING);
     if (win->last_snap)
         monitor_procs_update(win, win->last_snap);
 }
@@ -657,6 +759,7 @@ on_insp_close(GtkButton *btn G_GNUC_UNUSED, gpointer user_data)
     KajoMonitorWindow *win = user_data;
     win->inspector_open = FALSE;
     gtk_widget_set_visible(win->inspector, FALSE);
+    monitor_procs_apply_tier(win, win->tier);
 }
 
 static void
@@ -708,6 +811,7 @@ add_insp_kv(GtkWidget *box, const char *key, GtkWidget **out_val)
     GtkWidget *v = gtk_label_new("—");
     gtk_label_set_xalign(GTK_LABEL(v), 1.0f);
     gtk_label_set_ellipsize(GTK_LABEL(v), PANGO_ELLIPSIZE_MIDDLE);
+    gtk_label_set_max_width_chars(GTK_LABEL(v), 22);
     gtk_widget_set_hexpand(v, TRUE);
     gtk_widget_set_valign(v, GTK_ALIGN_CENTER);
     gtk_widget_add_css_class(v, "mon-insp-v");
@@ -725,6 +829,11 @@ build_inspector(KajoMonitorWindow *win)
     GtkWidget *scroll = gtk_scrolled_window_new();
     gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll),
                                    GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+    gtk_scrolled_window_set_min_content_width(GTK_SCROLLED_WINDOW(scroll), 288);
+    gtk_scrolled_window_set_max_content_width(GTK_SCROLLED_WINDOW(scroll), 288);
+    gtk_scrolled_window_set_propagate_natural_width(GTK_SCROLLED_WINDOW(scroll), FALSE);
+    gtk_widget_set_hexpand(scroll, FALSE);
+    gtk_widget_set_halign(scroll, GTK_ALIGN_END);
     gtk_widget_set_size_request(scroll, 288, -1);
     gtk_widget_add_css_class(scroll, "mon-inspector");
     gtk_widget_set_visible(scroll, FALSE);
@@ -793,6 +902,7 @@ build_inspector(KajoMonitorWindow *win)
     gtk_label_set_xalign(GTK_LABEL(win->insp_cmd_lbl), 0.0f);
     gtk_label_set_wrap(GTK_LABEL(win->insp_cmd_lbl), TRUE);
     gtk_label_set_wrap_mode(GTK_LABEL(win->insp_cmd_lbl), PANGO_WRAP_CHAR);
+    gtk_label_set_max_width_chars(GTK_LABEL(win->insp_cmd_lbl), 32);
     gtk_label_set_selectable(GTK_LABEL(win->insp_cmd_lbl), TRUE);
     gtk_widget_add_css_class(win->insp_cmd_lbl, "mon-insp-cmd");
     gtk_box_append(GTK_BOX(s3), cl_h);
@@ -980,24 +1090,6 @@ monitor_procs_build(KajoMonitorWindow *win)
     gtk_widget_set_hexpand(tbl_col, TRUE);
     gtk_widget_set_vexpand(tbl_col, TRUE);
 
-    /* Lightweight sort buttons bar */
-    GtkWidget *sort_bar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 2);
-    gtk_widget_add_css_class(sort_bar, "mon-sort-bar");
-    struct { const char *lbl; MonitorSortCol col; } sorts[] = {
-        { "SORT: NAME", MON_SORT_NAME }, { "PID", MON_SORT_PID },
-        { "CPU %", MON_SORT_CPU },       { "MEM", MON_SORT_MEM },
-        { "DISK", MON_SORT_DISK },       { "USER", MON_SORT_USER },
-    };
-    for (gsize i = 0; i < G_N_ELEMENTS(sorts); i++) {
-        GtkWidget *sb = gtk_button_new_with_label(sorts[i].lbl);
-        gtk_widget_set_focus_on_click(sb, FALSE);
-        gtk_widget_add_css_class(sb, "mon-sort-btn");
-        g_object_set_data(G_OBJECT(sb), "sort-col", GINT_TO_POINTER(sorts[i].col));
-        g_signal_connect(sb, "clicked", G_CALLBACK(on_sort_clicked), win);
-        gtk_box_append(GTK_BOX(sort_bar), sb);
-    }
-    gtk_box_append(GTK_BOX(tbl_col), sort_bar);
-
     win->proc_store = g_list_store_new(KAJO_TYPE_MON_PROC_ROW);
     win->proc_sel = gtk_single_selection_new(G_LIST_MODEL(g_object_ref(win->proc_store)));
     gtk_single_selection_set_autoselect(win->proc_sel, FALSE);
@@ -1010,14 +1102,14 @@ monitor_procs_build(KajoMonitorWindow *win)
     gtk_widget_add_css_class(win->proc_col_view, "mon-proc-table");
     g_signal_connect(win->proc_col_view, "activate", G_CALLBACK(on_row_activate), win);
 
-    win->col_name  = make_col("NAME",     G_CALLBACK(bind_name_cell),  FALSE, 220, TRUE);
-    win->col_pid   = make_col("PID",      G_CALLBACK(bind_pid_cell),   TRUE,  92,  FALSE);
-    win->col_state = make_col("ST",       G_CALLBACK(bind_state_cell), FALSE, 44,  FALSE);
-    win->col_cpu   = make_col("CPU %",    G_CALLBACK(bind_cpu_cell),   TRUE,  76,  FALSE);
-    win->col_mem   = make_col("MEMORY",   G_CALLBACK(bind_mem_cell),   TRUE,  88,  FALSE);
-    win->col_disk  = make_col("DISK R/W", G_CALLBACK(bind_disk_cell),  TRUE,  88,  FALSE);
-    win->col_gpu   = make_col("GPU %",    G_CALLBACK(bind_gpu_cell),   TRUE,  66,  FALSE);
-    win->col_user  = make_col("USER",     G_CALLBACK(bind_user_cell),  FALSE, 88,  FALSE);
+    win->col_name  = make_col("NAME",     G_CALLBACK(bind_name_cell),  FALSE, 220, TRUE,  MON_SORT_NAME);
+    win->col_pid   = make_col("PID",      G_CALLBACK(bind_pid_cell),   TRUE,  92,  FALSE, MON_SORT_PID);
+    win->col_state = make_col("ST",       G_CALLBACK(bind_state_cell), FALSE, 44,  FALSE, MON_SORT_STATE);
+    win->col_cpu   = make_col("CPU %",    G_CALLBACK(bind_cpu_cell),   TRUE,  78,  FALSE, MON_SORT_CPU);
+    win->col_mem   = make_col("MEMORY",   G_CALLBACK(bind_mem_cell),   TRUE,  90,  FALSE, MON_SORT_MEM);
+    win->col_disk  = make_col("DISK R/W", G_CALLBACK(bind_disk_cell),  TRUE,  90,  FALSE, MON_SORT_DISK);
+    win->col_gpu   = make_col("GPU %",    G_CALLBACK(bind_gpu_cell),   TRUE,  66,  FALSE, MON_SORT_GPU);
+    win->col_user  = make_col("USER",     G_CALLBACK(bind_user_cell),  FALSE, 88,  FALSE, MON_SORT_USER);
 
     gtk_column_view_append_column(GTK_COLUMN_VIEW(win->proc_col_view), win->col_name);
     gtk_column_view_append_column(GTK_COLUMN_VIEW(win->proc_col_view), win->col_pid);
@@ -1027,6 +1119,12 @@ monitor_procs_build(KajoMonitorWindow *win)
     gtk_column_view_append_column(GTK_COLUMN_VIEW(win->proc_col_view), win->col_disk);
     gtk_column_view_append_column(GTK_COLUMN_VIEW(win->proc_col_view), win->col_gpu);
     gtk_column_view_append_column(GTK_COLUMN_VIEW(win->proc_col_view), win->col_user);
+
+    gtk_column_view_sort_by_column(GTK_COLUMN_VIEW(win->proc_col_view),
+                                   win->col_cpu, GTK_SORT_DESCENDING);
+    GtkSorter *cv_sorter = gtk_column_view_get_sorter(GTK_COLUMN_VIEW(win->proc_col_view));
+    if (cv_sorter)
+        g_signal_connect(cv_sorter, "changed", G_CALLBACK(on_col_sorter_changed), win);
 
     GtkWidget *scroll = gtk_scrolled_window_new();
     gtk_widget_set_vexpand(scroll, TRUE);
@@ -1048,11 +1146,12 @@ monitor_procs_apply_tier(KajoMonitorWindow *win, KajoColTier tier)
 {
     if (!win || !win->col_name)
         return;
-    gtk_column_view_column_set_visible(win->col_user,  tier >= KAJO_COL_XL);
-    gtk_column_view_column_set_visible(win->col_gpu,   tier >= KAJO_COL_L);
-    gtk_column_view_column_set_visible(win->col_disk,  tier >= KAJO_COL_L);
+    gboolean insp = win->inspector_open;
+    gtk_column_view_column_set_visible(win->col_user,  tier >= KAJO_COL_XL && !insp);
+    gtk_column_view_column_set_visible(win->col_gpu,   tier >= KAJO_COL_XL || (tier >= KAJO_COL_L && !insp));
+    gtk_column_view_column_set_visible(win->col_disk,  tier >= KAJO_COL_XL || (tier >= KAJO_COL_L && !insp));
     gtk_column_view_column_set_visible(win->col_state, tier >= KAJO_COL_L);
-    gtk_column_view_column_set_visible(win->col_pid,   tier >= KAJO_COL_M);
+    gtk_column_view_column_set_visible(win->col_pid,   tier >= KAJO_COL_M && !(tier == KAJO_COL_M && insp));
     gtk_widget_set_visible(win->btn_inspect, tier >= KAJO_COL_M);
     gtk_widget_set_size_request(win->proc_search, tier == KAJO_COL_S ? 110 : 180, -1);
     if (win->scope_grp)
@@ -1069,12 +1168,39 @@ monitor_procs_focus_search(KajoMonitorWindow *win)
 }
 
 void
+monitor_procs_open_inspector(KajoMonitorWindow *win)
+{
+    if (!win || !win->inspector)
+        return;
+    if (win->sel_pid <= 0 && win->last_snap && win->last_snap->procs->len > 0) {
+        const MonitorProc *best = g_ptr_array_index(win->last_snap->procs, 0);
+        for (guint i = 1; i < win->last_snap->procs->len; i++) {
+            const MonitorProc *c = g_ptr_array_index(win->last_snap->procs, i);
+            if (c->uid == win->my_uid &&
+                (best->uid != win->my_uid || c->cpu_pct > best->cpu_pct ||
+                 (c->cpu_pct == best->cpu_pct && c->rss_kb > best->rss_kb))) {
+                best = c;
+            }
+        }
+        win->sel_pid = best->pid;
+        g_clear_pointer(&win->sel_group_unit, g_free);
+    }
+    win->inspector_open = TRUE;
+    win->insp_detail_pid = 0;
+    gtk_widget_set_visible(win->inspector, TRUE);
+    monitor_procs_apply_tier(win, win->tier);
+    sync_action_buttons(win);
+    update_inspector(win, win->last_snap);
+}
+
+void
 monitor_procs_toggle_inspector(KajoMonitorWindow *win)
 {
     if (!win || !win->inspector)
         return;
     win->inspector_open = !win->inspector_open;
     gtk_widget_set_visible(win->inspector, win->inspector_open);
+    monitor_procs_apply_tier(win, win->tier);
     if (win->inspector_open) {
         win->insp_detail_pid = 0;
         update_inspector(win, win->last_snap);

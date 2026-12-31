@@ -18,13 +18,21 @@ draw_mem_comp(GtkDrawingArea *area G_GNUC_UNUSED,
     if (!s || s->mem_total_gb <= 0.01)
         return;
 
+    /* Mutually exclusive segments summing <= mem_total_gb (never double-count
+     * non-reclaimable page cache/shmem or ZRAM compressed pages already inside used). */
     double total = s->mem_total_gb;
+    double zram_gb = CLAMP(s->zram_used_gb, 0.0, s->mem_used_gb);
+    double active_gb = MAX(0.0, s->mem_used_gb - zram_gb);
+    double reclaim_cache_gb = CLAMP(s->mem_cache_gb, 0.0, s->mem_available_gb);
+    double reclaim_buf_gb = CLAMP(s->mem_buffers_gb, 0.0,
+                                  MAX(0.0, s->mem_available_gb - reclaim_cache_gb));
+
     double x = 0.0;
     struct { double gb; double r, g, b; } segs[] = {
-        { s->mem_active_gb,  0.000, 0.471, 0.831 }, /* @metro-accent */
-        { s->mem_cache_gb,   0.000, 0.847, 0.941 }, /* @metro-telemetry */
-        { s->mem_buffers_gb, 0.451, 0.788, 0.569 }, /* @metro-success-text */
-        { s->zram_used_gb,   1.000, 0.549, 0.000 }, /* @metro-warning */
+        { active_gb,        0.000, 0.471, 0.831 }, /* @metro-accent */
+        { zram_gb,          1.000, 0.549, 0.000 }, /* @metro-warning */
+        { reclaim_cache_gb, 0.000, 0.847, 0.941 }, /* @metro-telemetry */
+        { reclaim_buf_gb,   0.451, 0.788, 0.569 }, /* @metro-success-text */
     };
     for (gsize i = 0; i < G_N_ELEMENTS(segs); i++) {
         double sw = (segs[i].gb / total) * (double)w;
@@ -33,14 +41,14 @@ draw_mem_comp(GtkDrawingArea *area G_GNUC_UNUSED,
         if (x + sw > (double)w)
             sw = (double)w - x;
         cairo_set_source_rgb(cr, segs[i].r, segs[i].g, segs[i].b);
-        cairo_rectangle(cr, x, 0, sw - 1.0, h);
+        cairo_rectangle(cr, x, 0, MAX(1.0, sw - 1.0), h);
         cairo_fill(cr);
         x += sw;
     }
 }
 
 static GtkWidget *
-make_stat_card(const char *key, GtkWidget **out_val)
+make_stat_card(const char *key, gboolean accent_val, GtkWidget **out_val, GtkWidget **out_sub)
 {
     GtkWidget *card = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
     gtk_widget_add_css_class(card, "mon-stat-card");
@@ -51,18 +59,28 @@ make_stat_card(const char *key, GtkWidget **out_val)
     gtk_label_set_xalign(GTK_LABEL(v), 0.0f);
     gtk_label_set_ellipsize(GTK_LABEL(v), PANGO_ELLIPSIZE_END);
     gtk_widget_add_css_class(v, "mon-stat-v");
+    if (accent_val)
+        gtk_widget_add_css_class(v, "mon-accent-val");
+    GtkWidget *s = gtk_label_new("");
+    gtk_label_set_xalign(GTK_LABEL(s), 0.0f);
+    gtk_label_set_ellipsize(GTK_LABEL(s), PANGO_ELLIPSIZE_END);
+    gtk_widget_add_css_class(s, "mon-stat-s");
     gtk_box_append(GTK_BOX(card), k);
     gtk_box_append(GTK_BOX(card), v);
+    gtk_box_append(GTK_BOX(card), s);
     *out_val = v;
+    if (out_sub)
+        *out_sub = s;
     return card;
 }
 
 static GtkWidget *
 make_chart_box(const char *legend_default, MonitorGraph **out_g, GtkWidget **out_leg,
-               GtkWidget **out_hover, int height)
+               GtkWidget **out_hover, int height, gboolean vexpand)
 {
     GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
     gtk_widget_add_css_class(box, "mon-chart-box");
+    gtk_widget_set_vexpand(box, vexpand);
 
     GtkWidget *top = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
     gtk_widget_set_valign(top, GTK_ALIGN_CENTER);
@@ -77,6 +95,8 @@ make_chart_box(const char *legend_default, MonitorGraph **out_g, GtkWidget **out
     gtk_box_append(GTK_BOX(top), hov);
 
     MonitorGraph *g = monitor_graph_new(-1, height, 4, 6);
+    gtk_widget_set_vexpand(monitor_graph_get_widget(g), vexpand);
+    gtk_widget_set_hexpand(monitor_graph_get_widget(g), TRUE);
     gtk_box_append(GTK_BOX(box), top);
     gtk_box_append(GTK_BOX(box), monitor_graph_get_widget(g));
 
@@ -210,18 +230,28 @@ ensure_core_widgets(KajoMonitorWindow *win, int n_cores)
 
     int cols = 4;
     for (int i = win->cpu_core_widgets_n; i < want; i++) {
-        /* Overall heat bar cell */
-        GtkWidget *cell = gtk_box_new(GTK_ORIENTATION_VERTICAL, 3);
+        /* Overall heat bar cell (2-label row matching mockup) */
+        GtkWidget *cell = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
         gtk_widget_add_css_class(cell, "mon-core-cell");
-        GtkWidget *lbl = gtk_label_new("");
-        gtk_label_set_xalign(GTK_LABEL(lbl), 0.0f);
-        gtk_widget_add_css_class(lbl, "mon-core-lbl");
+        GtkWidget *top_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
+        gtk_widget_set_valign(top_row, GTK_ALIGN_CENTER);
+        GtkWidget *id_lbl = gtk_label_new("");
+        gtk_label_set_xalign(GTK_LABEL(id_lbl), 0.0f);
+        gtk_widget_add_css_class(id_lbl, "mon-core-id");
+        GtkWidget *val_lbl = gtk_label_new("");
+        gtk_label_set_xalign(GTK_LABEL(val_lbl), 1.0f);
+        gtk_widget_set_hexpand(val_lbl, TRUE);
+        gtk_widget_add_css_class(val_lbl, "mon-core-val");
+        gtk_box_append(GTK_BOX(top_row), id_lbl);
+        gtk_box_append(GTK_BOX(top_row), val_lbl);
+
         GtkWidget *bar = gtk_level_bar_new_for_interval(0.0, 100.0);
         gtk_widget_add_css_class(bar, "mon-core-bar");
-        gtk_box_append(GTK_BOX(cell), lbl);
+        gtk_box_append(GTK_BOX(cell), top_row);
         gtk_box_append(GTK_BOX(cell), bar);
         gtk_grid_attach(GTK_GRID(win->cpu_core_grid), cell, i % cols, i / cols, 1, 1);
-        win->cpu_core_lbls[i] = lbl;
+        win->cpu_core_id_lbls[i] = id_lbl;
+        win->cpu_core_val_lbls[i] = val_lbl;
         win->cpu_core_bars[i] = bar;
 
         /* Logical processor mini graph cell */
@@ -319,15 +349,17 @@ build_cpu_page(KajoMonitorWindow *win)
 
     win->cpu_view_stack = gtk_stack_new();
     gtk_stack_set_transition_type(GTK_STACK(win->cpu_view_stack), GTK_STACK_TRANSITION_TYPE_NONE);
+    gtk_widget_set_vexpand(win->cpu_view_stack, TRUE);
 
     GtkWidget *ov = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
+    gtk_widget_set_vexpand(ov, TRUE);
     gtk_box_append(GTK_BOX(ov), make_chart_box("TOTAL / KERNEL", &win->cpu_main_graph,
-                                               &win->cpu_leg_lbl, &win->cpu_hover_lbl, 200));
+                                               &win->cpu_leg_lbl, &win->cpu_hover_lbl, 220, TRUE));
     monitor_graph_set_max(win->cpu_main_graph, 100.0);
     monitor_graph_set_hover_cb(win->cpu_main_graph, on_cpu_hover, win);
     MonitorGraphSeries cs[2] = {
-        { &win->hist->cpu_total,  0.0, 0.847, 0.941, 0.16, 1.6 },
-        { &win->hist->cpu_kernel, 1.0, 0.549, 0.000, 0.12, 1.2 },
+        { &win->hist->cpu_total,  0.0, 0.847, 0.941, 0.16, 1.8 },
+        { &win->hist->cpu_kernel, 1.0, 0.549, 0.000, 0.12, 1.3 },
     };
     monitor_graph_set_series(win->cpu_main_graph, 2, cs);
 
@@ -346,10 +378,10 @@ build_cpu_page(KajoMonitorWindow *win)
 
     gtk_box_append(GTK_BOX(p), win->cpu_view_stack);
     gtk_box_append(GTK_BOX(p), make_stat_grid(
-        make_stat_card("UTILIZATION", &win->cpu_stat_util),
-        make_stat_card("AVG CLOCK",   &win->cpu_stat_clk),
-        make_stat_card("TEMP / PWR",  &win->cpu_stat_temp),
-        make_stat_card("PROCS / THR", &win->cpu_stat_procs)));
+        make_stat_card("UTILIZATION", TRUE,  &win->cpu_stat_util,  &win->cpu_stat_util_sub),
+        make_stat_card("AVG CLOCK",   FALSE, &win->cpu_stat_clk,   &win->cpu_stat_clk_sub),
+        make_stat_card("TEMP / PWR",  FALSE, &win->cpu_stat_temp,  &win->cpu_stat_temp_sub),
+        make_stat_card("PROCS / THR", FALSE, &win->cpu_stat_procs, &win->cpu_stat_procs_sub)));
     return p;
 }
 
@@ -369,24 +401,24 @@ build_mem_page(KajoMonitorWindow *win)
     gtk_label_set_xalign(GTK_LABEL(win->mem_comp_lbl), 0.0f);
     gtk_widget_add_css_class(win->mem_comp_lbl, "mon-chart-leg");
     win->mem_comp_area = gtk_drawing_area_new();
-    gtk_widget_set_size_request(win->mem_comp_area, -1, 26);
+    gtk_widget_set_size_request(win->mem_comp_area, -1, 28);
     gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(win->mem_comp_area), draw_mem_comp, win, NULL);
     gtk_box_append(GTK_BOX(comp_box), win->mem_comp_lbl);
     gtk_box_append(GTK_BOX(comp_box), win->mem_comp_area);
     gtk_box_append(GTK_BOX(p), comp_box);
 
     gtk_box_append(GTK_BOX(p), make_chart_box("MEMORY UTILIZATION (%)", &win->mem_main_graph,
-                                               NULL, &win->mem_hover_lbl, 190));
+                                               NULL, &win->mem_hover_lbl, 220, TRUE));
     monitor_graph_set_max(win->mem_main_graph, 100.0);
     monitor_graph_set_hover_cb(win->mem_main_graph, on_mem_hover, win);
-    MonitorGraphSeries ms = { &win->hist->mem_pct, 0.0, 0.471, 0.831, 0.18, 1.6 };
+    MonitorGraphSeries ms = { &win->hist->mem_pct, 0.0, 0.471, 0.831, 0.18, 1.8 };
     monitor_graph_set_series(win->mem_main_graph, 1, &ms);
 
     gtk_box_append(GTK_BOX(p), make_stat_grid(
-        make_stat_card("IN USE",      &win->mem_stat_used),
-        make_stat_card("AVAILABLE",   &win->mem_stat_avail),
-        make_stat_card("ZRAM / SWAP", &win->mem_stat_zram),
-        make_stat_card("CACHE / BUF", &win->mem_stat_cache)));
+        make_stat_card("IN USE",      TRUE,  &win->mem_stat_used,  &win->mem_stat_used_sub),
+        make_stat_card("AVAILABLE",   FALSE, &win->mem_stat_avail, &win->mem_stat_avail_sub),
+        make_stat_card("ZRAM / SWAP", FALSE, &win->mem_stat_zram,  &win->mem_stat_zram_sub),
+        make_stat_card("CACHE / BUF", FALSE, &win->mem_stat_cache, &win->mem_stat_cache_sub)));
     return p;
 }
 
@@ -400,15 +432,15 @@ build_gpu_page(KajoMonitorWindow *win)
     gtk_box_append(GTK_BOX(p), make_page_header("GPU", "DRM sysfs telemetry",
                                                 &win->gpu_sub_lbl, win->gpu_badge_lbl));
     gtk_box_append(GTK_BOX(p), make_chart_box("GPU BUSY (%)", &win->gpu_main_graph,
-                                               NULL, &win->gpu_hover_lbl, 200));
+                                               NULL, &win->gpu_hover_lbl, 220, TRUE));
     monitor_graph_set_max(win->gpu_main_graph, 100.0);
-    MonitorGraphSeries gs = { &win->hist->gpu_busy, 0.706, 0.0, 0.620, 0.18, 1.6 };
+    MonitorGraphSeries gs = { &win->hist->gpu_busy, 0.706, 0.0, 0.620, 0.18, 1.8 };
     monitor_graph_set_series(win->gpu_main_graph, 1, &gs);
     gtk_box_append(GTK_BOX(p), make_stat_grid(
-        make_stat_card("BUSY",  &win->gpu_stat_busy),
-        make_stat_card("VRAM",  &win->gpu_stat_vram),
-        make_stat_card("CLOCK", &win->gpu_stat_clk),
-        make_stat_card("TEMP",  &win->gpu_stat_temp)));
+        make_stat_card("BUSY",  TRUE,  &win->gpu_stat_busy, &win->gpu_stat_busy_sub),
+        make_stat_card("VRAM",  FALSE, &win->gpu_stat_vram, &win->gpu_stat_vram_sub),
+        make_stat_card("CLOCK", FALSE, &win->gpu_stat_clk,  &win->gpu_stat_clk_sub),
+        make_stat_card("TEMP",  FALSE, &win->gpu_stat_temp, &win->gpu_stat_temp_sub)));
     return p;
 }
 
@@ -422,12 +454,12 @@ build_disk_page(KajoMonitorWindow *win)
     gtk_box_append(GTK_BOX(p), make_page_header("DISK & STORAGE", "Block I/O & mounts",
                                                 &win->disk_sub_lbl, win->disk_badge_lbl));
     gtk_box_append(GTK_BOX(p), make_chart_box("READ / WRITE (MB/s)", &win->disk_main_graph,
-                                               &win->disk_leg_lbl, &win->disk_hover_lbl, 200));
+                                               &win->disk_leg_lbl, &win->disk_hover_lbl, 220, TRUE));
     monitor_graph_set_auto_max(win->disk_main_graph, 20.0);
     monitor_graph_set_hover_cb(win->disk_main_graph, on_disk_hover, win);
     MonitorGraphSeries ds[2] = {
-        { &win->hist->disk_read,  0.451, 0.788, 0.569, 0.16, 1.5 },
-        { &win->hist->disk_write, 1.000, 0.549, 0.000, 0.14, 1.4 },
+        { &win->hist->disk_read,  0.451, 0.788, 0.569, 0.16, 1.8 },
+        { &win->hist->disk_write, 1.000, 0.549, 0.000, 0.14, 1.5 },
     };
     monitor_graph_set_series(win->disk_main_graph, 2, ds);
     win->disk_mounts_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
@@ -444,14 +476,14 @@ build_net_page(KajoMonitorWindow *win)
     gtk_box_append(GTK_BOX(p), make_page_header("NETWORK", "/proc/net/dev throughput",
                                                 &win->net_sub_lbl, win->net_if_box));
     gtk_box_append(GTK_BOX(p), make_chart_box("RX / TX (MB/s)", &win->net_main_graph,
-                                               &win->net_leg_lbl, &win->net_hover_lbl, 200));
+                                               &win->net_leg_lbl, &win->net_hover_lbl, 220, TRUE));
     monitor_graph_set_auto_max(win->net_main_graph, 2.0);
     monitor_graph_set_hover_cb(win->net_main_graph, on_net_hover, win);
     gtk_box_append(GTK_BOX(p), make_stat_grid(
-        make_stat_card("INTERFACE", &win->net_stat_if),
-        make_stat_card("STATUS",    &win->net_stat_status),
-        make_stat_card("IPV4",      &win->net_stat_ip),
-        make_stat_card("RX / TX",   &win->net_stat_rate)));
+        make_stat_card("INTERFACE", FALSE, &win->net_stat_if,     &win->net_stat_if_sub),
+        make_stat_card("STATUS",    FALSE, &win->net_stat_status, &win->net_stat_status_sub),
+        make_stat_card("IPV4",      FALSE, &win->net_stat_ip,     &win->net_stat_ip_sub),
+        make_stat_card("RX / TX",   TRUE,  &win->net_stat_rate,   &win->net_stat_rate_sub)));
     return p;
 }
 
@@ -466,21 +498,21 @@ build_therm_page(KajoMonitorWindow *win)
                                                 "hwmon sensors, RAPL & battery",
                                                 NULL, win->therm_badge_lbl));
     gtk_box_append(GTK_BOX(p), make_chart_box("TEMPERATURES (°C)", &win->therm_main_graph,
-                                               &win->therm_leg_lbl, &win->therm_hover_lbl, 190));
+                                               &win->therm_leg_lbl, &win->therm_hover_lbl, 210, TRUE));
     monitor_graph_set_max(win->therm_main_graph, 105.0);
     MonitorGraphSeries ts[3] = {
-        { &win->hist->temp_peak,      1.000, 0.420, 0.420, 0.14, 1.5 },
-        { &win->hist->temp_secondary, 1.000, 0.549, 0.000, 0.0,  1.2 },
-        { &win->hist->temp_third,     0.451, 0.788, 0.569, 0.0,  1.2 },
+        { &win->hist->temp_peak,      1.000, 0.420, 0.420, 0.14, 1.8 },
+        { &win->hist->temp_secondary, 1.000, 0.549, 0.000, 0.0,  1.3 },
+        { &win->hist->temp_third,     0.451, 0.788, 0.569, 0.0,  1.3 },
     };
     monitor_graph_set_series(win->therm_main_graph, 3, ts);
     win->therm_fans_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
     gtk_box_append(GTK_BOX(p), win->therm_fans_box);
     gtk_box_append(GTK_BOX(p), make_stat_grid(
-        make_stat_card("CPU PKG",  &win->therm_stat_pkg),
-        make_stat_card("BATTERY",  &win->therm_stat_bat),
-        make_stat_card("BAT RATE", &win->therm_stat_rate),
-        make_stat_card("PEAK °C",  &win->therm_stat_peak)));
+        make_stat_card("CPU PKG",  FALSE, &win->therm_stat_pkg,  &win->therm_stat_pkg_sub),
+        make_stat_card("BATTERY",  FALSE, &win->therm_stat_bat,  &win->therm_stat_bat_sub),
+        make_stat_card("BAT RATE", FALSE, &win->therm_stat_rate, &win->therm_stat_rate_sub),
+        make_stat_card("PEAK °C",  TRUE,  &win->therm_stat_peak, &win->therm_stat_peak_sub)));
     return p;
 }
 
@@ -709,10 +741,18 @@ monitor_perf_update(KajoMonitorWindow *win, const MonitorSnapshot *s)
 
         ensure_core_widgets(win, s->num_cores);
         for (int i = 0; i < s->num_cores && i < win->cpu_core_widgets_n; i++) {
-            g_autofree char *cl = g_strdup_printf("C%d  %.2f GHz  %.0f%%",
-                                                  i, s->core_ghz[i], s->core_pct[i]);
-            gtk_label_set_text(GTK_LABEL(win->cpu_core_lbls[i]), cl);
+            g_autofree char *cid = g_strdup_printf("C%d", i);
+            g_autofree char *cval = g_strdup_printf("%.2f GHz • %.0f%%",
+                                                    s->core_ghz[i], s->core_pct[i]);
+            gtk_label_set_text(GTK_LABEL(win->cpu_core_id_lbls[i]), cid);
+            gtk_label_set_text(GTK_LABEL(win->cpu_core_val_lbls[i]), cval);
             gtk_level_bar_set_value(GTK_LEVEL_BAR(win->cpu_core_bars[i]), s->core_pct[i]);
+            gtk_widget_remove_css_class(win->cpu_core_bars[i], "mon-bar-med");
+            gtk_widget_remove_css_class(win->cpu_core_bars[i], "mon-bar-high");
+            if (s->core_pct[i] >= 75.0)
+                gtk_widget_add_css_class(win->cpu_core_bars[i], "mon-bar-high");
+            else if (s->core_pct[i] >= 45.0)
+                gtk_widget_add_css_class(win->cpu_core_bars[i], "mon-bar-med");
             g_autofree char *ll = g_strdup_printf("CPU %d  %.0f%%", i, s->core_pct[i]);
             gtk_label_set_text(GTK_LABEL(win->cpu_lp_lbls[i]), ll);
             if (win->cpu_logical_view)
@@ -722,24 +762,38 @@ monitor_perf_update(KajoMonitorWindow *win, const MonitorSnapshot *s)
             monitor_graph_queue_draw(win->cpu_main_graph);
 
         g_autofree char *u = g_strdup_printf("%.1f%%", s->cpu_total_pct);
+        g_autofree char *u_sub = g_strdup_printf("Kernel %.1f%%", s->cpu_kernel_pct);
         g_autofree char *ck = g_strdup_printf("%.2f GHz", s->avg_ghz);
+        g_autofree char *ck_sub = g_strdup_printf("Max %.2f GHz", s->max_ghz);
         g_autofree char *tp = s->has_pkg_watts
             ? g_strdup_printf("%.0f°C / %.1fW", peak_t, s->pkg_watts)
             : g_strdup_printf("%.0f°C", peak_t);
-        g_autofree char *pt = g_strdup_printf("%d / %d", s->proc_count, s->thread_count);
+        g_autofree char *pt = g_strdup_printf("%d", s->proc_count);
+        g_autofree char *pt_sub = g_strdup_printf("%d threads", s->thread_count);
         gtk_label_set_text(GTK_LABEL(win->cpu_stat_util), u);
+        gtk_label_set_text(GTK_LABEL(win->cpu_stat_util_sub), u_sub);
         gtk_label_set_text(GTK_LABEL(win->cpu_stat_clk), ck);
+        gtk_label_set_text(GTK_LABEL(win->cpu_stat_clk_sub), ck_sub);
         gtk_label_set_text(GTK_LABEL(win->cpu_stat_temp), tp);
+        gtk_label_set_text(GTK_LABEL(win->cpu_stat_temp_sub),
+                           s->has_pkg_watts ? "RAPL + hwmon" : "hwmon sensor");
         gtk_label_set_text(GTK_LABEL(win->cpu_stat_procs), pt);
+        gtk_label_set_text(GTK_LABEL(win->cpu_stat_procs_sub), pt_sub);
         break;
     }
     case MON_METRIC_MEM: {
         g_autofree char *mb = g_strdup_printf("%.1f / %.0f GiB (%.0f%%)",
                                               s->mem_used_gb, s->mem_total_gb, s->mem_pct);
         gtk_label_set_text(GTK_LABEL(win->mem_badge_lbl), mb);
+        double zram_gb = CLAMP(s->zram_used_gb, 0.0, s->mem_used_gb);
+        double active_gb = MAX(0.0, s->mem_used_gb - zram_gb);
+        double reclaim_cache_gb = CLAMP(s->mem_cache_gb, 0.0, s->mem_available_gb);
+        double reclaim_buf_gb = CLAMP(s->mem_buffers_gb, 0.0,
+                                      MAX(0.0, s->mem_available_gb - reclaim_cache_gb));
+        double free_gb = MAX(0.0, s->mem_total_gb - active_gb - zram_gb - reclaim_cache_gb - reclaim_buf_gb);
         g_autofree char *cl = g_strdup_printf(
-            "ACTIVE %.1fG • CACHE %.1fG • BUF %.1fG • ZRAM %.1fG",
-            s->mem_active_gb, s->mem_cache_gb, s->mem_buffers_gb, s->zram_used_gb);
+            "ACTIVE %.1fG • ZRAM %.1fG • RECLAIM %.1fG • BUF %.1fG • FREE %.1fG",
+            active_gb, zram_gb, reclaim_cache_gb, reclaim_buf_gb, free_gb);
         gtk_label_set_text(GTK_LABEL(win->mem_comp_lbl), cl);
         gtk_widget_queue_draw(win->mem_comp_area);
         monitor_graph_queue_draw(win->mem_main_graph);
@@ -747,13 +801,22 @@ monitor_perf_update(KajoMonitorWindow *win, const MonitorSnapshot *s)
         g_autofree char *u = g_strdup_printf("%.2f GiB", s->mem_used_gb);
         g_autofree char *a = g_strdup_printf("%.2f GiB", s->mem_available_gb);
         g_autofree char *z = s->zram_orig_gb > 0.01
-            ? g_strdup_printf("%.2fG (%.1f:1)", s->zram_used_gb, s->zram_orig_gb / MAX(0.01, s->zram_used_gb))
+            ? g_strdup_printf("%.2f GiB", s->zram_used_gb)
             : g_strdup_printf("%.2f / %.1fG", s->swap_used_gb, s->swap_total_gb);
-        g_autofree char *cb = g_strdup_printf("%.2f / %.2fG", s->mem_cache_gb, s->mem_buffers_gb);
+        g_autofree char *z_sub = s->zram_orig_gb > 0.01
+            ? g_strdup_printf("Ratio %.1f:1", s->zram_orig_gb / MAX(0.01, s->zram_used_gb))
+            : g_strdup("Swap file/part");
+        g_autofree char *cb = g_strdup_printf("%.2f GiB", s->mem_cache_gb);
+        g_autofree char *cb_sub = g_strdup_printf("%.1fG recl • %.1fG buf",
+                                                  reclaim_cache_gb, s->mem_buffers_gb);
         gtk_label_set_text(GTK_LABEL(win->mem_stat_used), u);
+        gtk_label_set_text(GTK_LABEL(win->mem_stat_used_sub), "Active + slab");
         gtk_label_set_text(GTK_LABEL(win->mem_stat_avail), a);
+        gtk_label_set_text(GTK_LABEL(win->mem_stat_avail_sub), "Reclaimable");
         gtk_label_set_text(GTK_LABEL(win->mem_stat_zram), z);
+        gtk_label_set_text(GTK_LABEL(win->mem_stat_zram_sub), z_sub);
         gtk_label_set_text(GTK_LABEL(win->mem_stat_cache), cb);
+        gtk_label_set_text(GTK_LABEL(win->mem_stat_cache_sub), cb_sub);
         break;
     }
     case MON_METRIC_GPU: {
@@ -763,13 +826,21 @@ monitor_perf_update(KajoMonitorWindow *win, const MonitorSnapshot *s)
         g_autofree char *gb = s->gpu.has_busy ? g_strdup_printf("%.0f%%", s->gpu.busy_pct) : g_strdup("N/A");
         gtk_label_set_text(GTK_LABEL(win->gpu_badge_lbl), gb);
         gtk_label_set_text(GTK_LABEL(win->gpu_stat_busy), gb);
+        gtk_label_set_text(GTK_LABEL(win->gpu_stat_busy_sub),
+                           s->gpu.has_busy ? "DRM sysfs" : "Counter unavailable");
         g_autofree char *vr = s->gpu.has_vram
             ? g_strdup_printf("%.2f / %.1fG", s->gpu.vram_used_gb, s->gpu.vram_total_gb) : g_strdup("N/A");
         g_autofree char *ck = s->gpu.has_clock ? g_strdup_printf("%d MHz", s->gpu.clock_mhz) : g_strdup("N/A");
         g_autofree char *tm = s->gpu.has_temp ? g_strdup_printf("%.0f°C", s->gpu.temp_c) : g_strdup("N/A");
         gtk_label_set_text(GTK_LABEL(win->gpu_stat_vram), vr);
+        gtk_label_set_text(GTK_LABEL(win->gpu_stat_vram_sub),
+                           s->gpu.has_vram ? "Dedicated VRAM" : "Unified / N/A");
         gtk_label_set_text(GTK_LABEL(win->gpu_stat_clk), ck);
+        gtk_label_set_text(GTK_LABEL(win->gpu_stat_clk_sub),
+                           s->gpu.has_clock ? "Engine clock" : "Not exposed");
         gtk_label_set_text(GTK_LABEL(win->gpu_stat_temp), tm);
+        gtk_label_set_text(GTK_LABEL(win->gpu_stat_temp_sub),
+                           s->gpu.has_temp ? "hwmon edge" : "Not exposed");
         monitor_graph_queue_draw(win->gpu_main_graph);
         break;
     }
@@ -802,6 +873,10 @@ monitor_perf_update(KajoMonitorWindow *win, const MonitorSnapshot *s)
             GtkWidget *bar = gtk_level_bar_new_for_interval(0.0, 100.0);
             gtk_level_bar_set_value(GTK_LEVEL_BAR(bar), (double)d->pct);
             gtk_widget_add_css_class(bar, "mon-core-bar");
+            if (d->pct >= 90)
+                gtk_widget_add_css_class(bar, "mon-bar-high");
+            else if (d->pct >= 75)
+                gtk_widget_add_css_class(bar, "mon-bar-med");
             gtk_box_append(GTK_BOX(row), top);
             gtk_box_append(GTK_BOX(row), bar);
             gtk_box_append(GTK_BOX(win->disk_mounts_box), row);
@@ -824,15 +899,30 @@ monitor_perf_update(KajoMonitorWindow *win, const MonitorSnapshot *s)
         }
         if (active_net) {
             gtk_label_set_text(GTK_LABEL(win->net_stat_if), active_net->name);
+            gtk_label_set_text(GTK_LABEL(win->net_stat_if_sub), "Active link");
             gtk_label_set_text(GTK_LABEL(win->net_stat_status), active_net->up ? "UP" : "DOWN");
+            gtk_label_set_text(GTK_LABEL(win->net_stat_status_sub),
+                               active_net->up ? "Carrier online" : "Link down");
             gtk_label_set_text(GTK_LABEL(win->net_stat_ip), active_net->ip_addr ? active_net->ip_addr : "—");
+            gtk_label_set_text(GTK_LABEL(win->net_stat_ip_sub),
+                               active_net->ip_addr ? "Assigned IPv4" : "No address");
             g_autofree char *rt = g_strdup_printf("↓%.2f ↑%.2f MB/s",
                                                   active_net->rx_mb_s, active_net->tx_mb_s);
             gtk_label_set_text(GTK_LABEL(win->net_stat_rate), rt);
+            gtk_label_set_text(GTK_LABEL(win->net_stat_rate_sub), "Current rate");
             g_autofree char *nl = g_strdup_printf("RX %.2f MB/s   TX %.2f MB/s",
                                                   active_net->rx_mb_s, active_net->tx_mb_s);
             gtk_label_set_text(GTK_LABEL(win->net_leg_lbl), nl);
             monitor_graph_queue_draw(win->net_main_graph);
+        } else {
+            gtk_label_set_text(GTK_LABEL(win->net_stat_if), "NONE");
+            gtk_label_set_text(GTK_LABEL(win->net_stat_if_sub), "No active link");
+            gtk_label_set_text(GTK_LABEL(win->net_stat_status), "OFFLINE");
+            gtk_label_set_text(GTK_LABEL(win->net_stat_status_sub), "No interfaces");
+            gtk_label_set_text(GTK_LABEL(win->net_stat_ip), "—");
+            gtk_label_set_text(GTK_LABEL(win->net_stat_ip_sub), "No address");
+            gtk_label_set_text(GTK_LABEL(win->net_stat_rate), "—");
+            gtk_label_set_text(GTK_LABEL(win->net_stat_rate_sub), "No traffic");
         }
         break;
     }
@@ -869,9 +959,16 @@ monitor_perf_update(KajoMonitorWindow *win, const MonitorSnapshot *s)
         g_autofree char *br = s->has_battery && s->bat_watts > 0.01
             ? g_strdup_printf("%.1f W", s->bat_watts) : g_strdup("N/A");
         gtk_label_set_text(GTK_LABEL(win->therm_stat_pkg), pw);
+        gtk_label_set_text(GTK_LABEL(win->therm_stat_pkg_sub),
+                           s->has_pkg_watts ? "RAPL energy" : "Not exposed");
         gtk_label_set_text(GTK_LABEL(win->therm_stat_bat), bt);
+        gtk_label_set_text(GTK_LABEL(win->therm_stat_bat_sub),
+                           s->has_battery ? "Power supply" : "AC / Desktop");
         gtk_label_set_text(GTK_LABEL(win->therm_stat_rate), br);
+        gtk_label_set_text(GTK_LABEL(win->therm_stat_rate_sub),
+                           s->has_battery && s->bat_watts > 0.01 ? "Live draw" : "Idle / Full");
         gtk_label_set_text(GTK_LABEL(win->therm_stat_peak), tb);
+        gtk_label_set_text(GTK_LABEL(win->therm_stat_peak_sub), "Highest sensor");
         break;
     }
     default:
@@ -906,6 +1003,27 @@ monitor_perf_apply_tier(KajoMonitorWindow *win, KajoColTier tier)
         gtk_widget_add_css_class(win->perf_root, "mon-compact");
     else
         gtk_widget_remove_css_class(win->perf_root, "mon-compact");
+}
+
+void
+monitor_perf_set_metric(KajoMonitorWindow *win, const char *metric)
+{
+    if (!win || !metric)
+        return;
+    MonitorMetricId id = MON_METRIC_CPU;
+    if (g_strcmp0(metric, "mem") == 0 || g_strcmp0(metric, "memory") == 0)
+        id = MON_METRIC_MEM;
+    else if (g_strcmp0(metric, "gpu") == 0)
+        id = MON_METRIC_GPU;
+    else if (g_strcmp0(metric, "disk") == 0)
+        id = MON_METRIC_DISK;
+    else if (g_strcmp0(metric, "net") == 0 || g_strcmp0(metric, "network") == 0)
+        id = MON_METRIC_NET;
+    else if (g_strcmp0(metric, "therm") == 0 || g_strcmp0(metric, "thermals") == 0)
+        id = MON_METRIC_THERM;
+
+    if (win->tile_btns[id])
+        gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(win->tile_btns[id]), TRUE);
 }
 
 void

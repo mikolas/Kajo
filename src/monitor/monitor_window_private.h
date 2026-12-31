@@ -79,6 +79,7 @@ struct _KajoMonitorWindow {
     KajoAliveToken *alive;
     KajoResponsiveController *resp;
     KajoColTier tier;
+    int         win_width;
 
     /* Sampling */
     MonitorCollector *collector; /* Owned by main thread when !sample_in_flight */
@@ -91,7 +92,10 @@ struct _KajoMonitorWindow {
     gboolean          mapped;
     gboolean          sample_in_flight;
     gboolean          sample_pending;
+    gboolean          did_warmup_sample;
+    guint             warmup_timer_id;
     guint             toast_timer_id;
+    gboolean          want_open_inspector;
     uid_t             my_uid;
 
     /* Header & Shell */
@@ -204,14 +208,19 @@ struct _KajoMonitorWindow {
     GtkWidget       *cpu_core_grid;
     GtkWidget       *cpu_lp_grid;
     int              cpu_core_widgets_n;
-    GtkWidget       *cpu_core_lbls[MONITOR_MAX_CORES];
+    GtkWidget       *cpu_core_id_lbls[MONITOR_MAX_CORES];
+    GtkWidget       *cpu_core_val_lbls[MONITOR_MAX_CORES];
     GtkWidget       *cpu_core_bars[MONITOR_MAX_CORES];
     MonitorGraph    *cpu_lp_graphs[MONITOR_MAX_CORES];
     GtkWidget       *cpu_lp_lbls[MONITOR_MAX_CORES];
     GtkWidget       *cpu_stat_util;
+    GtkWidget       *cpu_stat_util_sub;
     GtkWidget       *cpu_stat_clk;
+    GtkWidget       *cpu_stat_clk_sub;
     GtkWidget       *cpu_stat_temp;
+    GtkWidget       *cpu_stat_temp_sub;
     GtkWidget       *cpu_stat_procs;
+    GtkWidget       *cpu_stat_procs_sub;
 
     /* Memory detail */
     GtkWidget       *mem_sub_lbl;
@@ -221,9 +230,13 @@ struct _KajoMonitorWindow {
     MonitorGraph    *mem_main_graph;
     GtkWidget       *mem_hover_lbl;
     GtkWidget       *mem_stat_used;
+    GtkWidget       *mem_stat_used_sub;
     GtkWidget       *mem_stat_avail;
+    GtkWidget       *mem_stat_avail_sub;
     GtkWidget       *mem_stat_zram;
+    GtkWidget       *mem_stat_zram_sub;
     GtkWidget       *mem_stat_cache;
+    GtkWidget       *mem_stat_cache_sub;
 
     /* GPU detail */
     GtkWidget       *gpu_sub_lbl;
@@ -231,9 +244,13 @@ struct _KajoMonitorWindow {
     MonitorGraph    *gpu_main_graph;
     GtkWidget       *gpu_hover_lbl;
     GtkWidget       *gpu_stat_busy;
+    GtkWidget       *gpu_stat_busy_sub;
     GtkWidget       *gpu_stat_vram;
+    GtkWidget       *gpu_stat_vram_sub;
     GtkWidget       *gpu_stat_clk;
+    GtkWidget       *gpu_stat_clk_sub;
     GtkWidget       *gpu_stat_temp;
+    GtkWidget       *gpu_stat_temp_sub;
 
     /* Disk detail */
     GtkWidget       *disk_sub_lbl;
@@ -250,9 +267,13 @@ struct _KajoMonitorWindow {
     GtkWidget       *net_leg_lbl;
     GtkWidget       *net_hover_lbl;
     GtkWidget       *net_stat_if;
+    GtkWidget       *net_stat_if_sub;
     GtkWidget       *net_stat_status;
+    GtkWidget       *net_stat_status_sub;
     GtkWidget       *net_stat_ip;
+    GtkWidget       *net_stat_ip_sub;
     GtkWidget       *net_stat_rate;
+    GtkWidget       *net_stat_rate_sub;
 
     /* Thermals & Power detail */
     GtkWidget       *therm_badge_lbl;
@@ -261,9 +282,13 @@ struct _KajoMonitorWindow {
     GtkWidget       *therm_hover_lbl;
     GtkWidget       *therm_fans_box;
     GtkWidget       *therm_stat_pkg;
+    GtkWidget       *therm_stat_pkg_sub;
     GtkWidget       *therm_stat_bat;
+    GtkWidget       *therm_stat_bat_sub;
     GtkWidget       *therm_stat_rate;
+    GtkWidget       *therm_stat_rate_sub;
     GtkWidget       *therm_stat_peak;
+    GtkWidget       *therm_stat_peak_sub;
 };
 
 /* Shared helpers in monitor_window.c */
@@ -275,6 +300,7 @@ GtkWidget *monitor_procs_build(KajoMonitorWindow *win);
 void       monitor_procs_update(KajoMonitorWindow *win, const MonitorSnapshot *snap);
 void       monitor_procs_apply_tier(KajoMonitorWindow *win, KajoColTier tier);
 void       monitor_procs_focus_search(KajoMonitorWindow *win);
+void       monitor_procs_open_inspector(KajoMonitorWindow *win);
 void       monitor_procs_toggle_inspector(KajoMonitorWindow *win);
 void       monitor_procs_prompt_signal(KajoMonitorWindow *win, int sig);
 gboolean   monitor_procs_handle_escape(KajoMonitorWindow *win);
@@ -282,6 +308,7 @@ void       monitor_procs_dispose(KajoMonitorWindow *win);
 
 /* monitor_perf.c */
 GtkWidget *monitor_perf_build(KajoMonitorWindow *win);
+void       monitor_perf_set_metric(KajoMonitorWindow *win, const char *metric);
 void       monitor_perf_update(KajoMonitorWindow *win, const MonitorSnapshot *snap);
 void       monitor_perf_apply_tier(KajoMonitorWindow *win, KajoColTier tier);
 void       monitor_perf_toggle_rail(KajoMonitorWindow *win);

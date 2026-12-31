@@ -538,7 +538,7 @@ sample_disks(MonitorCollector *col, MonitorSnapshot *snap, double dt_sec)
     if (!fp)
         return;
 
-    g_autoptr(GHashTable) seen = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+    g_autoptr(GHashTable) seen_dev = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
     struct mntent *ent;
     while ((ent = getmntent(fp)) != NULL) {
         if (!g_str_has_prefix(ent->mnt_fsname, "/dev/"))
@@ -547,16 +547,24 @@ sample_disks(MonitorCollector *col, MonitorSnapshot *snap, double dt_sec)
             continue;
         if (g_strcmp0(ent->mnt_type, "squashfs") == 0)
             continue;
-        if (g_hash_table_contains(seen, ent->mnt_dir))
+
+        g_autofree char *dev_base = g_path_get_basename(ent->mnt_fsname);
+        MonitorDisk *existing = g_hash_table_lookup(seen_dev, dev_base);
+        if (existing) {
+            /* Keep the shortest mount path (e.g. "/" over bind-mounted subdirs) */
+            if (strlen(ent->mnt_dir) < strlen(existing->mount_dir)) {
+                g_free(existing->mount_dir);
+                existing->mount_dir = g_strdup(ent->mnt_dir);
+            }
             continue;
+        }
 
         struct statvfs sv;
         if (statvfs(ent->mnt_dir, &sv) != 0 || sv.f_blocks == 0)
             continue;
 
-        g_hash_table_add(seen, g_strdup(ent->mnt_dir));
         MonitorDisk *d = g_new0(MonitorDisk, 1);
-        d->dev_name = g_path_get_basename(ent->mnt_fsname);
+        d->dev_name = g_steal_pointer(&dev_base);
         d->mount_dir = g_strdup(ent->mnt_dir);
         d->fs_type = g_strdup(ent->mnt_type);
         double total = (double)sv.f_blocks * (double)sv.f_frsize;
@@ -566,6 +574,7 @@ sample_disks(MonitorCollector *col, MonitorSnapshot *snap, double dt_sec)
         d->total_gb = total * b_to_gb;
         d->used_gb = used * b_to_gb;
         d->pct = total > 0.0 ? (int)CLAMP((used * 100.0 / total) + 0.5, 0.0, 100.0) : 0;
+        g_hash_table_insert(seen_dev, g_strdup(d->dev_name), d);
         g_ptr_array_add(snap->disks, d);
     }
     endmntent(fp);

@@ -54,7 +54,7 @@ on_draw(GtkDrawingArea *area G_GNUC_UNUSED,
     cairo_fill(cr);
 
     /* Subtle grid lines */
-    cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.065);
+    cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.08);
     cairo_set_line_width(cr, 1.0);
     for (int i = 1; i < g->grid_y; i++) {
         double y = floor((double)h * (double)i / (double)g->grid_y) + 0.5;
@@ -104,7 +104,7 @@ on_draw(GtkDrawingArea *area G_GNUC_UNUSED,
         }
 
         cairo_set_source_rgb(cr, ser->r, ser->g, ser->b);
-        cairo_set_line_width(cr, ser->line_width > 0.0 ? ser->line_width : 1.5);
+        cairo_set_line_width(cr, ser->line_width > 0.0 ? ser->line_width : 1.8);
         cairo_stroke(cr);
     }
 

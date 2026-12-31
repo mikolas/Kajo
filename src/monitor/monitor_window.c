@@ -176,6 +176,16 @@ sample_worker(GTask        *task,
     g_task_return_pointer(task, snap, (GDestroyNotify)monitor_snapshot_free);
 }
 
+static gboolean
+on_warmup_tick(gpointer user_data)
+{
+    KajoMonitorWindow *win = user_data;
+    win->warmup_timer_id = 0;
+    if (!win->disposed && win->mapped && !win->paused)
+        monitor_window_request_sample(win);
+    return G_SOURCE_REMOVE;
+}
+
 static void
 on_sample_done(GObject *src G_GNUC_UNUSED, GAsyncResult *res, gpointer user_data)
 {
@@ -197,6 +207,16 @@ on_sample_done(GObject *src G_GNUC_UNUSED, GAsyncResult *res, gpointer user_data
             monitor_procs_update(win, snap);
         else
             monitor_perf_update(win, snap);
+
+        if (win->want_open_inspector && snap->procs->len > 0) {
+            win->want_open_inspector = FALSE;
+            monitor_procs_open_inspector(win);
+        }
+
+        if (!win->did_warmup_sample && win->mapped && !win->paused && win->warmup_timer_id == 0) {
+            win->did_warmup_sample = TRUE;
+            win->warmup_timer_id = g_timeout_add(180, on_warmup_tick, win);
+        }
     }
 
     if (win->sample_pending && win->mapped && !win->paused && !win->disposed) {
@@ -359,12 +379,13 @@ on_overflow_shortcuts_clicked(GtkButton *btn G_GNUC_UNUSED, gpointer user_data)
 }
 
 static void
-on_responsive_tier(KajoColTier tier, int width G_GNUC_UNUSED, gpointer user_data)
+on_responsive_tier(KajoColTier tier, int width, gpointer user_data)
 {
     KajoMonitorWindow *win = user_data;
     if (win->disposed)
         return;
     win->tier = tier;
+    win->win_width = width;
     gtk_widget_set_visible(win->hdr_summary_lbl, tier >= KAJO_COL_L);
     gtk_widget_set_visible(win->rail_toggle_btn, tier <= KAJO_COL_M);
     gtk_widget_set_visible(win->rate_dropdown, tier >= KAJO_COL_M);
@@ -471,6 +492,10 @@ kajo_monitor_window_dispose(GObject *obj)
         if (win->timer_id > 0) {
             g_source_remove(win->timer_id);
             win->timer_id = 0;
+        }
+        if (win->warmup_timer_id > 0) {
+            g_source_remove(win->warmup_timer_id);
+            win->warmup_timer_id = 0;
         }
         if (win->toast_timer_id > 0) {
             g_source_remove(win->toast_timer_id);
@@ -744,6 +769,24 @@ kajo_monitor_window_set_tab(KajoMonitorWindow *win, const char *tab)
         apply_tab(win, MON_TAB_PERFORMANCE);
     else
         apply_tab(win, MON_TAB_PROCESSES);
+}
+
+void
+kajo_monitor_window_set_metric(KajoMonitorWindow *win, const char *metric)
+{
+    g_return_if_fail(KAJO_IS_MONITOR_WINDOW(win));
+    monitor_perf_set_metric(win, metric);
+}
+
+void
+kajo_monitor_window_open_inspector(KajoMonitorWindow *win)
+{
+    g_return_if_fail(KAJO_IS_MONITOR_WINDOW(win));
+    apply_tab(win, MON_TAB_PROCESSES);
+    if (win->last_snap && win->last_snap->procs->len > 0)
+        monitor_procs_open_inspector(win);
+    else
+        win->want_open_inspector = TRUE;
 }
 
 void
