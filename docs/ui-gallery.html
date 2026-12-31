@@ -2558,6 +2558,8 @@
         <a class="gallery-nav-link" href="#sec-viewer"><span>15</span>KAJO VIEWER</a>
         <a class="gallery-nav-link" href="#sec-amiga"><span>16</span>KAJO AMIGA</a>
         <a class="gallery-nav-link" href="#sec-suite-surfaces"><span>17</span>SETTINGS, PORTAL &amp; GREETER</a>
+        <a class="gallery-nav-link" href="#sec-cast"><span>18</span>CAST (KAJO_CAST_UI)</a>
+        <a class="gallery-nav-link" href="#sec-monitor"><span>19</span>KAJO MONITOR (MOCKUP)</a>
       </div>
     </nav>
   </header>
@@ -5719,59 +5721,191 @@
       </div>
     </section>
 
+    <!-- ======================================================================
+         SECTION 18: SHARED GOOGLE CAST DEVICE PICKER & STAGE CARD (kajo_cast_ui)
+         ====================================================================== -->
     <section id="sec-cast" class="gallery-section">
-      <div class="section-header">
-        <h2 class="section-title">18 // Shared Google Cast Device Picker &amp; Stage Card (<code>kajo_cast_ui</code>)</h2>
-        <span class="badge">SRC/CAST • 0PX • TOKENIZED</span>
+      <div class="gallery-section-header">
+        <div class="gallery-section-title">
+          <span class="gallery-section-num">18</span>
+          SHARED GOOGLE CAST DEVICE PICKER &amp; STAGE CARD (kajo_cast_ui)
+        </div>
+        <div class="tag-cluster">
+          <span class="gtk-class-tag" data-copy=".cast-header-btn">.cast-header-btn</span>
+          <span class="gtk-class-tag" data-copy="popover.cast-popover">popover.cast-popover</span>
+          <span class="gtk-class-tag" data-copy=".cast-active-box">.cast-active-box</span>
+          <span class="gtk-class-tag" data-copy=".cast-profile-dropdown">.cast-profile-dropdown</span>
+          <span class="gtk-class-tag" data-copy=".cast-stage-card">.cast-stage-card</span>
+          <span class="gtk-class-tag" data-copy=".cast-mode-badge">.cast-mode-badge</span>
+        </div>
       </div>
-      <div class="specimen-grid" style="grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px;">
-        <div class="specimen-card" style="padding: 16px;">
-          <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid var(--border-struct); padding-bottom:8px; margin-bottom:10px;">
-            <strong style="font-size:12px; letter-spacing:0.8px;">CAST RECEIVERS</strong>
-            <span class="badge">[ 1 ]</span>
+      <div class="gallery-section-body" style="display:grid; grid-template-columns:repeat(auto-fit, minmax(320px, 1fr)); gap:16px;">
+        <div class="specimen-box">
+          <div class="specimen-box-header">
+            <span class="specimen-box-title">CAST RECEIVERS POPOVER (MAP-GATED)</span>
+            <span class="kajo-badge shell-popover-badge accent">SRC/CAST • 0PX</span>
           </div>
-          <div style="background:#161616; border-bottom:1px solid var(--border-struct); padding:8px 10px; margin-bottom:10px;">
-            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
-              <div>
-                <div style="color:var(--metro-telemetry); font-weight:700; font-size:12px;">Living Room TV</div>
-                <div style="color:#a0a0a0; font-size:11px;">CONNECTED • 4K HDR</div>
+          <div style="background:var(--surface-1); border:1px solid var(--metro-accent);">
+            <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid var(--border-struct); padding:8px 10px;">
+              <strong style="font-size:12px; letter-spacing:0.8px;">CAST RECEIVERS</strong>
+              <span class="kajo-badge shell-popover-badge">[ 1 ]</span>
+            </div>
+            <div style="background:var(--surface-2); border-bottom:1px solid var(--border-struct); padding:8px 10px;">
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+                <div>
+                  <div style="color:var(--metro-telemetry); font-weight:700; font-size:12px;">Living Room TV</div>
+                  <div style="color:var(--fg-secondary); font-size:11px;">CONNECTED • 4K HDR</div>
+                </div>
+                <button class="kajo-btn" style="border-color:var(--metro-urgent-border); color:var(--metro-urgent-text);">DISCONNECT</button>
               </div>
-              <button class="kajo-btn" style="border-color:#4a1c20; color:#ff6b6b;">DISCONNECT</button>
+              <div style="display:flex; align-items:center; gap:8px; margin-top:8px;">
+                <span class="kajo-badge shell-popover-badge">PROFILE</span>
+                <select class="kajo-input" style="flex:1; padding:3px 8px; font-size:11px;" aria-label="Cast profile override">
+                  <option>AUTO</option>
+                  <option>MAX QUALITY</option>
+                  <option>H.264 COMPAT</option>
+                  <option>FORCE DIRECT</option>
+                </select>
+              </div>
             </div>
-            <div style="display:flex; align-items:center; gap:8px; margin-top:8px;">
-              <span class="badge">PROFILE</span>
-              <select class="kajo-input" style="flex:1; padding:3px 8px; font-size:11px;" aria-label="Cast profile override">
-                <option>AUTO</option>
-                <option>MAX QUALITY</option>
-                <option>H.264 COMPAT</option>
-                <option>FORCE DIRECT</option>
-              </select>
+            <div style="display:flex; justify-content:space-between; align-items:center; padding:8px 10px; border-bottom:1px solid var(--border-subtle);">
+              <div>
+                <div style="font-size:12px;">Living Room TV</div>
+                <div style="color:var(--fg-secondary); font-size:11px;">Google TV Streamer • 192.0.2.42:8009</div>
+              </div>
+              <span class="kajo-badge shell-popover-badge">[ TV ]</span>
+            </div>
+            <div style="padding:8px 10px; color:var(--fg-muted); font-size:11px;">
+              Map-gated <code>libmicrodns</code> discovery (starts on <code>map</code>, stops on <code>unmap</code>). Per-device overrides persist in <code>cast_profiles.ini</code>.
             </div>
           </div>
-          <div style="display:flex; justify-content:space-between; align-items:center; padding:8px 10px; border-bottom:1px solid #242424;">
+        </div>
+
+        <div class="specimen-box">
+          <div class="specimen-box-header">
+            <span class="specimen-box-title">CAST STAGE OVERLAY CARD</span>
+            <span class="kajo-badge shell-popover-badge">HANDOFF • 206 RANGE</span>
+          </div>
+          <div style="padding:28px 36px; border:1px solid var(--metro-accent); background:var(--surface-1); text-align:center; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:10px; min-height:220px;">
+            <div style="font-size:13px; font-weight:700; letter-spacing:0.8px;">CASTING TO: LIVING ROOM TV</div>
+            <div style="font-size:15px; font-weight:700; color:var(--fg-primary);">sample_movie.mkv</div>
+            <div style="display:flex; justify-content:center; gap:8px;">
+              <span class="kajo-badge shell-popover-badge" style="border-color:var(--metro-telemetry); color:var(--metro-telemetry);">[ DIRECT PLAY ]</span>
+              <span class="kajo-badge shell-popover-badge">PLAYING</span>
+            </div>
+            <button class="kajo-btn action-btn-primary">STOP CASTING &amp; RESUME HERE</button>
+            <div style="color:var(--fg-muted); font-size:11px;">
+              Replaces video canvas during active Cast sessions; mode badge tooltip displays probe rationale.
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ======================================================================
+         SECTION 19: KAJO MONITOR TELEMETRY PRIMITIVES (MOCKUP / PROPOSED)
+         ====================================================================== -->
+    <section id="sec-monitor" class="gallery-section">
+      <div class="gallery-section-header">
+        <div class="gallery-section-title">
+          <span class="gallery-section-num">19</span>
+          KAJO MONITOR TELEMETRY PRIMITIVES (MOCKUP / PROPOSED — NOT YET IMPLEMENTED)
+        </div>
+        <div class="tag-cluster">
+          <span class="kajo-badge shell-popover-badge" style="border-color:var(--metro-warning); color:var(--metro-warning);">MOCKUP / PLANNED</span>
+          <a class="gtk-class-tag" href="kajo-monitor-mockup.html" style="text-decoration:none;">kajo-monitor-mockup.html ↗</a>
+        </div>
+      </div>
+      <div class="gallery-section-body" style="display:grid; grid-template-columns:repeat(auto-fit, minmax(300px, 1fr)); gap:16px;">
+
+        <!-- 19.1 Sparkline Selector Rail Tiles -->
+        <div class="specimen-box">
+          <div class="specimen-box-header">
+            <span class="specimen-box-title">PERFORMANCE SPARKLINE RAIL TILES</span>
+            <span class="kajo-badge shell-popover-badge accent">4PX ACTIVE BAR</span>
+          </div>
+          <div style="background:var(--surface-1); border:1px solid var(--border-struct); display:flex; flex-direction:column;">
+            <div style="display:flex; align-items:center; gap:10px; padding:8px 10px; background:rgba(0,120,212,0.14); border-left:4px solid var(--metro-accent); border-bottom:1px solid var(--border-subtle);">
+              <svg width="64" height="32" viewBox="0 0 64 32" style="background:var(--surface-0); border:1px solid var(--border-struct); flex-shrink:0;">
+                <polyline fill="rgba(0,216,240,0.16)" stroke="none" points="0,32 0,22 10,20 20,24 30,14 40,17 50,11 64,15 64,32"></polyline>
+                <polyline fill="none" stroke="#00d8f0" stroke-width="1.5" points="0,22 10,20 20,24 30,14 40,17 50,11 64,15"></polyline>
+              </svg>
+              <div style="min-width:0;">
+                <div style="font-size:11px; font-weight:700; color:var(--fg-primary);">CPU</div>
+                <div style="font-size:11px; color:var(--metro-telemetry); font-weight:600;">18% • 3.12 GHz</div>
+                <div style="font-size:10px; color:var(--fg-muted);">49°C • 11.4W</div>
+              </div>
+            </div>
+            <div style="display:flex; align-items:center; gap:10px; padding:8px 10px; border-left:4px solid transparent;">
+              <svg width="64" height="32" viewBox="0 0 64 32" style="background:var(--surface-0); border:1px solid var(--border-struct); flex-shrink:0;">
+                <polyline fill="rgba(0,120,212,0.18)" stroke="none" points="0,32 0,18 16,18 32,16 48,17 64,15 64,32"></polyline>
+                <polyline fill="none" stroke="#0078d4" stroke-width="1.5" points="0,18 16,18 32,16 48,17 64,15"></polyline>
+              </svg>
+              <div style="min-width:0;">
+                <div style="font-size:11px; font-weight:700; color:var(--fg-primary);">MEMORY</div>
+                <div style="font-size:11px; color:var(--fg-secondary); font-weight:600;">10.1 / 32 GiB</div>
+                <div style="font-size:10px; color:var(--fg-muted);">32% • ZRAM 0.8G</div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 19.2 Memory Composition Bar & Core Heat Matrix -->
+        <div class="specimen-box">
+          <div class="specimen-box-header">
+            <span class="specimen-box-title">COMPOSITION BAR &amp; CORE HEAT BARS</span>
+            <span class="kajo-badge shell-popover-badge">0PX • TABULAR</span>
+          </div>
+          <div style="display:flex; flex-direction:column; gap:10px;">
             <div>
-              <div style="font-size:12px;">Living Room TV</div>
-              <div style="color:#a0a0a0; font-size:11px;">Google TV Streamer • 192.168.1.42:8009</div>
+              <div style="display:flex; justify-content:space-between; font-size:10px; color:var(--fg-secondary); margin-bottom:4px;">
+                <span>MEMORY COMPOSITION</span><span>ACTIVE / CACHE / BUF / ZRAM / FREE</span>
+              </div>
+              <div style="height:22px; display:flex; border:1px solid var(--border-struct); background:var(--surface-0);">
+                <div style="width:24%; background:var(--metro-accent); border-right:1px solid var(--surface-0);"></div>
+                <div style="width:12%; background:var(--metro-telemetry); border-right:1px solid var(--surface-0);"></div>
+                <div style="width:4%; background:var(--metro-success-text); border-right:1px solid var(--surface-0);"></div>
+                <div style="width:5%; background:var(--metro-warning); border-right:1px solid var(--surface-0);"></div>
+              </div>
             </div>
-            <span class="badge">[ TV ]</span>
-          </div>
-          <div style="margin-top:10px; color:#888; font-size:11px;">
-            Map-gated <code>libmicrodns</code> discovery (starts on <code>map</code>, stops on <code>unmap</code>).
-            Classes: <code>.cast-header-btn</code>, <code>.cast-popover</code>, <code>.cast-active-box</code>, <code>.cast-profile-dropdown</code>, <code>.cast-disconnect-btn</code>, <code>.cast-device-list</code>.
-          </div>
-        </div>
-        <div class="specimen-card" style="padding: 28px 36px; border:1px solid var(--metro-accent); background:#121212; text-align:center;">
-          <div style="font-size:13px; font-weight:700; letter-spacing:0.8px; margin-bottom:8px;">CASTING TO: LIVING ROOM TV</div>
-          <div style="font-size:15px; font-weight:700; color:#fff; margin-bottom:12px;">sample_movie.mkv</div>
-          <div style="display:flex; justify-content:center; gap:8px; margin-bottom:16px;">
-            <span class="badge" style="border-color:var(--metro-telemetry); color:var(--metro-telemetry);">[ DIRECT PLAY ]</span>
-            <span class="badge">PLAYING</span>
-          </div>
-          <button class="kajo-btn action-btn-primary">STOP CASTING &amp; RESUME HERE</button>
-          <div style="margin-top:12px; color:#888; font-size:11px;">
-            Classes: <code>.cast-stage-card</code>, <code>.cast-stage-title</code>, <code>.cast-mode-badge</code>.
+            <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px;">
+              <div style="background:var(--surface-2); border:1px solid var(--border-subtle); padding:5px 7px;">
+                <div style="display:flex; justify-content:space-between; font-size:10px; margin-bottom:4px;"><span>C0</span><span>3.40 GHz • 28%</span></div>
+                <div style="height:5px; background:var(--surface-0);"><div style="width:28%; height:100%; background:var(--metro-accent);"></div></div>
+              </div>
+              <div style="background:var(--surface-2); border:1px solid var(--border-subtle); padding:5px 7px;">
+                <div style="display:flex; justify-content:space-between; font-size:10px; margin-bottom:4px;"><span>C4</span><span>4.62 GHz • 82%</span></div>
+                <div style="height:5px; background:var(--surface-0);"><div style="width:82%; height:100%; background:var(--metro-urgent);"></div></div>
+              </div>
+            </div>
           </div>
         </div>
+
+        <!-- 19.3 Process Heat Cells & Inline Signal Confirm Banner -->
+        <div class="specimen-box">
+          <div class="specimen-box-header">
+            <span class="specimen-box-title">HEAT CELLS &amp; INLINE SIGNAL CONFIRM</span>
+            <span class="kajo-badge shell-popover-badge">NO MODAL SPAM</span>
+          </div>
+          <div style="display:flex; flex-direction:column; gap:8px;">
+            <div style="display:grid; grid-template-columns:1.5fr 64px 72px; font-size:11px; border:1px solid var(--border-struct); background:var(--surface-0);">
+              <div style="padding:5px 8px; border-right:1px solid var(--border-subtle); box-shadow:inset 3px 0 0 var(--metro-accent);">clangd</div>
+              <div style="padding:5px 8px; text-align:right; background:rgba(255,140,0,0.22); color:#ffd494; border-right:1px solid var(--border-subtle);">24.8%</div>
+              <div style="padding:5px 8px; text-align:right; background:rgba(232,17,35,0.30); color:#ff9aa2;">1.42 G</div>
+            </div>
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; padding:6px 10px; background:var(--metro-urgent-bg); border:1px solid var(--metro-urgent-border); border-left:3px solid var(--metro-urgent); font-size:11px;">
+              <span>Send SIGTERM to clangd (PID 3162)?</span>
+              <div style="display:flex; gap:6px; flex-shrink:0;">
+                <button class="kajo-btn" style="padding:2px 7px; font-size:10px;">CANCEL</button>
+                <button class="kajo-btn" style="padding:2px 7px; font-size:10px; border-color:var(--metro-urgent); color:var(--metro-urgent-text);">CONFIRM</button>
+              </div>
+            </div>
+            <div style="color:var(--fg-muted); font-size:10.5px;">
+              Option A 2-tab layout (<code>PROCESSES | PERFORMANCE</code>). Full interactive prototype in <a href="kajo-monitor-mockup.html" style="color:var(--metro-telemetry);">docs/kajo-monitor-mockup.html</a>.
+            </div>
+          </div>
+        </div>
+
       </div>
     </section>
   </main>
